@@ -1,10 +1,10 @@
 ---
 name: implement
-description: "Implement the accepted Factory brief with focused author evidence."
+description: "Implement the accepted Crucible brief with focused author evidence."
 disable-model-invocation: true
 ---
 
-Factory adaptation of Matt Pocock's implement method. The pinned upstream source and MIT license remain in the vendor bundle.
+Crucible adaptation of Matt Pocock's implement method. The pinned upstream source and MIT license remain in the vendor bundle.
 
 Implement the supplied brief in the assigned worktree with the tdd method. Reuse settled decisions. Respect the assigned delivery branch and its approved checks and invariants. Leave branch updates to the Runner.
 

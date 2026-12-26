@@ -13,7 +13,7 @@ export const workerInstallation = fileURLToPath(new URL(import.meta.url.endsWith
 
 export function assertWorkerState(store:FactoryStore,state:string):void {
   if(!samePath(store.filename,join(state,'factory.sqlite')))
-    throw Error('The Factory worker belongs to a different state');
+    throw Error('The Crucible worker belongs to a different state');
 }
 
 export function ownsWorker(state:string,owner:RunnerOwner|undefined,root=workerInstallation):owner is RunnerOwner&{temporal:TemporalWorkerBinding} {
@@ -34,8 +34,8 @@ function ownsLegacyState(state:string,queue:string):boolean {
 }
 
 export function assertWorkerOwner(state:string,owner:RunnerOwner):void {
-  if(owner.state && !samePath(owner.state,state)) throw Error('The Factory worker belongs to a different state');
-  if(!ownsWorker(state,owner)) throw Error('The Factory worker is owned by another checkout or its state ownership could not be verified');
+  if(owner.state && !samePath(owner.state,state)) throw Error('The Crucible worker belongs to a different state');
+  if(!ownsWorker(state,owner)) throw Error('The Crucible worker is owned by another checkout or its state ownership could not be verified');
 }
 
 export {activationMarker} from './platform/activation-marker.ts';
@@ -53,7 +53,7 @@ export function lockWorkerStartup(state:string,wait=true) {
 export async function lockInstallationStartup(root=workerInstallation,wait=true) {
   const directory=join(root,'.factory');
   mkdirSync(directory,{recursive:true});
-  if(canonicalPath(directory)!==join(canonicalPath(root),'.factory')) throw Error('Factory startup gate must be inside this checkout');
+  if(canonicalPath(directory)!==join(canonicalPath(root),'.factory')) throw Error('Crucible startup gate must be inside this checkout');
   return lockDatabase(join(directory,'worker-activation.sqlite'),wait);
 }
 
@@ -66,7 +66,7 @@ async function lockDatabase(file:string,wait:boolean):Promise<DatabaseSync|undef
       catch(error) {
         if((error as {errcode?:number}).errcode!==5) throw error;
         if(!wait) {database.close();return;}
-        if(Date.now()>=deadline) throw Error('Another Factory worker startup is still in progress');
+        if(Date.now()>=deadline) throw Error('Another Crucible worker startup is still in progress');
       }
       await delay(100);
     }

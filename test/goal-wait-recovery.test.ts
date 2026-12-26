@@ -249,7 +249,7 @@ test('a start refused only by an activation in progress does not age while the u
   const {startRetryTime}=await import('../src/temporal/planning-recovery.ts');
   const old=Date.now()-60*60_000;
   store.updateIntake(plan.id,plan.revision,{startWait:{...store.intake(plan.id).startWait!,landed:true},deliveryStartAt:old});
-  startRetryTime(store,plan.id,Error('Factory activation is in progress'));
+  startRetryTime(store,plan.id,Error('Crucible activation is in progress'));
   assert.ok(store.intake(plan.id).deliveryStartAt!>old,'the update window is not counted against the start');
   const stamped=store.intake(plan.id).deliveryStartAt;
   startRetryTime(store,plan.id,Error('connect ECONNREFUSED'));

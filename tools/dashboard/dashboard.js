@@ -2,6 +2,7 @@ import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,cl
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
+import {closeOpening} from '/opening.js';
 import {dashboardWarnings,renderSuperagentPage,showReachFreshness,superagentDownLine,superagentPanel} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
@@ -64,28 +65,28 @@ function message(text, key) {
 
 // ---------- review evidence ----------
 const HELP = {
-  Planning:'The Orchestrator (the factory\'s planning agent) turns your request into tickets. Each of its answers is one turn.',
+  Planning:'The Orchestrator (Crucible\'s planning agent) turns your request into tickets. Each of its answers is one turn.',
   'Ticket filed':'The ticket in your tracker (GitHub or Azure DevOps) that this work delivers and closes.',
-  'Tickets filed':'The tickets in your tracker that this request was split into.',
+  'Tickets filed':'The tickets in your tracker that this goal was split into.',
   Developer:'An AI Developer implements the ticket in its own copy of the repository and commits a candidate.',
   Verifier:'An independent AI Verifier reviews the candidate against the ticket and the recorded architecture. It passes or rejects with findings.',
   Checks:'Your project\'s own check commands (tests, type checks) run on the candidate.',
   'Waiting for CI':'The configured remote pipeline runs on the reviewed candidate after its local checks pass.',
   Merged:'The verified candidate is merged into the target branch; the ticket is closed.',
   Tickets:'Each ticket runs its own Developer, Verifier, checks and merge, in dependency order.',
-  'Final review':'After the last ticket, the Verifier reviews all tickets together against the whole request.',
+  'Final review':'After the last ticket, the Verifier reviews all tickets together against the whole goal.',
   'Orchestrator triage':'The Orchestrator works out how the ticket can continue after repeated rejections.',
-  'Ruling review':'Goals started before 1.4.3 only: the Verifier checks the proposed rule before it goes to you for a decision.',
+  'Ruling review':'Goals started before 1.4.3 only: the Verifier checks the proposed ruling before it goes to you for a decision.',
   'Waiting for you':'The ticket is on hold until you respond to the request.',
-  'Waited for you':'The ticket was on hold while the Factory waited for your response.',
+  'Waited for you':'The ticket was on hold while Crucible waited for your response.',
   repair:'A repair round: the Verifier or a check rejected an attempt, and the same Developer got the findings and fixed them.',
-  temporal:'Temporal is the engine that runs the factory\'s workflows durably; its page shows the raw run history.',
+  temporal:'Temporal is the engine that runs Crucible\'s workflows durably; its page shows the raw run history.',
 };
 function helpFor(name) {
   if (/^Repair(?: \d+)?$/.test(name)) return 'The same Developer fixes what the step before it rejected. '+HELP.repair;
   if (/^(Waiting for|Not started: waits for) #/.test(name)) return 'This ticket can start after its prerequisite tickets are delivered.';
-  if (/^(Final review w|W)aiting for provider limit\b/.test(name)) return 'The Factory resumes this ticket automatically when the provider limit resets.';
-  if (/^(Final review w|W)aiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. The Factory tries again by itself and the ticket goes on where it stopped.';
+  if (/^(Final review w|W)aiting for provider limit\b/.test(name)) return 'Crucible resumes this ticket automatically when the provider limit resets.';
+  if (/^(Final review w|W)aiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. Crucible tries again by itself and the ticket goes on where it stopped.';
   return HELP[name] ?? '';
 }
 const stepAnchor = (owner, step) => 'step-'+owner+'-'+step.id;
@@ -118,7 +119,7 @@ function reviewList(item, owner) {
   const reviews = item.reviews;
   if (!reviews?.length) return story(item.pipeline??[],owner);
   return [
-    item.repeated?h('p',{class:'repeated'},h('strong',null,'Same rule rejected '+item.repeated.times+' times in a row: '),item.repeated.rule+
+    item.repeated?h('p',{class:'repeated'},h('strong',null,'Same invariant rejected '+item.repeated.times+' times in a row: '),item.repeated.rule+
       '. Another repair of the same kind is unlikely to help: this ticket probably needs re-planning.'):null,
     h('ol',{class:'story review-list','aria-label':'Reviews'},reviews.map(review=>{
       const anchor = review.anchor ? stepAnchor(owner,{id:review.anchor}) : undefined, key = anchor ?? owner+':r'+review.review;
@@ -132,7 +133,7 @@ function reviewList(item, owner) {
           times?h('span',{class:'muted small review-times'},'· '+times):null,
           h('span',{class:'story-head'},review.summary)),
         h('div',{class:'story-body'},
-          review.rule?h('p',null,h('strong',null,'Rule: '),review.rule):null,
+          review.rule?h('p',null,h('strong',null,'Rejected for: '),review.rule):null,
           review.evidence&&review.evidence!==review.summary?h('p',{class:'evidence'},h('strong',null,'Evidence: '),review.evidence):null,
           review.verdict?verdictBlock(review.verdict,key):null,
           !review.pass&&review.findings?.length?h('div',{class:'callout repair'},h('p',{class:'callout-title'},'What the Developer received for the repair:'),
@@ -180,7 +181,7 @@ function replaceKeepingScroll(container, nodes) {
 /** Scoped invariants the ticket left out, each by number, title and scope. */
 function outOfScopeLine(omitted) {
   if (!omitted?.length) return null;
-  return h('p',{class:'muted invariant-out-of-scope',title:'These rules apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
+  return h('p',{class:'muted invariant-out-of-scope',title:'These invariants apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
     omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
 }
 /** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
@@ -195,11 +196,11 @@ function invariantList(list, at, owner, omitted) {
         h('span',{class:'invariant-status'},INVARIANT[item.status][1])),
       h('div',{class:'invariant-body'},
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
-        item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Rule: '),item.rule)
-          :h('p',{class:'muted'},'The rule text this review received was not retained.'),
+        item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Full text: '),item.rule)
+          :h('p',{class:'muted'},'The invariant text this review received was not retained.'),
         item.scope?h('p',{class:'invariant-scope'},h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
-  const who = h('p',{class:'who',title:'The recorded architecture rules (ARCHITECTURE.md). The Factory rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
+  const who = h('p',{class:'who',title:'The recorded architecture invariants (ARCHITECTURE.md). Crucible rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
   if (collapsed)
     return h('div',{class:'acceptance invariants'},who,kept(owner+':invariants',{class:'invariant-all'},
@@ -266,7 +267,7 @@ async function signInHere() {
     toast('The dashboard did not answer. Is it still running?','error');
   }
 }
-const localSignInPart = () => [h('p',null,'Or, if this browser is on the Factory machine: ',
+const localSignInPart = () => [h('p',null,'Or, if this browser is on the machine that runs Crucible: ',
   h('button',{type:'button',class:'toast-action',onclick:()=>void signInHere()},'Sign in on this machine'),
   ' This signs in whoever uses this machine\u2019s browser, so use it only on your own computer.')];
 function toast(text, tone, action, ms=6000) {
@@ -305,7 +306,7 @@ function needBlock(entry, inSheet=false) {
     const card=content.ruleCard;
     const ruleKey='rule:'+entry.key;
     const fullRule=kept(ruleKey,{class:'full-rule'},
-      h('summary',null,'Show the full rule'),h('div',{'data-scroll-key':ruleKey},card.fullRule));
+      h('summary',null,'Show the full ruling'),h('div',{'data-scroll-key':ruleKey},card.fullRule));
     return h('div',{class:'need need-rule','data-need':content.kind},handling,landing,
       ...card.summary.map(line=>h('p',{class:'need-summary'},line)),
       h('p',{class:'rule-note'},card.why),
@@ -348,7 +349,7 @@ function guardObservationLine(count) {
 }
 const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running (an AI agent works)',repairing:'Repairing','in-progress':'In progress (no agent: Crucible runs a check or merge)',
   blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
-  'not-started':'Not started','external-wait':'Waits outside the Factory',paused:'Paused',stopped:'Stopped'};
+  'not-started':'Not started','external-wait':'Waits outside Crucible',paused:'Paused',stopped:'Stopped'};
 /** One compact legend per graph, naming only what this graph shows. */
 const VIEW_KEY = 'hf-request-view';
 /** List or Graph, remembered on this device; List is the default. */
@@ -360,15 +361,15 @@ function setRequestView(value) {
 }
 function splitLine(goal) {
   if (!goal.split) return null;
-  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 request · '+goal.split.count+' tickets'),' · '+splitProgress(goal)+
+  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 goal · '+goal.split.count+' tickets'),' · '+splitProgress(goal)+
     (goal.startedAt?' · '+(goal.endedAt?'took '+duration(Date.parse(goal.endedAt)-Date.parse(goal.startedAt)):'for '+since(goal.startedAt)):'')),
-    kept('split-method:'+goal.id,{class:'method split-more'},h('summary',null,'How a split request runs'),
+    kept('split-method:'+goal.id,{class:'method split-more'},h('summary',null,'How a split goal runs'),
       h('p',null,'The tickets run in dependency order, each with its own Developer, Verifier and checks; tickets with nothing left to wait for run in parallel. A final review checks them together.'+
         (goal.split.route?' Route: '+goal.split.route+'.':''))));
 }
 function requestTickets(goal, list) {
   return h('section',{class:'desk-request-tickets'},
-    h('header',{class:'desk-section-heading'},h('h3',null,'Tickets in this request'),
+    h('header',{class:'desk-section-heading'},h('h3',null,'Tickets in this goal'),
       h('div',{class:'view-switch',role:'group','aria-label':'Show the tickets as'},
         [['list','List'],['graph','Graph']].map(([value,label])=>h('button',{type:'button',class:'secondary','aria-pressed':String(requestView===value),
           'data-keep':'request-view:'+value,onclick:()=>setRequestView(value)},label)))),
@@ -535,7 +536,7 @@ const serverOffline = () => failedSince!==undefined && Date.now()-(lastUpdate??f
 const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
 addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
 const query = () => new URLSearchParams(location.search);
-const pageOfUrl = () => ({'/projects':'projects','/project':'project','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
+const pageOfUrl = () => ({'/usage':'usage','/projects':'projects','/project':'project','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
 let PAGE = pageOfUrl(), section;
 const LEGACY = {'#running':'now','#needs':'needs','#history':'history','#start':'now','#drafts':'drafts'};
 function legacy() {
@@ -836,6 +837,7 @@ function underBoot(inert) {
 }
 /** Dismiss the shell after rendering the snapshot or signed-out answer. */
 function booted() {
+  closeOpening();
   document.documentElement.classList.remove('booting','boot-failed','refreshing');
   underBoot(false);
   clearTimeout(slowBoot);
@@ -846,6 +848,7 @@ const slowBoot = setTimeout(()=>{if (booting() && !view) $('boot-status').textCo
 function bootFailed() {
   // A tab the system reloads on return often starts before the network does: keep saying Connecting… for a while.
   if (view || !booting() || performance.now()-pageStartedAt<bootGraceMs) return;
+  closeOpening();
   document.documentElement.classList.add('boot-failed');
   underBoot(true);
   $('boot-status').textContent = 'Offline: the dashboard is not answering.';
@@ -911,7 +914,7 @@ function renderWhatsNew() {
 function render() {
   if (!view) return;
   if (!$('signedout').hidden) return;
-  const shared = PAGE==='home'||PAGE==='projects'||PAGE==='project';
+  const shared = PAGE==='home'||PAGE==='projects'||PAGE==='project'||PAGE==='usage';
   $('desktop').hidden = !shared;
   $('whats-new-page').hidden = PAGE!=='whats-new';
   $('superagent-page').hidden = PAGE!=='superagent';
@@ -991,8 +994,8 @@ function showReadOnly(result) {
     box.replaceChildren(h('h2',null,'Not signed in'),
       h('p',{class:'reason'},wrongOrigin
         ? ['This page is open at '+location.origin+', which has no owner session. Owner sessions belong to ',h('a',{href:canonicalOrigin+location.pathname+location.search},canonicalOrigin),'.']
-        : 'This browser reads the dashboard on the Factory machine without an owner session.'),
-      h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,command),' and open the printed link in this browser within five minutes.'),
+        : 'This browser reads the dashboard on the machine that runs Crucible without an owner session.'),
+      h('p',null,h('strong',null,'To sign in: '),'on the machine that runs Crucible run ',h('code',null,command),' and open the printed link in this browser within five minutes.'),
       ...(localKey?localSignInPart():[]));
   }
   box.hidden = false;
@@ -1092,11 +1095,11 @@ function signedOut(result) {
       ? ['Owner sessions for this dashboard belong to ',h('a',{href:there},canonicalOrigin),', not to ',location.origin,'. If you signed in before, you did it there: open ',h('a',{href:there},there),'.']
       : expired?'This sign-in link was already used or has expired: each link works once, for five minutes.'
       :'This browser has no owner session for '+location.origin+': it expired after 30 days unused, was signed out, or every session was revoked.'),
-    h('p',null,h('strong',null,'To sign in: '),'on the Factory machine run ',h('code',null,command),
+    h('p',null,h('strong',null,'To sign in: '),'on the machine that runs Crucible run ',h('code',null,command),
       ' and open the printed link in this browser within five minutes. The session then lasts 30 days from the last visit.'),
     ...(result.localSignIn?localSignInPart():[]),
     result.tailscaleLogin&&!result.tailscale?h('p',null,'Or sign in with Tailscale: add your Tailscale login to ',h('code',null,'dashboard.tailscaleUsers'),
-      ' in config.json on the Factory machine; this page then opens without a link.'):null,
+      ' in config.json on the machine that runs Crucible; this page then opens without a link.'):null,
     result.tailscaleLogin&&result.tailscale?h('p',null,'Your Tailscale login is not on the allow-list of this dashboard (dashboard.tailscaleUsers).'):null].filter(Boolean));
 }
 function expireSession(result) {
@@ -1185,7 +1188,7 @@ async function poll(once=false) {
     failedSince ??= Date.now();
     showLoading();
     bootFailed();
-    offline = 'The dashboard server is not answering. It starts again with the next factory command, or run crucible dashboard.';
+    offline = 'The dashboard server is not answering. It starts again with the next Crucible command, or run crucible dashboard.';
   } finally {
     tick();
     if (!once) setTimeout(poll,2000);
@@ -1193,22 +1196,24 @@ async function poll(once=false) {
 }
 function syncPageLink() {
   const link = $('nav-page');
-  link.hidden = PAGE==='home'||PAGE==='projects'||PAGE==='project';
-  if(PAGE==='superagent')$('superagent-link').setAttribute('aria-current','page');
-  else $('superagent-link').removeAttribute('aria-current');
+  link.hidden = PAGE==='home'||PAGE==='projects'||PAGE==='project'||PAGE==='usage';
+  for(const page of ['superagent','usage']){
+    if(PAGE===page)$(page+'-link').setAttribute('aria-current','page');
+    else $(page+'-link').removeAttribute('aria-current');
+  }
   document.documentElement.dataset.page = PAGE;
 }
 function navigateDesktop(name, project) {
-  const next = query();
+  const next = PAGE==='usage'||name==='usage'?new URLSearchParams():query();
   if (name!==(PAGE==='home'?section:PAGE)||PAGE==='project'&&project!==next.get('project')) scrollTo(0,0);
   if(PAGE==='project'&&(name!=='project'||project!==next.get('project')))next.delete('days');
   if (name==='projects'||name==='project') {
     if (project!==undefined) next.set('project',project);
-  } else {
+  } else if (name!=='usage') {
     if (PAGE==='projects'||PAGE==='project') next.delete('project');
     section = name;
   }
-  const path = name==='projects'||name==='project'?'/'+name:'/';
+  const path = name==='projects'||name==='project'||name==='usage'?'/'+name:'/';
   const url = path+(next.size?'?'+next:'');
   if (path!==location.pathname||name==='project'&&project!==query().get('project')) history.pushState(null,'',url);
   else if (url!==location.pathname+location.search) history.replaceState(history.state,'',url);
@@ -1237,6 +1242,12 @@ const desktop = desktopDashboard($('desktop'),{
     for(const [key,value] of Object.entries(change))value?params.set(key,value):params.delete(key);
     if(params.get('rules')==='rules')params.delete('rules');
     if(params.toString()!==hashParams().toString())setHash(params,false);
+  },
+  async loadUsage(path,params,signal) {
+    const response=await fetch('/api/usage'+path+'?'+params,{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+    const report=response.ok?await response.json():{problem:'Usage history is unavailable.'};
+    if(report.problem)throw Error(report.problem);
+    return report;
   },
   async loadProject(project) {
     try {

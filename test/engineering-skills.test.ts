@@ -51,7 +51,7 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
     /If the test passes without its fix, fix the test/,
     // RED that cannot exist on the pre-fix commit (#767).
     /stub that has the public interface and fails on its assertion, not with a missing-module or import failure/,
-    /rule or invariant already holds before the change, show RED by deliberately breaking the finished code/,
+    /invariant already holds before the change, show RED by deliberately breaking the finished code/,
     // Mock drift, from the upstream tdd method.
     /A mock or other stand-in may only return, raise or write what the real dependency can/,
   ])assert.match(tdd,rule);
@@ -95,7 +95,7 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*Quote it exactly\. A criterion that names a committed test is met only by that test in the committed candidate\./);
   assert.match(bar,/\*\*Regression\.\*\*[^\r\n]*demonstrably worked on the target or a merged parent[^\r\n]*whether documented or undocumented\. Say what worked and how it breaks\./);
   assert.match(bar,/\*\*Ordinary-use defect\.\*\*[^\r\n]*ordinary input or call and the wrong result/);
-  assert.match(bar,/- \*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact rule[^\r\n]*ordinary case/);
+  assert.match(bar,/- \*\*Recorded invariant or decision\.\*\*[^\r\n]*supplied invariant[^\r\n]*project decision record[^\r\n]*this ticket adopts or that governs the changed behaviour[^\r\n]*exact text[^\r\n]*ordinary case/);
   assert.match(bar,/- \*\*Owner's request\.\*\*[^\r\n]*`ownerRequest`[^\r\n]*silent or looser does not settle it[^\r\n]*Quote the sentence exactly\./);
   assert.match(bar,/notes, including defects requiring constructed, adversarial or exotic inputs/);
   assert.match(bar,/List every concern you examined and judged below the bar as a note, at most 5 ranked by impact, one line each, in `followUps`[^\r\n]*`FOLLOW-UP`/);
@@ -105,7 +105,7 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(verifier,/If a required behavior is impossible, return the candidate-bound verdict with `pass:false`\. Put the unmet criterion and one decision question in `findings`/);
   assert.match(verifier,/For contradictory requirements, quote both exact strings in `findings` and ask one amendment question/);
   assert.match(verifier,/Only an Acceptance or Owner's request finding sets `acceptance`: the exact criterion or sentence violated\./);
-  assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded rule or Owner's request: `existing-contract` with the exact rule or sentence/);
+  assert.match(verifier,/Acceptance: `acceptance` with the exact current criterion\. Regression: `existing-contract`, `required-check` or `observed-defect`[^\r\n]*Ordinary-use defect: `observed-defect` or `material-risk` with the ordinary input or call and the wrong result\. Recorded invariant or Owner's request: `existing-contract` with the exact text/);
   // #767 added the RED rule for new subjects and rules that already hold.
   assert.ok(verifier.length<=promptBudgets.verifier.characters,`${verifier.length} characters exceeds the prompt budget`);
   assert.match(verifier,/Add top-level `goalEvidence` as a nonempty array of nonblank strings/);
@@ -223,9 +223,9 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   assert.match(review,/A decision change requires explicit authorization and an updated record\./);
   const adaptation=readFileSync(resolve('prompts/roles/engineering-verifier.md'),'utf8');
   // The recorded-rule reason is stated once, in the Verifier's rejection bar; the method and the adaptation point to it.
-  for(const mirror of [adaptation,review])assert.doesNotMatch(mirror,/\*\*Recorded rule\.\*\*/);
+  for(const mirror of [adaptation,review])assert.doesNotMatch(mirror,/\*\*Recorded invariant or decision\.\*\*/);
   assert.match(review,/For assigned review, apply the Verifier's rejection bar\./);
-  assert.equal(readFileSync(resolve('prompts/roles/verifier.md'),'utf8').match(/\*\*Recorded rule\.\*\*[^\r\n]*supplied architecture invariant[^\r\n]*project decision record[^\r\n]*exact rule[^\r\n]*ordinary case/g)?.length,1);
+  assert.equal(readFileSync(resolve('prompts/roles/verifier.md'),'utf8').match(/\*\*Recorded invariant or decision\.\*\*[^\r\n]*supplied invariant[^\r\n]*project decision record[^\r\n]*exact text[^\r\n]*ordinary case/g)?.length,1);
   assert.doesNotMatch(adaptation,/P0|one priority/,'Nothing reads a priority or a P0 escalation from a verdict');
   // The method reads the architecture documents only for standalone review; ticket review needs them for the Recorded rule ground.
   assert.match(adaptation,/Read the applicable architecture document and ADRs\. For each supplied invariant, trace the real production caller/);
@@ -251,7 +251,7 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   assert.match(readFileSync(resolve('src/temporal/ticket-decisions.ts'),'utf8'),/Do not re-raise a settled point \(settled-by-owner or settled-by-orchestrator\) unless it contradicts a cited acceptance line or invariant/);
   assert.match(verifier,/historicalUnavailable:true[^\r\n]*only blocker[^\r\n]*owner/);
   assert.match(verifier,/Accept reconstructed behavioral RED only on the pre-fix revision or with only the fix reverted\./);
-  assert.match(verifier,/Where no pre-fix RED can exist \(a new subject, or a rule that already held\), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED\./);
+  assert.match(verifier,/Where no pre-fix RED can exist \(a new subject, or an invariant that already held\), accept a stub failing on its assertion or a labelled break of the finished code; never demand impossible RED\./);
   assert.match(verifier,/Any other deliberate fault establishes check sensitivity only\. Confirm the fault was reverted\./);
 });
 

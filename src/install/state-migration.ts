@@ -4,7 +4,7 @@ import {existsSync,lstatSync,mkdirSync,readFileSync,realpathSync,renameSync,rmSy
 import {processIdentity} from '../platform/process-identity.ts';
 import {join,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
+import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {dashboardCredentials,legacyDashboardCredentials} from '../platform/dashboard-auth.ts';
 import {assertSameHome,LEGACY_STATE_DIRECTORY,STATE_DIRECTORY,STATE_IDENTITY_FILE} from '../platform/state-home.ts';
 import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
@@ -32,7 +32,7 @@ const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,env:projec
 function registeredRepositories(state:string):string[]{
  const file=join(state,'factory.sqlite');
  if(!existsSync(file))return [];
- const database=new DatabaseSync(file,{readOnly:true});
+ const database=openReadOnlyDatabase(file);
  try{
   const rows=database.prepare('SELECT document FROM projects').all();
   return [...new Set(rows.map(row=>(JSON.parse(String(row.document)) as {repo?:unknown}).repo).filter((repo):repo is string=>typeof repo==='string'))];
@@ -151,7 +151,7 @@ async function moveHome(localAppData:string,checks:StateMigrationChecks,{
  catch(error){return stay(`running goals could not be verified (${error instanceof Error?error.message:String(error)})`);}
  if(goals.length)return stay(`${goals.length} goal(s) still running: ${goals.map(goal=>goal.workflowId).join(', ')}`);
  const processes=await checks.processes(legacy);
- if(processes.length)return stay(`Factory processes still use it: ${processes.join('; ')}`);
+ if(processes.length)return stay(`Crucible processes still use it: ${processes.join('; ')}`);
 
  let marker:MigrationMarker;
  try{

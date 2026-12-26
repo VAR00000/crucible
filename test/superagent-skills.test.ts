@@ -66,7 +66,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.deepEqual([...new Set(targets)].sort(),names.slice(1).map(name=>'../'+name+'/SKILL.md').sort());
   for(const target of targets)assert.ok(existsSync(resolve(skills,'crucible',target)),target);
   assert.match(router,/read .*SKILL\.md.*before/i);
-  assert.match(router,/\|[^\n]*cloud execution[^\n]*\.\.\/crucible-cloud\/SKILL\.md/);
+  assert.match(router,/\|[^\n]*hosted or cloud Developers[^\n]*\.\.\/crucible-cloud\/SKILL\.md/);
   const cloud=read('crucible-cloud');
   assert.match(cloud,/source repository/i);
   assert.match(cloud,/source revision[^\n]*run branch/i);
@@ -82,7 +82,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   const setup=read('crucible-setup');
   assert.match(setup,/## Walkthrough/);
   assert.deepEqual([...setup.matchAll(/^\d\. \*\*(.*?)\*\*/gm)].map(match=>match[1]),
-    ['Repository','Checks','Architecture and invariants','Tracker','Models','Budgets','Superagent connection','Remote writers']);
+    ['Repository','Checks','Architecture and invariants','Tracker','Models','Budgets','Superagent connection','Hosted Developers']);
   assert.match(setup,/run every command yourself/i);
   assert.match(setup,/stage approval covers the commit/i);
   assert.match(setup,/Crucible setup: <stage>/);

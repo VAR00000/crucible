@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.5.3
+
+### What changed
+
+- **In short:** Azure DevOps projects now have what GitHub projects have: hosted builds, hosted Developers and linked work items. The dashboard has a new look on computer and phone, and a **Usage** page shows where the tokens went. A long test with many projects found 13 problems that are now fixed.
+- A check on Windows that ended early with an error, such as a missing program, could stay "running" until its time limit, although its result was already written. It now ends at once (#1074).
+- New in the dashboard: **Usage** shows where the tokens went, by project, ticket, role, model and kind of work, with trends, a comparison with the period before, the tickets worth a look, and export as CSV or JSON. A ticket has a **Usage** tab with every run in order. It works on the phone too, and on its side the phone shows the whole desktop page (#1223).
+- The Orchestrator gives each new ticket a size from XS to XL when it plans, without an extra model call, so that the report compares a ticket with similar ones. Older tickets show Unknown (#1223).
+- The new global setting `usageReport` says how far back the report reads and when it flags a ticket (#1223).
+- Fixed: behind a proxy, Crucible could not reach its own Temporal server on this computer (#1229).
+- Fixed: right after a hard stop of the computer, a command could fail with "database is locked" and lose the request. Crucible now waits a few seconds for the database to recover (#1230).
+- Fixed: when the computer was shut down while Crucible was stopping, Crucible stayed off after the next start (#1231).
+- The dashboard has a new look: each counter on **Now** has its own woven threads that end in a glowing dot, and **Since you last looked** is a timeline with threads beside it. They are decoration, stand still with reduced motion and rest while the page is hidden (#1234).
+- Arrange the dashboard as you like: drag a column heading to move the column, or open the new **Layout** panel on **Now** to move sections and columns and to reset them. Your browser keeps the arrangement, and saved widths and filters stay as they are (#1234).
+- The filters on **Now** also apply to **Since you last looked** (#1234).
+- The dashboard opens with a new picture: threads of light run down through the glowing crucible while the first data loads. It ends as soon as the page is ready, on a tap or on Escape, plays once in a browser tab and stands still with reduced motion. A refresh or a return to the tab shows a plain “Loading…”. A pinned iPhone app starts with the same crucible (#1234).
+- The dots on the counters, the timeline and the project graph have a brighter middle, a thin ring and a soft light, and a slow wave runs down the threads beside **Since you last looked** (#1234).
+- The header shows the glowing crucible of the opening instead of the old logo, on a phone without the word (#1234).
+- A ticket's **Pipeline** has the same threads: they join the steps a round has reached. The charts on **Usage** have finer lines, softer colours and a soft light, and a step whose use nobody measured is now a gap in the chart instead of a zero (#1234).
+- New icons in the menu and the header, softer state colours on every page, and a browser and app icon that shows the glowing crucible (#1234).
+- **Usage** on an upright phone has one consumption panel: tap **Total tokens** or **Est. cost** to choose what the chart shows, and drag across it to read a date and its values (#1234).
+- **Projects** on a phone opens at reading size. **Fit** shows the whole project and **Width** goes back. A phone on its side shows the whole project with short names, and turning the phone keeps the project, the filter, the open ticket and your zoom (#1234).
+- Fixed: a review answered twice in broken JSON blocked the ticket and with it the goal. Crucible now starts one fresh Verifier for the same change first (#1236).
+- `crucible retry` now takes every stopped ticket, not only one that stopped because of a fault (#1237).
+- Fixed: a passed hosted build was thrown away when its temporary branch could not be deleted. It now counts, and the result names the branch and the missing right (#1239).
+- A hosted build that takes longer than allowed now goes straight to **Needs you** and says so. Before, the Developer got a repair turn for it and the reason was lost (#1242).
+- Fixed: a ticket that could not be closed or commented on during an outage of GitHub or Azure DevOps never heard how it ended. Crucible keeps trying by itself, and cancelling the goal no longer takes back a delivery (#1243).
+- The delivery comment says when a ticket's description was changed after the work started, on GitHub and on Azure DevOps (#1247).
+- Fixed: a ticket that waited for its hosted Developer took a ticket place on your computer, so other tickets waited although nothing ran (#1250).
+- The **Usage** report no longer shows a ticket with a hosted Developer as complete: the Developer in the cloud does not report its tokens, so its run now counts as unknown (#1251). **About these numbers** also says that Crucible's short calls to your superagent chat are left out (#1233).
+- Fixed: an unknown value in the address of the **Usage** page left it empty (#1253).
+- Delivery can wait for Azure Pipelines, the same way as for GitHub Actions: Crucible pushes the finished change to a temporary branch, waits for the run and gives a failed run's logs to the Developer. An organization without a free agent is reported as unavailable instead of as a failed build (#933).
+- Hosted Developers work for projects in Azure Repos and with any tracker. Claude cloud, Codex cloud and Copilot open only GitHub repositories, so you name a private one in `remoteWriters.repository` for exchanging the work (#933).
+- A request can link Azure DevOps work items: Crucible reads their description, acceptance criteria and comments like those of a GitHub issue, and the Verifier gets them too (#933).
+- `crucible init --azure-devops <organization/project>` creates the repository in Azure DevOps and pushes to it. Setup also accepts an Azure DevOps project for tickets and checks the Azure CLI (#933).
+- Fixed: on a real Azure DevOps organization, Crucible could create work items but not update or close them (#933).
+- Fixed: Crucible's tickets and comments showed raw Markdown and Crucible's own marker lines in Azure DevOps. They now show headings, lists, code, tables and links like on GitHub, with the acceptance list once and ticked where you see it (#933).
+- New Azure DevOps work items get the tag, area or parent you chose as the queue's scope, and links to the work items they depend on or were split from (#933).
+- Azure DevOps tokens are masked in reports and logs, and the dashboard links commits and runs in Azure DevOps (#933).
+- One word for each thing. What the dashboard called a rule is now an **invariant** everywhere, as in the guides: a project's page has **Invariants** with a line that says what one is. Project files, settings and commands keep their names, and a check named `Rule <n> …` still proves invariant `<n>`; new checks can be named `Invariant <n> …`.
+- To let a running ticket change an invariant, answer with a line that starts "Change the recorded invariant <number or ID>:". The older "Change the recorded rule …" still works.
+- Other double names are gone too: Crucible no longer calls itself the Factory, a Developer that runs in the cloud is a hosted Developer, checks on GitHub Actions or Azure Pipelines are hosted CI, and the dashboard says goal for the work that your request started.
+
+### What to do after updating
+
+- Reload an open dashboard. The icon of an app that you installed on a phone changes only when you remove it and add it again.
+- Restart a superagent chat that was open during the update if it does not say what is new by itself.
+- Run `crucible doctor` and apply what it suggests.
+
 ## 1.5.2
 
 ### What changed
@@ -948,7 +997,7 @@
 - `crucible notify test` sends a test to subscribed devices. `crucible doctor` reports subscriptions, the last delivery result, and expired wakes. Superagent escalation events wake subscribed phones. `crucible notify escalate` can also send an unhandled event directly.
 - A required check that keeps failing on the same candidate goes through triage. The owner sees the failed check, exit code, output, and a Re-check action. Project configuration reports missing clean-checkout dependency installation steps.
 - Declarative affected-check logs name the unmapped paths that triggered the default commands or all components. `npm run test:changed` prints its revision pair and why any changed path triggered the complete suite.
-- Projects can require a [GitHub Actions check](docs/REFERENCE.md#remote-ci-checks) on a current worker. CI supplies green-run acceptance evidence after source review and local checks. A run still queued at the deadline waits for Re-check and preserves the repair budget. Crucible retries tracker comments with run evidence. Branch removal retries require matching remote and branch prefix settings. Doctor gives the owner the saved remote and name of each pending branch. The project keeps control of remote merging.
+- Projects can require a [GitHub Actions check](docs/REFERENCE.md#hosted-ci-checks) on a current worker. CI supplies green-run acceptance evidence after source review and local checks. A run still queued at the deadline waits for Re-check and preserves the repair budget. Crucible retries tracker comments with run evidence. Branch removal retries require matching remote and branch prefix settings. Doctor gives the owner the saved remote and name of each pending branch. The project keeps control of remote merging.
 - After successive reviews find distinct in-scope defects, triage can propose delivering a smaller ticket. Each cut requires independent clearance and is scoped to the approved brief revision. Filing retries recover the decision's follow-up. Delivery requires a final Verifier pass on every kept criterion at the delivered commit. The dashboard shows review rounds and links the follow-up.
 - Overlapping verified tickets can form successive integration groups in one goal. A successful group delivers one independently reviewed merge after Runner checks. A pause, cancellation or withdrawal removes the ticket before publication, and a resumed ticket gets a fresh decision. After an interruption or delayed reply, the Runner checks the target branch and settles landed groups once by commit identity before any fallback. The dashboard shows deadlines and fallback reasons.
 - Machine leases are experimental and off by default. When enabled, Crucible installs, workers, and heavy commands under one Windows account share an owner-only table at `%LOCALAPPDATA%\Crucible-Leases\machine-leases.sqlite`.

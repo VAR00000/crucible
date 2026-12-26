@@ -10,6 +10,7 @@ import {projectCheckWarnings} from './checks/project-check-warnings.ts';
 import {assertNotFactoryRepository} from './platform/self-target.ts';
 import {projectGitEnvironment} from './platform/project-git-environment.ts';
 import {suggestQualityChecks,type QualitySuggestion} from './checks/quality-suggestions.ts';
+import {createAzureRepository,parseAzureRepository,type AzureRepositoryName} from './project/azure-repository.ts';
 import {inferChecks} from './project/startup.ts';
 import {parseTrackerConfig,trackerFromRemote} from './project/tracker.ts';
 import {describeTrackerScope,trackerScopeCommand} from './project/tracker-scope.ts';
@@ -29,6 +30,8 @@ export interface InitOptions {
   checks?: string[];
   backend?: {cli?: string; model?: string; reasoning?: string};
   github?: {repository?: string; visibility?: 'private' | 'public'};
+  /** Creates the repository in this Azure DevOps project; it has the project's visibility. */
+  azure?: AzureRepositoryName;
   force?: boolean;
   yes?: boolean;
   dryRun?: boolean;
@@ -41,7 +44,7 @@ export interface InitOptions {
   progress?: (line:string)=>void;
 }
 
-interface InitPlan {target:string;commitFiles:string[];permissions:{yolo:boolean};initializeGit:boolean;github?:InitOptions['github']}
+interface InitPlan {target:string;commitFiles:string[];permissions:{yolo:boolean};initializeGit:boolean;github?:InitOptions['github'];azure?:InitOptions['azure']}
 export interface InitResult {repo: string; file: string; changed: boolean; bootstrap: boolean; messages: string[]; findings:ProjectSetupFinding[];plan?:InitPlan;
   /** Opt-in lint and coverage for the detected stack; nothing is saved without the owner's yes. */
   suggestions?:QualitySuggestion[]}
@@ -106,6 +109,10 @@ function existingId(file: string | undefined): string | undefined {
   catch { return undefined; /* --force rewrites a damaged file. */ }
 }
 
+function azureRepositoryName(url: string): string | undefined {
+  try { return parseAzureRepository(url).repository; } catch { return; }
+}
+
 /** Makes a directory ready for the Factory: a Git repository with a commit, crucible.json and, if missing, AGENTS.md. */
 export async function initRepository(options: InitOptions): Promise<InitResult> {
   const env = options.env ?? process.env, repo = resolve(options.directory);
@@ -146,7 +153,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
   }
   const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main'};
-  if (!target.ok) throw Error('HEAD is detached; check out the branch the Factory should deliver to, then run init again.');
+  if (!target.ok) throw Error('HEAD is detached; check out the branch Crucible should deliver to, then run init again.');
   const origin = top?.ok ? git(repo, 'remote', 'get-url', 'origin') : undefined;
   const remoteTracker = trackerFromRemote(origin?.ok ? origin.out : undefined);
   // --github creates a repository. An origin that already names that GitHub repository is used as it is (#864).
@@ -160,7 +167,19 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     createGithub = false;
     messages.push(`origin already points at the GitHub repository ${existing}; init created no repository.`);
   }
-  let tracker = createGithub ? {type: 'github' as const} : options.github ? remoteTracker :
+  // --azure-devops does the same in an Azure DevOps project.
+  let createAzure = options.azure;
+  if (createAzure && origin?.ok) {
+    const sameProject = remoteTracker.type === 'azure-devops' && remoteTracker.project.toLowerCase() === createAzure.project.toLowerCase() &&
+      remoteTracker.organization.toLowerCase() === 'https://dev.azure.com/' + createAzure.organization.toLowerCase();
+    if (!sameProject || createAzure.repository && createAzure.repository.toLowerCase() !== azureRepositoryName(origin.out)?.toLowerCase())
+      throw Error(`origin already points at ${origin.out}. Omit --azure-devops to keep that remote as the tracker, `+
+        'or remove origin before init creates a new Azure DevOps repository.');
+    createAzure = undefined;
+    messages.push('origin already points at a repository of this Azure DevOps project; init created no repository.');
+  }
+  let tracker = createAzure ? {type: 'azure-devops' as const, organization: 'https://dev.azure.com/' + createAzure.organization, project: createAzure.project} :
+    options.azure ? remoteTracker : createGithub ? {type: 'github' as const} : options.github ? remoteTracker :
     options.defaults?.tracker ?? remoteTracker;
   // #79: a shared Azure DevOps project is never the queue. Bind its scope from the work items linked to this repository, best effort.
   if (!options.dryRun && tracker.type === 'azure-devops' && !tracker.scope && !tracker.areaPath && top?.ok) {
@@ -211,7 +230,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     const previous=top?.ok?git(repo,'show','HEAD:'+configFile):undefined;
     const commitFiles=written.filter(path=>path!==configFile||!previous?.ok||previous.raw!==contents);
     const plan={target:target.out,commitFiles,permissions:{yolo:options.yolo??true},initializeGit:!top?.ok,
-      ...(options.github&&createGithub?{github:options.github}:{})};
+      ...(options.github&&createGithub?{github:options.github}:{}),...(createAzure?{azure:{...createAzure,repository:createAzure.repository??id}}:{})};
     return {repo,file,changed:false,bootstrap,messages,findings,plan,suggestions};
   }
   mkdirSync(repo, {recursive: true});
@@ -236,6 +255,17 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
     if (gh.error || gh.status !== 0) throw Error(`gh repo create failed: ${gh.error?.message ?? (gh.stderr || gh.stdout).trim()}`);
     messages.push(`Created the GitHub repository ${options.github.repository ?? config.id} (${options.github.visibility ?? 'private'}) and pushed ${target.out}.`);
   }
+  if (createAzure) {
+    const wanted = {...createAzure, repository: createAzure.repository ?? config.id};
+    const {url, created} = await createAzureRepository(wanted, repo, projectGitEnvironment(env));
+    must(repo, 'remote', 'add', 'origin', url);
+    const pushed = git(repo, 'push', '-u', 'origin', target.out);
+    const name = `${wanted.organization}/${wanted.project}/${wanted.repository}`;
+    if (!pushed.ok) throw Error(`${created ? 'Created' : 'Found'} the Azure DevOps repository ${name} and set it as origin, but the push failed: ${pushed.err}. `+
+      `Sign in to Git for Azure DevOps, then run git push -u origin ${target.out}.`);
+    messages.push(created ? `Created the Azure DevOps repository ${name} and pushed ${target.out}.` :
+      `Pushed ${target.out} to the Azure DevOps repository ${name}, which was still empty.`);
+  }
   messages.push(...findings.map(finding=>finding.line));
   messages.push(...qualitySuggestionLines(suggestions));
   return {repo, file, changed: true, bootstrap, messages, findings, suggestions};
@@ -256,7 +286,7 @@ function qualitySuggestionLines(suggestions:QualitySuggestion[]):string[]{
   ];
 }
 
-const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';
+const usage='Usage: crucible init [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private|--public] [--azure-devops <organization/project[/repository]>] [--no-yolo] [--force] [--yes] [--dry-run] [--json]';
 
 export function parseInitArguments(args: string[]): InitOptions {
   const options: InitOptions = {directory: '.'};
@@ -280,10 +310,12 @@ export function parseInitArguments(args: string[]): InitOptions {
     else if (arg === '--github') {
       const next = args[index + 1];
       options.github = next && !next.startsWith('--') && next.includes('/') ? {repository: args[++index]} : {};
-    } else if (!arg.startsWith('--') && directory === undefined) directory = arg;
+    } else if (arg === '--azure-devops') options.azure = parseAzureRepository(value());
+    else if (!arg.startsWith('--') && directory === undefined) directory = arg;
     else throw Error(`Unknown init argument ${arg}. ${usage}`);
   }
   if (visibility && !options.github) throw Error('--private and --public apply only with --github.');
+  if (options.github && options.azure) throw Error('Use either --github or --azure-devops.');
   if (options.github && visibility) options.github.visibility = visibility;
   if (Object.keys(backend).length) options.backend = backend;
   return {...options, directory: directory ?? '.'};
@@ -324,7 +356,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
         return approve('Commit the inferred checks? [y/N]');
       }:undefined});
     if(result.plan){
-      const {target,commitFiles,permissions,initializeGit,github}=result.plan;
+      const {target,commitFiles,permissions,initializeGit,github,azure}=result.plan;
       if(json)print(JSON.stringify({repo:result.repo,file:result.file,changed:false,bootstrap:result.bootstrap,plan:result.plan,
         findings:result.findings,suggestions:result.suggestions??[]},null,2));
       else{
@@ -332,6 +364,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
         print(commitFiles.length?`Commit ${commitFiles.join(' and ')} on ${target}.`:'No commit is planned.');
         print(permissions.yolo?'Workers run without approval prompts.':'Workers run with approval prompts.');
         if(github)print(`Create a ${github.visibility??'private'} GitHub repository and push ${target}.`);
+        if(azure)print(`Create the repository ${azure.repository} in the Azure DevOps project ${azure.organization}/${azure.project} and push ${target}.`);
       }
       return;
     }
@@ -339,7 +372,7 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
     const {warnings,...backend}=describeBackendConfiguration(localAppData,result.file);
     const summary={project: {file: result.file, id: project.id, target: project.target,
       checks: project.bootstrap ? 'bootstrap: declared by the setup ticket' : !project.checks.length ? 'no configured check commands' : [...project.checks.map(check => [check.executable, ...check.args].join(' ')),
-        ...(project.ciChecks??[]).map(check=>`${check.name} (GitHub Actions ${check.workflow} on ${check.export?.repository??check.remote})`)]},
+        ...(project.ciChecks??[]).map(check=>`${check.name} (${check.provider==='azure-pipelines'?'Azure Pipelines':'GitHub Actions'} ${check.workflow} on ${check.export?.repository??check.remote})`)]},
       backend};
     const next=`describe a goal in your superagent chat, or run crucible intake "${result.file}" <message.txt>.`;
     const findings=result.findings;

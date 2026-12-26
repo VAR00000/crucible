@@ -224,8 +224,8 @@ function moduleRules(modules:RuleFile[],used:Map<number,string>,warnings:string[
     // A title and intro prose before the first rule are allowed and ignored; the error names the real cause (public #86).
     // A mistyped heading after the first rule would otherwise fold that rule's text silently into the rule above it.
     const misformed=misformedHeading(intro,0)??parts.map(part=>misformedHeading(part.text.split('\n').slice(1),part.line,'1,6')).find(Boolean);
-    if(misformed)throw Error(`${source} line ${misformed.line}: "${misformed.text.slice(0,80)}" is not a rule heading; write it as "## ${misformed.text.replace(/^#+\s*/,'').slice(0,60)}".`);
-    if(!parts.length)throw Error(`${source} has no rule headings: start each rule with a line such as "## LEDGER-001".`);
+    if(misformed)throw Error(`${source} line ${misformed.line}: "${misformed.text.slice(0,80)}" is not an invariant heading; write it as "## ${misformed.text.replace(/^#+\s*/,'').slice(0,60)}".`);
+    if(!parts.length)throw Error(`${source} has no invariant headings: start each invariant with a line such as "## LEDGER-001".`);
     for(const part of parts){
       const [heading,...lines]=part.text.split('\n'),id=heading!.trim();
       if(!NAMED_INVARIANT_ID.test(id))throw Error(`Invalid invariant ID in ${source} line ${part.line}: "## ${id.slice(0,80)}" must be an uppercase ID ending in a hyphen and digits, such as LEDGER-001.`);

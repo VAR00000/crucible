@@ -19,7 +19,7 @@ test('the dashboard changes nothing, and every former dashboard action has a CLI
   // The server has no action route, and the page posts only its own session and notification settings.
   const server=source('dashboard.ts');
   assert.doesNotMatch(server,/\/api\/action|performAction|dashboardSuperagentAction/);
-  const files=['dashboard.js','desktop.js','superagent-view.js','project-view.js','project-graph.js','rules-view.js','notifications.js','view.js'];
+  const files=['dashboard.js','desktop.js','superagent-view.js','project-view.js','project-graph.js','loom.js','opening.js','rules-view.js','notifications.js','view.js'];
   for(const file of files)assert.doesNotMatch(page(file),/\/api\/action/,file);
   // Every POST belongs to the fetch before it, whatever sits between them.
   const posts=files.flatMap(file=>page(file).split(/\bfetch\(/).slice(1).filter(call=>/method:\s*['"]POST['"]/.test(call))

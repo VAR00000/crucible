@@ -157,7 +157,7 @@ export const interruptedReviewRuns=3;
 
 /** `timeout`: Temporal's words when a step of the review never reported back. Without it the last reviewer's process ended. */
 export const interruptedReview=(timeout?:string)=>`The review was interrupted ${interruptedReviewRuns} times without a result. The last time ${timeout
-  ?`a step of it did not report back in time (${timeout}): the Factory worker or the machine was gone, or the step took too long.`
+  ?`a step of it did not report back in time (${timeout}): the Crucible worker or the machine was gone, or the step took too long.`
   :'the process of the Verifier ended (a host restart, a stop, or the system ending it, for example because memory ran out).'}`;
 
 /** How many times a required check whose process vanished runs again before it counts as unavailable. */
@@ -465,7 +465,7 @@ export function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
     ...(record.settles?{class:record.settles}:{}),ask:{question:`How should "${record.settles??record.title}" be judged now?`,why:'A revoked decision returns to the owner.',
       suggestions:answers([{id:'',label:'Keep the acceptance',recommended:true,consequence:'The ticket follows its acceptance; the class may stop it again.',
         amendment:'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'},
-      {id:'',label:'Restore it as mine',consequence:'The same rule applies, settled by the owner.',amendment:`Settled by the owner (restoring ${record.id}): ${record.text}`}])}};
+      {id:'',label:'Restore it as mine',consequence:'The same ruling applies, settled by the owner.',amendment:`Settled by the owner (restoring ${record.id}): ${record.text}`}])}};
   return {hold,reason};
 }
 

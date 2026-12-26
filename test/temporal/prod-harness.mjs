@@ -20,7 +20,7 @@ import {cliDouble,fixture,fixtureGit} from '../superagent-fixture.ts';
 import {acquireFixtureGoalSlot,factoryWorkflows,service} from './service.mjs';
 
 /*
- * The harness of the production scenarios (prod-scenarios*.test.mjs) and the day-in-the-life test (day-in-the-life.test.mjs):
+ * The harness of the production scenarios (prod-scenarios*.test.mjs) and the day-in-the-life tests (day-in-the-life*.test.mjs):
  * the real CLI, a real Temporal service and worker, the real planning-turn reader and delivery admission, the dashboard
  * snapshot and the watcher queue that the superagent reads. Only the model replies are scripted, and a delivery role waits
  * instead of launching a CLI unless the scenario finishes it.

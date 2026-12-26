@@ -39,6 +39,8 @@ export interface TicketOwner {pid:number;identity:string}
 export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
   deliveredCommits?:string[];
+  /** The ticket's text was changed after the work started; the delivery follows the earlier text. */
+  descriptionChanged?:true;
   error?:string;pending?:true;alreadySatisfied?:true;checks?:string[];replacement?:string;closeRetry?:{comment?:string};
   owner?:TicketOwner;commentMarker?:string;
 }
@@ -46,6 +48,8 @@ export interface TicketSettlement {
 export interface TicketBinding {
   intake:string; outcome:string; title:string;
   ticket?:TicketRef; created?:boolean; acceptanceHash?:string; acceptanceOffset?:number; reason?:string; pending?:true;
+  /** The ticket's text at planning, so a delivery can say that it changed since (#1247). */
+  descriptionHash?:string;
   claimedAt?:string;owner?:TicketOwner;
   answerableNotice?:string;
   ciEvidence?:Record<string,{candidate:string;name:string;conclusion:string;directory:string;url?:string;commented?:true}>;

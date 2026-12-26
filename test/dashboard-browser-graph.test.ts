@@ -10,6 +10,7 @@ import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {FactoryStore} from '../src/store.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {base,browser,detail,directory,nextDashboardPoll,offersInChat,open,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {dot,graphIn,phoneView,rested} from './dashboard-graph-fixture.ts';
 
 test('the project graph shows the read-only tracker queue, reconciles retained states and survives a failed read',async t=>{
   if(skip())return t.skip(skip() as string);
@@ -50,7 +51,7 @@ test('the project graph shows the read-only tracker queue, reconciles retained s
       const graph=graphIn(page), line=graph.getByRole('button',{name:'4 tickets queued in the tracker'});
       await line.waitFor();
       assert.deepEqual(await counted(graph),['1 Repairing','4 Queued','1 Delivered'],'#42 is open again in the tracker');
-      assert.match(await dot(graph,'#41').getAttribute('aria-label')??'',/^#41 Registry adapter.*, Repairing, .*from the request Deliver the Stage 2/);
+      assert.match(await dot(graph,'#41').getAttribute('aria-label')??'',/^#41 Registry adapter.*, Repairing, .*from the goal Deliver the Stage 2/);
       await line.click();
       const card=graph.getByRole('region',{name:/queued in the tracker$/}), items=card.locator('.map-item');
       assert.deepEqual(await items.evaluateAll(nodes=>nodes.map(node=>(node as HTMLElement).dataset.item)),['#81','#89','#42','#70'],'the tracker\'s order: priority, position, number');
@@ -77,8 +78,6 @@ test('the project graph shows the read-only tracker queue, reconciles retained s
 });
 
 /** The project graph on the Projects page, one of its tickets, and the counts over it. */
-const graphIn = (page:Page) => page.getByRole('region',{name:'Project graph',exact:true});
-const dot = (graph:Locator,key:string) => graph.locator(`.map-ticket[data-node="${key}"]`);
 const counted = (graph:Locator) => graph.locator('.map-counts button').evaluateAll(items=>items.map(item=>(item as HTMLElement).innerText.replace(/\s+/g,' ').trim()));
 /** Several open requests of eight tickets each: more than a phone can name at once. Request n has the tickets 40+100(n-1) and up; only the listed ones need the owner. */
 function crowded(count:number,urgent?:number[]) {
@@ -95,21 +94,6 @@ function crowded(count:number,urgent?:number[]) {
   if (urgent) snapshot.needsYou = [];
   return snapshot;
 }
-/** Waits until the graph came to rest, and says where its first request stands and the zoom in percent. A request's own width differs with the layout, which follows the fonts. */
-async function rested(graph:Locator) {
-  const place = () => graph.locator('.map-stage').evaluate(stage=>{
-    const {x,y} = stage.querySelector('button')!.getBoundingClientRect(), ticket = stage.querySelector<HTMLElement>('.map-ticket');
-    return [x,y,ticket ? ticket.getBoundingClientRect().width/ticket.offsetWidth*100 : 0].map(value=>Math.round(value*10)/10);
-  });
-  for (let last = '', tries = 0; tries<40; tries++) {
-    const now = JSON.stringify(await place());
-    if (now===last) break;
-    last = now;
-    await graph.page().waitForTimeout(100);
-  }
-  return place();
-}
-
 const hiddenArrows = (graph:Locator) => graph.evaluate(root=>{
   const nodes = [...root.querySelectorAll('.graph-node')].map(node=>({key:(node as HTMLElement).dataset.node,box:node.getBoundingClientRect()}));
   return [...root.querySelectorAll('path.graph-edge')].flatMap(item=>{
@@ -166,7 +150,7 @@ test('a split request shows its tickets as a list or a graph, the choice stays o
   assert.ok(edges.every(edge=>edge.length>20),'every arrow is drawn between its nodes');
   assert.deepEqual([...new Set(await hiddenArrows(graph))],[],'an arrow that skips a column runs between tickets, not behind one');
   const legend = await card.locator('.graph-legend').innerText();
-  for (const word of ['Delivered','Running','Repairing','Blocked, needs you','Not started, waits for a ticket','Not started','Waits outside the Factory','↻ Attempts of the ticket','B waits for A']) assert.ok(legend.includes(word),word);
+  for (const word of ['Delivered','Running','Repairing','Blocked, needs you','Not started, waits for a ticket','Not started','Waits outside Crucible','↻ Attempts of the ticket','B waits for A']) assert.ok(legend.includes(word),word);
   assert.equal(await card.locator('.graph-legend').count(),1,'one legend');
   // #684: tapping the badge says how the earlier attempts ended instead of opening the ticket.
   await node('registry').locator('.graph-runs').click();
@@ -179,7 +163,7 @@ test('a split request shows its tickets as a list or a graph, the choice stays o
   assert.match(await card.locator('.desk-current').innerText(),/Developer repairing \(round 2\)/);
   assert.equal(await card.locator('.desk-lanes').count(),1,'the same pipeline as from the list');
   await shot(page,'graph-desktop-detail');
-  await card.getByRole('button',{name:'Open the whole request'}).click();
+  await card.getByRole('button',{name:'Open the whole goal'}).click();
   await nextDashboardPoll(page);
   assert.equal(await card.locator('.graph').count(),1,'the graph survives the live refresh');
   await shot(page,'graph-desktop');
@@ -281,7 +265,7 @@ test('the Projects page draws the project as one graph: open requests with their
     const texts = Object.fromEntries(await graph.locator('.map-ticket').evaluateAll(items=>items.map(item=>[(item as HTMLElement).dataset.node,(item as HTMLElement).innerText])));
     assert.match(texts['#41']!,/^#41 Registry adapter[^]*\nRepairing$/,'its number, title and status, and nothing else');
     assert.match(texts['#45']!,/^#45 Validated dataset and coverage report$/,'a ticket that only waits needs no word for it');
-    assert.match(await dot(graph,'#45').getAttribute('aria-label')??'',/, Not started, waits for #41, holds up #46, from the request /);
+    assert.match(await dot(graph,'#45').getAttribute('aria-label')??'',/, Not started, waits for #41, holds up #46, from the goal /);
     assert.equal(await graph.getByRole('button',{name:/^Deliver the Stage 2.*, 2 of 8 tickets delivered$/}).count(),1);
     const [bare,drawn] = await graph.locator('canvas').evaluate(node=>{const canvas = node as HTMLCanvasElement, blank = document.createElement('canvas');
       blank.width = canvas.width;blank.height = canvas.height;return [blank.toDataURL().length,canvas.toDataURL().length];});
@@ -313,7 +297,7 @@ test('the Projects page draws the project as one graph: open requests with their
     // Delivered tickets of the request wait behind its green start, finished requests behind their line.
     await graph.getByRole('button',{name:/^2 delivered of Deliver the Stage 2/}).click();
     assert.deepEqual(await graph.locator('.map-item').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.item)),['#40','#42']);
-    await graph.getByRole('button',{name:'4 requests delivered'}).click();
+    await graph.getByRole('button',{name:'4 goals delivered'}).click();
     await graph.locator('.map-item[data-item="#16"]').click();
     await page.locator('#sheet:not([hidden])').waitFor();
     assert.match(await page.locator('#sheet-title').innerText(),/· #16$/);
@@ -643,8 +627,10 @@ test('on a phone the project graph fills the screen, a request seen from afar fl
       await rested(graph);
       assert.equal(await overflow(page),0,`${width}x${height} overflows`);
       const box = (await graph.boundingBox())!, rail = (await page.locator('.desk-rail').boundingBox())!;
-      assert.ok(box.x<=0 && box.width>=width,'edge to edge');
-      assert.ok(Math.abs(box.y+box.height-rail.y)<2,'down to the navigation: '+JSON.stringify([box,rail]));
+      // Upright the navigation is a bar at the bottom, on its side a rail at the left.
+      const [left,floor] = height>width ? [0,rail.y] : [rail.x+rail.width,height];
+      assert.ok(box.x<=left+1 && box.x+box.width>=width-1,'edge to edge: '+JSON.stringify([box,rail]));
+      assert.ok(Math.abs(box.y+box.height-floor)<2,'down to the navigation: '+JSON.stringify([box,rail]));
       const small = await graph.locator('.map-bar button:visible, .map-tools button:visible').evaluateAll(items=>items.map(item=>item.getBoundingClientRect())
         .filter(({width,height})=>width<34||height<34).length);
       assert.equal(small,0,'no tiny controls');
@@ -658,11 +644,14 @@ test('on a phone the project graph fills the screen, a request seen from afar fl
     const graph = graphIn(page), stage = (await graph.locator('.map-stage').boundingBox())!;
     await graph.locator('.map-request').nth(9).waitFor();
     await rested(graph);
+    assert.equal(await graph.locator('.map-stage').evaluate(node=>node.classList.contains('near')),true,'it opens at reading size');
+    const opened = (await graph.locator('.map-request').first().boundingBox())!;
+    assert.ok(opened.width>=390*.9 && opened.x>=0 && opened.x+opened.width<=390,'the first request fills the width: '+JSON.stringify(opened));
+    await shot(page,'projects-crowded-390');
+    await phoneView(graph,'fit');
     assert.equal(await graph.locator('.map-stage').evaluate(node=>node.classList.contains('near')),false,'from afar only the requests have names');
     const frames = await graph.locator('.map-request').evaluateAll(items=>items.map(item=>item.getBoundingClientRect().toJSON() as DOMRect));
-    assert.ok(frames.every(frame=>frame.left>=0&&frame.right<=390&&frame.width>=170),'two columns fill the width: '+JSON.stringify(frames));
-    assert.equal(await graph.getByRole('button',{name:'Whole project'}).isVisible(),false,'this is the overview already');
-    await shot(page,'projects-crowded-390');
+    assert.ok(frames.every(frame=>frame.left>=0&&frame.right<=390&&frame.top>=stage.y&&frame.bottom<=stage.y+stage.height),'Fit shows every request: '+JSON.stringify(frames));
     await graph.locator('.map-request').nth(4).tap();
     await page.waitForFunction(()=>document.querySelector('.map-stage')!.classList.contains('near'));
     await rested(graph);
@@ -675,7 +664,7 @@ test('on a phone the project graph fills the screen, a request seen from afar fl
     assert.ok(seen.y>=stage.y && seen.y+seen.height<=sheet.y+1,'the ticket stays visible over its card: '+JSON.stringify([seen,sheet]));
     assert.ok((await card.getByRole('button',{name:'Open full ticket'}).boundingBox())!.height>=44);
     await card.getByRole('button',{name:'Close'}).tap();
-    await graph.getByRole('button',{name:'Whole project'}).tap();
+    await phoneView(graph,'fit');
     const far = await rested(graph);
     // Two fingers.
     const touch = await page.context().newCDPSession(page), [x,y] = [195,stage.y+stage.height/2];
@@ -709,6 +698,7 @@ test('a tap anywhere on a request seen from afar flies in to the whole of it (#1
       const graph = graphIn(page);
       await graph.locator('.map-request').nth(9).waitFor();
       await rested(graph);
+      await phoneView(graph,'fit');
       for (const index of [0,1]) for (const [x,y] of [[.06,.05],[.5,.3],[.94,.95],[.12,.5],[.4,.62]] as const) {
         const box = (await graph.locator('.map-request').nth(index).boundingBox())!, spot = `request ${index+1} at ${x}, ${y} on ${width} px`;
         await page.touchscreen.tap(box.x+box.width*x,box.y+box.height*y);
@@ -717,8 +707,7 @@ test('a tap anywhere on a request seen from afar flies in to the whole of it (#1
         assert.equal(await graph.locator('.map-card').isVisible(),false,spot+' opens no card');
         const flown = (await graph.locator('.map-request').nth(index).boundingBox())!;
         assert.ok(flown.x>=0 && flown.x+flown.width<=width+1,spot+' shows both sides: '+JSON.stringify(flown));
-        await graph.getByRole('button',{name:'Whole project'}).tap();
-        await rested(graph);
+        await phoneView(graph,'fit');
       }
       // The start of a request that is near opens its delivered tickets, as before.
       await graph.locator('.map-request').first().tap();
@@ -746,13 +735,13 @@ test('a request of one ticket opens its card in the same tap, and closing the ca
     await graph.locator('.map-counts [data-kind=paused]').tap();
     const far = await rested(graph);
     assert.equal(inside(await last.boundingBox()),true);
-    assert.equal(await zoomed(graph),false);
+    assert.equal(await zoomed(graph),true,'at reading size');
     const back = async (what:string) => {
       const now = await rested(graph);
       now[1]! -= (await graph.locator('.map-stage').boundingBox())!.y-stage.y; // a tap may have scrolled the page a little
       assert.ok(now.every((value,index)=>Math.abs(value!-far[index]!)<2),what+': '+JSON.stringify([far,now]));
     };
-    await last.tap();
+    await last.tap({position:{x:40,y:16}});
     await card.waitFor();
     await rested(graph);
     assert.equal(await zoomed(graph),true);
@@ -767,7 +756,7 @@ test('a request of one ticket opens its card in the same tap, and closing the ca
     await card.getByRole('button',{name:'Close'}).tap();
     await back('and the card to the same place in the overview');
     // Another ticket's step and a stage of another height give the map a new layout: that is not the owner moving it.
-    await last.tap();
+    await last.tap({position:{x:40,y:16}});
     await rested(graph);
     const open = (await last.boundingBox())!;
     Object.assign(snapshot.running[3]!.outcomes[0]!,{phase:'repairing',rounds:1});
@@ -788,9 +777,9 @@ test('a request of one ticket opens its card in the same tap, and closing the ca
     assert.equal(await zoomed(graph),true);
     await page.keyboard.press('Escape');
     await back('Esc goes back too');
-    assert.equal(await page.evaluate(()=>(document.activeElement as HTMLElement).dataset.request),'crowd23','with the focus on the request');
+    assert.equal(await page.evaluate(()=>(document.activeElement as HTMLElement).dataset.node),'#2340','with the focus on the ticket');
     // One card after the other: the last one closes to where the first was opened.
-    await last.tap();
+    await last.tap({position:{x:40,y:16}});
     await rested(graph);
     const above = (await graph.locator('.map-request').nth(21).boundingBox())!, first = await card.getAttribute('aria-label');
     await page.waitForTimeout(450);
@@ -800,7 +789,7 @@ test('a request of one ticket opens its card in the same tap, and closing the ca
     await card.getByRole('button',{name:'Close'}).tap();
     await back('after the second card');
     // Who moved the map meanwhile stays where they are.
-    await last.tap();
+    await last.tap({position:{x:40,y:16}});
     await rested(graph);
     await page.mouse.move(195,stage.y+60);
     await page.mouse.down();
@@ -934,7 +923,7 @@ test('a double tap on the project graph ends where a single tap does, also when 
         const reset = async () => {
           if (await card.isVisible()) await page.keyboard.press('Escape');
           await rested(graph);
-          if (await graph.getByRole('button',{name:'Whole project'}).isVisible()) await graph.getByRole('button',{name:'Whole project'}).tap();
+          await phoneView(graph,'width');
           assert.ok((await rested(graph)).every((value,axis)=>Math.abs(value!-far[axis]!)<2));
           await page.waitForTimeout(450);
         };

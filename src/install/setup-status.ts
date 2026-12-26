@@ -1,6 +1,6 @@
 import {resolveCodebaseMemoryLimits,smallRepositoryReason} from '../memory/codebase-memory-limits.ts';
 import {isDeepStrictEqual} from 'node:util';
-import {remoteWriterRunnerLabel} from '../agents/remote-writer-runner.ts';
+import {remoteWriterRepositoryUrl,remoteWriterRunnerLabel} from '../agents/remote-writer-runner.ts';
 import {join} from 'node:path';
 import {DEFAULT_CHECK_BUDGET,parseCheckBudget} from '../checks/check-budget.ts';
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
@@ -17,7 +17,7 @@ import {missingProjectFolder,ProjectFolderMismatch,ticketWorktree} from '../stat
 import {sameRepository} from '../state/repository-ownership.ts';
 import {FactoryStore} from '../store.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
-import {assertPrivateRemoteWriterOrigin,openTracker,parseTrackerConfig,projectTracker,trackerLinkHint} from '../project/tracker.ts';
+import {assertPrivateRemoteWriterRepository,openTracker,parseTrackerConfig,projectTracker,trackerLinkHint} from '../project/tracker.ts';
 import {describeTrackerScope,trackerScopeCommand} from '../project/tracker-scope.ts';
 import {staleChangeText,startGrantFreshness} from '../superagent/superagent-start.ts';
 import {chatIdentities,chatIdentityLine,chatMatch,readSuperagentSetup} from '../superagent/watch-queue.ts';
@@ -177,17 +177,17 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     'extension that superagent connect installs; it needs experimental mode (copilot --experimental). Without it, use automatic '+
     'waking (crucible superagent install <name> --tool copilot --launcher auto).':'';
   let remoteWriterStatus:ReturnType<typeof item>;
-  if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Remote writers are disabled for this project.');
-  else if(!connected)remoteWriterStatus=item('missing','Remote writers need a connected superagent chat.'+
+  if(!details.remoteWriters?.enabled)remoteWriterStatus=pending('remoteWriters','Hosted Developers are disabled for this project.');
+  else if(!connected)remoteWriterStatus=item('missing','Hosted Developers need a connected superagent chat.'+
     (chatFailure?' '+chatFailure:''));
   else {
-    const urls=localProjectGit(path,'remote','get-url','--push','--all','origin')?.split(/\r?\n/);
-    if(urls?.length!==1||!urls[0])remoteWriterStatus=item('missing','Remote writers need exactly one origin push URL.');
+    const {runner,repository}=details.remoteWriters;
+    const urls=repository?[remoteWriterRepositoryUrl(repository)]:localProjectGit(path,'remote','get-url','--push','--all','origin')?.split(/\r?\n/);
+    if(urls?.length!==1||!urls[0])remoteWriterStatus=item('missing','Hosted Developers need exactly one origin push URL.');
     else if(trackerProblem)remoteWriterStatus=unreadable('Tracker settings',trackerProblem);
     else try{
-      await assertPrivateRemoteWriterOrigin(tracker.type==='github'?tracker:{type:'none'},path,urls[0]);
-      const runner=details.remoteWriters.runner;
-      remoteWriterStatus=item('done','Remote writers are enabled, a chat is connected, and the origin is private. Runner: '+
+      await assertPrivateRemoteWriterRepository(tracker.type==='github'?tracker:{type:'none'},path,urls[0]);
+      remoteWriterStatus=item('done','Hosted Developers are enabled, a chat is connected, and '+(repository?`the work goes through the private repository ${repository}`:'the origin is private')+'. Runner: '+
         remoteWriterRunnerLabel[runner??'claude']+'.');
     }catch(error){
       remoteWriterStatus=item('missing',error instanceof Error?error.message:'The origin repository visibility could not be verified.');
@@ -353,7 +353,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
       agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
-    line('Remote writers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
+    line('Hosted Developers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');
 }

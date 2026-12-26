@@ -9,7 +9,7 @@ import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 
 export const defaultRemoteWriterProtectedPaths = [
-  '.github/', '.gitlab-ci.yml', '.gitlab/', '.builds/', '.circleci/', 'azure-pipelines.yml',
+  '.github/', '.gitlab-ci.yml', '.gitlab/', '.builds/', '.circleci/', 'azure-pipelines.yml', 'azure-pipelines.yaml', '.azuredevops/',
   '.buildkite/', 'Jenkinsfile', '.claude/', '.crucible-run/',
 ];
 const reserved = (file: string) => file.split(/[\\/]/).some(part => /^\.(?:claude|crucible-run)$/i.test(part));

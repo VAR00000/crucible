@@ -6,7 +6,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Connection} from '@temporalio/client';
-import {githubActionsCi} from '../checks/github-actions-ci.ts';
+import {commandLaunch} from '../platform/windows-command.ts';
+import {hostedCi} from '../checks/hosted-ci.ts';
 import {remoteCi} from '../checks/remote-ci.ts';
 import type {BackendBinding, CliBackend} from '../agents/backend-config.ts';
 import {inspectClaudeCatalog} from '../agents/claude-catalog.ts';
@@ -42,6 +43,7 @@ import {defaultHerdrCorePath} from '../agents/herdr-core-path.ts';
 import {commandFile, commandFolder, moduleFolder, pathCommands} from '../platform/command-links.ts';
 import {linuxListeningPorts} from '../platform/linux-listeners.ts';
 import {readLinuxProcess} from '../platform/linux-process-identity.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 export interface CommandResult {ok: boolean; text: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
@@ -142,7 +144,10 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
     // Linux: the first command starts Herdr Core's server, which keeps this folder and would look like a user of a checkout.
     if (process.platform !== 'win32') cwd ??= env.HOME;
   }
-  const result = spawnSync(command, args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
+  // The Azure CLI is a batch file on Windows.
+  const launch = command === 'az' ? commandLaunch(env.AZ_EXECUTABLE ?? 'az', args, cwd ?? process.cwd(), env) : {executable: command, args};
+  const result = spawnSync(launch.executable, launch.args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
+    windowsVerbatimArguments: 'windowsVerbatimArguments' in launch && launch.windowsVerbatimArguments,
     timeout: command === process.execPath ? 360_000 : timeout,
     maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
   return {ok: result.status === 0, text: (result.stdout ?? '').trim()};
@@ -352,7 +357,7 @@ async function inEnvironment<T>(profile: Installation, env: NodeJS.ProcessEnv, u
 }
 
 async function temporalConnection<T>(settings: TemporalSettings, use: (connection: Connection) => Promise<T>): Promise<T> {
-  const connection = Connection.lazy({address: settings.address, connectTimeout: 4_000});
+  const connection = Connection.lazy({...directAddress(settings.address), connectTimeout: 4_000});
   try { return await connection.withDeadline(Date.now() + 8_000, () => use(connection)); }
   finally { await connection.close(); }
 }
@@ -613,7 +618,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     ask: async () => { throw Error('Open an interactive terminal to answer, or use setup --answers <file>.'); },
     run: (command, args, cwd, extra) => invoke(env, command, args, cwd, extra),
     nativeHelper: root => samePath(root,distributionRoot) ? checkWindowsJobHelper() : windowsJobExecutable(root),
-    inspectCiExports: remoteCi(githubActionsCi()).inspectExports,
+    inspectCiExports: remoteCi(hostedCi()).inspectExports,
     catalog: cli => inspectCatalog(cli, env),
     deep: binding => trivialPrompt(binding, env),
     portBusy: async port => process.platform === 'linux' ? linuxListeningPorts().has(port) :

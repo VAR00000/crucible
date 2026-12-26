@@ -110,7 +110,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       return {context,invocation:{id:request.id,directory:request.directory,cwd:request.owner.cwd,executable:process.execPath,args:['-e','']}};
     },
     readOrchestratorTriage:async(_directory,context)=>({kind:'ask-owner',question:'Which input is accepted?',why:'The owner can settle the input.',
-      suggestions:[{id:'A1',label:'Use the proposed rule',consequence:'The accepted input is explicit.',amendment:context.stop==='replan'?dateRule:amendment},
+      suggestions:[{id:'A1',label:'Use the proposed ruling',consequence:'The accepted input is explicit.',amendment:context.stop==='replan'?dateRule:amendment},
         ...(rulingCap?[{id:'A2',label:'Split the ticket',consequence:'File separate documentation.',amendment,
           decision:{kind:'split',split:{kind:'split',title:'Keep the full check here',acceptance:['First file'],
             remainder:{outcome:'Document the full check',acceptance:['Explain its inputs']},separable:'Documentation can follow separately.'}}}]:[])],

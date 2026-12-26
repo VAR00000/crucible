@@ -400,7 +400,7 @@ export function candidateVersion(packageVersion, stable, canary, day) {
   return latest.core+'-canary.'+latest.day+'.'+(BigInt(latest.sequence ?? '1')+1n);
 }
 
-/** The newest release's activator snapshot in test/fixtures, which activate.test.ts runs under this installer. */
+/** The newest release's activator snapshot in test/fixtures, which activate-2.test.ts runs under this installer. */
 function checkPredecessorSnapshot(tag) {
   try { comparePredecessorSnapshot(tag); }
   catch (error) { console.log('::warning::Could not compare the predecessor activator snapshot. '+error.message); }
@@ -449,6 +449,9 @@ export function prepareHerdrCore() {
   return executable;
 }
 
+/** Where the installs go: the fast drive the workflow prepared, else the profile's Temp. Both pass the release's check of the folders above its state. */
+export const scratchFolder = () => process.env.CRUCIBLE_CI_TEMP || join(process.env.LOCALAPPDATA, 'Temp');
+
 export function requireActionsRunner() {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' || !isAbsolute(process.env.RUNNER_TEMP ?? ''))
     throw Error('Run release upgrade verification on a disposable Windows Actions runner.');
@@ -460,8 +463,7 @@ export async function main() {
   if (mode === '--installed') return fromInstalled(action, checkout, args);
   const scenarios = mode ? [mode] : ['stable', 'canary'];
   assert.ok(scenarios.every(name => name === 'stable' || name === 'canary'), 'Choose the stable or canary scenario');
-  // The new release verifies ownership of the helper cache ancestors, including the volume root.
-  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-upgrade-'));
+  const scratch = mkdtempSync(join(scratchFolder(), 'crucible-upgrade-'));
   const {commit, stable, canary, tags, candidate} = await releasePlan();
   console.log('Candidate '+process.env.GITHUB_EVENT_NAME+' '+process.env.GITHUB_REF+' tree '+command('git', ['rev-parse', 'HEAD^{tree}']));
   // Every published tag must see the candidate as an upgrade, as publish-public checks before staging (#875).

@@ -6,7 +6,7 @@ import {GitDelivery} from './git.ts';
 import type {Project,CheckCommand} from './project.ts';
 import {loadProject,projectFileCandidates,validCrossBaseInputs} from './project.ts';
 import type {FactoryStore} from '../store.ts';
-import {DatabaseSync} from 'node:sqlite';
+import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
 import {bundledNpmCli} from '../platform/npm-cli.ts';
 
@@ -146,7 +146,7 @@ async function resolveRepositoryProject(repo:string,key:string,git:GitDelivery,s
 }
 
 function readState<T>(filename:string,query:string,table?:string):T[]{
-  const database=new DatabaseSync(filename,{readOnly:true});
+  const database=openReadOnlyDatabase(filename);
   try{
     if(table&&!database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))return [];
     return database.prepare(query).all().map(row=>JSON.parse(String(row.document)) as T);

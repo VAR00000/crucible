@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises';
 import {devNull} from 'node:os';
-import {dirname,isAbsolute,join} from 'node:path';
+import {dirname,isAbsolute,join,posix} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {ciExportAuthor,type CiExport,type CiRequest,type CiScanRefusal} from './ci-check.ts';
@@ -86,8 +86,32 @@ async function readBlobs(git:Git,cwd:string,entries:TreeEntry[]){
   });
 }
 
+/** An export that the project's own pipeline files make impossible; the owner sees the message. */
+export class CiExportSetupError extends Error {}
+
+/** The files that Azure pipelines take in as templates, which may have any path. A name that is only known during the run is refused. */
+async function templateFiles(roots:TreeEntry[],files:TreeEntry[],read:(entries:TreeEntry[])=>Promise<{bytes:Buffer}[]>){
+  const found=new Set<string>(),seen=new Set(roots.map(({path})=>path)),queue=roots.filter(({path,mode})=>/\.ya?ml$/i.test(path)&&mode!=='120000');
+  for(const entry of queue){
+    const text=(await read([entry]))[0]!.bytes.toString('utf8');
+    for(const match of text.matchAll(/^[ \t]*(?:-[ \t]+)*(?:\{[ \t]*)?["']?template["']?[ \t]*:[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s#,}][^\r\n#,}]*))/gmi)){
+      const name=(match[1]??match[2]??match[3]!).trim().replaceAll('\\','/');
+      if(name.includes('${{')||name.includes('$('))
+        throw new CiExportSetupError(`The public CI export cannot tell which template ${entry.path} takes in. Name the file there without a variable or parameter.`);
+      const [file,repository]=name.split('@') as [string,string|undefined];
+      if(repository&&repository!=='self')continue;
+      const path=posix.normalize(file.startsWith('/')?file.slice(1):posix.join(posix.dirname(entry.path),file));
+      if(seen.has(path))continue;
+      seen.add(path);found.add(path);
+      const next=files.find(item=>item.path===path);
+      if(next&&next.mode!=='120000')queue.push(next);
+    }
+  }
+  return found;
+}
+
 export async function scanCiExport(request:CiRequest,publication:CiExport,ref:string,scratch:string,git:Git,signal:AbortSignal,denylistPath?:string):
-  Promise<{entries:TreeEntry[];objects:Map<string,string>;message:string;githubChangesDropped:boolean}|CiScanRefusal>{
+  Promise<{entries:TreeEntry[];objects:Map<string,string>;message:string;pipelineChangesDropped?:string}|CiScanRefusal>{
   const {createPublicScan,isPublishedPath,loadPublicDenylist,parsePublishExclusions,publishExcludeFile,publicDenylistPath,
     publicScanAllowlistFile,reportHits}=await scanModule();
   signal.throwIfAborted();
@@ -100,11 +124,17 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
   if (!baseManifest) throw Error('Missing trusted public CI exclusion manifest');
   const tracked=treeEntries(await git(request.cwd,['ls-tree','-r','-l','-z','--full-tree',request.candidate+'^{commit}'],
     {maxBuffer:16*1024*1024}));
-  const githubPath=(path:string)=>/^\.github(?:\/|$)/i.test(path);
-  const trustedGitHub=treeEntries(await git(request.cwd,['ls-tree','-r','-l','-z','--full-tree',request.base+'^{commit}',
-    '--','.github'],{maxBuffer:16*1024*1024}));
-  const githubChangesDropped=JSON.stringify(tracked.filter(({path})=>githubPath(path)))!==JSON.stringify(trustedGitHub);
-  const githubNote=githubChangesDropped?' Candidate .github/ changes were dropped.':'';
+  const {provider,workflow}=request.check,azure=provider==='azure-pipelines';
+  // The public service runs these files with its own rights, so they always come from the reviewed base.
+  const own=(path:string)=>/^\.github(?:\/|$)/i.test(path)||
+    azure&&(/^\.azuredevops(?:\/|$)|^azure-pipelines[^/]*\.ya?ml$/i.test(path)||path.toLowerCase()===workflow.toLowerCase());
+  const baseFiles=treeEntries(await git(request.cwd,['ls-tree','-r','-l','-z','--full-tree',request.base+'^{commit}',
+    ...(azure?[]:['--','.github'])],{maxBuffer:16*1024*1024}));
+  const templates=azure?await templateFiles(baseFiles.filter(({path})=>own(path)),baseFiles,entries=>readBlobs(git,request.cwd,entries)):new Set<string>();
+  const pipelinePath=(path:string)=>own(path)||templates.has(path);
+  const trustedPipeline=baseFiles.filter(({path})=>pipelinePath(path));
+  const pipelineChangesDropped=JSON.stringify(tracked.filter(({path})=>pipelinePath(path)))!==JSON.stringify(trustedPipeline)?
+    `Candidate ${azure?'pipeline file':'.github/'} changes were dropped.`:undefined;
   const manifest=tracked.find(entry=>entry.path===publishExcludeFile);
   const readPolicyFile=async (entry:TreeEntry)=>{
     if (!['100644','100755'].includes(entry.mode) || !Number.isSafeInteger(entry.size) || entry.size<0)
@@ -114,7 +144,7 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
   const exclusions=parsePublishExclusions(utf8.decode((await readPolicyFile(baseManifest)).bytes));
   if (manifest) exclusions.push(...parsePublishExclusions(utf8.decode((await readPolicyFile(manifest)).bytes)));
   const effectiveExclusions=[...new Set(exclusions)];
-  const entries=[...tracked.filter(({path})=>!githubPath(path)),...trustedGitHub]
+  const entries=[...tracked.filter(({path})=>!pipelinePath(path)),...trustedPipeline]
     .filter(({path})=>isPublishedPath(path,effectiveExclusions));
   if (entries.some(({mode,size})=>!['100644','100755','120000'].includes(mode) || !Number.isSafeInteger(size) || size<0))
     throw Error('Unsupported public CI file');
@@ -124,7 +154,7 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
     {strictPrivate:true,allowlist:allowlist?await readPolicyFile(allowlist):null});
   const message='CI candidate '+request.candidate.slice(0,12);
   const hits=[...scan.scanText('git-author',publication.author),...scan.scanText('git-message',message),
-    ...scan.scanText('git-branch',ref),...scan.scanText('git-repository',publication.repository),
+    ...scan.scanText('git-branch',ref),...scan.scanText('git-repository',decodeURIComponent(publication.repository)),
     ...scan.scanText('git-base',publication.base)];
   const objects=new Map<string,string>();
   signal.throwIfAborted();
@@ -154,9 +184,9 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
     blobs.clear();
   }
   signal.throwIfAborted();
-  if (!hits.length) return {entries,objects,message,githubChangesDropped};
+  if (!hits.length) return {entries,objects,message,pipelineChangesDropped};
   reportHits(hits);
-  return {status:'failed',conclusion:'scan_refused',reason:'public scan refused the candidate ('+hits.length+' hits)'+githubNote};
+  return {status:'failed',conclusion:'scan_refused',reason:'public scan refused the candidate ('+hits.length+' hits)'+(pipelineChangesDropped?' '+pipelineChangesDropped:'')};
 }
 
 export async function buildCiExport(publication:CiExport,exported:Exclude<Awaited<ReturnType<typeof scanCiExport>>,CiScanRefusal>,

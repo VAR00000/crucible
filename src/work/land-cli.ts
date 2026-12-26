@@ -44,7 +44,7 @@ export function resolveLanding(state:string,store:FactoryStore,id:string,outcome
 
 export async function landTicket(state:string,id:string,range:string|undefined,outcome:string|undefined,actor?:LandingActor){
   const file=join(state,'factory.sqlite');
-  if(!existsSync(file))throw Error('No Factory state exists here.');
+  if(!existsSync(file))throw Error('No Crucible state exists here.');
   const store=new FactoryStore(file);
   try{
     const {goal,key,title,record}=resolveLanding(state,store,id,outcome,actor);

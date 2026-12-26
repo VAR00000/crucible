@@ -35,7 +35,7 @@ function worktreeFilesystemFailure(error:unknown,guarded:boolean):boolean{
     // Git reports READ_GITFILE_ERR_OPEN_FAILED when the native sharing guard holds the backlink.
     (guarded&&/validation failed, cannot remove working tree: .*\/\.git' is not a \.git file, error code 3\b/i.test(detail));
 }
-/** A feature branch changed a policy file that only the integration branch may change. */
+/** A feature branch changed a policy file that only the target branch may change. */
 export class DeliveryPolicyChanged extends Error {}
 export function factoryWorkspaceBranch(id: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid workspace job identity');
@@ -118,7 +118,7 @@ export class GitDelivery {
     });
   }
 
-  /** The newest commit of the integration branch that the feature branch contains. */
+  /** The newest commit of the target branch that the feature branch contains. */
   async forkPoint(repo:string,integration:string,feature:string):Promise<string|undefined>{
     let fork:string;
     try{
@@ -128,7 +128,7 @@ export class GitDelivery {
       fork=stdout.trim();
     }catch(error){if((error as {code?:number}).code===1)return;throw error;}
     if(!await this.hasCommitAncestor(repo,fork,integration,{strict:true})||!await this.hasCommitAncestor(repo,fork,feature,{strict:true}))
-      throw Error('Could not prove where the delivery branch forked from the integration branch.');
+      throw Error('Could not prove where the delivery branch forked from the target branch.');
     return fork;
   }
 
@@ -155,7 +155,7 @@ export class GitDelivery {
     if(project.delivery){
       const [tip,integration]=await Promise.all([this.featureHead(project.repo,project.target),
         this.featureHead(project.repo,project.delivery.integration)]);
-      if(!integration)throw Error('The approved integration branch is missing.');
+      if(!integration)throw Error('The approved target branch is missing.');
       if(!tip)throw Error('The admitted delivery branch is missing.');
       await this.checkDelivery(project,tip);
       return tip;
@@ -211,7 +211,7 @@ export class GitDelivery {
   async prepareDetachedWorktree(repo: string, logical: string, candidate: string, state=dirname(logical), objectOnly=false): Promise<CheckCheckout> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(candidate)) throw Error('Invalid check candidate');
     logical=resolve(logical);
-    if(!insidePath(state,logical))throw Error('Check checkout is outside this Factory state');
+    if(!insidePath(state,logical))throw Error('Check checkout is outside this Crucible state');
     const root=dirname(logical);
     mkdirSync(root,{recursive:true});
     const retired='.retired';
@@ -241,7 +241,7 @@ export class GitDelivery {
   }
 
   async removeDetachedWorktree(repo:string,path:string,expectedOwner?:string,state=dirname(path)):Promise<number|undefined>{
-    if(!insidePath(state,path)||!insidePath(state,path+'.retired'))throw Error('Check checkout is outside this Factory state');
+    if(!insidePath(state,path)||!insidePath(state,path+'.retired'))throw Error('Check checkout is outside this Crucible state');
     const bytes=await withCheckoutRemovalLock(state,path,remove=>this.retireDetachedWorktree(repo,path,state,remove,expectedOwner));
     return bytes==='busy'?undefined:bytes;
   }
@@ -288,7 +288,7 @@ export class GitDelivery {
 
   async removeWorktree(repo:string,path:string,state:string,branch:string,commit:string,
     retire?:WorktreeRetirement,verifyNoWriters?:()=>void,discard=false):Promise<number|'busy'>{
-    if(!insidePath(state,path)||!insidePath(state,path+'.cleanup'))throw Error('Worktree is outside this Factory state');
+    if(!insidePath(state,path)||!insidePath(state,path+'.cleanup'))throw Error('Worktree is outside this Crucible state');
     return withCheckoutRemovalLock(state,path,remove=>this.retireAssignmentWorktree(repo,path,state,branch,commit,remove,retire,verifyNoWriters,discard));
   }
 

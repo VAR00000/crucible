@@ -120,7 +120,7 @@ export const bootstrapWithChecks='Remove `bootstrap` from the project config (cr
 /**
  * A check against an environment profile runs through the environment-check wrapper: it proves the connection with the
  * profile's probe, then runs the declared command. It defaults to the full tier, runs one at a time (a shared environment)
- * and skips internal contributions, like remote CI.
+ * and skips internal contributions, like hosted CI.
  */
 function environmentCheck(check:Omit<CheckCommand,'kind'>&{kind:'test'},environments:EnvironmentProfile[]):CheckCommand{
   if(check.crossBaseInputs!==undefined||check.verificationClass!==undefined)
@@ -284,13 +284,15 @@ export function parseProjectOptions(value:ProjectOptions){
     throw new ConfigurationRuleError('Built-in quality collectors were removed; declare coverage, mutation or other measurements as commands under `checks` in the project config');
   const remoteWriters = value.remoteWriters as Project['remoteWriters'];
   if(remoteWriters!==undefined&&(!remoteWriters||typeof remoteWriters!=='object'||Array.isArray(remoteWriters)||
-    Object.keys(remoteWriters).some(key=>!['enabled','maxConcurrent','runner','codexEnvironment'].includes(key))||
+    Object.keys(remoteWriters).some(key=>!['enabled','maxConcurrent','runner','codexEnvironment','repository'].includes(key))||
     remoteWriters.enabled!==undefined&&typeof remoteWriters.enabled!=='boolean'||
     remoteWriters.maxConcurrent!==undefined&&(!Number.isSafeInteger(remoteWriters.maxConcurrent)||remoteWriters.maxConcurrent<1)||
     remoteWriters.runner!==undefined&&!['claude','codex','copilot'].includes(remoteWriters.runner)||
     remoteWriters.codexEnvironment!==undefined&&(typeof remoteWriters.codexEnvironment!=='string'||
-      !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(remoteWriters.codexEnvironment))))
-    throw new ConfigurationRuleError('remoteWriters accepts a boolean enabled, a positive integer maxConcurrent, a runner of claude, codex or copilot, and a codexEnvironment ID');
+      !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(remoteWriters.codexEnvironment))||
+    remoteWriters.repository!==undefined&&(typeof remoteWriters.repository!=='string'||
+      !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)?[A-Za-z\d][A-Za-z\d-]{0,38}\/(?!\.{1,2}(?:\.git)?$)[\w.-]{1,100}$/.test(remoteWriters.repository))))
+    throw new ConfigurationRuleError('remoteWriters accepts a boolean enabled, a positive integer maxConcurrent, a runner of claude, codex or copilot, a codexEnvironment ID, and a repository on GitHub as owner/name or its address');
   const protectedPaths: unknown = value.remoteWriterProtectedPaths;
   if (protectedPaths !== undefined && (!Array.isArray(protectedPaths) || protectedPaths.some(path =>
     typeof path !== 'string' || /[\\:\0]/.test(path) ||
@@ -352,7 +354,8 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
     ...(remoteWriters===undefined?{}:{remoteWriters:{enabled:remoteWriters.enabled??false,maxConcurrent:remoteWriters.maxConcurrent??4,
-      ...(remoteWriters.runner?{runner:remoteWriters.runner}:{}),...(remoteWriters.codexEnvironment?{codexEnvironment:remoteWriters.codexEnvironment}:{})}}),
+      ...(remoteWriters.runner?{runner:remoteWriters.runner}:{}),...(remoteWriters.codexEnvironment?{codexEnvironment:remoteWriters.codexEnvironment}:{}),
+      ...(remoteWriters.repository?{repository:remoteWriters.repository}:{})}}),
     ...(protectedPaths===undefined?{}:{remoteWriterProtectedPaths:protectedPaths}),
     ...(stall?{stall}:{}),...(planning?{planning}:{}),
     ...(value.cleanChecks===undefined?{}:{cleanChecks:value.cleanChecks as boolean}),

@@ -57,18 +57,18 @@ const changedRule='External access has two host classes. The public reader uses 
 test('orchestrator triage: a rule change the owner approves on the card passes its next review (#1119)',{timeout:300_000},async t=>{
   const finalReviews=[];
   const {result,seen,developer}=await triageScenario(t,{...fixtureCommands,changedRule,finalReviews,
-    decision:{...ruling,rule:'Change the recorded rule 10: the public reader may also use the mirror host.',invariantsTouched:[invariant],changesPublicBehavior:true}});
+    decision:{...ruling,rule:'Change the recorded invariant 10: the public reader may also use the mirror host.',invariantsTouched:[invariant],changesPublicBehavior:true}});
   assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
   assert.equal(developer.length,3,'two rejections, then one repair under the changed rule');
   assert.match(developer.at(-1),/Update the text of recorded rule 10 where it stands/);
   const {ask}=seen.find(reports=>reports.needs?.ask).needs;
-  assert.match(ask.ruleCard.fullRule,/^Change the recorded rule 10: /);
-  assert.equal(ask.suggestions.find(item=>item.decision).consequence,'Changes the recorded rule 10. Use the limits described above.');
+  assert.match(ask.ruleCard.fullRule,/^Change the recorded invariant 10: /);
+  assert.equal(ask.suggestions.find(item=>item.decision).consequence,'Changes the recorded invariant 10. Use the limits described above.');
   assert.equal(ask.suggestions.find(item=>!item.decision).consequence,'Work may stop on the same problem again.');
   // The final review of the goal judges the same change, so it needs the owner's answer too.
   const [[own]]=finalReviews;
   assert.equal(own.amendments?.length,1,JSON.stringify(own));
-  assert.match(own.amendments[0],/Change the recorded rule 10: /);
+  assert.match(own.amendments[0],/Change the recorded invariant 10: /);
 });
 
 test('orchestrator triage: a rule change in the owner\'s own words passes its next review (#1119)',{timeout:300_000},async t=>{
@@ -223,7 +223,7 @@ test('orchestrator triage: a ruling the reviewer objects to goes to the owner wi
   assert.match(autoApply.reason,/requirement conflict/);
   assert.match(asked.why,/Z timestamps are dated items/);
   assert.equal(asked.review.verdict,'conflict');
-  assert.match(asked.suggestions.find(item=>item.recommended).why,/Preserves the current rules/);
+  assert.match(asked.suggestions.find(item=>item.recommended).why,/Preserves the current requirements/);
   assert.equal(result.reports.decided,undefined,'nothing was decided without the owner');
   assert.doesNotMatch(developer.at(-1),/Classify Z observations/);
 });

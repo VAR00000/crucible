@@ -50,7 +50,7 @@ function ownedLocation(state:string,path:string){
  for(let parent=dirname(absolute);parent!==dirname(parent);parent=dirname(parent)){
   if(samePath(boundary,parent))return join(boundary,relative(parent,absolute));
  }
- throw Error(`Cleanup path is outside this Factory state: ${path}`);
+ throw Error(`Cleanup path is outside this Crucible state: ${path}`);
 }
 
 const contained=(child:string)=>!!child&&child!=='..'&&!child.startsWith('..'+sep)&&!isAbsolute(child);

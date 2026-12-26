@@ -37,7 +37,8 @@ const entities:Record<string,string>={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nb
 /** The first line of a ticket's description, as plain text, for the queue row (#79). */
 export function ticketSummary(body:string):string|undefined{
   const text=body.replace(/&(?:#(\d+)|([a-z]+));/gi,(entity,code,name)=>code?String.fromCodePoint(Number(code)):entities[name.toLowerCase()]??entity);
-  const line=text.split(/\r?\n/).map(value=>value.replace(/\s+/g,' ').trim()).find(Boolean);
+  const line=text.split(/\r?\n/).map(value=>value.replace(/\s+/g,' ').trim().replace(/^#{1,6} /,'')
+    .replace(/(?<![\w/*])\*\*(?=\S)([^*]*[^*\s])\*\*(?![\w/*])/g,'$1')).find(Boolean);
   if(!line)return;
   return line.length>SUMMARY_LENGTH?line.slice(0,SUMMARY_LENGTH-1)+'…':line;
 }
@@ -143,7 +144,7 @@ export async function readProjectTrackerQueue(state:string,id:string,env:NodeJS.
       const position=/\bQueue position\s+(0*[1-9]\d*)(?![\w-]|\.\d)/i.exec(body)?.[1];
       const group=explicit!==undefined?0:position?1:2;
       const rank=explicit??(position?BigInt(position):number);
-      const dependencies=[...body.matchAll(/\bDepends on\s+#(0*[1-9]\d*)(?![\w-]|\.\d)/gi)].flatMap(([,dependency])=>{
+      const dependencies=[...body.matchAll(/\bDepends on\s+\**(?:AB)?#(0*[1-9]\d*)(?![\w-]|\.\d)/gi)].flatMap(([,dependency])=>{
         const target=tracker.parseRef('#'+dependency);
         const key=target&&identityOf(target);
         return key&&key!==identity?[key]:[];

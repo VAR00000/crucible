@@ -161,11 +161,13 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
   }
   const deadline=deadlineFor(run,options.deadline);
   const checkHold=hold.kind==='recheck'&&(run.rejectedAttempt?.ownerRecheck||verification?.checkFailure);
-  const ciQueued=outcome.ciChecks?.some(receipt=>receipt.directory===verification?.directory&&receipt.conclusion==='queued');
+  // A queued or slow hosted run says itself what to do; its command is not wrong.
+  const ciWaits=outcome.ciChecks?.some(receipt=>receipt.directory===verification?.directory&&
+    (receipt.conclusion==='queued'||receipt.status==='unavailable'&&receipt.conclusion==='timed_out'));
   if(verification?.checkFailure?.kind==='ci')
     hold={...hold,findings:[...new Set([...(hold.findings??[]),...verification.findings])]};
   const guidance='Wrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
-  if(checkHold&&!ciQueued)hold={...hold,reason:`${hold.reason}\n${guidance}`};
+  if(checkHold&&!ciWaits)hold={...hold,reason:`${hold.reason}\n${guidance}`};
   // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
   for(;;){
     observeStage(run,'NeedsOwner',run.owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);

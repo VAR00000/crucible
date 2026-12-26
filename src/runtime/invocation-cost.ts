@@ -8,6 +8,7 @@ export {goalCostPolicy,planningBudgetLine} from '../checks/planning-budget.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
 import {ProviderUsage,type UsageProvider} from '../agents/provider-usage.ts';
 import type {Invocation} from '../agents/herdr.ts';
+import {remoteWriterRunnerLabel,type RemoteWriterRunner} from '../agents/remote-writer-runner.ts';
 import type {FactoryStore,Intake} from '../store.ts';
 import {retainedNativeModel} from '../agents/native-worker-model.ts';
 
@@ -31,6 +32,8 @@ export function invocationCost(store:FactoryStore,execution:Omit<CostWake,'invoc
  const decision=parent==='ruling-review'?'rulingReview':parent==='triage'?'triage':undefined;
  const role=invocation.decisionRole??invocation.agent?.role??decision??'orchestrator';
  const scope=invocationScope(store,intake,role,ticket,request?.repair);
+ const {purpose}=invocation;
+ if(purpose?.run===invocation.id)Object.assign(scope,{recovery:purpose.recovery,pass:purpose.pass,goalReview:purpose.goalReview});
  const projectFile=costProjectFile(intake.temporalProject??store.project(intake.project),intake);
  const id=costInvocationId(invocation),state=dirname(store.filename);
  const policy=policyFor(projectFile);
@@ -51,11 +54,22 @@ export function clearInvocationCost(state:string,invocation:Pick<Invocation,'id'
 }
 
 /** Ends the invocation's spend rows when it stopped without its worker's finish: usage it never reported is then unknown. */
-export function finishInvocationCost(state:string,invocation:Pick<Invocation,'id'|'directory'>){
+export function finishInvocationCost(state:string,invocation:Pick<Invocation,'id'|'directory'>,settled=false){
  const path=costLedgerFile(state);
  if(!existsSync(path))return;
  const ledger=new CostLedger(path);
- try{ledger.finishInvocation(costInvocationId(invocation));}finally{ledger.close();}
+ try{ledger.finishInvocation(costInvocationId(invocation),settled);}finally{ledger.close();}
+}
+
+/** A hosted Developer worked in the cloud and nobody told Crucible its tokens, so its run is recorded as unknown instead of not at all (#1251). */
+export function recordHostedDeveloper(invocation:Pick<Invocation,'id'|'directory'>,runner:RemoteWriterRunner){
+ const file=costBindingFile(invocation);
+ if(!existsSync(file))return;
+ const {id,state,projectFile,scope}=JSON.parse(readFileSync(file,'utf8')) as UsageBinding;
+ if(!scope)return;
+ const ledger=new CostLedger(costLedgerFile(state));
+ try{ledger.observe(id,[],policyFor(projectFile),undefined,remoteWriterRunnerLabel[runner],undefined,runner,{scope,provider:runner,at:statSync(file).mtime.toISOString()},true);}
+ finally{ledger.close();}
 }
 
 export function requestCostRecheck(store:FactoryStore,goal:string,ticket?:string){
@@ -125,7 +139,7 @@ export function workerUsage(invocation:Invocation){
   try{
    if(deferredStart){
     const next=ledger.readmit(binding.id,{},deferredStart,start).id;
-    if(next!==usageId)ledger.finish(usageId);
+    if(next!==usageId)ledger.finish(usageId,deferredStart);
     usageId=next;
     deferredStart=undefined;
    }
@@ -140,13 +154,24 @@ export function workerUsage(invocation:Invocation){
   if(!pending)observedUsage=true;
   persist();
  },!!resume&&existsSync(resume.path));
- let waitingForBudget=false;
+ let waitingForBudget=false,paused=false;
+ /** The worker waits for a usage limit or its connection. The next turn is the next work. */
+ const pause=()=>{
+  persist();
+  const ledger=new CostLedger(path);
+  try{ledger.pause(usageId);paused=true;}finally{ledger.close();}
+ };
  const followUp=(signal?:AbortSignal)=>{
   const current=policyFor(binding.projectFile);
   const at=new Date().toISOString();
   if(!hasCostLimits(current)){
    turnLimited=false;
    if(usageDay!==at.slice(0,10)){usage.beginDay();deferredStart=at;}
+   else if(paused){
+    const ledger=new CostLedger(path);
+    try{ledger.resume(usageId,at);}finally{ledger.close();}
+   }
+   paused=false;
    return;
   }
   const admit=(limits:typeof current)=>{
@@ -164,11 +189,14 @@ export function workerUsage(invocation:Invocation){
    }finally{ledger.close();}
   };
   if(admit(current).admitted)return;
+  // The wait for the owner's re-check is not work; the admission opens the row again.
+  const ledger=new CostLedger(path);
+  try{ledger.finish(usageId,at);}finally{ledger.close();}
   return (async()=>{
    do{await delay(1000,undefined,{signal});}while(!admit(policyFor(binding.projectFile)).admitted);
   })();
  };
- return {usage,followUp,copilot(session:string){copilotSession=session;},selection(value:unknown){
+ return {usage,followUp,pause,copilot(session:string){copilotSession=session;},selection(value:unknown){
   const reported=value as {modelId?:string;resolvedModel?:string;reasoningEffort?:string};
   model=reported.resolvedModel??reported.modelId;effort=reported.reasoningEffort;
   if(turnLimited||observedUsage&&usage.samples().length)persist();

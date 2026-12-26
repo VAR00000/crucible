@@ -79,12 +79,12 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible schedule remove` | Removes a schedule. | permission `schedule` | — | [watchers](watchers.md) |
 | `crucible schedule pause` | Pauses a schedule. | owner authority for all projects | — | [watchers](watchers.md) |
 | `crucible schedule resume` | Resumes a schedule. | owner authority for all projects | — | [watchers](watchers.md) |
-| `crucible remote-run list` | Pending remote writer requests. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
-| `crucible remote-run brief` | One remote writer request. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
-| `crucible remote-run started` | Reports a remote writer start. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
-| `crucible remote-run finished` | Reports a remote writer result. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
-| `crucible remote-run failed` | Reports a remote writer failure. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
-| `crucible remote-run cancel-request` | Cancels a remote writer request. | owner authority for all projects | The writer's chat gets `remote-writer-cancelled`. | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run list` | Pending hosted Developer requests. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run brief` | One hosted Developer request. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run started` | Reports a hosted Developer start. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run finished` | Reports a hosted Developer result. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run failed` | Reports a hosted Developer failure. | permission `watch` | — | [cloud](../../crucible-cloud/SKILL.md) |
+| `crucible remote-run cancel-request` | Cancels a hosted Developer request. | owner authority for all projects | The connected chat gets `remote-writer-cancelled`. | [cloud](../../crucible-cloud/SKILL.md) |
 | `crucible intake` | Starts a request; under owner authority also continues or retries one. | permission `start`; owner authority for its project | Starting work may record the identity's chat as unreachable and warn that it cannot be reached. | [intake](../../crucible-intake/SKILL.md) |
 | `crucible submit` | Starts a settled brief. | permission `start`; owner authority for its project | Starting work may record the identity's chat as unreachable and warn that it cannot be reached. | [commands](commands.md) |
 | `crucible delegate` | Starts a settled draft (Start on Needs you). | owner authority for its project | Starting work may record the identity's chat as unreachable and warn that it cannot be reached. | [commands](commands.md) |
@@ -100,8 +100,8 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible discard` | Discards a goal. | permission `discard`; owner authority for its project | — | [commands](commands.md) |
 | `crucible dismiss` | Dismisses a goal from Needs you. | permission `dismiss`; owner authority for its project | — | [commands](commands.md) |
 | `crucible continue-dependants` | Lets dependent goals continue. | owner authority for its project | — | [commands](commands.md) |
-| `crucible pause` | With `--intake`: pauses a goal. Without: pauses the whole Factory (owner authority for all projects). | permission `pause`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
-| `crucible resume` | With `--intake`: resumes a goal. Without: resumes the whole Factory (owner authority for all projects). | permission `resume`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
+| `crucible pause` | With `--intake`: pauses a goal. Without: pauses the whole installation (owner authority for all projects). | permission `pause`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
+| `crucible resume` | With `--intake`: resumes a goal. Without: resumes the whole installation (owner authority for all projects). | permission `resume`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
 | `crucible project archive` | Archives a project. | owner authority for its project | — | [operate](../../crucible-operate/SKILL.md) |
 | `crucible project unarchive` | Unarchives a project. | owner authority for its project | — | [operate](../../crucible-operate/SKILL.md) |
 | `crucible project remove` | Removes a project (`--dry-run` previews). | owner authority for its project | `--remove-identity` also removes identities. Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |

@@ -62,9 +62,9 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
 }
 
-// This one phrase at the start of a line, with its capital: "do not change the recorded rule 6" names nothing, also when a line break splits it.
+// This one phrase at the start of a line, with its capital, "rule" being the older word: "do not change the recorded invariant 6" names nothing, also when a line break splits it.
 const RULE_CHANGE=/^[ \t-]*(?:(?:Owner|Rule): )?Change the recorded (?:rule|invariant)s? ([A-Za-z0-9-]*\d(?:(?:, and |, | and )[A-Za-z0-9-]*\d)*)\b/gm;
-/** The recorded rules a text changes, by number or ID: those a line names after it starts "Change the recorded rule" (#1119). */
+/** The recorded invariants a text changes, by number or ID: those a line names after it starts "Change the recorded invariant" (#1119). */
 export const changedRules=(text:string):string[]=>[...new Set([...text.replace(/[*`"#\uFEFF]/g,'').matchAll(RULE_CHANGE)]
   .flatMap(match=>match[1]!.toUpperCase().split(/, AND |, | AND /)))];
 
@@ -160,7 +160,7 @@ export function invariantFindings(invariants:readonly Invariant[],reported:unkno
     const quoted=`Architecture invariant ${invariant.index} ("${invariant.rule}")`,evidence=report.evidence?` Evidence: ${report.evidence}`:'';
     if(report.status==='violated')findings.push(`${quoted} is violated.${evidence}`);
     else if(report.status==='changed'&&!options.changesDecision.includes(invariant.index))
-      findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant, unless the owner answers with a line that starts "Change the recorded rule ${invariant.id??invariant.index}:".${evidence}`);
+      findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant, unless the owner answers with a line that starts "Change the recorded invariant ${invariant.id??invariant.index}:".${evidence}`);
     else if(report.status==='changed'&&!options.recordChanged)
       findings.push(`${quoted} is changed by this ticket, but the candidate does not update ARCHITECTURE.md or docs/adr or docs/invariants to record the new decision.${evidence}`);
   }

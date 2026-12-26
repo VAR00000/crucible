@@ -30,6 +30,11 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.find.outputs.run }}
+      # Set when only test files differ from this earlier run: the shards that still run, and the jobs that keep its result.
+      from: ${{ steps.find.outputs.from }}
+      suite: ${{ steps.find.outputs.suite }}
+      linux: ${{ steps.find.outputs.linux }}
+      kept: ${{ steps.find.outputs.kept }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,19 +48,29 @@ jobs:
         run: node .github/scripts/reuse-passed-ci.mjs
       # The release notes read the tool versions from the run on the released commit, so carry them over.
       - uses: actions/download-artifact@v8
-        if: steps.find.outputs.run
+        if: steps.find.outputs.run || steps.find.outputs.from
         continue-on-error: true
         with:
           name: tested-with
-          run-id: ${{ steps.find.outputs.run }}
+          run-id: ${{ steps.find.outputs.run || steps.find.outputs.from }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/tested-with
       - uses: actions/upload-artifact@v7
-        if: steps.find.outputs.run
+        if: steps.find.outputs.run || steps.find.outputs.from
         with:
           name: tested-with
           path: ${{ runner.temp }}/tested-with/tested-with.json
           if-no-files-found: ignore
+          overwrite: true
+      # A later lookup reads the name, to count the age of the results this run kept.
+      - if: steps.find.outputs.from
+        run: echo 'The artifact name holds the ID of the earlier run.' > "$RUNNER_TEMP/carried.txt"
+      - uses: actions/upload-artifact@v7
+        if: steps.find.outputs.from
+        with:
+          name: carried-from-${{ steps.find.outputs.from }}
+          path: ${{ runner.temp }}/carried.txt
+          if-no-files-found: error
           overwrite: true
 
   check:
@@ -82,6 +97,9 @@ jobs:
       # A registry outage only warns here so unrelated changes stay green. The weekly security workflow fails on it.
       - run: node scripts/audit-dependencies.mjs --on-outage=warn
       - run: npm run build
+      # It reads every test file, so it also runs when only some shards do.
+      - run: node test/run-tests.ts test/harness-guard.test.ts
+        if: needs.reuse.outputs.from
       - name: Preview setup and diagnose temporary state
         run: |
           $fixture = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Temp\crucible-install')
@@ -120,9 +138,8 @@ jobs:
       - run: npm run build
       - name: Prepare the Temporal CLI
         run: npm run update -- temporal-cli
-      - name: Select profile-local test scratch
-        run: |
-          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
+      - name: Work on the fast drive
+        run: .github/scripts/fast-temp.ps1
       - run: npm run test:fast
         id: tests
         env:
@@ -148,7 +165,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        # 12 here, 6 Linux shards, `upgrade` and `check` are the 20 jobs the account runs at once.
+        # More shards would wait for a runner and make the run longer.
+        shard: ${{ fromJSON(needs.reuse.outputs.suite || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]') }}
     steps:
       - name: Enable long paths on the disposable runner
         run: |
@@ -184,16 +203,15 @@ jobs:
           path: ${{ runner.temp }}/tested-with.json
           if-no-files-found: error
           overwrite: true
-      - name: Select profile-local test scratch
-        run: |
-          "CRUCIBLE_CI_TEMP=$(Join-Path $env:LOCALAPPDATA 'Temp')" >> $env:GITHUB_ENV
+      - name: Work on the fast drive
+        run: .github/scripts/fast-temp.ps1
       - name: Run full suite shard
         id: tests
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
-          SUITE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_SHARD: ${{ matrix.shard }}/12
         # Runs the shard with coverage of every Node process it starts, compacted to src/.
         run: node scripts/coverage.mjs --out "${{ runner.temp }}/coverage-shard/shard-${{ matrix.shard }}.json" --shard $env:SUITE_SHARD
       - uses: actions/upload-artifact@v7
@@ -214,16 +232,10 @@ jobs:
           name: suite-failures-${{ matrix.shard }}
           path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest.log
           overwrite: true
-      - uses: actions/upload-artifact@v7
-        with:
-          name: suite-timings-${{ matrix.shard }}
-          path: ${{ env.CRUCIBLE_CI_TEMP }}/herdr-factory-tests/reports/full-suite-shard-*-latest-file-seconds.json
-          if-no-files-found: error
-          overwrite: true
 
   upgrade:
     needs: reuse
-    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == '' && !contains(fromJSON(needs.reuse.outputs.kept || '[]'), 'upgrade')
     runs-on: windows-latest
     env:
       npm_config_prefer_offline: 'true'
@@ -243,6 +255,8 @@ jobs:
         with:
           node-version: '>=24.12.0 <25'
           cache: npm
+      - name: Work on the fast drive
+        run: .github/scripts/fast-temp.ps1
       - name: Install, upgrade and return to stable
         env:
           GH_TOKEN: ${{ github.token }}
@@ -295,15 +309,14 @@ jobs:
           overwrite: true
 
   linux:
-    # The full suite on Linux, required like the Windows one (#1052). Shards that wait for one of the account's 20
-    # runners start when the short Windows jobs end, and finish before the upgrade job does.
+    # The full suite on Linux, required like the Windows one (#1052).
     needs: reuse
     if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        linux-shard: [1, 2, 3, 4, 5, 6]
+        linux-shard: ${{ fromJSON(needs.reuse.outputs.linux || '[1, 2, 3, 4, 5, 6]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -325,7 +338,7 @@ jobs:
         env:
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
-          SUITE_SHARD: ${{ matrix.linux-shard }}/${{ strategy.job-total }}
+          SUITE_SHARD: ${{ matrix.linux-shard }}/6
         run: node test/run-tests.ts --shard "$SUITE_SHARD"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
@@ -342,8 +355,9 @@ jobs:
   linux-install:
     # Install, update and uninstall on Linux (#1059), what `check` and `upgrade` do on Windows. The fixture needs Docker, which hosted
     # runners have, for the bundled Temporal server, and no secret.
-    needs: reuse
-    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == ''
+    # The shortest job with a wait of its own: after `check` it no longer holds one of the 20 machines while a shard waits for one.
+    needs: [reuse, check]
+    if: github.repository == 'VAR00000/crucible' && needs.reuse.outputs.run == '' && !contains(fromJSON(needs.reuse.outputs.kept || '[]'), 'linux-install')
     # The oldest system docs/INSTALL.md names, so that a download needing a newer glibc fails here. The suite shards run on the newest.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -390,6 +404,9 @@ jobs:
     if: ${{ always() && github.repository == 'VAR00000/crucible' }}
     needs: [reuse, check, suite, upgrade, linux, linux-install]
     runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Require each CI job to succeed, or an earlier pass on the same files
         env:
@@ -397,8 +414,9 @@ jobs:
         run: |
           $needs = ConvertFrom-Json $env:CI_NEEDS
           $expected = if ($needs.reuse.outputs.run) { 'skipped' } else { 'success' }
+          $kept = @(if ($needs.reuse.outputs.kept) { ConvertFrom-Json $needs.reuse.outputs.kept | ForEach-Object { $_ } })
           $failedJobs = @($needs.PSObject.Properties |
-            Where-Object { $_.Value.result -ne $(if ($_.Name -eq 'reuse') { 'success' } else { $expected }) } |
+            Where-Object { $_.Value.result -ne $(if ($_.Name -eq 'reuse') { 'success' } elseif ($kept -contains $_.Name) { 'skipped' } else { $expected }) } |
             ForEach-Object { "$($_.Name) ($($_.Value.result))" })
           if ($failedJobs.Count) { throw "Required CI jobs did not succeed. $($failedJobs -join ', ')" }
       - name: Enable long paths on the disposable runner
@@ -419,6 +437,15 @@ jobs:
           cache: npm
       - run: npm ci
         if: ${{ !needs.reuse.outputs.run }}
+      - uses: actions/download-artifact@v8
+        if: ${{ needs.reuse.outputs.from }}
+        with:
+          pattern: coverage-v8-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage-shards
+          run-id: ${{ needs.reuse.outputs.from }}
+          github-token: ${{ github.token }}
+      # The shards of this run replace their earlier files.
       - uses: actions/download-artifact@v8
         if: ${{ !needs.reuse.outputs.run }}
         with:

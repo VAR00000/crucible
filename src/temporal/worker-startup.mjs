@@ -18,17 +18,18 @@ import { factoryHome } from '../platform/state-home.ts';
 import { activationInProgress, assertWorkerOwner, assertWorkerState, lockWorkerStartup } from '../worker-ownership.ts';
 import { recordMissingWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../runtime/worker-log.ts';
 import { samePath } from '../platform/path-identity.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 function compatibleWorkerBinding(owner) {
   const binding = owner?.temporal;
   if (binding && (owner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL) {
-    throw new Error('The running Temporal worker uses an incompatible Factory protocol');
+    throw new Error('The running Temporal worker uses an incompatible Crucible protocol');
   }
   return binding;
 }
 
 export async function connectWorker(address, namespace, recover, verify) {
-  const connection = Connection.lazy({ address, connectTimeout: temporalConnectTimeout });
+  const connection = Connection.lazy({ ...directAddress(address), connectTimeout: temporalConnectTimeout });
   let connected = false;
   try {
     await temporalRpc(`Temporal connection/GetSystemInfo at ${address}`, () => connection.ensureConnected());
@@ -56,7 +57,7 @@ export function ensureStateWorker(store,state,{intake='',...options}={}) {
 }
 
 async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, startOnly, stateRestart, binding, diagnose = false, skipDashboardStart = false, environment = process.env }) {
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   const route = intake ? store.temporalRouteForIntake(intake) : undefined;
   if (intake && (!route || !samePath(route.state,store.filename))) throw new Error('Temporal startup needs a selected repository route in this state');
   if (!intake && (intake!=='' || !environment.HERDR_TEMPORAL_ADDRESS || !environment.HERDR_TEMPORAL_NAMESPACE))
@@ -75,14 +76,14 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const initialOwner = store.runnerOwner();
   const activeWorker = running ? initialOwner?.temporal : undefined;
   if (running && !activeWorker) {
-    throw new Error('The legacy Runner still owns this Factory state');
+    throw new Error('The legacy Runner still owns this Crucible state');
   }
   // Only a human startup may replace a Worker for its native environment: it is the authority on launch settings,
   // while background relaunchers can carry an older session environment.
   if (onlyIfMissing && activeWorker) {
     assertWorkerOwner(state,initialOwner);
     if(binding&&(activeWorker.address!==binding.address||activeWorker.namespace!==binding.namespace))
-      throw Error('The owned Factory worker is bound to a different runtime');
+      throw Error('The owned Crucible worker is bound to a different runtime');
     return compatibleWorkerBinding(initialOwner);
   }
   const staleEnvironment = activeWorker && nativeLaunchMismatch(initialOwner, environment);
@@ -92,7 +93,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   if (startOnly && replaceWorker) throw Error('The live worker needs an authorized restart.');
   if (replaceWorker && ((process.platform !== 'win32' && process.platform !== 'linux') ||
       processIdentity(initialOwner.pid) !== initialOwner.identity)) {
-    throw new Error('The running Temporal worker uses an incompatible Factory protocol and its process ownership could not be verified');
+    throw new Error('The running Temporal worker uses an incompatible Crucible protocol and its process ownership could not be verified');
   }
   if (replaceWorker && staleEnvironment && !environmentRefresh) {
     throw runnerNativeEnvironmentError(state, staleEnvironment);
@@ -109,7 +110,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const taskQueue = !stateRestart&&route ? factoryTaskQueue(route.state) : stateTaskQueue(store.filename);
   if(stateRestart&&route&&taskQueue!==factoryTaskQueue(route.state))throw Error('The retained intake does not use this state worker queue');
   const matchesBinding = worker => worker?.address === address && worker.namespace === namespace && worker.taskQueue === taskQueue;
-  if (activeWorker && !matchesBinding(activeWorker)) throw new Error('The owned Factory worker is bound to a different runtime');
+  if (activeWorker && !matchesBinding(activeWorker)) throw new Error('The owned Crucible worker is bound to a different runtime');
   const recover = !configured && boundAddress && directory
     ? () => restartRetainedTemporalDeployment({ address, directory }) : undefined;
   const verify = retained?.runId ? async connection => {
@@ -122,14 +123,14 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const connection = await connectWorker(address, namespace, recover, verify);
   try {
     assertSelectedRoute();
-    if (activationInProgress()) throw Error('Factory activation is in progress');
+    if (activationInProgress()) throw Error('Crucible activation is in progress');
     if (replaceWorker && isDeepStrictEqual(store.runnerOwner(), initialOwner)) {
       fenceWorker(state, initialOwner, environmentRefresh ? 'native launch environment changed' : 'worker protocol upgrade');
       assertSelectedRoute();
     }
     if (!store.runnerIsAlive()) {
       await recordMissingWorkerExit(state, store.runnerOwner());
-      if (activationInProgress()) throw Error('Factory activation is in progress');
+      if (activationInProgress()) throw Error('Crucible activation is in progress');
       const entry = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));
       const mode = diagnose ? ['--diagnostic-start'] : skipDashboardStart ? ['--skip-dashboard-start'] : [];
       const terminal = await launchFactoryProcess(state, entry, [state, stateRestart?'':intake, address, namespace, ...mode], environment);
@@ -142,7 +143,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
           if(owner?.terminal===terminal)await recordMissingWorkerExit(state,owner);
           const recorded=workerEvents(state).findLast(event=>event.event==='exit'&&event.terminal===terminal);
           const code=recorded?.code??exit.code;
-          const message='Temporal worker exited before claiming Factory ownership'+(code==null?'':` (code ${code})`);
+          const message='Temporal worker exited before claiming Crucible ownership'+(code==null?'':` (code ${code})`);
           if(!recorded)
             workerLogger(state)('exit',{terminal,pid:detail.pid,...exit,detail:message,stopRequested:false,
               stderr:'not available',peakWorkingSetBytes:'not available',uptimeMs:'not available'});
@@ -155,7 +156,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
     const owner = store.runnerOwner();
     const worker = compatibleWorkerBinding(owner);
     if (!matchesBinding(worker)) {
-      throw new Error('The owned Factory worker is bound to a different runtime');
+      throw new Error('The owned Crucible worker is bound to a different runtime');
     }
     assertRunnerNativeEnvironment(store, environment);
     await waitForWorkerReady(connection, worker);
@@ -170,7 +171,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
 function fenceWorker(state, { pid, identity }, detail) {
   // Native writers keep their own containment and identities for Activity retry.
   if (!workerLogger(state)('stop-request',{pid,identity,reason:'requested stop',detail}))
-    throw Error('Could not record the Factory worker stop request');
+    throw Error('Could not record the Crucible worker stop request');
   if (stopOwnedProcess(pid, identity) === 'foreign' || processIdentity(pid) === identity) {
     throw new Error('The previous Temporal worker could not be fenced');
   }
@@ -191,7 +192,7 @@ async function replaceStaleWorker(store, state) {
   const mismatch = nativeLaunchMismatch(owner);
   if (!mismatch) return false;
   assertWorkerOwner(state,owner);
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   if ((process.platform !== 'win32' && process.platform !== 'linux') || processIdentity(owner.pid) !== owner.identity)
     throw runnerNativeEnvironmentError(state, mismatch + ' The worker process ownership could not be verified.');
   const runtime = owner.temporal;
@@ -205,7 +206,7 @@ async function replaceStaleWorker(store, state) {
     return true;
   }
   // No retained execution is bound to this runtime; the next Worker start uses the current environment.
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   fenceWorker(state,owner,'native launch environment changed');
   await recordMissingWorkerExit(state,owner);
   return true;

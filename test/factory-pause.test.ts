@@ -41,7 +41,7 @@ test('pause records, pauses only running goals, stops everything; resume restore
   assert.equal(JSON.parse(readFileSync(factoryPauseFile(f.state), 'utf8')).since, record.since);
   assert.equal(record.phase, 'paused');
   assert.deepEqual(record.schedules, ['daily']);
-  assert.equal(factoryPausedLine(record), 'Factory paused since 2026-12-15T09:00:00.000Z by owner');
+  assert.equal(factoryPausedLine(record), 'Crucible paused since 2026-12-15T09:00:00.000Z by owner');
   // Autostart is disabled before processes stop, and goals are paused before the worker stops.
   assert.ok(f.calls.indexOf('autostart false') < f.calls.indexOf('stop'));
   assert.ok(f.calls.indexOf('pause a') < f.calls.indexOf('stop'));
@@ -120,8 +120,8 @@ test('queue controls pause and resume schedules and superagent listeners through
     {name: 'Worker', ok: false, note: 'Verify.', required: true},
     {name: 'Temporal server', ok: false, note: 'down', required: true},
   ], {since: '2026-12-15T09:00:00.000Z', by: 'owner'});
-  assert.match(rows[0]!.note, /^Factory paused since 2026-12-15T09:00:00.000Z by owner/);
-  assert.deepEqual(rows.map(row => [row.name, row.required]), [['Factory pause', false], ['Superagent listeners', false], ['Worker', false], ['Temporal server', true]]);
+  assert.match(rows[0]!.note, /^Crucible paused since 2026-12-15T09:00:00.000Z by owner/);
+  assert.deepEqual(rows.map(row => [row.name, row.required]), [['Crucible pause', false], ['Superagent listeners', false], ['Worker', false], ['Temporal server', true]]);
 });
 
 test('bare pause and resume are installation-wide, while --intake keeps the per-goal form (#60)', async () => {
@@ -131,7 +131,7 @@ test('bare pause and resume are installation-wide, while --intake keeps the per-
   const env = {...process.env};
   for (const key of ['CRUCIBLE_SUPERAGENT_TOKEN', 'CRUCIBLE_SUPERAGENT_RUN', 'CRUCIBLE_SUPERAGENT_NAME', 'CRUCIBLE_SUPERAGENT_SESSION']) delete env[key];
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', env});
-  assert.match(run('pause', '--help').stdout + run('pause', '--help').stderr, /crucible pause \[--timeout <seconds>\].*whole Factory/);
+  assert.match(run('pause', '--help').stdout + run('pause', '--help').stderr, /crucible pause \[--timeout <seconds>\].*the whole installation/);
   // A bare resume would start the Factory of this machine's own installation, so name a checkout that does not exist.
   const wide = run('resume', '--install', join(tmpdir(), 'no-such-checkout'));
   assert.match(wide.stderr + wide.stdout, /Select the Crucible checkout/);

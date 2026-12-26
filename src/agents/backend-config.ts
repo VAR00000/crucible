@@ -11,6 +11,7 @@ import {ConfigurationRuleError,configurationFileProblem,ConfigurationFileError,p
 import {globalConfigFile} from '../platform/state-home.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {DEFAULT_NARROWING_ROUNDS,type TriageSettings} from '../checks/orchestrator-triage.ts';
+import {parseUsageReport} from '../checks/usage-report.ts';
 import {parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from '../memory/codebase-memory-limits.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from '../contracts/owner-hold.ts';
 import type {CliBackend,BackendBinding} from '../contracts/record-types.ts';
@@ -60,7 +61,7 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
 }
 
 /** Every top-level setting of the global config.json; any other is refused. The superagent's settings reference and docs/SETTINGS.md explain each one (invariant 13). */
-export const globalSettings=['version','default','roles','permissions','costBudgets','triage','holds','dashboard','codebaseMemoryLimits','projectDefaults','superagentChatCommand','selfTarget'] as const;
+export const globalSettings=['version','default','roles','permissions','costBudgets','triage','holds','dashboard','codebaseMemoryLimits','usageReport','projectDefaults','superagentChatCommand','selfTarget'] as const;
 
 function backendFields(value:unknown,level:'global'|'project'){
  const object=record(value,level==='global'?[...globalSettings]:['default','roles']);
@@ -108,6 +109,7 @@ function readGlobalConfiguration(localAppData:string,file=backendConfigFile(loca
   const triage=value.triage===undefined?undefined:parseTriageSettings(value.triage);
   const holds=value.holds===undefined?undefined:parseHoldSettings(value.holds);
   if(value.codebaseMemoryLimits!==undefined)parseCodebaseMemoryLimits(value.codebaseMemoryLimits);
+  if(value.usageReport!==undefined)parseUsageReport(value.usageReport);
   const superagentChatCommand=value.superagentChatCommand===undefined?undefined:parseSuperagentChatCommand(value.superagentChatCommand);
   return {file,value,triage,holds,superagentChatCommand,costBudgets:layer.costBudgets,backend:value.default===undefined&&value.roles===undefined?undefined:layer};
  },context);

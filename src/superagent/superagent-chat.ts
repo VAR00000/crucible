@@ -18,7 +18,7 @@ export const claudeChatSessions=claudeSessionLookup;
 export type ChatSender=(session:string,text:string,signal:AbortSignal,sessionId?:string)=>Promise<string|undefined>;
 export type {ClaudeSessionLookup as ChatSessionLookup} from '../agents/claude-sessions.ts';
 
-/** Chat messages stay short: long payloads such as a writer brief are fetched with a command. */
+/** Chat messages stay short: long payloads such as a hosted Developer's brief are fetched with a command. */
 export const chatMessageLimit=1024;
 
 function clip(value:string,bytes:number){
@@ -48,7 +48,7 @@ export function chatMessage(claim:ChatClaim) {
       `Runner: ${remoteWriterRunnerLabel[runner??'claude']}`,...model?[`Model: ${clip(model,80)}`]:[],
       ...codexEnvironment?[`Codex environment: ${clip(codexEnvironment,128)}`]:[],
       `Run branch: ${clip(runBranch,160)}`,`Repository: ${clip(repositoryUrl,200)}`,
-      'Follow the crucible-cloud skill. Print the writer brief with:',
+      'Follow the crucible-cloud skill. Print the brief with:',
       `crucible remote-run brief ${id} --as ${claim.name}`].join('\n');
   }
   const lines=[

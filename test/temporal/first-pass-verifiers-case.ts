@@ -24,6 +24,8 @@ const {evidenceReferences}=await import(new URL('../../src/temporal/evidence-ref
   evidenceReferences(identity:{workflowId:string;runId:string},result:InvocationOutcome):{verification?:{secondOpinion?:string}};
 };
 const attempts=new Map<string,string[]>();
+/** What the workflow says each review was, without the id that binds it to that run. */
+const purposes=new Map<string,object|undefined>();
 const crashed=new Set<string>();
 const startTemporal=sharedTemporalService({...activities,acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
   stopInvocation(spec:Invocation){
@@ -32,8 +34,15 @@ const startTemporal=sharedTemporalService({...activities,acquireDispatchSlot:()=
   },
   async executeInvocation(spec:Invocation){
     const name=basename(spec.directory);
-    if(name.startsWith('verifier'))
+    if(name.startsWith('verifier')){
       attempts.get(dirname(spec.directory))!.push(name);
+      const {run,...purpose}=spec.purpose??{run:spec.id};
+      assert.equal(run,spec.id);
+      purposes.set(name,purpose);
+    }
+    // An answer without its closing bracket, as after the session's own reminder.
+    if(spec.args[2]==='broken'&&name==='verifier'||spec.args[2]==='broken-twice')
+      return executeFixtureCommand({...spec,args:['-e',spec.args[1]!.replace('}))','}).slice(0,-1))')]});
     if(/-pass-\d/.test(name)){
       const mode=spec.args[2];
       if(mode==='crash' || mode==='recover'&&!name.endsWith('-retry')){
@@ -49,6 +58,8 @@ const startTemporal=sharedTemporalService({...activities,acquireDispatchSlot:()=
 
 const cases=[
   {label:'one Verifier by default',mode:'exit',pass:true},
+  {label:'a fresh Verifier after an answer in broken JSON (#1236)',mode:'broken',pass:true},
+  {label:'only one fresh Verifier after broken JSON',mode:'broken-twice',pass:false},
   {label:'retry a crashed extra Verifier',mode:'recover',review:{firstPassVerifiers:2},pass:true},
   {label:'block after a repeated extra Verifier crash',mode:'crash',review:{firstPassVerifiers:2},pass:false,reason:/Fixture Verifier crashed/},
   {label:'block after a repeated nonzero exit',mode:'exit',review:{firstPassVerifiers:2},pass:false,reason:/Exit code 7/},
@@ -86,8 +97,10 @@ for(const {label,mode,review,pass,reason} of cases)test(label,{timeout:120_000},
     });
     const result=await handle.result();
     assert.equal(crashed.size,0);
-    assert.deepEqual(attempts.get(root)?.sort(),review?['verifier','verifier-pass-2','verifier-pass-2-retry']:['verifier']);
+    assert.deepEqual(attempts.get(root)?.sort(),review?['verifier','verifier-pass-2','verifier-pass-2-retry']:mode.startsWith('broken')?['verifier','verifier-fresh']:['verifier']);
+    if(mode==='broken-twice')assert.match(result.verification?.findings[0]??'',/no structured result/);
     assert.equal(result.verification?.pass,pass);
+    if(review)assert.deepEqual(['verifier','verifier-pass-2','verifier-pass-2-retry'].map(name=>purposes.get(name)),[{},{pass:2},{pass:2,recovery:true}]);
     assert.equal(result.verification?.status,pass?'passed':'unavailable');
     assert.equal(result.delivery?.status,pass?'delivered':undefined);
     const {verification}=evidenceReferences({workflowId:handle.workflowId,runId:handle.firstExecutionRunId},result);

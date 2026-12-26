@@ -26,7 +26,7 @@ export const narrowingReply = {
 export async function dashboardFixturePort(child:ChildProcess):Promise<number> {
   const output = createInterface({input:child.stdout!});
   for await (const line of output) {
-    const port = /^Factory dashboard http:\/\/127\.0\.0\.1:(\d+) /.exec(line)?.[1];
+    const port = /^Crucible dashboard http:\/\/127\.0\.0\.1:(\d+) /.exec(line)?.[1];
     if (port) return Number(port);
   }
   throw Error('Dashboard fixture closed stdout before announcing its listening port');
@@ -331,7 +331,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   // Earlier runs of the same tickets: a blocked run and a cancelled one fold under the newest.
   const earlierBlocked = {...splitBlocked,id:'s3-old',superseded:true,startedAt:at(600),closedAt:at(540),turns:[{at:at(605),end:at(600.5)}]};
   const earlierCancelled = {...splitGoal('s3-cancel',[child(0),child(1),child(2),child(3),child(4)]),status:'CANCELLED',startedAt:at(500),closedAt:at(490),turns:[{at:at(505),end:at(500.5)}]};
-  // A ticket waiting for something outside the Factory, distinct from a prerequisite that is running or stopped.
+  // A ticket waiting for something outside Crucible, distinct from a prerequisite that is running or stopped.
   const external = goal({id:'x1',title:'Validated dataset from the owner capture',tickets:[ticket('9','Validated dataset from the owner capture')],startedAt:at(30),ticketsAt:at(30),
     turns:[{at:at(32),end:at(30.5)}],outcomes:[outcome({title:'Validated dataset from the owner capture',ticket:ticket('9','Validated dataset from the owner capture'),
       events:[event('Working',29),event('Waiting',12,'w/developer',{detail:"Waiting for the owner's capture of the Registry dataset (run ledger-lab capture on the owner's machine)"})]})]});
@@ -396,7 +396,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
     ...ask,ruleCard:{summary:['Secrets in imported text kept getting through.','Check imported text for three supported forms.',
       'Would refuse: files that contain a password.'] as [string,string,string],why:'This proposal needs your decision.',
     fullRule:'Check only the three supported forms.\n\n'+('A long description of how the rule applies near the limit. '.repeat(28))+'End of rule.'},
-    suggestions:[{...ask.suggestions[0]!,label:'Use the proposed rule',why:'Gives the work a concrete rule.',consequence:'Apply the proposed limit.'},
+    suggestions:[{...ask.suggestions[0]!,label:'Use the proposed ruling',why:'Gives the work a concrete ruling.',consequence:'Apply the proposed limit.'},
       {...ask.suggestions[1]!,label:'Keep trying under the current wording',consequence:'Work may stop again.'}]}}}))};
   const decision = {id:'D-5e1f2a9c',kind:'rule' as const,title:'One total market-data reader per record',by:'orchestrator' as const,status:'active' as const,at:at(12),
     text:'Settled by Orchestrator (conservative), ruling 1 for "boundary: market data": One total market-data reader per record.\nRule: every price and action record is parsed once into a typed record or a scoped rejection.',

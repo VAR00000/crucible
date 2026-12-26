@@ -1,5 +1,6 @@
 import {posix} from 'node:path';
 import {fileAt,repositoryGit} from './affected-checks.ts';
+import {azurePipelineFiles} from './ci-check.ts';
 import type {MeasureChange} from './measure-verdict.ts';
 
 const testPath=/(?:^|\/)(?:[Tt]ests?|specs?|__tests__|__snapshots__|e2e|bench(?:es|marks?)?|[^/]+\.Tests?)\/|(?:^|\/)(?:tests?|spec|bench)\.[^/]+$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|(?:[._-](?:[Tt]ests?|spec|bench)|[a-z\d]Tests?)\.[^/]+$/;
@@ -13,7 +14,7 @@ const settingPath=new RegExp([
   String.raw`(?:^|/)(?:setup\.cfg|setup\.py|tox\.ini|pytest\.ini|mypy\.ini|noxfile\.py)$`,
   String.raw`(?:^|/)(?:(?:GNU)?[Mm]akefile|[Jj]ustfile|CMakeLists\.txt|pom\.xml|build\.gradle(?:\.kts)?)$`,
   String.raw`\.(?:csproj|fsproj|vbproj|props|targets|runsettings)$`,
-  String.raw`^\.github/workflows/|(?:^|/)azure-pipelines[^/]*\.ya?ml$`,
+  String.raw`^\.github/workflows/|^\.azuredevops/.*\.ya?ml$|(?:^|/)azure-pipelines[^/]*\.ya?ml$`,
   String.raw`^(?:crucible|herdr-factory|\.factory/project)\.json$`,
 ].join('|'));
 /** package.json keys that name, publish or feed the package; every other key can steer a build or a check. */
@@ -51,12 +52,14 @@ function checkScripts(cwd:string,base:string):Set<string>{
       else collect(item);
     }
   };
-  collect(json(fileAt(cwd,base,'crucible.json')??fileAt(cwd,base,'herdr-factory.json')??fileAt(cwd,base,'.factory/project.json')));
+  const config=json(fileAt(cwd,base,'crucible.json')??fileAt(cwd,base,'herdr-factory.json')??fileAt(cwd,base,'.factory/project.json'));
+  collect(config);
+  const pipelines=azurePipelineFiles(config?.checks);
   const named=new Set(commands);
   for(const [name,command] of Object.entries(record(json(fileAt(cwd,base,'package.json'))?.scripts)))
     if(typeof command==='string'&&(named.has(name)||/build|test|lint|check|type|bench|size|cover|verify|format|ci/i.test(name)))commands.push(command);
   return new Set(commands.flatMap(command=>command.split(/[\s"'`;&|()=,]+/)).filter(Boolean).map(token=>posix.normalize(token.replaceAll('\\','/')))
-    .filter(path=>!sourcePath.test(path)));
+    .filter(path=>!sourcePath.test(path)).concat(pipelines));
 }
 
 const trivial=/^(?:[^\p{L}\p{N}]*|import\b.*|from\b.*|\}? ?from .*|(?:const|let|var) .*\brequire\(.*|using [\w.]+;|\/\/.*|#(?!\[|define\b).*|\/?\*.*)$/u;

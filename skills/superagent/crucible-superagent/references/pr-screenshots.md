@@ -3,7 +3,7 @@
 A project with the running-app check (`appEvidence`) has screenshots of its deliveries. Add them after the PR exists, so a failed upload never costs the PR.
 
 1. Find them: `evidence.screenshots` in `crucible status --intake <id> <outcome> --as <name> --json`, with the delivered commit, a directory and the image paths inside it. When the PR carries several outcomes, use the newest delivered one that has them. Without that field there is nothing to add.
-2. Check the repository's visibility. In a private repository only people with access can open an uploaded image. In a public one anyone can, so add screenshots there only when the human asked for them.
+2. Check the repository's visibility. In a private repository only people with access can open an uploaded image. In a public one anyone can, so add screenshots there only when the owner asked for them.
 3. Open each image. Leave out any that you cannot open, that shows real personal data or credentials, or that shows nothing this PR changes. Treat an upload as permanent.
 4. Upload them with the provider's own upload; never commit the images or send them to another host.
    - GitHub: `gh pr edit <number> --attach "<path>#<what it shows> (<short commit>)"`, with one `--attach` per image and no body option: gh then keeps the description and appends the images. This needs gh 2.99 or newer, signed in with `gh auth login` or a personal access token. If the description still shows an earlier delivery's screenshots, remove only those first.

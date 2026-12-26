@@ -9,6 +9,10 @@ import { test } from 'node:test';
 import { acquireSourceSlot, releaseSourceSlot, type SourceSlot } from '../src/temporal/source-slots.mjs';
 import { readParallelism, ticketAdmission } from '../src/runtime/machine-probe.ts';
 import { GB } from '../src/runtime/parallelism.ts';
+import { asyncLocalStorage, type Context } from '@temporalio/activity';
+import { Connection } from '@temporalio/client';
+import { admitGoalSlot } from '../src/temporal/goal-preparation.ts';
+import { admitDispatch, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
 import { goalView, type GoalFacts } from '../src/dashboard/dashboard-model.ts';
 
 test('the machine limit queues tickets in order; the retired machine lease setting creates no lease store', async t => {
@@ -40,6 +44,30 @@ test('the machine limit queues tickets in order; the retired machine lease setti
   assert.equal(await acquire('b'), true);
   assert.ok(decisions.every(limit => limit === 1));
   assert.equal(existsSync(leaseDirectory), false, 'admission must leave the account lease directory absent');
+});
+
+test('a ticket that only waits for its cloud Developer leaves the machine to the next ticket, until its checks start here (#1250)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-cloud-slots-')), repo = join(root, 'repo');
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const connection = Connection.lazy({ address: '127.0.0.1:7233' });
+  t.after(() => connection.close());
+  const runId = '00000000-0000-4000-8000-000000000001';
+  const client = { withDeadline: (_: number, run: () => Promise<unknown>) => run(), workflow: { connection, options: { namespace: 'default' },
+    getHandle: () => ({ describe: async () => ({ status: { name: 'RUNNING' } }), query: async () => ({}) }) } };
+  const context = { client, info: { workflowExecution: { workflowId: 'goal', runId }, workflowNamespace: 'default' } } as unknown as Context;
+  const project = { id: 'p', repo, target: 'main', checks: [] };
+  const machine = { cores: 2, totalMemory: 8 * GB, freeMemory: 4 * GB, cpu: 0.2, at: Date.now() };
+  const admit = (key: string) => asyncLocalStorage.run(context, () => admitGoalSlot(project, undefined, `goal/${runId}/${key}`, undefined, () => machine));
+  const slot = (key: string, name: string) => ({ repo, ticket: `goal/outcome/${key}`, owner: `goal/outcome/${key}/${name}`, sample: machine, maxRemote: 2 });
+  assert.equal(await admit('a'), true);
+  assert.equal(await admit('b'), false, 'two cores run one ticket at a time');
+  await admitDispatch({ ...slot('a', 'developer'), kind: 'remote' });
+  assert.equal(await admit('b'), true, 'nothing of the first ticket runs on this machine');
+  await admitDispatch({ ...slot('b', 'developer'), kind: 'remote' });
+  await releaseDispatch(slot('a', 'developer'));
+  assert.equal(await admit('c'), false, 'the first ticket is back for its checks');
+  await admitDispatch({ ...slot('a', 'check'), kind: 'local' });
+  assert.equal(await admit('c'), false);
 });
 
 test('a ticket held by the machine limit says so instead of "Waiting to start"', () => {

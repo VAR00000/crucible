@@ -12,6 +12,7 @@ import {Worker} from '@temporalio/worker';
 import {GitDelivery} from '../../src/project/git.ts';
 import {remoteCi} from '../../src/checks/remote-ci.ts';
 import * as activities from '../../src/temporal/activities.mjs';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 
 const source=`const fs=require('node:fs'),git=(...args)=>require('node:child_process').execFileSync('git',args,{encoding:'utf8'}).trim();`;
@@ -38,7 +39,8 @@ const startTemporal=sharedTemporalService({...activities,
     return failure;
   },
   inspectRemoteCi:(request,destination,run)=>cases.get(request.repo).driver.inspect(request,destination,run,signal()),
-  removeRemoteCi:(request,destination)=>cases.get(request.repo).driver.cleanup(request,destination,signal()),
+  removeRemoteCi:(request,destination)=>cases.get(request.repo).mode==='kept branch'?'Could not confirm removal of the temporary CI branch.':
+    cases.get(request.repo).driver.cleanup(request,destination,signal()),
   runRemoteCiExport:async request=>{
     const fixture=cases.get(request.repo);
     fixture.exports.push(request);
@@ -59,19 +61,20 @@ const startTemporal=sharedTemporalService({...activities,
     assert.equal(receipt.candidate,outcome.verification.candidate);
     assert.equal(readFileSync(join(receipt.directory,'ci-evidence.json'),'utf8'),readFileSync(join(verifier.directory,`ci-${receipt.identity}.json`),'utf8'));
     const missing=await activities.deliverCandidate(owner,review,{...outcome,ciChecks:[]},policy,verifier,...rest);
-    assert.match(missing.finding??'',/Required remote CI evidence is incomplete/);
+    assert.match(missing.finding??'',/Required hosted CI evidence is incomplete/);
     if(receipt.initialFailure){
       const afterCiGate=await activities.deliverCandidate(owner,review,{...outcome,integrationChecks:[]},policy,verifier,...rest);
       assert.match(afterCiGate.finding??'',/Required check evidence is incomplete/);
     }
-    assert.equal(await git.command(cases.get(review.project.repo).bare,'show-ref'),`${review.base} refs/heads/main`);
+    if(cases.get(review.project.repo).mode!=='kept branch')
+      assert.equal(await git.command(cases.get(review.project.repo).bare,'show-ref'),`${review.base} refs/heads/main`);
     return {status:'delivered',commit:receipt.candidate,base:receipt.base,policyHash:policy.policyHash};
   },
 });
 
-for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','green acceptance','cancel',
+for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','kept branch','green acceptance','cancel',
   'export retry succeeds','export retry fails']) {
-  test(`remote CI ${mode}`,{timeout:80_000},async()=>{
+  test(`hosted CI ${mode}`,{timeout:80_000},async()=>{
     const server=await startTemporal(),client=new Client({connection:server.connection, namespace: server.namespace});
     await server.run(async()=>{
       const id=randomUUID(),root=mkdtempSync(join(tmpdir(),'hf-ci-workflow-')),repo=join(root,'repo'),bare=join(root,'remote.git');
@@ -109,7 +112,7 @@ for (const mode of ['local failure','red repair','service recovery','service dea
       const exportMode=mode.startsWith('export retry');
       const configured=exportMode?{...ciCheck,export:{repository:'fixture/public',base:'main',author:'CI <ci@example.invalid>'}}:
         mode.endsWith('deadline')?{...ciCheck,timeoutMs:pollingTimeoutMs}:ciCheck;
-      const project={id:'ci-fixture',repo,target:'main',maxRepairRounds:['red repair','queued deadline','export retry fails'].includes(mode)?1:0,
+      const project={id:'ci-fixture',repo,target:'main',maxRepairRounds:['red repair','queued deadline','pipeline deadline','export retry fails'].includes(mode)?1:0,
         checks:[{name:'Integration',kind:'test',tier:'full',executable:process.execPath,args}],ciChecks:[configured]};
       let polls=0,notify;
       const firstPoll=new Promise(resolve=>{notify=resolve;});
@@ -128,7 +131,7 @@ for (const mode of ['local failure','red repair','service recovery','service dea
       const exports=[],retryStarted=Promise.withResolvers(),releaseRetry=Promise.withResolvers();
       cases.set(repo,{bare,order,pushes,driver,exports,mode,retryStarted,releaseRetry});
       const handle=await client.workflow.start('invocationProof',{workflowId:id,taskQueue:server.taskQueue,
-        args:[author,[],{project,base,invocation:verifier,repair:true,deliver:true}]});
+        args:[author,[],{project,base,invocation:verifier,repair:true,deliver:true,livePatches:livePatchIds}]});
       if(mode==='cancel'){
         await Promise.race([firstPoll,handle.result().then(()=>{throw Error('CI wait never began');})]);
         await handle.cancel();
@@ -173,8 +176,12 @@ for (const mode of ['local failure','red repair','service recovery','service dea
           assert.match(result.ciChecks[0].reason,/CI fixture service is unavailable/);
         }else if(mode==='pipeline deadline'){
           assert.equal(result.ciChecks?.[0]?.conclusion,'timed_out');
+          // A slow pipeline is nothing the Developer can repair, so no round is spent on it (#1242).
+          assert.equal(result.ciChecks[0].status,'unavailable');
+          assert.equal(result.repairs,0);
           assert.equal(result.verification?.checkFailure?.kind,'ci');
-          assert.match(result.verification?.findings[0]??'',/Stopped after 0 repair rounds/);
+          assert.match(result.verification?.findings[0]??'',/took too long.*actions\/runs\/101 The run took longer than the 4 seconds this project allows.*timeoutMs/);
+          assert.match(result.verification?.resumeCondition??'',/Re-check/);
         }else if(mode==='queued deadline'){
           assert.equal(result.ciChecks?.[0]?.status,'unavailable');
           assert.equal(result.ciChecks?.[0]?.conclusion,'queued');
@@ -188,12 +195,13 @@ for (const mode of ['local failure','red repair','service recovery','service dea
           assert.equal(result.repairs,mode==='red repair'?1:0);
           if(mode==='red repair')assert.ok(result.repairHistory.attempts.some(attempt=>attempt.ciChecks?.[0]?.conclusion==='failure'));
           if(mode==='service recovery')assert.ok(polls>1);
+          if(mode==='kept branch')assert.match(result.ciChecks[0].reason,/temporary branch crucible\/ci\/\S+ could not be deleted.*right to delete/);
           assert.ok(existsSync(join(result.ciChecks[0].directory,'ci-evidence.json')));
         }
       }
-      const expectedReviews=['red repair','service recovery','green acceptance','export retry succeeds'].includes(mode)?1:0;
+      const expectedReviews=['red repair','service recovery','kept branch','green acceptance','export retry succeeds'].includes(mode)?1:0;
       assert.equal(readFileSync(order,'utf8').trim().split(/\r?\n/).filter(stage=>stage==='reviewed').length,expectedReviews);
-      assert.equal(await git.command(bare,'show-ref'),`${base} refs/heads/main`,mode);
+      if(mode!=='kept branch')assert.equal(await git.command(bare,'show-ref'),`${base} refs/heads/main`,mode);
     });
   });
 }

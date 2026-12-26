@@ -415,9 +415,9 @@ export function planOnlyRefusal(store:FactoryStore,actor:SuperagentActor|undefin
     `Once they tell you to start it, run crucible delegate ${intake.id} ${intake.revision} --as ${actor.name} (this needs owner authority for the project; without it, the owner runs it).`;
 }
 
-/** What only the owner may answer: integrating on the final reviewer's pass without its evidence (#61), and changing a recorded rule (#1119). */
+/** What only the owner may answer: integrating on the final reviewer's pass without its evidence (#61), and changing a recorded invariant (#1119). */
 export const ownerOnlyAnswer=(answer:{acceptFinalReview?:true;amendment?:string}):string|undefined=>
-  answer.acceptFinalReview?'Integrating on the final reviewer\'s pass without its evidence':changedRules(answer.amendment??'').length?'Changing a recorded rule':undefined;
+  answer.acceptFinalReview?'Integrating on the final reviewer\'s pass without its evidence':changedRules(answer.amendment??'').length?'Changing a recorded invariant':undefined;
 
 /** Why a superagent may not choose this offered answer, or undefined. */
 export function ownerOnlyAnswerRefusal(superagents:SuperagentQueue,actor:SuperagentActor|undefined,project:string|null|undefined,

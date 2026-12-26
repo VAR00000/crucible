@@ -11,7 +11,7 @@ import {processTemporalConsoleTurn} from './temporal-delegation.ts';
 import {ensureTemporalRoute} from '../project/temporal-route.ts';
 
 const requests:Record<DraftableSetupFinding['kind'],string>={
-  architecture:'Draft the complete root ARCHITECTURE.md with a ## Invariants section containing numbered, verifiable rules. Use existing architecture notes and source as evidence.',
+  architecture:'Draft the complete root ARCHITECTURE.md with a ## Invariants section containing numbered, verifiable invariants. Use existing architecture notes and source as evidence.',
   decisions:'Draft decision records for evidenced decisions in docs/adr. Include a proposed path for each record and identify decisions that still need the owner’s input.',
   checks:'Draft the checks array for crucible.json using the repository’s actual test tooling. Include the command, arguments, and any setup the commands require.',
   tracker:'Draft the tracker setting for crucible.json if the repository identifies a supported tracker. Otherwise ask the owner which tracker and destination to use.',

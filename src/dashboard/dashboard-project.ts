@@ -184,13 +184,13 @@ export async function readDashboardProject(state:string,id:string,{copiedState=f
   } finally {store.close();}
 }
 
-/** The project's Rules section at its registered repository and target; contract coverage supplies tagged-test enforcement. */
+/** The project's Invariants section at its registered repository and target; contract coverage supplies tagged-test enforcement. */
 function projectRules(project:Project,coverage:DashboardContractCoverage,view:NonNullable<SetupOptions['view']>,now:number){
   try{
     const tags=new Map((optionalProjectContract(project.repo)?.invariants??[]).flatMap(item=>item.kind==='testable'?[[item.id,item.test_tag]]:[]));
     const contract=coverage.invariants?.map(({id,status})=>({id,status,...(tags.get(id)?{tag:tags.get(id)}:{})}));
     return readProjectRules({project,view,...(contract?{contract}:{}),now});
-  }catch{return {problem:'The rules could not be read.'};}
+  }catch{return {problem:'The invariants could not be read.'};}
 }
 
 async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean) {

@@ -212,10 +212,43 @@ test('GitHub creation keeps Git subprocesses in the initialized repository',asyn
   }finally{mock.mock.restore();syncBuiltinESMExports();}
 });
 
+test('init creates the repository in an Azure DevOps project and pushes it',async t=>{
+  const {root,env,git}=scratch(t),tools=fakeTrackerTools(root),{GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG}=tools.env;
+  Object.assign(env,{GH_EXECUTABLE,AZ_EXECUTABLE,FAKE_TRACKER_LOG});
+  const make=async(name:string,more:NodeJS.ProcessEnv={},push=true)=>{
+    const repo=join(root,name),bare=join(root,name+'.git');
+    git(root,'init','-q','--bare','-b','main',bare);
+    if(push)git(root,'config','--global',`url.${bare.replaceAll('\\','/')}.insteadOf`,`https://dev.azure.com/acme/Shop/_git/${name}`);
+    return {repo,bare,result:await initRepository({directory:repo,env:{...env,...more},azure:{organization:'acme',project:'Shop'}})};
+  };
+  const {repo,bare,result}=await make('new-tool');
+  assert.match(result.messages.join('\n'),/Created the Azure DevOps repository acme\/Shop\/new-tool and pushed main/);
+  assert.deepEqual(tools.calls().map(call=>call.args.slice(0,6)),[['repos','create','--name','new-tool','--project','Shop']]);
+  assert.equal(git(repo,'config','remote.origin.url'),'https://dev.azure.com/acme/Shop/_git/new-tool');
+  assert.equal(git(bare,'rev-parse','main'),git(repo,'rev-parse','HEAD'));
+  assert.deepEqual(loadProject(join(repo,'crucible.json')).tracker,{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
+  assert.match((await make('empty',{FAKE_AZ_REPO_SIZE:'0'})).result.messages.join('\n'),/Pushed main to .*acme\/Shop\/empty, which was still empty/);
+  await assert.rejects(make('used',{FAKE_AZ_REPO_SIZE:'120'}),/already has a repository used with commits/);
+  // An origin in that project is used as it is, another one never replaced.
+  const before=tools.calls().length;
+  git(root,'config','--global','--unset-all',`url.${bare.replaceAll('\\','/')}.insteadOf`);
+  assert.match((await initRepository({directory:repo,env,force:true,azure:{organization:'acme',project:'shop'}})).messages.join('\n'),/init created no repository/);
+  await assert.rejects(initRepository({directory:repo,env,force:true,azure:{organization:'acme',project:'Other'}}),/origin already points at/);
+  assert.ok(tools.calls().slice(before).every(call=>call.args[1]!=='create'));
+  // Through the real command line, which has to know that the option takes a value.
+  const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url)),planned=join(root,'planned');
+  assert.match(execFileSync(process.execPath,[cli,'init',planned,'--azure-devops','acme/Shop','--dry-run','--state',join(root,'cli-state')],
+    {cwd:root,env,encoding:'utf8'}),/Create the repository planned in the Azure DevOps project acme\/Shop/);
+});
+
 test('init arguments: directory, repeated checks, backend and GitHub options',()=>{
   assert.deepEqual(parseInitArguments(['proj','--check','a=x y','--check','b=z','--backend-cli','claude','--model','m','--reasoning','medium','--github','--public','--force']),
     {directory:'proj',checks:['a=x y','b=z'],backend:{cli:'claude',model:'m',reasoning:'medium'},github:{visibility:'public'},force:true});
   assert.deepEqual(parseInitArguments(['--github','acme/tool']),{directory:'.',github:{repository:'acme/tool'}});
+  assert.deepEqual(parseInitArguments(['--azure-devops','acme/My shop/tool']),{directory:'.',azure:{organization:'acme',project:'My shop',repository:'tool'}});
+  assert.deepEqual(parseInitArguments(['--azure-devops','https://dev.azure.com/acme/Shop/_git/tool']).azure,{organization:'acme',project:'Shop',repository:'tool'});
+  assert.throws(()=>parseInitArguments(['--azure-devops','acme']),/organization\/project/);
+  assert.throws(()=>parseInitArguments(['--azure-devops','acme/Shop','--github']),/either --github or --azure-devops/);
   assert.throws(()=>parseInitArguments(['--private']),/only with --github/);
   assert.throws(()=>parseInitArguments(['--model']),/needs a value/);
 });

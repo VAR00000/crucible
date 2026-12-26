@@ -85,7 +85,7 @@ export async function bootstrapChecks(git,workspace,candidate,project){
   try{
     const declared=loadProject(join(project.repo,file),text);
     if(declared.bootstrap)throw Error('`checks` is still empty');
-    if(declared.ciChecks?.length)throw Error('Complete bootstrap with local checks before enabling remote CI in the project configuration');
+    if(declared.ciChecks?.length)throw Error('Complete bootstrap with local checks before enabling hosted CI in the project configuration');
     const {bootstrap:_bootstrap,...rest}=project;
     return {...rest,checks:declared.checks};
   }catch(error){

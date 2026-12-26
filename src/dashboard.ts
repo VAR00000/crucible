@@ -5,6 +5,10 @@ import {existsSync,lstatSync,readdirSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {peerMayMintSession,peerRefusal} from './dashboard/dashboard-peer.ts';
+import {normalizedCostState,readCostLedger,readBudgetFile} from './checks/cost-budget.ts';
+import {globalFile} from './checks/planning-budget.ts';
+import {resolveUsageReport,usageHistoryStart,type UsageReportSettings} from './checks/usage-report.ts';
+import {prepareUsage,ticketUsage,usageAnalysis,usageQuery,usageReport,type UsageRow} from './dashboard/dashboard-usage.ts';
 import {DashboardData} from './dashboard/dashboard-data.ts';
 import {readProjectTrackerQueue} from './dashboard/dashboard-tracker.ts';
 import {readDashboardProject} from './dashboard/dashboard-project.ts';
@@ -33,6 +37,9 @@ const assets = join(factoryRoot,'tools','dashboard');
 const files = new Map<string,[string,string]>([
   ['/',[join(assets,'index.html'),'text/html; charset=utf-8']],
   // The Projects page is the same page; the script draws it for this path.
+  ['/usage',[join(assets,'index.html'),'text/html; charset=utf-8']],
+  ['/usage-charts.js',[join(assets,'usage-charts.js'),'text/javascript; charset=utf-8']],
+  ['/usage.js',[join(assets,'usage.js'),'text/javascript; charset=utf-8']],
   ['/projects',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/project',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/whats-new',[join(assets,'index.html'),'text/html; charset=utf-8']],
@@ -46,11 +53,13 @@ const files = new Map<string,[string,string]>([
   ['/dashboard.css',[join(assets,'dashboard.css'),'text/css; charset=utf-8']],
   ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
   ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
+  ['/opening.js',[join(assets,'opening.js'),'text/javascript; charset=utf-8']],
+  ['/loom.js',[join(assets,'loom.js'),'text/javascript; charset=utf-8']],
   ['/project-graph.js',[join(assets,'project-graph.js'),'text/javascript; charset=utf-8']],
   ['/project-view.js',[join(assets,'project-view.js'),'text/javascript; charset=utf-8']],
   ['/rules-view.js',[join(assets,'rules-view.js'),'text/javascript; charset=utf-8']],
   ['/manifest.webmanifest',[join(assets,'manifest.webmanifest'),'application/manifest+json; charset=utf-8']],
-  ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','logo-64.png','logo-128.png','icon-192.png','icon-512.png']
+  ...['favicon-16.png','favicon-32.png','apple-touch-icon.png','mark.png','icon-192.png','icon-512.png']
     .map(name=>['/'+name,[join(assets,'icons',name),'image/png']] as [string,[string,string]]),
   ['/favicon.ico',[join(assets,'icons','favicon.ico'),'image/x-icon']],
   // The serif of the titles; the licence stands beside the files.
@@ -83,7 +92,7 @@ process.on('unhandledRejection',error=>processError('unhandledRejection',error))
 process.once('exit',code=>log('stop',{reason:stopReason??(code===0?'event loop drained':'process exit'),code}));
 const port = Number(option('--port') ?? (preview?0:8240));
 if (!Number.isInteger(port)||port<0||port>65535) throw Error('Dashboard port must be between 0 and 65535');
-if (!fixture && !existsSync(join(state,'factory.sqlite'))) throw Error('Select an existing Factory state with --state');
+if (!fixture && !existsSync(join(state,'factory.sqlite'))) throw Error('Select an existing Crucible state with --state');
 const temporalUi = new URL(process.env.HERDR_TEMPORAL_UI ?? 'http://localhost:8233');
 if (!['http:','https:'].includes(temporalUi.protocol)) throw Error('Temporal UI must use HTTP or HTTPS');
 const identity = codeIdentity();
@@ -106,6 +115,27 @@ let snapshotJson:string|undefined;
 let publishedProjects:DashboardView['projects']=[];
 let refreshedAt:string|undefined;
 let latestView:DashboardView|undefined;
+let usageRead:ReturnType<typeof readUsage>|undefined;
+/** This installation's recorded use joined with the latest snapshot. A fixture never opens the host account's ledger. */
+function readUsage(settings:UsageReportSettings,goal?:string){
+  if(fixture){
+    const {usage,...view}=JSON.parse(readFileSync(fixture,'utf8')) as DashboardView&{usage?:{rows?:UsageRow[];machine?:{tokens:number;partial:boolean}}};
+    if(usage&&!usage.rows)throw Error('The fixture has no readable usage.');
+    return {prepared:prepareUsage((usage?.rows??[]).filter(row=>goal===undefined||row.goal===goal),view,Date.parse(view.at)||Date.now()),machine:usage?.machine};
+  }
+  const view=latestView,prices=readBudgetFile(globalFile(),'global').prices;
+  if(!view)throw Error('The first snapshot is not ready.');
+  return readCostLedger(state,ledger=>{
+    const rows:UsageRow[]=[],scope={goal,since:usageHistoryStart(settings)};
+    for(let after:number|undefined=0;after!==undefined;){
+      const page=ledger.usagePage(normalizedCostState(state),prices,after,undefined,scope);
+      for(const row of page.rows)rows.push(row);
+      after=page.next;
+    }
+    const today=goal===undefined?ledger.machineSpend(prices):undefined;
+    return {prepared:prepareUsage(rows,view,Date.now()),machine:today&&{tokens:today.tokens,partial:!!(today.unknown||today.inFlight)}};
+  })??{prepared:prepareUsage([],view,Date.now()),machine:undefined};
+}
 let body = '';
 let refreshing:Promise<void>|undefined;
 let refreshingWatcher=false;
@@ -233,7 +263,7 @@ async function serialize(view:DashboardView){
   const inputs=[release,watcherOverflow,openStalls,agents,!!superagent,ownerTokens,signInNotices];
   if(serialized?.view!==view||!isDeepStrictEqual(serialized.inputs,inputs)){
     let decorated={...view,...release};
-    if(preview)decorated={...decorated,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to the Factory.',...decorated.banners]};
+    if(preview)decorated={...decorated,banners:['Read-only preview of '+state+' (started '+previewSince+'): actions are not sent to Crucible.',...decorated.banners]};
     else if(watcherOverflow)decorated={...decorated,banners:[...decorated.banners,'Watcher queue unavailable. Oldest buffered observations were dropped.']};
     if(signInNotices.length)decorated={...decorated,banners:[...decorated.banners,...signInNotices]};
     if(superagent)decorated=withSuperagentDashboard(decorated,superagent);
@@ -274,8 +304,8 @@ function update(watchTick=true):Promise<void> {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException|undefined)?.code;
       problem = fixture ? 'The fixture could not be read.' :
-        code==='SQLITE_BUSY'||code==='SQLITE_LOCKED' ? 'The Factory database is busy; showing the last snapshot.' :
-        'The dashboard could not read Factory state; showing the last snapshot.';
+        code==='SQLITE_BUSY'||code==='SQLITE_LOCKED' ? 'The Crucible database is busy; showing the last snapshot.' :
+        'The dashboard could not read Crucible state; showing the last snapshot.';
       log('poll-error',{stack:errorStack(error)});
     }
     if(details||problem){
@@ -322,7 +352,7 @@ function peerOfSocket(socket:IncomingMessage['socket']){
 const recentLocalSignIns=()=>sessions.recentLocalSessions().map(item=>
   `A browser on this machine signed in from the page at ${new Date(item.created).toISOString()} (process ${item.pid??'unknown'}, no link). If that was not you, run crucible dashboard --revoke.`);
 
-const dashboardPages=['/','/superagent','/projects','/project','/whats-new'];
+const dashboardPages=['/','/usage','/superagent','/projects','/project','/whats-new'];
 async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
   response.setHeader('X-Content-Type-Options','nosniff');
@@ -376,7 +406,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     const peer=localSignInPossible()?await peerOfSocket(request.socket):undefined;
     if (!peer?.ok) {
       if (peer) log('local-signin',{ok:false,refused:peer.reason});
-      json(403,{ok:false,message:peer?peer.reason+' '+peerRefusal:'Signing in from the page works only in a browser on the Factory machine, at '+localOwnerOrigin+'. Run crucible dashboard instead.'});return;
+      json(403,{ok:false,message:peer?peer.reason+' '+peerRefusal:'Signing in from the page works only in a browser on the machine that runs Crucible, at '+localOwnerOrigin+'. Run crucible dashboard instead.'});return;
     }
     if (request.method==='GET') {response.writeHead(200,{'Content-Type':'application/json; charset=utf-8'}).end(JSON.stringify({nonce:sessions.localNonce(addressed)}));return;}
     if (request.method!=='POST') {response.writeHead(405,{Allow:'GET, POST'}).end();return;}
@@ -420,6 +450,27 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     return;
   }
   if (request.method!=='GET' && request.method!=='HEAD') {response.writeHead(405,{Allow:'GET, HEAD'}).end();return;}
+  if(url.pathname==='/api/usage'||url.pathname==='/api/usage/ticket'){
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    if(preview){json(200,{problem:'Usage history is unavailable in a copied installation.'});return;}
+    try{
+      const settings=resolveUsageReport(),params=url.searchParams,safe=(value:unknown)=>json(200,fixture?value:JSON.parse(reportOutput(state,{copiedState:preview,ownerTokens:nativeOwnerTokens(state,preview)}).json(value)));
+      const goal=params.get('goal');
+      if(url.pathname==='/api/usage/ticket'){
+        if(!goal){json(400,{problem:'Name a goal.'});return;}
+        safe(ticketUsage(readUsage(settings,goal).prepared,goal,params.get('ticket')??undefined));
+        return;
+      }
+      // The ledger is read once for the choices the owner makes in quick succession.
+      if(!usageRead||fixture||params.get('fresh')==='1'||Date.now()-usageRead.prepared.now>30_000)usageRead=readUsage(settings);
+      const {prepared,machine}=usageRead,query=usageQuery(params,prepared.now);
+      safe(params.get('export')==='1'?usageAnalysis(prepared,query,settings):{asOf:new Date(prepared.now).toISOString(),...usageReport(prepared,query,settings,machine)});
+    }catch(error){
+      log('usage-error',{stack:errorStack(error)});
+      json(503,{problem:'Usage history is unavailable.'});
+    }
+    return;
+  }
   if (url.pathname==='/api/project') {
     if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
     response.setHeader('Cache-Control','no-store');
@@ -469,7 +520,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     // The time of this response, per response: a snapshot served again after a failed refresh keeps its old reach answer, and the page
     // measures that answer's age against this stamp (#928). In a header, so the cached body and the page's change check are untouched.
     response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8',...fixture?{}:{'X-Served-At':new Date().toISOString()}});
-    const text = body || JSON.stringify({problem:'Reading Factory state…'});
+    const text = body || JSON.stringify({problem:'Reading Crucible state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
     response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'","canonicalOrigin":"'+localOwnerOrigin+'","originConfigured":'+config.origins.includes(addressed)+',"localSignIn":'+(!owner&&localSignInPossible())+','+(preview?'"notificationSettings":false,':'')+text.slice(1));
@@ -520,7 +571,7 @@ server.listen(port,'127.0.0.1',()=>{
   }
   if (!fixture) poll = setInterval(update,3000).unref();
   void update();
-  console.log('Factory dashboard http://127.0.0.1:'+listening+(fixture?' (fixture '+fixture+')':' for '+state));
+  console.log('Crucible dashboard http://127.0.0.1:'+listening+(fixture?' (fixture '+fixture+')':' for '+state));
   if(previewKey){
     const origin=previewOrigin??(process.send?undefined:previewAccess.origins[0])??ownerOrigin(credentialState,listening);
     const link=ownerLink(origin,previewKey,instance);

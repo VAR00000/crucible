@@ -46,8 +46,9 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
 }
 
 export function assertRetainedContributionInvocation(expected,actual){
-  const {stdin,stdinArtifact,...identity}=expected;
-  const {stdin:actualStdin,stdinArtifact:actualArtifact,...actualIdentity}=actual;
+  // The purpose only labels the run in the usage report: a retry carries one, the checkpoint it is compared with does not.
+  const {stdin,stdinArtifact,purpose:_expectedLabel,...identity}=expected;
+  const {stdin:actualStdin,stdinArtifact:actualArtifact,purpose:_actualLabel,...actualIdentity}=actual;
   // A mismatch is permanent: retrying the same comparison can never succeed.
   if(!isDeepStrictEqual(actualIdentity,identity))throw ApplicationFailure.nonRetryable('Resume invocation identity does not match retained execution','RetainedInvocationMismatch');
   const sameArtifact=isDeepStrictEqual(stdinArtifact,actualArtifact);

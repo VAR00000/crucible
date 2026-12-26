@@ -98,7 +98,7 @@ test('a running goal, a Factory process or an unverifiable Temporal keeps the ol
  const home=await legacyHome(t);
  const refusals:[StateMigrationChecks,RegExp][]=[
   [{runningGoals:async()=>[{workflowId:'goal-7'}],processes:()=>[]},/1 goal\(s\) still running: goal-7/],
-  [{runningGoals:async()=>[],processes:()=>['node.exe (PID 42)']},/Factory processes still use it: node\.exe \(PID 42\)/],
+  [{runningGoals:async()=>[],processes:()=>['node.exe (PID 42)']},/Crucible processes still use it: node\.exe \(PID 42\)/],
   [{runningGoals:async()=>{throw Error('connection refused');},processes:()=>[]},/running goals could not be verified \(connection refused\)/],
  ];
  for(const [checks,reason] of refusals){

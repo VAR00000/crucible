@@ -16,10 +16,10 @@ const snapshot=()=>({...structuredClone(states['phone-run']!),projectDetails:{[p
     maxRepairRounds:5,triage:{narrowingRounds:2},budgets:{},caseListRequired:false},
   readiness:[],rules:rulesFixture(now,project),
 }}}) as unknown as DashboardView;
-const section=(page:Page)=>page.getByRole('region',{name:'Rules',exact:true});
+const section=(page:Page)=>page.getByRole('region',{name:'Invariants',exact:true});
 /** The one guide link in this part of the page opens a document this repository publishes, in a new tab. */
 async function guideLink(part:Locator){
-  const link=part.getByRole('link',{name:'Rule or check? How to choose'});
+  const link=part.getByRole('link',{name:'Invariant or check? How to choose'});
   assert.equal(await link.count(),1);
   const url=await link.getAttribute('href');
   const path=/^https:\/\/github\.com\/VAR00000\/crucible\/blob\/canary\/(docs\/[\w-]+\.md)$/.exec(url??'')?.[1];
@@ -33,22 +33,22 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
   const page=await open('phone-run',{width:1440,height:1000,path:'/project?project='+project,snapshot:snapshot(),errors});
   try{
     const rules=section(page);
-    await rules.getByRole('heading',{name:'Rules',level:2}).waitFor();
-    await rules.getByText('read-only: change rules through your superagent.').waitFor();
+    await rules.getByRole('heading',{name:'Invariants',level:2}).waitFor();
+    await rules.getByText('read-only: change invariants through your superagent.').waitFor();
     assert.equal(await rules.getByRole('tab').count(),4);
-    assert.equal(await rules.getByRole('tab',{selected:true}).innerText(),'Rules');
+    assert.equal(await rules.getByRole('tab',{selected:true}).innerText(),'Invariants');
     await guideLink(rules);
     // Areas come from the rule file or ID prefix; the numbered rules are Project-wide.
-    for(const area of ['Ledger rules','Access rules','Billing rules','Project-wide rules'])await rules.getByRole('table',{name:area}).waitFor();
-    const ledger=rules.getByRole('table',{name:'Ledger rules'});
+    for(const area of ['Ledger invariants','Access invariants','Billing invariants','Project-wide invariants'])await rules.getByRole('table',{name:area}).waitFor();
+    const ledger=rules.getByRole('table',{name:'Ledger invariants'});
     const row=ledger.getByRole('row',{name:/LEDGER-002/});
     assert.match(await row.innerText(),/Verifier/);
     await row.getByRole('button',{name:'LEDGER-002 on #147: Sent back, then fixed'}).waitFor();
     await row.getByRole('button',{name:'LEDGER-002 on #149: Not touched'}).waitFor();
     await ledger.getByRole('row',{name:/LEDGER-001/}).getByRole('button',{name:'LEDGER-001 on #144: Changed by your decision'}).waitFor();
     assert.match(await ledger.getByRole('row',{name:/LEDGER-001/}).innerText(),/Check/);
-    assert.match(await rules.getByRole('table',{name:'Access rules'}).getByRole('row',{name:/AUTH-001/}).innerText(),/Pending/);
-    await rules.getByRole('table',{name:'Billing rules'}).getByText('Scope typo: applies everywhere').waitFor();
+    assert.match(await rules.getByRole('table',{name:'Access invariants'}).getByRole('row',{name:/AUTH-001/}).innerText(),/Pending/);
+    await rules.getByRole('table',{name:'Billing invariants'}).getByText('Scope typo: applies everywhere').waitFor();
     // A square opens the rule's page with that delivery's evidence highlighted.
     await row.getByRole('button',{name:'LEDGER-002 on #147: Sent back, then fixed'}).click();
     const rulePage=rules.getByRole('article',{name:'LEDGER-002'});
@@ -67,7 +67,7 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     await untested.getByRole('button',{name:/AUTH-003/}).waitFor();
     assert.equal(await quiet.getByRole('button',{name:/AUTH-003/}).count(),0);
     assert.equal(await quiet.getByRole('button',{name:/BILLING-001/}).count(),0);
-    await quiet.getByRole('button',{name:/Rule 1/}).waitFor();
+    await quiet.getByRole('button',{name:/Invariant 1/}).waitFor();
     await lists.getByRole('region',{name:'Worth a real check'}).getByRole('button',{name:/LEDGER-002/}).waitFor();
     const checks=lists.getByRole('table',{name:'This project’s checks'});
     await guideLink(lists.getByRole('region',{name:'This project’s checks'}));
@@ -103,7 +103,7 @@ test('at phone width the Rules grid scrolls sideways inside its box and the page
   const page=await open('phone-run',{width:390,height:844,mobile:true,path:'/project?project='+project,snapshot:snapshot(),errors});
   try{
     const rules=section(page);
-    await rules.getByRole('table',{name:'Ledger rules'}).waitFor();
+    await rules.getByRole('table',{name:'Ledger invariants'}).waitFor();
     assert.equal(await overflow(page),0);
     const wrap=rules.locator('.rules-grid-wrap').first();
     assert.ok(await wrap.evaluate(element=>element.scrollWidth>element.clientWidth),'the grid scrolls inside its box');

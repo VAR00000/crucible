@@ -10,6 +10,7 @@ Answer a question about a dashboard or `crucible status` word from this page, in
 - **Who answers for you**: the Superagent page's panel. Per superagent: **Connected** (its chat), **Listening**, **Awake** or **Wakes automatically** (no chat, but reachable) or **Not connected**, its chat, backend, when it last reached Crucible (any command it ran), its permissions, owner authority and last actions. When none is connected or none reached Crucible in the last 24 hours, its one line (`Superagent: none connected`, `not connected` or `not seen recently`) moves to the top of every dashboard page.
 - **Draft**: an intake whose plan is not started yet. The dashboard lists it under **Drafts**.
 - **Work in progress**: the dashboard's list on **Now** with one row per running goal: **Stage** (each live ticket's step), **Who** (the agent role and model, the Runner for checks, Crucible for a merge, or nobody while it waits), **In stage** (time in that step) and **Spend** (the goal's recorded spend so far, estimated dollars; `+` when part is unknown). The owner acts through this chat, never on the page.
+- **Usage words**: **Activity** is what a run did (Planning, Implementation, Verification, Parallel review, Repairs, Re-verification, Recovery for a retry or correction, Coordination, Final review of the whole goal). **Size** (XS to XL) is the Orchestrator's estimate at planning. **First-pass delivery** needed no repair; **First verification** passed its first finished review. **Tokens / delivery** divides all use of the period by its deliveries; **Direct / delivery** is the delivered tickets' own whole use. **≥** means that some use is missing or still running.
 - **Goal**: the delivery run of one started intake. It has the same ID as its intake.
 - **Outcome / ticket**: one independently verifiable piece of a goal's plan, with its own Developer, Verifier and checks. A ticket is an outcome bound to a tracker issue (`#12`, `AB#12`) or kept local without a tracker.
 - **Bound issue**: an existing tracker issue a request names (`--issue`). With `tracker: none` it is a link only, shown on the goal without comments or state changes. The goal's tickets work its scope, and one issue can cover a whole plan (an umbrella issue). The start assigns it to the owner's account. Delivery comments on it and closes it.
@@ -19,14 +20,14 @@ Answer a question about a dashboard or `crucible status` word from this page, in
 - **Runner**: Crucible's own process that runs checks and records their results. **Verifier**: the independent reviewing agent that reads the candidate and passes or rejects it. **Developer**: the one agent that writes a ticket's change. **Orchestrator**: plans, triages repeated findings and prepares rulings.
 - **Candidate**: the Developer's commit under review. **Round**: one Developer attempt and its review.
 
-## Rules section
+## Invariants section
 
-The Project page ends with **Rules**: the project's rules (`docs/invariants/*.md` by file and ID prefix, the numbered `ARCHITECTURE.md` rules as **Project-wide**), read-only. Rules change through a delivered change to their files, which the superagent can start.
+The Project page ends with **Invariants**: the project's invariants (`docs/invariants/*.md` by file and ID prefix, the numbered `ARCHITECTURE.md` invariants as **Project-wide**), read-only. Invariants change through a delivered change to their files, which the superagent can start.
 
-- **Check / Pending / Verifier**: how a rule is enforced. **Check**: a configured check or tagged test named after the rule (its ID, or `Rule <n>` for a numbered rule) has passed. **Pending**: one is named after it but has no pass yet. **Verifier**: only the Verifier judges it.
-- Per delivery: **Held** (the rule applied and passed), **Sent back, then fixed** (a violated verdict, a rule reported changed in a rejected round, or a failed check named after it that was not marked flaky, repaired before delivery), **Changed by your decision** (the delivery rewrote the rule), **Not touched** (the change was outside the rule's `scope:`, so it did not apply), **Not reviewed** (no review reported it, such as a delivery older than the rule).
-- **Health** (last 30 days): **Worth a real check** lists Verifier-only rules that sent work back at least twice; offer a check ticket. **Applied often, never sent anything back** (applied at least 5 times) is a question, not a problem; rules with a scope typo are left out. **Not tested lately** means no change reached the rule's paths, which says nothing about its value. **This project's checks** lists every configured check with its tool, runs, failures, flaky runs and typical time, plus coverage and mutation trends.
-- **Scope typo: applies everywhere**: the rule's `scope:` names a path that does not exist, so every change answers for it until fixed.
+- **Check / Pending / Verifier**: how an invariant is enforced. **Check**: a configured check or tagged test named after the invariant (its ID, or `Invariant <n>` for a numbered invariant) has passed. **Pending**: one is named after it but has no pass yet. **Verifier**: only the Verifier judges it.
+- Per delivery: **Held** (the invariant applied and passed), **Sent back, then fixed** (a violated verdict, an invariant reported changed in a rejected round, or a failed check named after it that was not marked flaky, repaired before delivery), **Changed by your decision** (the delivery rewrote the invariant), **Not touched** (the change was outside the invariant's `scope:`, so it did not apply), **Not reviewed** (no review reported it, such as a delivery older than the invariant).
+- **Health** (last 30 days): **Worth a real check** lists Verifier-only invariants that sent work back at least twice; offer a check ticket. **Applied often, never sent anything back** (applied at least 5 times) is a question, not a problem; invariants with a scope typo are left out. **Not tested lately** means no change reached the invariant's paths, which says nothing about its value. **This project's checks** lists every configured check with its tool, runs, failures, flaky runs and typical time, plus coverage and mutation trends.
+- **Scope typo: applies everywhere**: the invariant's `scope:` names a path that does not exist, so every change answers for it until fixed.
 
 ## Dashboard status words
 
@@ -43,10 +44,10 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | No superagent chat connected for <project> | (Needs you item) | No connected, reachable chat receives the `needs-owner` events of this item's project; a chat of another project may be connected. | Connect a chat: `crucible superagent connect --as <superagent>`, from that chat. |
 | Goal not found | (detail) | A link or push named a goal the dashboard no longer holds. | Ask the superagent chat about the goal. |
 | as of <time> | (header) | When the dashboard last read every ticket's status from its workflow; the superagent reads the same record. | None. |
-| Worker down | (header) | Work waits and no Factory worker has run for a minute. It stays until a worker runs, also when the warning behind the bell is hidden. | Do what the warning says, usually `crucible run`. |
+| Worker down | (header) | Work waits and no Crucible worker has run for a minute. It stays until a worker runs, also when the warning behind the bell is hidden. | Do what the warning says, usually `crucible run`. |
 | Temporal down | (header) | Temporal has not answered for a minute; progress shown is the last confirmed state. It stays also when the warning is hidden. | Start Temporal, see `crucible doctor`. |
-| Out of date | (header) | The dashboard answers, but it has stopped refreshing the Factory's state: the bell's warning says since when. | Read `crucible status`; check `crucible doctor`. |
-| Offline | (header) | The dashboard server has not answered this page for 30 seconds. | It starts again with the next factory command, or run `crucible dashboard`. |
+| Out of date | (header) | The dashboard answers, but it has stopped refreshing Crucible's state: the bell's warning says since when. | Read `crucible status`; check `crucible doctor`. |
+| Offline | (header) | The dashboard server has not answered this page for 30 seconds. | It starts again with the next Crucible command, or run `crucible dashboard`. |
 | Number on the bell | (header) | The open warnings. Amber counts them; red says that one of them stops the work or makes the page unreliable. | Open the bell and read them. |
 | Waiting for you | waiting | A step waits for the owner's approval or terminal prompt. | Answer it. |
 | Waiting | waiting | Waits on something outside the worker: CI, a repository, a prerequisite, or the resume after an answered hold. | None; it resumes by itself. |
@@ -59,7 +60,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Stuck | running | A running ticket or its CI made no progress past the project's stall limit. | Find out why; tell the owner if it needs them. |
 | Repairing | running | The Developer is fixing a rejection or failed check. A run that takes over from an interrupted one stays on its attempt. | None. |
 | In progress | running | No AI agent is working right now: Crucible itself runs a step (a check or a merge), starts the next one, or keeps a review waiting for a free place on the machine (**Verifier queued**). | None. |
-| Preparing a ruling / Ruling review | running | Repairs stopped because a problem kept coming back or a repair made no progress; the Orchestrator gives the Developer a different approach, or proposes a rule or asks a question for the owner. Ruling review appears only on goals started before 1.4.3, where a reviewer checked the rule first. | Asked to decide. |
+| Preparing a ruling / Ruling review | running | Repairs stopped because a problem kept coming back or a repair made no progress; the Orchestrator gives the Developer a different approach, or proposes a ruling or asks a question for the owner. Ruling review appears only on goals started before 1.4.3, where a reviewer checked the ruling first. | Asked to decide. |
 | Not started | held, queued | Never ran: a prerequisite ticket stopped, or (graph only) it has not started yet. | Fix or rerun a stopped prerequisite. |
 | Blocked | blocked | Stopped after its repairs or by a hold it cannot pass. | Read the reason; rerun, amend or cancel. |
 | Crucible fault | blocked | Crucible itself failed (for example a guard denied a needed command). | File the defect; Run again once fixed. |
@@ -72,12 +73,12 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | No change | finished | The conversation ended without work. | None. |
 | Cancelled | stopped | Cancelled by the owner or a superagent. | None. |
 | Stopped | stopped | The run ended early (terminated, failed or timed out), finished with **Delivery not confirmed**, or ended with its remaining tickets cancelled ("2 of 3 delivered, 1 cancelled"). | Rerun if still wanted; for Delivery not confirmed, see below. |
-| External wait | waiting | Graph word for a wait outside the Factory. | None. |
-| Unknown | unknown | Status could not be read yet. A request that just started, or any running one after the dashboard restarts, stays under **Work in progress** with the step **Reading its status** until its first report arrives. | Refresh. |
+| External wait | waiting | Graph word for a wait outside Crucible. | None. |
+| Unknown | unknown | Status could not be read yet. A goal that just started, or any running one after the dashboard restarts, stays under **Work in progress** with the step **Reading its status** until its first report arrives. | Refresh. |
 
 **Since you last looked** (on **Now**, right below Needs you) lists what ended or was decided after this browser last showed the dashboard: **Delivered** (a goal with result `delivered`), **Failed** (result `blocked`, `failed`, `terminated` or `timed-out`; a cancel is not a failure) and **Decided for you** (an action a superagent took under owner authority, from its action log). The browser keeps the time of its last look in its own storage, so another device has its own feed; the first look from a browser covers the last 24 hours. It only reports: the owner asks about or acts on an item in the chat.
 
-The Projects graph counts tickets by one word per phase: tickets that wait for another ticket or a free place are **Not started**, blocked ones **Needs you**, waits outside the Factory **External wait**, undelivered tickets of an ended request **Stopped** (**Finished** when it ended with a report or another ticket replaced it), those of a request whose status could not be read **Unknown**, and open tracker issues without a request **Queued** (also a delivered one that was opened again). It draws open requests only; the others are the lines "N requests delivered" (or "finished"), "N requests ended early" (cancelled, failed, not confirmed, or blocked and no longer waiting for the owner, also when only the final review was rejected) and "N requests with unknown status" at the bottom, and the tracker's issues the line "N tickets queued in the tracker". What belongs to no single ticket, such as planning, the final review, a question about the whole request or why it was cancelled, has a dot of its own labelled **Request**.
+The Projects graph counts tickets by one word per phase: tickets that wait for another ticket or a free place are **Not started**, blocked ones **Needs you**, waits outside Crucible **External wait**, undelivered tickets of an ended goal **Stopped** (**Finished** when it ended with a report or another ticket replaced it), those of a goal whose status could not be read **Unknown**, and open tracker issues without a goal **Queued** (also a delivered one that was opened again). It draws open goals only; the others are the lines "N goals delivered" (or "finished"), "N goals ended early" (cancelled, failed, not confirmed, or blocked and no longer waiting for the owner, also when only the final review was rejected) and "N goals with unknown status" at the bottom, and the tracker's issues the line "N tickets queued in the tracker". What belongs to no single ticket, such as planning, the final review, a question about the whole goal or why it was cancelled, has a dot of its own labelled **Goal**.
 
 Step texts beside the label say more, for example **Delivery not confirmed**: the goal finished but its commits are not found on the target. When the change did land (for example squash-merged by hand), record the landing with `crucible land <goal> <base>..<tip> --outcome <key>`, the command `crucible doctor` names for the same unconfirmed delivery.
 
@@ -87,7 +88,7 @@ Step texts beside the label say more, for example **Delivery not confirmed**: th
 
 - `status.status` from Temporal: `RUNNING`, `COMPLETED`, `CANCELLED`, `TERMINATED`, `FAILED` or `TIMED_OUT`.
 - Before the run exists: `START_NOT_ISSUED` (queued, start not sent yet), `START_UNACKNOWLEDGED` (start sent, not confirmed), `DELIVERY_START_ENDED` (the start failed; `diagnostic` says why; a settled plan starts again with a `start` answer, written as `{"decision":"start"}`, to its planning event; `crucible run --intake <goal>` starts it only for the owner. An owner-cancelled start is not restarted by a superagent), `WAITING_ON_GOAL` (the plan's brief depends on another goal; `goal` names it, the start is retried when it is delivered).
-- Unreadable: `UNAVAILABLE` (Temporal could not be read) or `HISTORY_UNAVAILABLE` (Temporal no longer has the history; the Factory record is shown).
+- Unreadable: `UNAVAILABLE` (Temporal could not be read) or `HISTORY_UNAVAILABLE` (Temporal no longer has the history; the Crucible record is shown).
 - Older local goals show `status.phase`: `Intake`, `Unfinished`, `Delivered` or `Completed`.
 
 A finished goal's `result` on the dashboard is one of `delivered`, `completed` (a report, or ended without confirmed delivery), `superseded`, `blocked`, `cancelled`, `terminated`, `failed` or `timed-out`.
@@ -110,7 +111,7 @@ A finished goal's `result` on the dashboard is one of `delivered`, `completed` (
 | `progress` | Opt-in progress notes. |
 | `scheduled` | A reminder the superagent set. |
 | `hold-resolved` | Someone else answered the hold this chat claimed. |
-| `remote-writer-request` / `remote-writer-cancelled` | Start or stop a hosted writer run ([cloud execution](../../crucible-cloud/SKILL.md)). |
+| `remote-writer-request` / `remote-writer-cancelled` | Start or stop a hosted Developer run ([hosted Developers](../../crucible-cloud/SKILL.md)). |
 
 Only `needs-owner` asks for a decision. How to handle and close each kind is in [the event guide](watchers.md#handle-each-kind).
 
@@ -125,7 +126,7 @@ The owner grants these to a superagent identity; only `start` and `owner` name p
 | `watch` | receive and claim events |
 | `answer` | choose an offered answer to a hold, reply to a planning question, or record a landing made by hand |
 | `recheck` | re-check the same candidate after new evidence |
-| `restart` | restart the Factory worker for a goal |
+| `restart` | restart the Crucible worker for a goal |
 | `note` | leave handover notes |
 | `amend` | apply the owner's own ruling to a held ticket |
 | `cancel`, `pause`, `resume` | control goals |
@@ -133,6 +134,6 @@ The owner grants these to a superagent identity; only `start` and `owner` name p
 | `manage` | pause and resume superagent listeners |
 | `schedule` | set reminders |
 | `start` | start requests on the granted project (a start grant pins its checks and worker policy) |
-| `owner` | act as the owner, with `--as`, for the listed projects (`ownerProjects`, `*` for all): goals, holds, worker prompts, your own `start` grant and permissions, project removal; widen your own scope and owner authority; with `*`, also other identities, owner grants, listeners, schedules and the whole-Factory pause |
+| `owner` | act as the owner, with `--as`, for the listed projects (`ownerProjects`, `*` for all): goals, holds, worker prompts, your own `start` grant and permissions, project removal; widen your own scope and owner authority; with `*`, also other identities, owner grants, listeners, schedules and the whole-installation pause |
 
 Without owner authority, permissions and identities stay with the owner; with owner authority for all projects you change them as the owner does.

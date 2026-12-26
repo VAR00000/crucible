@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-// @ts-expect-error The slot store is plain JavaScript.
 import { admitDispatch, dispatchKind, releaseDispatch } from '../src/temporal/dispatch-slots.mjs';
 // @ts-expect-error The dispatch activity is plain JavaScript.
 import { releaseDispatchSlot } from '../src/temporal/triage-activities.mjs';

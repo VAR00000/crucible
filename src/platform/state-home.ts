@@ -26,7 +26,7 @@ const canonical=(path:string)=>{const real=realpathSync.native(path);return proc
 /** The old home beside an existing crucible must be the junction a migration left, pointing at it. */
 export function assertSameHome(current:string,legacy:string,old:Stats|undefined=lstat(legacy)):void{
  if(!old)return;
- if(!old.isSymbolicLink())throw new StateHomeConflict(`Both ${current} and ${legacy} exist as separate Factory homes; `+
+ if(!old.isSymbolicLink())throw new StateHomeConflict(`Both ${current} and ${legacy} exist as separate Crucible homes; `+
   'keep the one that holds your work, move the other aside, then start again.');
  let target:string;
  try{target=canonical(legacy);}catch{throw new StateHomeConflict(`${legacy} is a link whose target is missing; remove it or point it at ${current}.`);}

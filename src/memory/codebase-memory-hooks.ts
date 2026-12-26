@@ -185,4 +185,4 @@ export async function upstreamCodebaseMemoryContext(memory:CodebaseMemoryExpecta
 }
 
 /** The SessionStart note a worker receives once its worktree graph is indexed. */
-export const indexedGraphNote=(project:string)=>'The Factory indexed worktree graph '+project+'. Use the codebase-memory skill for structural discovery and coverage.';
+export const indexedGraphNote=(project:string)=>'Crucible indexed worktree graph '+project+'. Use the codebase-memory skill for structural discovery and coverage.';

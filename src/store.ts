@@ -34,7 +34,9 @@ export type TicketLanding = {goal:string;outcome:string;at:string;by:string}
 /** The landing key of a local outcome, one without a tracker ticket (a tracked one uses its ticket URL). */
 export const localLandingKey=(goal:string,outcome:string)=>`local:${goal}/${outcome}`;
 
+export type TicketSize='XS'|'S'|'M'|'L'|'XL';
 export interface Brief {
+  size?:TicketSize;
   effect?:'change'|'result';
   project: string;
   outcome: string;
@@ -243,6 +245,7 @@ export function unansweredPlannerChat(intake:Intake):boolean {
 }
 
 export interface PlannedOutcome {
+  size?:TicketSize;
   /** Factory-owned prerequisite for a goal admitted without configured checks. */
   gateSetup?:true;
   effect?:Brief['effect'];
@@ -382,7 +385,7 @@ export class FactoryStore {
   readonly filename: string;
   private readonly state: string;
 
-  constructor(filename: string, {readOnly=false,copiedState=false,readTimeout=0} = {}) {
+  constructor(filename: string, {readOnly=false,copiedState=false,readTimeout=undefined as number|undefined} = {}) {
     this.filename = filename;
     this.state = dirname(filename);
     readOnly ||= copiedState;
@@ -699,8 +702,17 @@ export class FactoryStore {
   recordTicketNeedChecks(intake:string,outcome:string,checks:import('./contracts/ticket-need.ts').TicketNeedCheck[]):boolean{
     return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.needChecks',json(?))
       WHERE intake=? AND outcome=? AND (json_extract(document,'$.settlement') IS NULL OR
-        (json_extract(document,'$.settlement.closeRetry') IS NOT NULL AND json_extract(document,'$.settlement.pending') IS NULL))`)
+        (json_extract(document,'$.settlement.closeRetry') IS NOT NULL AND json_extract(document,'$.settlement.pending') IS NULL
+          AND json_extract(document,'$.settlement.outcome') NOT IN ('Blocked','Cancelled')))`)
       .run(JSON.stringify(checks),intake,outcome).changes===1;
+  }
+
+  /** Tickets on a tracker without a recorded end, or with one the tracker did not confirm. */
+  unsettledTickets():import('./contracts/ticket-binding.ts').TicketBinding[]{
+    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL
+      AND json_extract(document,'$.pending') IS NULL AND (json_extract(document,'$.settlement') IS NULL
+        OR json_extract(document,'$.settlement.pending')=1 OR json_extract(document,'$.settlement.error') IS NOT NULL) ORDER BY rowid`)
+      .all().map(row=>JSON.parse(String(row.document)));
   }
 
   recordTicketCheckSuggestions(intake:string,outcome:string,suggestions:string[]):void{

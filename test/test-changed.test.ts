@@ -24,7 +24,7 @@ test('selectTests follows transitive references to changed and deleted inputs',(
 });
 
 test('selectTests keeps dashboard, harness and workflow coverage and lists uncertain paths once',()=>{
-  const paths=['test/dashboard.test.ts','test/dashboard-browser-history.test.ts','test/harness-guard.test.ts',
+  const paths=['test/dashboard.test.ts','test/dashboard-2.test.ts','test/dashboard-browser-history.test.ts','test/harness-guard.test.ts',
     'test/test-scratch.test.ts','test/temporal/goal-history-replay.test.mjs','test/temporal/invocation.test.mjs'];
   const {selected,unmapped}=selectTests(paths,()=>'',['tools/dashboard/index.html','test/run-tests.ts',
     'src/temporal/workflows.mjs','src/unknown.ts','package.json','src/unknown.ts']);

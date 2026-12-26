@@ -122,7 +122,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const job: Job = {
     ...assignment, id: root.id, project: project.id, phase: 'Working', revision: 0, generation: 1, briefRevision: 1,
     instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief),
-      ...gone.map(name => `ARCHITECTURE.md no longer has the rule ${name} that this ticket was approved to change. No other rule may change in its place.`)].filter(Boolean).join('\n\n'),
+      ...gone.map(name => `ARCHITECTURE.md no longer has the invariant ${name} that this ticket was approved to change. No other invariant may change in its place.`)].filter(Boolean).join('\n\n'),
     ...(planned ? {goal: {intake: intake.id, key: planned.key, outcome: brief.outcome, covers: planned.covers,
       acceptance: planned.covers.map(index => ({index, text: brief.acceptance[index]!}))}} : {}),
     ticketSource: root.ticketSource, ownerRequest: root.ownerRequest,

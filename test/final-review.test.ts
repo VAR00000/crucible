@@ -14,7 +14,7 @@ import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {finalReviewReport,finalReviewTimeout} from '../src/work/final-review.ts';
 import type {ConformanceFinding} from '../src/checks/review-obligations.ts';
 import {GitDelivery} from '../src/project/git.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueArgs,githubIssueBudget} from '../src/project/issues.ts';
+import {assertTemporalIssueSources,captureIssue,issueArgs,issueBudget} from '../src/project/issues.ts';
 import {amendedValueRule} from '../src/checks/closed-cases.ts';
 import {suppliedAssignment} from '../src/checks/invariant-verdict.ts';
 import {readInvocationInput} from '../src/contracts/invocation-input.ts';
@@ -377,7 +377,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
     try {
       process.chdir(working);
       process.env.GH_EXECUTABLE=local;
-      const source=await captureGithubIssue('https://github.com/acme/widgets/issues/8',
+      const source=await captureIssue('https://github.com/acme/widgets/issues/8',
         'working-directory',join(root,'working-directory'),repo);
       assert.equal(source.status,'unavailable');
     } finally {
@@ -438,14 +438,14 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
     process.env.HERDR_TEMPORAL_FACTORY_STATE=root;
     process.env.HERDR_CORE_PATH=join(root,'no-core.exe');
     const outcome=await asyncLocalStorage.run(context,()=>activities.executeInvocation({
-      executable:'gh.exe',args:githubIssueArgs(issue.url),id:'retained',directory,cwd:repo,
+      executable:'gh.exe',args:issueArgs(issue.url),id:'retained',directory,cwd:repo,
     }));
     const retained=activities.retainIntakeIssue(issue,'retained',directory,outcome);
     assert.ok(heartbeats>0);
     assert.equal(retained.status,'read');
     assertTemporalIssueSources([retained],'fixture intake');
     assert.equal(snapshot(retained).body,snapshot(sources[0]!).body);
-    const forbidden=await captureGithubIssue(issue.url,'inside-project',join(root,'inside-project'),[repo,root]);
+    const forbidden=await captureIssue(issue.url,'inside-project',join(root,'inside-project'),[repo,root]);
     assert.equal(forbidden.status,'unavailable');
   });
 
@@ -499,26 +499,26 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
 
   // GitHub answers an old repository name with the issue's current address (#1047).
   writeFileSync(edition,'renamed');
-  const renamed=await captureGithubIssue(sources[0]!.url,'renamed',join(root,'renamed'),repo);
+  const renamed=await captureIssue(sources[0]!.url,'renamed',join(root,'renamed'),repo);
   assert.equal(renamed.status,'read',renamed.error);
   assert.equal(renamed.url,sources[0]!.url);
   writeFileSync(edition,'transferred');
-  assert.equal((await captureGithubIssue(sources[0]!.url,'transferred',join(root,'transferred'),repo)).status,'unavailable','another number is another ticket');
+  assert.equal((await captureIssue(sources[0]!.url,'transferred',join(root,'transferred'),repo)).status,'unavailable','another number is another ticket');
   writeFileSync(edition,'fail');
-  const failed=await captureGithubIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
+  const failed=await captureIssue(sources[0]!.url,'failed',join(root,'failed'),repo);
   assert.equal(failed.status,'unavailable');
   assert.equal(failed.error,'GitHub issue could not be read.');
 
   writeFileSync(edition,'oversize');
-  const over=await captureGithubIssue(sources[0]!.url,'over',join(root,'oversize'),repo);
+  const over=await captureIssue(sources[0]!.url,'over',join(root,'oversize'),repo);
   assert.equal(over.status,'unavailable');
   assert.match(over.error!,/limit/i);
   writeFileSync(edition,'large');
-  const budget=githubIssueBudget();
+  const budget=issueBudget();
   for(const name of ['large-first','large-second']){
-    assert.equal((await captureGithubIssue(sources[0]!.url,name,join(root,name),repo,budget)).status,'read');
+    assert.equal((await captureIssue(sources[0]!.url,name,join(root,name),repo,budget)).status,'read');
   }
-  const large=await captureGithubIssue(sources[0]!.url,'large-third',join(root,'large-third'),repo,budget);
+  const large=await captureIssue(sources[0]!.url,'large-third',join(root,'large-third'),repo,budget);
   assert.equal(large.status,'unavailable');
   assert.match(large.error!,/capture limit/i);
 
@@ -626,7 +626,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   writeFileSync(edition,'rediscovered');
   await t.test('an installed reader that cannot start is rediscovered once',async()=>{
     writeFileSync(executable,'Invalid Windows executable');
-    const recovered=await captureGithubIssue(sources[0]!.url,'recovered',join(root,'recovered'),repo);
+    const recovered=await captureIssue(sources[0]!.url,'recovered',join(root,'recovered'),repo);
     assert.equal(recovered.status,'read');
     assert.equal(snapshot(recovered).body,'rediscovered body 9');
   });
@@ -635,7 +635,7 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
     renameSync(replacement,moved);
     rmSync(executable);
     process.env.GH_EXECUTABLE=moved;
-    const recovered=await captureGithubIssue(sources[0]!.url,'moved',join(root,'moved'),repo);
+    const recovered=await captureIssue(sources[0]!.url,'moved',join(root,'moved'),repo);
     assert.equal(recovered.status,'read');
     assert.equal(snapshot(recovered).body,'rediscovered body 9');
   });

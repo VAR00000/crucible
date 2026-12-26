@@ -559,7 +559,7 @@ for (const width of [390,1440]) {
     if (skip()) return t.skip(skip() as string);
     const state = 'C:\\work\\'+'W'.repeat(62);
     const intake = '420f8fa4-b4b2-45c1-8c4d-d10336724987';
-    const exit = 'Last Factory worker exit at 12:00: process disappeared';
+    const exit = 'Last Crucible worker exit at 12:00: process disappeared';
     const base = states.running!;
     const health = {worker:'down' as const,temporal:'up' as const,lastWorkerExit:exit};
     const idle = dashboardView([],{...base,state,health});
@@ -681,7 +681,7 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       await tab(page,'History');
       assert.equal(await search.inputValue(),'Median');
       await page.locator('#help summary').click();
-      assert.match(await page.locator('.help-panel').innerText(),/Grey connectors join reached steps/);
+      assert.match(await page.locator('.help-panel').innerText(),/Threads join the reached steps/);
       assert.deepEqual(errors,[]);
     } finally {await page.close();}
   });
@@ -697,9 +697,9 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       const ruling = desk.locator('.need-rule');
       assert.deepEqual(await ruling.locator('.need-summary').allInnerTexts(),[
         'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
-      assert.deepEqual(await ruling.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed rule']);
+      assert.deepEqual(await ruling.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed ruling']);
       assert.match(await ruling.innerText(),/last ticket/);
-      await ruling.getByText('Show the full rule',{exact:true}).click();
+      await ruling.getByText('Show the full ruling',{exact:true}).click();
       const goal = states.desktop!.needsYou.find(goal=>goal.id==='t1')!;
       assert.equal(await ruling.locator('.full-rule > div').textContent(),goal.need?.ruleCard?.fullRule);
       const card = ruling.locator('xpath=..');
@@ -767,13 +767,13 @@ test('desktop and phone list the same ways out for the superagent chat',async t=
   const phone = await open('proposed-rule',{width:390,height:844});
   try {
     await tab(phone,'Needs you');
-    await offersInChat(phone.locator('.desk-case',{hasText:/proposed rule/i}).first(),'Use the proposed rule');
+    await offersInChat(phone.locator('.desk-case',{hasText:/proposed ruling/i}).first(),'Use the proposed ruling');
   } finally {await phone.close();}
   const page = await open('desktop',{width:1280,height:800});
   const desk = page.locator('#desktop'), nav = desk.getByRole('navigation',{name:'Dashboard',exact:true});
   try {
     await nav.getByRole('button',{name:/^Needs you/}).click();
-    await offersInChat(desk.locator('.desk-case',{hasText:/proposed rule/i}).first(),'Use the proposed rule');
+    await offersInChat(desk.locator('.desk-case',{hasText:/proposed ruling/i}).first(),'Use the proposed ruling');
     const question = desk.locator('.desk-case',{hasText:'Show entry count in --top'});
     await question.locator('.answer-in-chat').waitFor();
     assert.equal(await page.getByRole('textbox',{name:'Your reply to the Orchestrator'}).count(),0);

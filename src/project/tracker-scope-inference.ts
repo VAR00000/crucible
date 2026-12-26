@@ -17,7 +17,7 @@ function git(repo:string,env:NodeJS.ProcessEnv,...args:string[]):string|undefine
 
 /** The whole inference stops after this long: init and setup must not hang on a slow organization. */
 export const INFERENCE_BUDGET_MS=45_000;
-const LOOKUP_FIELDS='System.Parent,System.AreaPath,System.TeamProject';
+const LOOKUP_FIELDS=['System.Parent','System.AreaPath','System.TeamProject'];
 
 /**
  * Infers the queue scope of an Azure DevOps tracker from the work items linked to this repository (#79): the items linked to its
@@ -80,13 +80,13 @@ export async function inferAzureScope(config:AzureConfig,repo:string,env:NodeJS.
   for(const match of log.matchAll(/(?<![\w/])(?:AB)?#0*([1-9]\d*)\b/gi))linked.add(match[1]!);
 
   const shown=new Map<string,{parent?:string;area?:string}|undefined>();
-  // One call per batch of unread ids: GET workitems?ids=…&fields=… (at most 200 a call), errorPolicy=omit for ids that are no work item.
+  // One call per batch of unread ids (at most 200 a call), errorPolicy=omit for ids that are no work item.
   const read=async(ids:string[]):Promise<TrackerResult<void>|undefined>=>{
     const unread=[...new Set(ids)].filter(id=>!shown.has(id)).sort((a,b)=>Number(a)-Number(b));
     for(let start=0;start<unread.length;start+=200){
       const batch=unread.slice(start,start+200);
-      const items=await call(['devops','invoke','--area','wit','--resource','workItems','--route-parameters','project='+config.project,
-        '--http-method','GET','--api-version','7.1','--query-parameters','ids='+batch.join(','),'fields='+LOOKUP_FIELDS,'errorPolicy=omit']);
+      const items=await azureInvoke(call)('workItemsBatch','POST',['project='+config.project],
+        {body:{ids:batch.map(Number),fields:LOOKUP_FIELDS,errorPolicy:'omit'}});
       if(!items)return;
       if(!items.ok)return items;
       const rows=Array.isArray(items.value?.value)?items.value.value:[];

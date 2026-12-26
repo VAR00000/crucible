@@ -12,6 +12,8 @@ export interface Invocation {
   /** Approved architecture rules checked before a planning launch. */
   planningArchitectureRules?: { files:ArchitectureRuleSnapshot; settings?:ArchitectureSettings };
   timeoutMs?: number;
+  /** Why the workflow started this run, for the usage report: a retry or correction, the number of a parallel review, or the final review of the goal. It names the run, so one built from this invocation later does not inherit it. */
+  purpose?:{run:string;recovery?:true;pass?:number;goalReview?:true};
   /** Bounds Temporal recovery for a final goal reviewer. */
   finalReviewAttempt?:'single';
   /** A ticket scope or existing-target verification turn with scoped read tools. */
@@ -40,7 +42,9 @@ export interface Invocation {
   remoteWriter?: {project:string;goal:string;ticket:string;ticketLabel:string;maxConcurrent:number;protectedPaths?:string[];
     tracker?:TrackerConfig;checks?:string[];
     /** Missing means Claude cloud, as before #782. */
-    runner?:RemoteWriterRunner;codexEnvironment?:string};
+    runner?:RemoteWriterRunner;codexEnvironment?:string;
+    /** The project's `remoteWriters.repository`. Missing means origin. */
+    repository?:string};
   decisionRole?:import('./backend-selection.ts').DecisionRole;
   nativeCopilot?: boolean;
   /** An attended Codex role can require its native viewer before its first turn. */

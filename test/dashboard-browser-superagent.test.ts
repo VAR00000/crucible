@@ -349,7 +349,7 @@ test('an old snapshot served again with a problem still reads as stale: the page
       // The test process cannot resolve the page's *.localhost name: ask the loopback address under the same Host.
       const request=route.request(),url=new URL(request.url()),
         response=await route.fetch({url:'http://127.0.0.1:'+url.port+url.pathname,headers:{...request.headers(),host:url.host}}),body=await response.json();
-      await route.fulfill({status:200,body:JSON.stringify({...body,problem:'The dashboard could not read Factory state; showing the last snapshot.'}),
+      await route.fulfill({status:200,body:JSON.stringify({...body,problem:'The dashboard could not read Crucible state; showing the last snapshot.'}),
         headers:{'content-type':'application/json; charset=utf-8','x-served-at':new Date(now).toISOString(),'cache-control':'no-store'}});
     });
     await nextDashboardPoll(page);

@@ -73,7 +73,7 @@ export interface WatchObservation {
 
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
-  'worker-recovery':'The Factory worker cannot restart.','worker-down':'The Factory worker is down.',
+  'worker-recovery':'The Crucible worker cannot restart.','worker-down':'The Crucible worker is down.',
   'chat-unreachable':'A superagent chat is unreachable.','chat-missed':'Events never reached a superagent chat.'};
 /** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
 export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
@@ -168,9 +168,9 @@ export function dashboardBanner(line:string):WatchCandidate {
       warningKey,detail:bannerDetail(line)}};
   }
   if(line.startsWith('Temporal is not reachable')) condition='temporal';
-  else if(line.startsWith('No Factory worker is running for this state. ')) {
-    const advice=line.slice('No Factory worker is running for this state. '.length);
-    condition=advice.startsWith('Factory worker restarts are failing.')||advice.startsWith('Factory worker restart is waiting because worker.log could not record the attempt.')
+  else if(line.startsWith('No Crucible worker is running for this state. ')) {
+    const advice=line.slice('No Crucible worker is running for this state. '.length);
+    condition=advice.startsWith('Crucible worker restarts are failing.')||advice.startsWith('Crucible worker restart is waiting because worker.log could not record the attempt.')
       ?'worker-recovery':'worker-down';
   }
   const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
@@ -196,7 +196,7 @@ function endingIdentity(goal:GoalView,run:string){
 export function watchObservation(view?:DashboardView,problem?:string,stalls?:ReadonlyMap<string,StallGoal>):WatchObservation {
   const observation:WatchObservation={time:view?.at??new Date().toISOString(),complete:!!view,active:[],uncertain:[],candidates:[]};
   const {candidates,active,uncertain}=observation;
-  if(problem) candidates.push({key:'poll-error',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The dashboard could not refresh Factory state.'}});
+  if(problem) candidates.push({key:'poll-error',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The dashboard could not refresh Crucible state.'}});
   if(!view)return observation;
   observation.reconcile=!view.temporalDown;
   observation.missing=[];
@@ -281,7 +281,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
     for(const outcome of goal.outcomes)if(!outcome.stale&&!goal.active&&goal.result!=='blocked'&&outcome.state==='blocked'&&outcome.ciFailed){
-      candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a remote CI failure.',outcome.ticket?.label),
+      candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a hosted CI failure.',outcome.ticket?.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
     if(goal.result){

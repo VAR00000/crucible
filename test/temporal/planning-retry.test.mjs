@@ -34,12 +34,12 @@ test('planning turn without a structured result is retried once',{timeout:120_00
   const script=`const fs=require('node:fs'),input=fs.readFileSync(0,'utf8');fs.appendFileSync(${JSON.stringify(turns)},'turn\\n');
     if(!input.includes('Role produced no structured result'))console.log(JSON.stringify({type:'assistant.message',data:{content:'I will plan it next.'}}));
     else console.log(JSON.stringify({message:'Planned.',notes:'n',ready:false}));`;
-  const invocation={id,directory:join(root,'planning',id),cwd:root,executable:process.execPath,args:['-e',script],stdin:'Plan this.',timeoutMs:15000};
+  const invocation={id,directory:join(root,'planning',id),cwd:root,executable:process.execPath,args:['-e',script],stdin:'Plan this.',timeoutMs:15000},runs=[];
   const server=await fixtureService(t,root);if(!server)return;
   t.after(()=>server.close());
   const connection=await NativeConnection.connect({address:server.address});t.after(()=>connection.close());
   const worker=await createFactoryWorker({connection, namespace: server.namespace,taskQueue:id,...await factoryWorkflows(),
-    activities:{...activities,executeInvocation:executeFixtureCommand,
+    activities:{...activities,executeInvocation:run=>{runs.push(run);return executeFixtureCommand(run);},
       acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{}}});
   const client=new Client({connection:server.connection, namespace: server.namespace});
   const {result,directory}=await worker.runUntil(async()=>{
@@ -55,6 +55,7 @@ test('planning turn without a structured result is retried once',{timeout:120_00
   });
   assert.ok(directory&&result.path.startsWith(directory),JSON.stringify({directory,path:result.path}));
   assert.equal(readFileSync(turns,'utf8').trim().split(/\r?\n/).length,2,'exactly one retry');
+  assert.deepEqual(runs.map(run=>run.purpose),[undefined,{run:runs[1].id,recovery:true}]);
   assert.ok(result.path&&existsSync(result.path),JSON.stringify(result));
   assert.equal(JSON.parse(readFileSync(result.path,'utf8')).message,'Planned.');
 });
@@ -73,7 +74,7 @@ const team=withPublish({team:[{slice:'build',files:[],acceptance:['Build passes'
 const obligation=withPublish({acceptance:['Deliver to main before starting another ticket.']});
 const scenarios=[
   {answers:[order,input,valid],errors:[/order is not a dependency/,/inputs needs/]},
-  {answers:[team,obligation,null],errors:[/team needs/,/only the factory does/,/no structured result/]},
+  {answers:[team,obligation,null],errors:[/team needs/,/only Crucible does/,/no structured result/]},
 ];
 
 test('planning correction and reply retention work with a fake Orchestrator and real artifacts',async()=>{

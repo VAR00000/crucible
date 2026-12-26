@@ -52,11 +52,12 @@ export interface NowRow extends QueueRow {goal?:GoalView;outcome?:OutcomeView;su
   who?:string;since?:string;spend?:string;spendTitle?:string}
 export function spendShort(total:GoalView['spend']):string;
 export function nowBoard(snapshot:DashboardView,blocks:ProjectBlock[],trackers?:Map<string,ProjectTrackerQueue|undefined>,now?:number):
-  {id:string;label:string;glyph:string;tone:string;rows:NowRow[];count:number}[];
+  {id:string;label:string;tone:string;rows:NowRow[];count:number}[];
+export function arrangement(saved:unknown,usual:string[]):string[];
 export interface SinceItem {kind:'delivered'|'failed'|'decided';at:string;title:string;text:string;ticket:string;goal?:string;outcome?:string;
   project?:string;projectName?:string;superagent?:string;row?:NonNullable<DashboardView['superagent']>['log'][number]}
-export function sinceLastLooked(snapshot:DashboardView,since:string|undefined,blocks:Pick<ProjectBlock,'id'>[],limit?:number):
-  {first:boolean;since:string;counts:Record<SinceItem['kind'],number>;items:SinceItem[];more:number};
+export function sinceLastLooked(snapshot:DashboardView,since:string|undefined,blocks:Pick<ProjectBlock,'id'>[],limit?:number,
+  matches?:(item:SinceItem)=>boolean):{first:boolean;since:string;counts:Record<SinceItem['kind'],number>;total:number;items:SinceItem[];more:number};
 export function queueGroups<T extends QueueRow>(rows:T[],projects:string[],options?:{search?:string;project?:string;status?:string;sort?:'running'|'ticket'|'project'|'title'|'status'|'role'|'activity'|'updated';descending?:boolean}):{id:string;rows:T[]}[];
 export function richText(text:string|undefined):{text:string;bold?:boolean}[];
 export function isLong(text:string|undefined):boolean;
@@ -122,7 +123,7 @@ export interface GraphLink {from:GraphDot;to:GraphDot;via:[number,number][];far?
 export function linkCurves(link:GraphLink):number[][];
 export function twoLines(wide:number,narrow:boolean):boolean;
 export const GRAPH:Readonly<Record<'width'|'gap'|'head'|'line'|'start'|'dot'|'lane'|'text',number>>;
-export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean},measure?:(text:string)=>number):
+export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean;low?:boolean;whole?:boolean},measure?:(text:string)=>number):
   {width:number;height:number;lead:number;margin:number;links:GraphLink[];scale:{all:number;min:number;home:number}};
 export const connectCommand:string;
 export function needChats(view:DashboardView|undefined):{superagent?:string;tool?:string;session:string}[];

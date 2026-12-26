@@ -85,7 +85,7 @@ test('a refresh while another process holds the graph lease is skipped, not fail
  const f=fixture(t);
  writeFileSync(join(f.directory,'codebase-memory-head'),f.head());f.commit('work');
  const state=await runCommitRefresh(f.directory,'invocation-1',f.memory,DEFAULT_CODEBASE_MEMORY_LIMITS,
-  async()=>({indexed:false,reason:'another Factory process holds this workspace graph lease'}),4242);
+  async()=>({indexed:false,reason:'another Crucible process holds this workspace graph lease'}),4242);
  assert.equal(state.status,'skipped');
 });
 

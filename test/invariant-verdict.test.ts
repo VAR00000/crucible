@@ -102,7 +102,7 @@ test('an approved rule change follows its rule when the numbers shift, and never
   await commit(names,audit);
   const gone=await assigned(planned.brief);
   assert.equal(gone.numbers,undefined);
-  assert.match(gone.context,/no longer has the rule \*\*Amounts are integer cents\.\*\* that this ticket was approved to change/);
+  assert.match(gone.context,/no longer has the invariant \*\*Amounts are integer cents\.\*\* that this ticket was approved to change/);
   // Another goal put a rule of its own in the place of the approved one.
   await commit(names,'**Amounts are decimals.**',audit);
   assert.equal((await assigned(planned.brief)).numbers,undefined);
@@ -127,13 +127,16 @@ test('an approved rule change follows its rule when the numbers shift, and never
 
 test('an amendment changes the recorded rules it names at the start of a line, and no others (#1119)',()=>{
   for(const [text,named] of [
+    ['Change the recorded invariant MATH-001: range(n) returns a list.',['MATH-001']],
+    // The older wording of the same phrase still gives the approval.
     ['Change the recorded rule MATH-001: range(n) returns a list.',['MATH-001']],
     ['Keep the tests.\n- Owner: Change the recorded invariants math-001, `6` and 13: see below.',['MATH-001','6','13']],
     ['\uFEFFChange the recorded rule 13 to allow floats.',['13']],
+    ['Do not change the recorded invariant 6.',[]],
     ['Do not change the recorded rule 6.',[]],
-    ['Ask me first if you need to\nchange the recorded rule 6.',[]],
+    ['Ask me first if you need to\nchange the recorded invariant 6.',[]],
     ['Update rule 6 tests so they use the CLI.',[]],
-    ['Change the recorded rule about rounding.',[]],
+    ['Change the recorded invariant about rounding.',[]],
   ] as const)assert.deepEqual(changedRules(text),named,text);
 });
 
@@ -178,7 +181,7 @@ test('a verdict is rejected for a violated, unflagged, unrecorded or missing inv
 
 test('a running ticket may change the recorded rule the owner names on it, and no other (#1119)',async t=>{
   const {floats,recorded,read,changed}=await verdicts(t),verdict={pass:true,findings:[],invariants:changed};
-  const text='Change the recorded rule 1: statistics may use floats.',ruling=`Settled by the owner, ruling 1 for "statistics": Float statistics.\nRule: ${text}`;
+  const text='Change the recorded invariant 1: statistics may use floats.',ruling=`Settled by the owner, ruling 1 for "statistics": Float statistics.\nRule: ${text}`;
   // As the workflow writes them: this run's amendments, then the ticket's ledger, which a rerun keeps.
   const amended=(name:string,candidate:string,ledger:FindingsLedger,amendments=text)=>read(name,candidate,verdict,undefined,
     `\n\nAccepted assignment amendments:\n${amendments}${LEDGER_HEADER}${ledgerText(ledger)}\n`);
@@ -194,12 +197,12 @@ test('a running ticket may change the recorded rule the owner names on it, and n
   ] as const){
     const {status,findings}=await amended(name,recorded,ledger,amendments);
     assert.equal(status,'rejected',name);
-    assert.match(findings[0]!,/that starts "Change the recorded rule 1:"/,'the refusal names the way out');
+    assert.match(findings[0]!,/that starts "Change the recorded invariant 1:"/,'the refusal names the way out');
   }
   // An ID never moves to another rule, so a rerun keeps the approval.
   const named=[{index:7,id:'MATH-001',rule:'**MATH-001** range is lazy.'}],rerun=recordRulings(emptyLedger(),['Change the recorded rule MATH-001: range returns a list.'],2,'earlier-run');
   assert.deepEqual(ownerChangedRules(LEDGER_HEADER+ledgerText(rerun)+'\n',named),[7]);
-  assert.match(invariantFindings(named,[{index:7,status:'changed'}],{changesDecision:[],recordChanged:true})[0]!,/"Change the recorded rule MATH-001:"/);
+  assert.match(invariantFindings(named,[{index:7,status:'changed'}],{changesDecision:[],recordChanged:true})[0]!,/"Change the recorded invariant MATH-001:"/);
 });
 
 test('a verdict whose criteria do not match the current acceptance one to one is re-asked once, like a malformed verdict',()=>{

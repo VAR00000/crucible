@@ -71,11 +71,11 @@
   input: true to allow indexing and the download or false to leave it off.
   change: Edit codebaseMemory in the project configuration.
 - id: Q11
-  ask: Should tickets stay on this computer or be managed as GitHub issues?
-  explain: A GitHub binding lets Crucible read, create, update and close issues in the repository you name.
+  ask: Should tickets stay on this computer or be managed as GitHub issues or Azure DevOps work items?
+  explain: With a tracker, Crucible reads, creates, updates and closes issues in the GitHub repository or work items in the Azure DevOps project you name.
   default: null
   default_explain: Keep new tickets local on a fresh setup.
-  input: local, or an existing GitHub repository as owner/name.
+  input: local, an existing GitHub repository as owner/name, or an Azure DevOps project as https://dev.azure.com/<organization>/<project>.
   change: Edit tracker in the project configuration before new intake.
 - id: Q13
   ask: Which repository should I prepare as your first project?

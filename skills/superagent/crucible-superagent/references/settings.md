@@ -23,7 +23,7 @@ Requests already started keep the project settings they were approved with. Thre
 | `bootstrap` | absent | `true` when the project was registered without checks. The first ticket sets them up and removes it; `crucible setup checks add` removes it too. |
 | `coverage` | off | Coverage as a check: `executable`, `args`, `report`, minimums `minLines` and `minBranches`, a `baseline` file that must not drop, `timeoutMs`. Set it with `crucible setup coverage`. |
 | `mutation` | off | Mutation testing of the changed files: `executable`, `args`, `maxSurvivors` (0), `timeoutMs`. |
-| `appEvidence` | off | Runs the app and shows the result to the Verifier: `executable`, `args`, `when` (`matching`), `paths`, `maxImages` (6), `timeoutMs`, `environment`. [Quality setup](quality-setup.md#running-app-evidence). |
+| `appEvidence` | off | Runs the app and shows the result to the Verifier: `executable`, `args`, `when` (`matching`), `paths`, `maxImages` (6), `timeoutMs`, `environment`. [Quality setup](quality-setup.md#running-app-check). |
 | `environments` | none | How agents reach real systems: `name`, `purpose`, `level`, `signIn`, `tools`, `probe`. [Environments](environments.md). |
 | `costBudgets` | no limit | Spending limits in tokens or dollars: `goal`, `projectDay`, and `roleShares` per role. Set them with `crucible setup budget`. [Budgets](budgets.md). |
 | `backend` | the global file | `default` and `roles` (`orchestrator`, `developer`, `verifier`, `triage`), each with `cli`, `model` and `reasoning`. Change it for other models or effort. |
@@ -36,7 +36,7 @@ Requests already started keep the project settings they were approved with. Thre
 | `architecture` | `.factory/architecture.md`, 500 | `rules` names the file with house rules for designs; `words` is the length `crucible architecture check` allows `ARCHITECTURE.md`. |
 | `tracker` | from `origin` | `type` is `github`, `azure-devops` or `none`. GitHub: `repo`. Azure DevOps: `organization`, `project`, `workItemType`, `areaPath`, `closedState`, and `scope` for the queue. Commands: `crucible setup tracker scope` and `crucible setup tracker none`. |
 | `permissions` | unattended | `yolo` (`true`) runs agents without approval prompts, `network` lists the hosts a sandboxed Codex worker may reach, `approvalWaitMinutes` (30) is how long an approval waits. |
-| `remoteWriters` | off | Hosted Developers: `enabled`, `runner` (`claude`, `codex`, `copilot`), `maxConcurrent` (4), `codexEnvironment`. [Cloud execution](../../crucible-cloud/SKILL.md). |
+| `remoteWriters` | off | Hosted Developers: `enabled`, `runner` (`claude`, `codex`, `copilot`), `maxConcurrent` (4), `codexEnvironment`, `repository`. `repository` names a private GitHub repository to exchange the work through; a project in Azure Repos needs it, because the hosts open only GitHub repositories. The code is copied there, so ask first. [Cloud execution](../../crucible-cloud/SKILL.md). |
 | `remoteWriterProtectedPaths` | none | Files and folders that hosted Developers may not change. |
 | `parallelism` | `"auto"` | Fits the machine, for each project by itself: tickets up to half the processors, up to 3 agents per ticket by RAM, and nothing new after a minute above 85% CPU or below 2 GB of free RAM. Running work is never stopped (`docs/SETTINGS.md`, How much runs at once). For fixed caps, an object with `maxParallelTickets`, `maxAgentsPerTicket` and `maxLocalJobs`; lower them when the computer gets slow. |
 | `concurrency` | no limit | How many tickets of this repository run at once, for a model account with little capacity. One ticket can still use several agents. Interactive planning needs at least 2. |
@@ -54,7 +54,7 @@ Each entry of `checks` is a command with a `name`, an `executable` and its `args
 
 | Key | What it does |
 | --- | --- |
-| `kind` | `test` (default) runs the command. `affected` picks commands by changed files. `ci` waits for a pipeline on GitHub Actions. |
+| `kind` | `test` (default) runs the command. `affected` picks commands by changed files. `ci` waits for a pipeline on GitHub Actions or Azure Pipelines. |
 | `tier` | `fast` (default) or `full`. Both run on every candidate; `full` always runs again before delivery. |
 | `exclusive` | `true` when it needs a shared port, database or device, so that runs take turns. |
 | `timeoutMs` | This check's own limit instead of `timeouts.check`. |
@@ -64,7 +64,7 @@ Each entry of `checks` is a command with a `name`, an `executable` and its `args
 | `verificationClass` | `short` gives a quick command its own slot, so it does not queue behind long ones. |
 | `crossBaseInputs` | `{"exclude": ["<path>"]}` names files it does not depend on, so its result can be reused after the target moved. |
 
-An `affected` check has `components` (each with `paths`, `executable` and `args`), `sharedPaths` that select every component, and an optional `default` for files that no component covers. A `ci` check has `provider` (`github-actions`), `workflow` (its file name), `branchPrefix`, a Git `remote`, `timeoutMs`, and `export` when the pipeline runs on a public copy. It needs a local check beside it.
+An `affected` check has `components` (each with `paths`, `executable` and `args`), `sharedPaths` that select every component, and an optional `default` for files that no component covers. A `ci` check has `provider` (`github-actions` or `azure-pipelines`), `workflow` (the workflow's file name, or for Azure the path of the YAML file or the pipeline ID), `branchPrefix`, a Git `remote`, `timeoutMs`, and `export` when the pipeline runs on a public copy. It needs a local check beside it.
 
 ## Global settings: `config.json`
 
@@ -81,6 +81,7 @@ These apply to every project of this installation. An unknown name is refused.
 | `holds` | 168 | As in the project. |
 | `dashboard` | this computer only | `origins` lists outside addresses for the dashboard, such as its Tailscale one. `tailscaleUsers` lists the logins that count as the owner. |
 | `codebaseMemoryLimits` | works for most | The code map's limits: `stallSeconds` (60), `perGraphSeconds` (1), `ceilingMinutes` (30), `attempts` (3), `hookRefreshSeconds` (60), and `minTrackedFiles` (100), below which there is no map. |
+| `usageReport` | works for most | The dashboard's Usage report: `historyDays` (0, all recorded usage; it hides older days and deletes nothing), `comparisonDays` (60) and `minimumSamples` (8) for the earlier deliveries a ticket is compared with, `outlierMultiple` (2, times the median) and `verificationShare` (0.55) above which a ticket is flagged. |
 | `projectDefaults` | from installation | What a newly registered project starts with: `parallelism`, `review`, `codebaseMemory`, `tracker`. |
 | `superagentChatCommand` | Claude Code itself | `executable` and `args` of another program that delivers messages to a Claude Code chat. |
 | `selfTarget` | none | Only for developing Crucible itself. Leave it alone. |

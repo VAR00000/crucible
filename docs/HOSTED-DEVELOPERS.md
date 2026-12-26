@@ -8,8 +8,8 @@ Your code goes to that provider, and the sessions run and are billed under your 
 
 ## Before you start
 
-- **A private repository on GitHub** as `origin`, with one push address. Crucible pushes to it with your saved Git sign-in. It refuses public repositories and internal ones of an organization.
-- **GitHub issues as the project's tracker.** Crucible asks the tracker whether the repository is private, so this does not work with Azure DevOps or with tickets kept only on your computer. GitHub CLI must be signed in (`gh auth login`). [Set the tracker](REFERENCE.md#tickets-and-intake-route)
+- **A private repository on GitHub** through which the work is exchanged. Usually that is your `origin`, with one push address. If your code is in Azure Repos, [use an exchange repository](#if-your-code-is-in-azure-repos). Crucible pushes to it with your saved Git sign-in and refuses public repositories and internal ones of an organization.
+- **GitHub CLI**, signed in with `gh auth login`. Crucible asks GitHub whether the repository is private. Your tickets can be GitHub issues, Azure DevOps work items or only on your computer.
 - **A connected superagent chat.** It starts the cloud sessions, so it must be open while work is running. [Connect a chat](SUPERAGENT.md#set-it-up-and-keep-it-healthy)
 - **An account with the provider**, set up for this repository:
 
@@ -29,7 +29,7 @@ Add this to `crucible.json`:
 "remoteWriters": { "enabled": true, "runner": "claude", "maxConcurrent": 2 }
 ```
 
-For Codex, use `"runner": "codex"` and add `"codexEnvironment": "<environment id>"`. `maxConcurrent` is how many may run at the same time. The default is 4.
+For Codex, use `"runner": "codex"` and add `"codexEnvironment": "<environment id>"`. `maxConcurrent` is how many may run at the same time. The default is 4. A ticket that waits for its hosted Developer takes no ticket place on your computer.
 
 If some files must never be changed from the cloud, name them:
 
@@ -43,13 +43,26 @@ Commit the file and run `crucible setup sync`. If your superagent may start work
 crucible superagent permissions superagent --grant start --project shop
 ```
 
+### If your code is in Azure Repos
+
+Claude cloud, Codex cloud and Copilot can open only repositories on GitHub. Crucible can use a private GitHub repository next to your own, only to hand work over and take it back:
+
+1. Create a private repository on GitHub with at least one commit, for example with a README. Set up your provider account for this repository.
+2. Name it in `remoteWriters`:
+
+   ```json
+   "remoteWriters": { "enabled": true, "runner": "claude", "repository": "acme/shop-exchange" }
+   ```
+
+For each ticket, Crucible pushes a temporary branch there, takes the result back and deletes the branch. That branch holds your code with its history, so check that your company allows a copy on GitHub. Your work items, pipelines and delivery stay in Azure DevOps.
+
 ## 2. Check that it is ready
 
 ```sh
 crucible setup status
 ```
 
-**Remote writers [done]** means that it is on, a chat is connected and the repository is private. Otherwise the line says what is missing. It can't test your account with the provider.
+**Hosted Developers [done]** means that it is on, a chat is connected and the repository is private. Otherwise the line says what is missing. It can't test your account with the provider.
 
 ## 3. Try it on one small ticket
 
@@ -66,7 +79,7 @@ Crucible does this when it can't ask for a cloud session at all. The work goes o
 | --- | --- |
 | No chat was ever connected | [Connect one](SUPERAGENT.md#set-it-up-and-keep-it-healthy), then look at `crucible setup status`. |
 | All places are taken | Nothing, or raise `maxConcurrent`. The ticket shows no note in this case. |
-| Crucible can't confirm that the repository is private | Check the tracker and run `gh auth status`. |
+| Crucible can't confirm that the repository is private | Run `gh auth status`. For a project in Azure Repos, set `repository`. |
 
 ## When a cloud attempt fails
 

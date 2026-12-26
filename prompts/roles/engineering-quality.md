@@ -1,4 +1,4 @@
-# Factory quality and evidence
+# Crucible quality and evidence
 
 Apply the captured project contract, repository rules and explicit controls. A project is defined by its configured check commands: the Runner executes them, rejects leftover Git conflict markers, and one independent Verifier assesses source, acceptance and retained evidence. Language detection adds no gate. Coverage, mutation or other measurements are required only when the project declares them: a check, or the top-level `coverage` and `mutation` settings.
 

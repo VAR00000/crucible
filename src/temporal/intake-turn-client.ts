@@ -8,7 +8,7 @@ import { validateSourceArtifact, type IssueSource } from '../project/issues.ts';
 import { readScopedInvocationArtifact } from '../contracts/invocation-input.ts';
 import { applyCasePlanning } from '../checks/case-dispatch.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
-import { isGoAhead, keepsPlanOnly, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
+import { isGoAhead, keepPlannedSizes, keepsPlanOnly, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../work/temporal-assignment-status.ts';
 import { boundedPlanningResumeDirectory } from '../work/temporal-planning-artifact.ts';
@@ -163,7 +163,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const starting = !prompt?.superagentDecision && !planOnly && (start || goAhead);
   const pending = replyOwnerPending({ready,start,starting,goAhead,ownerPending});
   const changes = {
-    pending: false, ready, start: starting, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, brief, plan, caseHold, caseAnswers, lastError: undefined,
+    pending: false, ready, start: starting, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, ...keepPlannedSizes(latest,{brief,plan}), caseHold, caseAnswers, lastError: undefined,
     // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(pending!==undefined?{ownerPending:pending}:{}) }],
