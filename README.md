@@ -56,7 +56,7 @@ When Crucible reports a ticket as delivered, is the result right? Two large test
   <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
 </picture></a></p>
 
-**[Three hard projects](docs/HARD-PROJECTS.md)** shows the finished programs, every run minute by minute, and the five bugs that longer testing found afterwards.
+**[Three hard projects](docs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
 
 <p><a href="docs/TEN-DAYS.md"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
