@@ -1,0 +1,1 @@
+- The closing comment of a ticket that the owner changed during the work says so in one sentence, instead of calling every criterion changed or dropped (#1249).

@@ -27,7 +27,7 @@ import {readableText} from '../platform/outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
 import {FactoryStore,localLandingKey,unansweredPlannerChat,type Intake,type TemporalAdmission,type TicketLanding} from '../store.ts';
 import {readRemoteWriterRequests} from '../superagent/watch-queue.ts';
-import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
+import {remoteWriterFallbackFile,remoteWriterGuardFile,remoteWriterRunnerLabel,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {RepositoryOwnership} from '../state/repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
@@ -656,6 +656,17 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
   return rebuilt.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
 }
 
+/** Names the cloud and session of each hosted Developer. The run branch, kept in its own folder, finds the request also after the goal ended. */
+export function hostedDevelopers(native:string,events:TimedEvent[],requests:readonly RemoteWriterRequest[]):TimedEvent[] {
+  if(!requests.length)return events;
+  return events.map(event=>{
+    const path=event.stage==='Working'&&contained(native,event.directory,remoteWriterGuardFile);
+    const branch=path?json<{branch?:string}>(path)?.branch:undefined;
+    const request=branch?requests.find(item=>item.runBranch===branch):undefined;
+    return request?{...event,hosted:{runner:remoteWriterRunnerLabel[request.runner??'claude'],...(request.sessionUrl?{url:request.sessionUrl}:{})}}:event;
+  });
+}
+
 export const missingRetry = 30*60_000;
 export function runNotFound(error:unknown):boolean {
   for (let cause=error as {message?:unknown;cause?:unknown}|undefined,depth=0; cause&&depth<5; cause=cause.cause as typeof cause,depth++) {
@@ -727,6 +738,7 @@ export class DashboardData {
   private readonly spendCache=new Map<string,{expires:number;value:GoalSpendMap[string]|undefined}>();
   /** The last budget waits read: a ledger that cannot be read for a moment does not close and reopen them. */
   private costHolds:CostHold[]=[];
+  private remoteWriterRequests:RemoteWriterRequest[]=[];
   /**
    * Recorded agent spend per goal, ticket and repair round (#619), as `crucible status --json` reports it. Each goal is read
    * again at most every 10 s, with one ledger connection per refresh and one policy read per project file.
@@ -1124,6 +1136,7 @@ export class DashboardData {
       const names = new Map(projects.map(project=>[project.id,projectLabel(project)]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
+      this.remoteWriterRequests=readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState});
       const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
       const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
       const archived=watchOnly?[]:archivedProjects(this.state);
@@ -1146,7 +1159,7 @@ export class DashboardData {
       }catch{budgetBanners=['Agent spend is unavailable.'];}
       const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
       const context={budgetBanners,...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
-        remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
+        remoteWriterRequests:this.remoteWriterRequests,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           const file = projectFile(this.state,project);
@@ -1347,7 +1360,8 @@ export class DashboardData {
           }
         }
       }
-      const events = measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]);
+      const events = hostedDevelopers(native,measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]),
+        this.remoteWriterRequests.filter(request=>request.goal===intake.id));
       // Every Developer invocation after the first is a repair, numbered in the order they ran, unless it takes over an interrupted one.
       const repairs:Repair[] = [];
       const resumed = new Set(rounds(events).filter(round=>round.resumed).map(([working])=>working!.directory));

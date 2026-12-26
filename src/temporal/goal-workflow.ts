@@ -1,4 +1,4 @@
-import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
@@ -39,9 +39,12 @@ const publicationOutcome=proxyActivities<{
 }>({startToCloseTimeout:'15 seconds',scheduleToCloseTimeout:'2 minutes'});
 const integrationPreparation=proxyActivities<{prepareGoalIntegration:typeof prepareGoalIntegration}>({
   startToCloseTimeout:'2 minutes',scheduleToCloseTimeout:'2 minutes',retry:{maximumAttempts:1},cancellationType:'TRY_CANCEL'});
-const integrationSettlement=proxyActivities<{
+interface IntegrationSettlement{
   settleIntegrationPublication(request:{manifest:GoalManifest;identity:string;group:TicketIntegrationGroup;members:TicketIntegrationMember[]}):Promise<IntegratedDelivery|undefined>;
-}>({startToCloseTimeout:'5 seconds',scheduleToCloseTimeout:integrationSettlementMs,retry:{maximumInterval:'2 seconds'}});
+}
+const integrationSettlement=proxyActivities<IntegrationSettlement>({startToCloseTimeout:'5 seconds',scheduleToCloseTimeout:integrationSettlementMs,retry:{maximumInterval:'2 seconds'}});
+// One Activity that keeps trying adds nothing to the history and raises one failing-step notice (#1201).
+const steadyIntegrationSettlement=proxyActivities<IntegrationSettlement>({startToCloseTimeout:'30 seconds',retry:{initialInterval:'2 seconds',maximumInterval:'1 minute'}});
 const waitForAdmission=()=>proxyActivities<{
   acquireGoalSlot(manifest:GoalManifest,owner:string,wait:true):Promise<boolean>;
 }>(admissionActivityOptions());
@@ -383,6 +386,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const identity=uuid4(),workflowId=`${workflowInfo().workflowId}/integration/${identity}`;
     retiredPatch('pausable-joint-publication-deadline');
     const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs,pausableDeadline:true};
+    const steady=patched('steady-integration-settlement');
     const scope=new CancellationScope({cancellable:true});
     const run:NonNullable<typeof integrationRun>=integrationRun={members,scope};
     activeStages++;
@@ -440,13 +444,16 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
       try{
         timer.cancel();await deadline;
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
-        while(!delivery){
+        for(let settlement=integrationSettlement;!delivery;){
           try{
-            delivery=await integrationSettlement.settleIntegrationPublication({manifest,identity,group,members});
+            delivery=await settlement.settleIntegrationPublication({manifest,identity,group,members});
             break;
           }catch(error){
             if(!(error instanceof ActivityFailure)||CancellationScope.current().consideredCancelled)throw error;
-            await sleep('2 seconds');
+            // The steady step fails only when it cannot be tried again. Never repeat that without a pause.
+            if(!steady)await sleep('2 seconds');
+            else if(settlement===steadyIntegrationSettlement)await sleep('10 minutes');
+            settlement=steady?steadyIntegrationSettlement:settlement;
           }
         }
       }finally{

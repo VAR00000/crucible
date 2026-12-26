@@ -154,3 +154,12 @@ test('the audit passes over a scratch folder that another test file removes mean
   }
   assert.equal(found.length,1);
 });
+
+test('the audit leaves out the profile of a browser that another test file runs',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'hf-audit-browser-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const profile=join(root,'playwright_chromiumdev_profile-abc123','Default');
+  mkdirSync(profile,{recursive:true});
+  for(const folder of [profile,root])writeFileSync(join(folder,'observer.db'),'');
+  assert.deepEqual([...fixtureStores(root)].map(store=>store.path),[join(root,'observer.db')]);
+});

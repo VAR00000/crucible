@@ -1,0 +1,1 @@
+- Updated dependencies: `@modelcontextprotocol/server` 2.5 to 2.6 and `ws` 8.23.2 to 8.23.4, plus `playwright-core` 1.66.1 and TypeScript 7.1 for development.

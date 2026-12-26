@@ -86,7 +86,7 @@ export function chatMessage(claim:ChatClaim) {
   // A delivered goal's ending is information: the chat acts on it (the owner's next step), with nothing to claim (public #83).
   if(kind==='goal-ended'&&claim.event.state==='delivered')
     return [...lines,'State: delivered',...claim.event.commit?[`Commit: ${clip(claim.event.commit,80)}`]:[],
-      'Nothing to claim or answer. Continue the plan that waited on this goal.'].join('\n');
+      'Nothing to claim or answer. Do what the request asks for after its delivery, such as a pull request, and continue the plan that waited on this goal.'].join('\n');
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));

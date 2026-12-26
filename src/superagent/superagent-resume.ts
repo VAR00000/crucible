@@ -9,7 +9,7 @@ export interface ResumeDigest {
   since:string;
   at:string;
   factory:{downtime:{from:string;to:string;reason:string}[];workerExits:{at:string;reason:string}[]};
-  ended:{event:string;goal:string|null;project:string|null;state:string;time:string;commit?:string}[];
+  ended:{event:string;goal:string|null;project:string|null;state:string;time:string;commit?:string;/** The delivery branch of a goal that did not deliver to the target itself. */branch?:string}[];
   decisions:{event:string;goal:string|null;project:string|null;ticket:string|null;reason:string;time:string;claim:string}[];
   waiting:{event:string;goal:string|null;waitsOn:string;reason:string}[];
   ownerBlockers:{kind:'start-grant';project:string;detail:string;fix:string}[];
@@ -50,11 +50,12 @@ export function buildResume(snapshot:Pick<SuperagentSnapshot,'registrations'|'ev
 
 /** Adds what only the Factory store or the project files can tell: the verified commit of an ending and stale start grants. */
 export async function completeResume(digest:ResumeDigest,
-  sources:{commit:(goal:string)=>string|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>;
+  sources:{commit:(goal:string)=>string|undefined;branch?:(goal:string)=>string|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>;
     updates?:()=>{from:string;to:string;at:string}[];dashboardNote?:()=>string|undefined}):Promise<ResumeDigest> {
   const ended=digest.ended.map(item=>{
-    const commit=item.goal&&item.state==='delivered'?sources.commit(item.goal):undefined;
-    return commit?{...item,commit}:item;
+    if(!item.goal||item.state!=='delivered')return item;
+    const commit=sources.commit(item.goal),branch=sources.branch?.(item.goal);
+    return {...item,...commit?{commit}:{},...branch?{branch}:{}};
   });
   const ownerBlockers=await sources.staleGrants();
   const updates=sources.updates?.()??[],dashboardNote=sources.dashboardNote?.();
@@ -88,6 +89,9 @@ export function renderResume(digest:ResumeDigest):string {
       'two or three sentences what is new for them. Your Crucible skills changed too: read them again before you use them.');
   }
   if(digest.dashboardNote)lines.push(digest.dashboardNote);
+  // Crucible's part ends at the branch, and nothing else remembers the rest of the request (#1248).
+  if(digest.ended.some(item=>item.branch))lines.push('A goal below that ended on a branch may ask for more, such as a pull request. '
+    +`Read its request with crucible conversation <goal> --as ${digest.name} and do that too.`);
   const fixed=lines.join('\n').length+tail.length+digest.next.length+320;
   let room=chatMessageLimit-fixed;
   const list=(title:string,items:string[])=>{
@@ -98,7 +102,7 @@ export function renderResume(digest:ResumeDigest):string {
   };
   list('Decide now, oldest first',digest.decisions.map(item=>`${item.event} ${item.goal??''}`.trim()));
   if(digest.decisions.length)lines.push(claimHint(digest.name));
-  list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}`.trim()));
+  list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}${item.branch?` on ${item.branch}`:''}`.trim()));
   list('Waiting',digest.waiting.map(item=>`${item.event} on ${item.waitsOn}`));
   list('Never reached your chat',(digest.missed??[]).map(item=>`${item.event} ${item.kind}${item.goal?' '+item.goal:''}`));
   list('Owner only',digest.ownerBlockers.map(item=>`start grant for ${item.project}`));

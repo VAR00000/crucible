@@ -19,7 +19,7 @@ import {withCostHolds} from '../src/dashboard/cost-hold-view.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {FactoryStore} from '../src/store.ts';
 import {dashboardView,goalView,needOf,outcomeView,verdictView,type DashboardView,type GoalFacts,type NeedKind,type OutcomeFacts,type OutcomePhase,type OutcomeState,type TimedEvent} from '../src/dashboard/dashboard-model.ts';
-import {DashboardData,ticketLink,ticketRelatedSteps,timedEvents} from '../src/dashboard/dashboard-data.ts';
+import {DashboardData,ticketLink,hostedDevelopers,ticketRelatedSteps,timedEvents} from '../src/dashboard/dashboard-data.ts';
 import {branchTickets,readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
 import {boundTicketIdentity} from '../src/contracts/ticket-binding.ts';
 import {performAction} from '../src/dashboard/dashboard-actions.ts';
@@ -2896,6 +2896,56 @@ test('the dashboard shows why a remote Developer ran locally on the same attempt
     ({stage,sequence,revision:0,invocation:'author',directory,at:at(20-sequence)})));
   const developers=goalView(goal({outcomes:[outcome({events})]}),NOW).pipeline.filter(step=>step.name==='Developer'||step.name.startsWith('Repair '));
   assert.deepEqual(developers.map(step=>[step.name,step.note]),[['Developer','Local fallback. '+reason]]);
+});
+
+test('a running ticket links the cloud session as soon as the chat reports its address (#1251)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-hosted-goal-')),store=new FactoryStore(join(state,'factory.sqlite'));
+  const queue=new WatchQueue(state,{autoOwnerWake:false}),data=new DashboardData(state,'http://localhost:8233/','',()=>undefined);
+  t.after(()=>{data.close();queue.close();store.close();rmSync(state,{recursive:true,force:true});});
+  data.observeTemporal=async()=>{};
+  store.registerProject({id:'fixture',repo:state,target:'main',checks:[]});
+  const draft=store.createIntake('fixture','Change one file.');
+  const intake=store.updateIntake(draft.id,draft.revision,{ready:true,pending:false,brief:{outcome:'Change one file',acceptance:['It is changed'],dependencies:[]},
+    temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+  const directory=join(data.artifactRoot(intake.id),'developer'),runBranch='crucible/run/T-1-1',sessionUrl='https://192.0.2.1/session';
+  mkdirSync(directory,{recursive:true});
+  writeFileSync(join(directory,'remote-writer-guard.json'),JSON.stringify({branch:runBranch,guardCommit:'a'.repeat(40)}));
+  data.reports.set('run',{value:{status:'RUNNING',runId:'run',receipts:[],progress:[{key:'outcome',workflowId:'goal/outcome',runId:'child',revision:0,controlRevision:0,paused:false,
+    events:[{stage:'Working',sequence:0,revision:0,invocation:'developer-turn',directory,at:at(5)}]}]}});
+  const actor={name:'writer-chat'};
+  queue.installSuperagent({...limits,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'a'.repeat(43)),tool:'claude'});
+  queue.connectSuperagentChat(actor,'connected-chat');
+  const request=queue.requestRemoteWriter({project:'fixture',goal:intake.id,ticket:'ticket-1',attempt:1,superagent:actor.name,invocation:'developer-turn',
+    runBranch,repositoryUrl:'file:///fixture/repository',brief:'Make the requested change.'});
+  const step=async()=>{
+    const view=await data.refresh(undefined,undefined,{readOnly:true,mode:'publish'});
+    const found=[...view.running,...view.needsYou].find(goal=>goal.id===intake.id)?.outcomes[0]?.pipeline.find(item=>item.name==='Developer');
+    return [found?.note,found?.hosted];
+  };
+  assert.deepEqual(await step(),[undefined,{runner:'Claude cloud'}]);
+  queue.reportRemoteWriter(request.id,{state:'started',sessionId:'cloud-session',sessionUrl},actor);
+  assert.deepEqual(await step(),[undefined,{runner:'Claude cloud',url:sessionUrl}]);
+});
+
+test('the step of a hosted Developer names its cloud and links the session once the address is known (#1251)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dashboard-hosted-step-')),url='https://192.0.2.1/session';
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const turn=(name:string,branch?:string)=>{
+    const directory=join(root,name);
+    mkdirSync(directory);
+    if(branch)writeFileSync(join(directory,'remote-writer-guard.json'),JSON.stringify({branch,guardCommit:'a'.repeat(40)}));
+    return directory;
+  };
+  const first=turn('first','crucible/run/T-1-1'),repair=turn('repair','crucible/run/T-1-2'),local=turn('local');
+  const request=(runBranch:string,extra:object)=>({runBranch,...extra}) as Parameters<typeof hostedDevelopers>[2][number];
+  const events=hostedDevelopers(root,([['Working',first],['Sent back',first],['Working',repair],['Submitted',repair],['Rejected',repair],['Working',local]] as const)
+    .map(([stage,directory],index)=>({stage,directory,at:at(20-index),...(stage==='Sent back'?{detail:'Commit these files.'}:{})})),
+  [request('crucible/run/T-1-1',{sessionUrl:url}),request('crucible/run/T-1-2',{runner:'codex'})]);
+  const steps=goalView(goal({outcomes:[outcome({events})]}),NOW).outcomes[0]!.pipeline.filter(step=>step.name==='Developer'||step.name.startsWith('Repair '));
+  assert.deepEqual(steps.map(step=>[step.name,step.hosted]),
+    [['Developer',{runner:'Claude cloud',url}],['Repair 1',{runner:'Codex cloud'}],['Repair 2',undefined]]);
+  // The cloud is no reason: the notes stay what they are for a Developer on this machine.
+  assert.ok(steps.every(step=>!step.note?.includes('cloud')));
 });
 
 test('a running goal shows its ticket, current step with its start, and the whole pipeline with planning folded in',()=>{

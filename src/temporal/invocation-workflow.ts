@@ -646,7 +646,9 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       ?await oldVersionResult(run,outcome):undefined;
     // Kept only now: a pause during that run reads this round again, and it must not count as a repair that changed nothing.
     if(mark)run.loop!.keepFailure(mark);
-    const doubtful=!!controlled&&!!old?.same;
+    // No repair can approve a changed rule: the Orchestrator reads it first (#1252).
+    const unplanned=!!repairVerification.unplannedRule&&!run.currentReview?.sourceContribution;
+    const doubtful=!!controlled&&(!!old?.same||unplanned);
     const {classNote:initialClassNote,ladder,narrowing}=classifyRepairLadder(run,controlled,recorded,ledgerAction,recheck,!!stalled||doubtful);
     let classNote=(old?old.text+' ':'')+initialClassNote;
     let ladderHold:OwnerHold|undefined;
@@ -694,7 +696,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     let stalledHold:OwnerHold|undefined;
     if((stalled||doubtful)&&(ladder?ladder.action==='triage'||ladder.action==='owner-hold':!run.currentReview?.sourceContribution)){
       stalledHold={kind:repairVerification.gateRejected?'recheck':'replan',findings:repairVerification.findings.slice(0,8),
-        reason:[stalled?`Repairs stopped, because ${stalled}.`:'Repairs wait, because the failure is in doubt.',old?.text,repairVerification.findings[0]].filter(Boolean).join(' ')};
+        reason:[stalled?`Repairs stopped, because ${stalled}.`:unplanned?'Repairs wait, because the work changes a recorded rule and the plan does not name that change.':'Repairs wait, because the failure is in doubt.',old?.text,repairVerification.findings[0]].filter(Boolean).join(' ')};
       ladderHold??=stalledHold;
     }
     if(ladder){

@@ -75,7 +75,7 @@ Read the route's bundled reference. For grill-with-docs, use grilling with domai
 
 ## Invariants
 
-When the request conflicts with a recorded invariant, tell the owner in one sentence and offer two options: keep the invariant and adjust the request, or change the decision. A changed decision sets `changesDecision:[<invariant number or ID>]` on that brief or plan outcome, in the JSON, not just `notes`, and adds an acceptance criterion that updates `ARCHITECTURE.md` or the ADR to the new invariant. Only an explicit choice counts: a bare proceed on a scope line does not.
+When the request conflicts with a recorded invariant, tell the owner in one sentence and offer two options: keep the invariant and adjust the request, or change the decision. A changed decision sets `changesDecision:[<invariant number or ID>]` on that brief or plan outcome, in the JSON, not only in `notes`, with a criterion that updates `ARCHITECTURE.md` or the ADR to the new invariant. Only an explicit choice counts: a bare proceed on a scope line does not.
 
 For every behaviour-changing ticket, include reconciling `ARCHITECTURE.md` and the affected ADR in acceptance. A user-facing change updates its `docs/journeys.md` journey if that file exists.
 

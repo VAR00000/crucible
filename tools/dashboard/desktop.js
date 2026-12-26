@@ -902,6 +902,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,usageTab,tab
                 }):null,
                 h('span',{class:'visually-hidden'},' ('+state+')'),
                 step.runUrl?external('CI run',step.runUrl,'desk-link'):null,
+                step.hosted?external(step.hosted.runner+' session',step.hosted.url,'desk-link')??h('span',{class:'muted'},step.hosted.runner):null,
                 step.currentStatus?h('span',{class:'desk-step-current'},step.currentStatus):null,
                 time?h('span',{class:'desk-step-time'},!step.end&&(step.marker==='running'||step.current)?live(step.at):time):null),
               step.reason ? ui.kept(owner+':lane:'+step.id+':'+step.name,{class:'desk-rejection'},h('summary',null,step.reason),

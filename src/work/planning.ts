@@ -107,6 +107,12 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if(ready||caseQuestion){
     const obligation=[...brief?.acceptance??[],...(keyed??[]).flatMap(item=>item.acceptance)].find(factoryObligation);
     if(obligation!==undefined)throw Error(factoryObligationFinding(obligation));
+    // The notes reach the Developer as the ticket's context, so a change that only they name would be built and then refused (#1252).
+    const items=[...brief?[brief]:[],...keyed??[]];
+    const unrecorded=items.some(item=>item.changesDecision?.length)?undefined:statedRuleChange([notes,
+      ...items.flatMap(item=>[item.outcome,...item.acceptance,(item.ticket&&'body' in item.ticket?item.ticket.body:'')??''])]);
+    if(unrecorded!==undefined)throw Error(`The plan says "${unrecorded.trim()}", but no ticket has changesDecision, so the review would refuse that change. `
+      +'Set changesDecision to the number or ID of the recorded rule on the ticket that changes it. If no recorded rule changes, say so in other words.');
   }
   if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner};
   const planned=plan===undefined?undefined:reasonedDependencies(plan,version);
@@ -231,6 +237,12 @@ export function validChangesDecision(value:unknown):number[]|undefined{
     throw Error('changesDecision needs the numbers of the recorded invariants the outcome changes, or the IDs of named invariants, for example [2] or ["LEDGER-001"]');
   return [...new Set(value.map(item=>typeof item==='string'?namedInvariantIndex(item.trim()):item as number))];
 }
+
+const RECORDED_RULE=String.raw`(?:recorded (?:rule|decision)|invariant|(?!ADR-)[A-Z][A-Z0-9]*-0\d{2})\b`,CHANGED='(?:changed|relaxed|replaced|amended|redefined)';
+const RULE_CHANGES=new RegExp(String.raw`\b${RECORDED_RULE}.{0,60}\b(?:is|are|gets|(?:will|must|has) be(?:en)?) ${CHANGED}\b|^[\s*-]*(?:[Cc]hange|[Rr]elax|[Rr]eplace|[Aa]mend|[Rr]edefine)s? (?:the )?(?:recorded )?${RECORDED_RULE}`);
+/** The first sentence that says this work changes a recorded rule (#1252). Sentences with a condition or a "not" never count. */
+const statedRuleChange=(texts:readonly string[])=>texts.flatMap(text=>text.split(/[.;](?=\s|$)|\n/))
+  .find(text=>RULE_CHANGES.test(text)&&!/\b(?:not|never|no|without|unless|if|when)\b|n't\b/i.test(text));
 
 /** Agreed documents: relative paths inside the repository with their complete text. */
 export function validDocuments(value:unknown):AgreedDocument[]|undefined{

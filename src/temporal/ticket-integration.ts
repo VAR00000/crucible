@@ -6,6 +6,8 @@ export const integrationCollectionMs=15_000;
 export const integrationRunMs=30*60_000;
 export const integrationMessageMs=10_000;
 export const integrationSettlementMs=30_000;
+/** The longest pause between two questions of a ticket that waits for its goal to settle. */
+export const integrationWithdrawalMs=10*60_000;
 
 export interface TicketIntegrationGroup {
   workflowId:string;

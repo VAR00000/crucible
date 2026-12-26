@@ -54,6 +54,14 @@ for (const width of [390,1440]) test(`planning and CI receipts stay scoped on re
     const update = (events:TimedEvent[],delivered=false) => refresh({...facts,pending:false,admitted:true,tickets:[ticket],
       status:delivered?'COMPLETED':'RUNNING',closedAt:delivered?at(0):undefined,outcomes:[{key:'export',title:ticket.title,ticket,
         dependencies:[],events,repairs:[],acceptance:[],...(delivered?{receipt:{status:'Delivered'}}:{})}]});
+    // The Developer's step names its cloud, and links the session once the address is known (#1251).
+    const developer = body.getByLabel('Pipeline',{exact:true}).locator('.desk-step').filter({hasText:'Developer'});
+    const cloud = (url?:string):TimedEvent => ({stage:'Working',directory:'a/cloud',at:at(41),hosted:{runner:'Claude cloud',...(url?{url}:{})}});
+    await update([cloud()]);
+    assert.match(await developer.innerText(),/Claude cloud(?! session)/);
+    await update([cloud('https://192.0.2.1/session')]);
+    assert.equal(await developer.getByRole('link',{name:'Claude cloud session'}).getAttribute('href'),'https://192.0.2.1/session');
+    await shot(page,`hosted-developer-${width}`);
     await update([observed()]);
     assert.match(await step.innerText(),/starting/);
     assert.equal(await step.getByRole('link',{name:'CI run'}).count(),0);

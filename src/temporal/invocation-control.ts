@@ -1,6 +1,6 @@
 import {CancellationScope,condition,defineSignal,getExternalWorkflowHandle,setHandler,uuid4,workflowInfo} from '@temporalio/workflow';
 import type {Review,TicketRun} from './invocation-types.ts';
-import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
+import {integrationCollectionMs,integrationMessageMs,integrationRunMs,integrationSettlementMs,integrationWithdrawalMs,offerTicketIntegration,
   ticketIntegrationAdmission,ticketIntegrationUpdate,withdrawTicketIntegration,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
 
 export const acknowledgeGoalPause=defineSignal<[{workflowId:string;revision:number}]>('acknowledgeGoalPause');
@@ -128,8 +128,11 @@ async function offerIntegration(run:TicketRun,integrationKey:string,member:Omit<
           const cancelled=CancellationScope.current().consideredCancelled;
           reason=cancelled?'Ticket cancelled before joint publication.':run.integrationPaused?'Ticket paused before joint publication.':reason;
           run.withdrawingOffer=offerId;
+          // Each round adds to both histories, so the rounds grow longer while the goal cannot settle (#1201). The goal's answer ends the wait at once.
+          let round=integrationSettlementMs;
           do{
-            const until=Date.now()+integrationSettlementMs;
+            const until=Date.now()+round;
+            round=Math.min(2*round,integrationWithdrawalMs);
             run.ticketIntegration={...(run.ticketIntegration??collecting),state:'withdrawing',reason,deadlineAt:new Date(until).toISOString()};
             await CancellationScope.nonCancellable(()=>CancellationScope.withTimeout(integrationMessageMs,()=>(
               parent.signal(withdrawTicketIntegration,{key,workflowId,offerId,reason,candidate:member.candidate}))).catch(()=>{}));

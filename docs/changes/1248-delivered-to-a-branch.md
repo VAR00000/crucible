@@ -1,0 +1,1 @@
+- When a goal is delivered to a branch while your superagent is away, its resume message now names the branch and reminds it to do what else the request asked for, such as a pull request (#1248).

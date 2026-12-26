@@ -299,10 +299,10 @@ function acceptanceItems(intake:Intake,key:string,result:TicketResult,selected:P
     }
   }
   const supplied=delivered?.acceptance;
+  let amended=false;
   if(supplied){
     const recorded=new Set([...bootstrapAcceptance(selected,acceptance),...effective,...decisions.map(decision=>decision.text)]);
-    const unscoped=supplied.some(line=>!recorded.has(line));
-    if(unscoped)for(const line of acceptance)if(!changed.has(line))changed.set(line,'an owner amendment without a per-criterion mapping');
+    amended=supplied.some(line=>!recorded.has(line));
   }
   const positions=supplied&&delivered?.met?.length===supplied.length?supplied
     :(!supplied||supplied.every((line,index)=>index<acceptance.length?line===acceptance[index]:decisions.some(decision=>decision.text===line)))&&
@@ -310,17 +310,18 @@ function acceptanceItems(intake:Intake,key:string,result:TicketResult,selected:P
   const aligned=positions?.length===acceptance.length&&positions.every((line,index)=>line===acceptance[index]);
   const reviewed=acceptance.map((text,index)=>{
     const position=aligned?index:positions?.indexOf(text)??-1;
-    return {text,met:!changed.has(text)&&(delivered
+    // Which criteria an owner's amendment touches is not recorded, so none is ticked and one sentence says why (#1249).
+    return {text,met:!amended&&!changed.has(text)&&(delivered
       ?position>=0&&(aligned||position===positions!.lastIndexOf(text))&&result.met?.[position]===true:result.met?.[index]===true)};
   });
   const names=omitCaseBlocks(acceptance);
   const tagged=new Set(planned?.factoryObligations??[]);
   const published=reviewed.flatMap((item,index)=>names[index]?.trim()?[{
     review:{...item,text:names[index]!},
-    checklist:delivered&&!changed.has(item.text)&&tagged.has(index)
+    checklist:delivered&&!amended&&!changed.has(item.text)&&tagged.has(index)
       ?{text:names[index]!+' (done by Crucible at delivery)',met:true}:{...item,text:names[index]!},
   }]:[]);
-  return {reviewed:published.map(item=>item.review),items:published.map(item=>item.checklist),verified:!!delivered?.met?.length&&!!positions,
+  return {reviewed:published.map(item=>item.review),items:published.map(item=>item.checklist),verified:!!delivered?.met?.length&&!!positions,amended,
     changed:acceptance.flatMap((text,index)=>changed.has(text)&&names[index]?.trim()?[
       `${names[index]} — changed or dropped by ${changed.get(text)}.`]:[])};
 }
@@ -383,13 +384,13 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       ...(deliveredCommits?.length?{deliveredCommits}:{}),
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(checks?.length?{checks}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
-    const {reviewed,items,verified,changed}=acceptanceItems(intake,key,result,selected);
+    const {reviewed,items,verified,amended,changed}=acceptanceItems(intake,key,result,selected);
     const checkNotes=binding.checkSuggestions?.length?'\n\nSuggested checks:\n'+binding.checkSuggestions.map(note=>'- '+note).join('\n'):'';
     if(options.satisfactionAction==='observe'){
       if(!externalSatisfaction||!tracker||!ref)return;
       // Claim before posting. A lost acknowledgement must not cause another evidence comment.
       if(store.claimTicketNotice(id,key,`satisfaction:${commit}`)){
-        const text=withoutCaseBlocks(settlementText(result,selected.target,items,verified,changed)+checkNotes);
+        const text=withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!amended,changed)+checkNotes);
         await tracker.comment(ref,text,()=>options.canSettle?.()===false?'The ticket check expired.':undefined).catch(()=>undefined);
       }
       return store.tickets(id).find(item=>item.outcome===key);
@@ -405,10 +406,11 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       if(now?.ok&&descriptionHash(now.value.body)!==binding.descriptionHash)settlement.descriptionChanged=true;
     }
     const update=marked?.ok?marked.value:undefined;
-    const notice=result.outcome==='Delivered'&&!verified?(result.met?.length
+    const notice=amended?'The owner changed this ticket during the work. The review confirmed the delivery against the change.'
+      :result.outcome==='Delivered'&&!verified?(result.met?.length
       ?"The final passing review's criteria could not be matched to the planned acceptance."
       :'The final passing review had no per-criterion results available.'):settlement.descriptionChanged?undefined:update?.conflict;
-    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!update?.complete,changed,
+    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!amended&&!update?.complete,changed,
       [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated)+checkNotes);
     const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
     const marker=`<!-- ${commentMarker} -->`;

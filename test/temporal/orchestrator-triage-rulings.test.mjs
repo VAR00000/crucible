@@ -71,6 +71,17 @@ test('orchestrator triage: a rule change the owner approves on the card passes i
   assert.match(own.amendments[0],/Change the recorded invariant 10: /);
 });
 
+test('orchestrator triage: a rule change that the plan does not name goes to the Orchestrator before any repair (#1252)',{timeout:300_000},async t=>{
+  const {result,developer,triages,seen}=await triageScenario(t,{...fixtureCommands,changedRule,unplanned:true,
+    decision:{...ruling,rule:'Change the recorded invariant 10: the public reader may also use the mirror host.',invariantsTouched:[invariant],changesPublicBehavior:true}});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification).slice(0,1500));
+  assert.equal(triages.length,1);
+  assert.match(triages[0].reason,/^Repairs wait, because the work changes a recorded rule and the plan does not name that change\. Architecture invariant 10 /);
+  const asked=seen.findIndex(reports=>reports.needs?.ask);
+  assert.equal(seen[asked].events.filter(event=>event.stage==='Working').length,1,'no repair ran before the question');
+  assert.equal(developer.length,2,'the first work, and one run under the approved rule');
+});
+
 test('orchestrator triage: a rule change in the owner\'s own words passes its next review (#1119)',{timeout:300_000},async t=>{
   const instruction='Change the recorded rule 10: the public reader may also use the mirror host.';
   let amended=false;
