@@ -1,6 +1,6 @@
-// Generates the iOS launch images (apple-touch-startup-image) for the common iPhone screens: the page's own loading screen with
-// nothing but the logo, so the logo stays where it is when the page takes over. Run after the logo, the loading screen or the
-// background changes: node tools/dashboard/icons/splash.ts
+// Generates the mark in the header, the icons of the browser tab and of the installed app, and the iOS launch images (apple-touch-startup-image) for the common iPhone screens: the glowing crucible
+// where the page's own opening has it, so it stays in place when the page takes over. The other threads and the shade of the
+// background start with the page: with them each picture would weigh 3 MB. Run after the opening changes: node tools/dashboard/icons/splash.ts
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,17 +15,54 @@ if (import.meta.url===`file:///${process.argv[1]?.replace(/\\/g,'/')}` || proces
   const icons = fileURLToPath(new URL('.',import.meta.url)), out = join(icons,'splash');
   mkdirSync(out,{recursive:true});
   const page = (name:string) => readFileSync(join(icons,'..',name),'utf8');
-  const logo = 'data:image/png;base64,'+readFileSync(join(icons,'logo-128.png')).toString('base64');
-  const boot = page('index.html').match(/ {2}<div id="boot"[\s\S]*?\n {2}<\/div>/)![0].replace('/logo-128.png',logo);
+  const opening = page('index.html').match(/<div id="opening".*<\/div>/)![0];
   const browser = await chromium.launch({channel:'msedge'}).catch(()=>chromium.launch());
   try {
     for (const [width,height,ratio] of SPLASH) {
       const tab = await browser.newPage({viewport:{width,height},deviceScaleFactor:ratio,reducedMotion:'reduce'});
-      await tab.setContent(`<!doctype html><html class="booting"><style>${page('dashboard.css')}${page('desktop.css')}
-        .boot > :not(.boot-mark) { visibility:hidden; }</style><body>${boot}</body></html>`);
-      await tab.locator('.boot-mark').evaluate(image=>(image as HTMLImageElement).decode());
+      await tab.setContent(`<!doctype html><html class="show-opening"><style>${page('dashboard.css')}
+        .opening { background:#11151e !important; } .opening p { visibility:hidden; }
+        .opening canvas { mask:radial-gradient(circle at 50% 46%,#000 24px,transparent 120px); }</style><body>${opening}<script type="module">${page('opening.js')}</script></body></html>`);
+      await tab.waitForFunction(()=>document.querySelector<HTMLCanvasElement>('.opening-silk')!.width===innerWidth*Math.min(devicePixelRatio,2));
       writeFileSync(join(out,splashName(width,height,ratio)),await tab.screenshot({type:'png'}));
       await tab.close();
     }
+    // The mark in the header: the same crucible, small and still, on a transparent ground that fades out before the edge.
+    const tab = await browser.newPage({viewport:{width:72,height:54},deviceScaleFactor:3});
+    await tab.setContent(`<!doctype html><style>body { margin:0; } canvas { display:block; width:72px; height:54px;
+      mask-image:radial-gradient(ellipse 36px 25px at 50% 45%,#000 52%,transparent 100%); }</style><canvas width="216" height="162"></canvas>${opening}
+      <script type="module">${page('opening.js')}
+      const pen = document.querySelector('canvas').getContext('2d');
+      pen.scale(3,3);pen.globalCompositeOperation = 'lighter';crucible(pen,36,22,16.5,0,3*16.5/32);</script>`);
+    await tab.waitForFunction(()=>!document.getElementById('opening'));
+    writeFileSync(join(icons,'mark.png'),await tab.screenshot({type:'png',omitBackground:true}));
+    // The icons: the same crucible on a dark tile, so its pale rim also shows in a light browser. iOS rounds the corners itself.
+    const icon = async (size:number,corner = .2) => {
+      const tab = await browser.newPage({viewport:{width:size,height:size}});
+      await tab.setContent(`<!doctype html><style>body { margin:0; } canvas { display:block; border-radius:${corner*100}%; }</style><canvas width="${size}" height="${size}"></canvas>${opening}
+        <script type="module">${page('opening.js')}
+        const pen = document.querySelector('canvas').getContext('2d'), size = ${size}, small = size<64;
+        pen.fillStyle = '#11151e';pen.fillRect(0,0,size,size);
+        crucible(pen,size*.5,size*(small?.36:.4),size*(small?.42:.34),0,size*.34/32);</script>`);
+      await tab.waitForFunction(()=>!document.getElementById('opening'));
+      const picture = await tab.screenshot({type:'png',omitBackground:true});
+      await tab.close();
+      return picture;
+    };
+    for (const size of [16,32]) writeFileSync(join(icons,`favicon-${size}.png`),await icon(size));
+    for (const size of [192,512]) writeFileSync(join(icons,`icon-${size}.png`),await icon(size));
+    writeFileSync(join(icons,'apple-touch-icon.png'),await icon(180,0));
+    // An .ico file is a short list of pictures: a header, 16 bytes about each, then the pictures as PNG.
+    const sizes = [16,32,48,64], pictures = await Promise.all(sizes.map(size=>icon(size)));
+    const head = Buffer.alloc(6+16*sizes.length);
+    head.writeUInt16LE(1,2);head.writeUInt16LE(sizes.length,4);
+    let offset = head.length;
+    sizes.forEach((size,index)=>{
+      const at = 6+16*index;
+      head[at] = head[at+1] = size;head.writeUInt16LE(1,at+4);head.writeUInt16LE(32,at+6);
+      head.writeUInt32LE(pictures[index].length,at+8);head.writeUInt32LE(offset,at+12);
+      offset += pictures[index].length;
+    });
+    writeFileSync(join(icons,'favicon.ico'),Buffer.concat([head,...pictures]));
   } finally {await browser.close();}
 }

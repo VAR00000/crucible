@@ -32,6 +32,7 @@ import {retryLocked} from '../platform/repository-lock.ts';
 import {deliveryAdmissionStalled,deliveryCancelledBeforeStart,deliveryNeverStarted,deliveryNotStartedYet,deliveryStartProblem,
   deliveryState} from '../project/delivery-start.ts';
 import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 type AdmissionField = 'temporalAdmission' | 'temporalTurn';
 
@@ -374,7 +375,7 @@ export async function withTemporalIntake<T>(
 
 async function withTemporalBinding<T>(retained:TemporalAdmission, endpoint:string,
   use:(client:WorkflowClient)=>Promise<T>, recover?:()=>Promise<void>):Promise<T> {
-  const connection = Connection.lazy({ address: endpoint, connectTimeout: temporalConnectTimeout });
+  const connection = Connection.lazy({ ...directAddress(endpoint), connectTimeout: temporalConnectTimeout });
   let connected = false;
   try {
     await connection.ensureConnected();
@@ -554,7 +555,7 @@ export async function inspectTemporalIntake(store: FactoryStore, intake: string,
 
 async function inspectRetiredTemporalAssignment(retained: TemporalAdmission, address: string, runId: string,
   outcome?: { key: string; artifactRoot: string }) {
-  const connection = await Connection.connect({ address, connectTimeout: 5_000 })
+  const connection = await Connection.connect({ ...directAddress(address), connectTimeout: 5_000 })
     .catch(error=>{throw new TemporalConnectionError(address,error);});
   try {
     const client = new Client({ connection, namespace: retained.namespace }).workflow;
@@ -632,7 +633,7 @@ export async function observeCleanupGoal(store:FactoryStore,intake:Intake){
   const retired=!route||!!retained.routeAttempt&&route.attempt!==retained.routeAttempt;
   if(retired&&!store.retiredTemporalAssignmentState(intake))return;
   const address=(retired?undefined:process.env.HERDR_TEMPORAL_ADDRESS)??retained.address??'127.0.0.1:7233';
-  const connection=Connection.lazy({address,connectTimeout:temporalConnectTimeout});
+  const connection=Connection.lazy({...directAddress(address),connectTimeout:temporalConnectTimeout});
   try{
     await temporalRpc(`Temporal cleanup connection at ${address}`,()=>connection.ensureConnected());
     const client=new Client({connection,namespace:retained.namespace}).workflow;
@@ -815,7 +816,7 @@ export async function inspectHistoricalTemporalEvidence(store:FactoryStore,curre
   if(current.project!==previous.project)throw Error('Evidence lookup is limited to the current project');
   const source=temporalEvidenceSource(store,previous,address);
   if(!source)throw Error('Historical evidence needs a matching selected or retired Temporal goal');
-  const connection=await Connection.connect({address:source.address,connectTimeout:5_000});
+  const connection=await Connection.connect({...directAddress(source.address),connectTimeout:5_000});
   try {
     return await connection.withDeadline(Date.now()+5_000,async()=>{
       const client=new Client({connection,namespace:source.admission.namespace}).workflow;
@@ -885,7 +886,7 @@ async function discoverTemporalEvidence(store:FactoryStore,project:string,addres
         if(!source){incomplete=true;continue;}
         let connection=connections.get(source.address);
         if(!connection){
-          connection=Connection.lazy({address:source.address,connectTimeout:3_000});
+          connection=Connection.lazy({...directAddress(source.address),connectTimeout:3_000});
           connections.set(source.address,connection);
         }
         const client=new Client({connection,namespace:source.admission.namespace}).workflow;
@@ -1053,7 +1054,7 @@ export function missingHistory(error: unknown): boolean {
 }
 
 export function historyUnavailable(store: FactoryStore, intake: string) {
-  return { status: 'HISTORY_UNAVAILABLE' as const, diagnostic: 'The Temporal server no longer has this workflow history; showing the Factory record only.',
+  return { status: 'HISTORY_UNAVAILABLE' as const, diagnostic: 'The Temporal server no longer has this workflow history; showing the Crucible record only.',
     goal: store.goalStatus(intake) };
 }
 

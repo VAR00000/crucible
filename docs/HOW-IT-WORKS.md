@@ -14,7 +14,7 @@
 | **Runner and worktrees** | Each ticket gets its own Git worktree. The Runner runs your project's checks on a clean checkout and nothing is delivered unless they pass and the Verifier accepts. |
 | **Dashboard** | Watches every goal, queues events for your superagents, sends push notifications and shows you what needs you. [The dashboard](DASHBOARD.md#the-dashboard) |
 | **SQLite** | Keeps the projects, tickets, findings, decisions and spend that the dashboard shows. |
-| **Optional extras** | An issue tracker (GitHub or Azure DevOps) whose tickets Crucible binds and closes, and hosted writers (Claude cloud, Codex cloud or Copilot) that can take Developer turns. |
+| **Optional extras** | An issue tracker (GitHub or Azure DevOps) whose tickets Crucible binds and closes, and hosted Developers (Claude cloud, Codex cloud or Copilot) that can take Developer turns. |
 
 ## How a ticket flows
 
@@ -86,7 +86,7 @@ flowchart TB
 
 | Step | What happens |
 | --- | --- |
-| Intake | The Orchestrator reads the request and any linked GitHub issues. It chooses an intake route and asks about missing requirements if needed. |
+| Intake | The Orchestrator reads the request and any linked GitHub issues or Azure DevOps work items. It chooses an intake route and asks about missing requirements if needed. |
 | Plan | The runtime validates acceptance coverage and dependencies before dispatch. Independent tickets can run in parallel. A ticket can bind to an existing issue or create one through the project tracker. |
 | Develop | One Developer owns the ticket, tests changed behavior and assembles any scoped contributions into one candidate. |
 | Verify | Independent Verifiers review the candidate. The first review can use several passes. The runtime runs the project's checks before the review. The full tier runs again at integration, with fresh fast runs where existing evidence no longer applies. |
@@ -133,7 +133,7 @@ Crucible applies a fixed method at intake, development and review, built from Ma
 | `CONTEXT.md` and `GLOSSARY.md` | Orchestrator, Developer, Verifier | Prompt guidance for project facts and shared domain language. The Verifier reviews material changes to project memory. |
 | ADRs in `docs/adr/` | Orchestrator, Developer, Verifier | The Verifier checks applicable decisions and flags unauthorized changes. |
 | `ARCHITECTURE.md` | Orchestrator, Developer, Verifier | The Verifier checks the architecture against the candidate and compares agreed documents to the commit that seeded them. |
-| Invariants in `ARCHITECTURE.md` | Orchestrator, Developer, Verifier | The Verifier traces behavior and reports each supplied rule. The runtime rejects a missing report, a violation or a reported change without ticket authorization and a record update. |
+| Invariants in `ARCHITECTURE.md` | Orchestrator, Developer, Verifier | The Verifier traces behavior and reports each supplied invariant. The runtime rejects a missing report, a violation or a reported change without ticket authorization and a record update. |
 | `REVIEW.md` | Verifier | Put a `REVIEW.md` at your project's root and the Verifier reads it at review time, the same on Claude, Codex and Copilot. It says where to look and how to cite; it never lowers the blocking bar or replaces the acceptance criteria. |
 | `AGENTS.md` | Agents working in the repository | Repository guidance. `crucible init` creates it if missing. |
 | Project `checks` | Developer, Verifier, runtime | The runtime runs the captured commands and requires passing evidence for delivery. This includes any architecture tests or lints the project configures. |

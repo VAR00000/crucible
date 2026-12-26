@@ -22,7 +22,7 @@ import {cliDouble} from './superagent-fixture.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {dashboardBanner} from '../src/superagent/watch-events.ts';
 
-test('the built-in Claude sender streams a 60 KB remote writer brief and verifies its receipt',async t=>{
+test('the built-in Claude sender streams a 60 KB hosted Developer brief and verifies its receipt',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-chat-stdin-')),script=join(root,'fake-claude.cjs');
   const original=process.env.CRUCIBLE_CONFIG;
   process.env.CRUCIBLE_CONFIG=join(root,'missing.json');
@@ -74,19 +74,19 @@ test('the built-in Claude sender streams a 60 KB remote writer brief and verifie
 test('a banner event carries the dashboard warning text and key into the connected chat',t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-chat-banner-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
-  const line='Machine leases unavailable. Run crucible doctor on the Factory machine.';
-  const worker='No Factory worker is running for this state. Start it with crucible run.';
+  const line='Machine leases unavailable. Run crucible doctor on the machine that runs Crucible.';
+  const worker='No Crucible worker is running for this state. Start it with crucible run.';
   const queue=new WatchQueue(state);
   try{
     queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[line,worker].map(dashboardBanner)});
     const banners=queue.superagents.snapshot(Date.now(),[],false,true).events.map(item=>item.event)
       .filter(event=>event.kind==='banner').sort((a,b)=>a.reason.localeCompare(b.reason));
     assert.deepEqual(banners.map(({reason,detail,warningKey})=>({reason,detail,warningKey})),[
-      {reason:'The dashboard raised a warning.',detail:line,warningKey:dashboardBanner(line).key},
       // Worker warnings can quote worker output, so they keep only their fixed reason.
-      {reason:'The Factory worker is down.',detail:undefined,warningKey:dashboardBanner(worker).key},
+      {reason:'The Crucible worker is down.',detail:undefined,warningKey:dashboardBanner(worker).key},
+      {reason:'The dashboard raised a warning.',detail:line,warningKey:dashboardBanner(line).key},
     ]);
-    const text=chatMessage({name:'superagent',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[0]!});
+    const text=chatMessage({name:'superagent',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,event:banners[1]!});
     const lines=text.split('\n');
     assert.ok(lines.includes('Reason: The dashboard raised a warning.'),text);
     assert.ok(lines.includes(`Warning: ${line}`),text);
@@ -338,7 +338,7 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
     'Chat send timed out or stopped.');
 });
 
-test('a 26 KB remote writer request becomes a chat message under 1 KB that names the brief command',()=>{
+test('a 26 KB hosted Developer request becomes a chat message under 1 KB that names the brief command',()=>{
   const brief='Write the change. '.repeat(1500);
   assert.ok(Buffer.byteLength(brief)>26*1024);
   const long='x'.repeat(400),id='00000000-0000-4000-8000-000000000000',name='n'.repeat(80);

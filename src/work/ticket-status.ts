@@ -98,7 +98,7 @@ export function currentStep(event:StepEvent|undefined, round:number, target:stri
     case 'Rejected': return {step:'Verifier rejected; findings go to the Developer',since};
     case MERGE_CONFLICT_STAGE: return {step:'Merge conflict with the target; the Developer resolves it',since};
     case SENT_BACK_STAGE: return {step:'Sent back before review; the Developer repairs its submission',since};
-    case 'Unavailable': return {step:'No valid verdict; Factory is deciding the next step',since};
+    case 'Unavailable': return {step:'No valid verdict; Crucible is deciding the next step',since};
     case 'Queued': return {step:SLOT_WAIT_STEP,since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
     case 'Waiting': return {step:'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};

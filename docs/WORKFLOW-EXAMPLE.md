@@ -8,9 +8,9 @@ One feature, from the first message to the delivered commit. You see what you ty
 
 ## The project
 
-A TypeScript service that takes orders for a web shop and captures their payments. Every movement of money is an entry in an append-only ledger. The team wrote down three [invariants](RULES-AND-CHECKS.md), rules that no change may break:
+A TypeScript service that takes orders for a web shop and captures their payments. Every movement of money is an entry in an append-only ledger. The team wrote down three [invariants](RULES-AND-CHECKS.md), which no change may break:
 
-| Invariant | Rule |
+| Invariant | What it says |
 | --- | --- |
 | `ORDER-001` | Money paid back for an order never exceeds the money captured for it. |
 | `PAY-001` | One business operation moves money at most once, also when a client retries. |
@@ -76,7 +76,7 @@ One of the new tests starts a slow refund of 30.00 on an order of 40.00, sends a
 
 Ten minutes later the second commit is on `main`. The project now has 27 tests instead of 8. The project page of the dashboard shows how each invariant did in both deliveries:
 
-<p><img src="images/workflow-example/dashboard-rules.png" alt="The Rules table of the dashboard. ORDER-001, PAY-001 and ACCESS-001 each have two green ticks, one per delivery. PAY-001 is enforced by a check, the other two by the Verifier." width="820"></p>
+<p><img src="images/workflow-example/dashboard-rules.png" alt="The Invariants table of the dashboard. ORDER-001, PAY-001 and ACCESS-001 each have two green ticks, one per delivery. PAY-001 is enforced by a check, the other two by the Verifier." width="820"></p>
 
 `PAY-001` is marked **Check** because a check with its name runs on every change. `ORDER-001` has tests now too, but still counts as judged by the **Verifier**. [Give its test an entry of its own](RULES-AND-CHECKS.md#how-to-write-a-good-invariant) and it becomes a check as well.
 
@@ -102,7 +102,7 @@ The agents ran on Claude Haiku 5.5, the smallest Claude model, at low effort. Th
 
 ## What to take from it
 
-- **Write your invariants down first.** Both conflicts were found before any code was written, because the rules were in the repository.
+- **Write your invariants down first.** Both conflicts were found before any code was written, because the invariants were in the repository.
 - **Decide in the chat, follow along on the dashboard.** Crucible asks you only for decisions that are yours.
 - **Read the report and the findings.** They show what your request left out.
 

@@ -35,9 +35,11 @@ export interface Project extends GitProject {
   upstream?: { remote: string; branch: string };
   checks: CheckCommand[];
   ciChecks?: CiCheck[];
-  /** Enabling hosted writers authorizes exporting run branches to this project's private origin. */
+  /** Enabling hosted Developers authorizes exporting run branches to this project's private origin. */
   /** runner: Claude cloud (default), Codex cloud or the Copilot coding agent. */
-  remoteWriters?: {enabled?:boolean;maxConcurrent?:number;runner?:import('./invocation.ts').RemoteWriterRunner;codexEnvironment?:string};
+  remoteWriters?: {enabled?:boolean;maxConcurrent?:number;runner?:import('./invocation.ts').RemoteWriterRunner;codexEnvironment?:string;
+    /** Private GitHub repository through which the work goes when origin is elsewhere, as with Azure Repos. */
+    repository?:string};
   remoteWriterProtectedPaths?: string[];
   stall?: StallSettings;
   /** Binds automatically detected commands so later explicit edits remain authoritative. */

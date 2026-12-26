@@ -13,6 +13,7 @@ import type {ArchitectureSettings,CheckBudget,CoverageSpec} from '../src/contrac
 import type {HoldSettings} from '../src/contracts/owner-hold.ts';
 import type {CheckCommand,EnvironmentProfile,Permissions,Project,StallSettings,TriageSettings} from '../src/contracts/project-types.ts';
 import type {BackendBinding,ParallelismCaps,TrackerConfig} from '../src/contracts/record-types.ts';
+import type {UsageReportSettings} from '../src/checks/usage-report.ts';
 import type {CodebaseMemoryLimits} from '../src/memory/codebase-memory-limits.ts';
 import type {InvocationTimeouts} from '../src/platform/timeouts.ts';
 import {projectSettings} from '../src/project/project.ts';
@@ -96,7 +97,7 @@ test('settings.md names every key inside a setting (invariant 13)',()=>{
     architecture:{rules:1,words:1} satisfies Record<keyof ArchitectureSettings,1>,
     tracker:{type:1,repo:1,organization:1,project:1,workItemType:1,areaPath:1,closedState:1,scope:1} satisfies Record<TrackerConfig extends infer T?T extends T?keyof T:never:never,1>,
     permissions:{yolo:1,network:1,approvalWaitMinutes:1} satisfies Record<keyof Permissions,1>,
-    remoteWriters:{enabled:1,runner:1,maxConcurrent:1,codexEnvironment:1} satisfies Record<keyof NonNullable<Project['remoteWriters']>,1>,
+    remoteWriters:{enabled:1,runner:1,maxConcurrent:1,repository:1,codexEnvironment:1} satisfies Record<keyof NonNullable<Project['remoteWriters']>,1>,
     // stepDownAfterSeconds belonged to the removed machine leases: still accepted, but it does nothing.
     parallelism:{maxParallelTickets:1,maxAgentsPerTicket:1,maxLocalJobs:1} satisfies Record<Exclude<keyof ParallelismCaps,'stepDownAfterSeconds'>,1>,
     timeouts:{developer:1,verifier:1,check:1} satisfies Record<keyof InvocationTimeouts,1>,
@@ -114,6 +115,7 @@ test('settings.md names every key inside a setting (invariant 13)',()=>{
     ...Object.entries(inside).flatMap(([key,keys])=>absent(key,row(project,key),keys)),
     ...absent('checks[]',checks,check),...absent('checks[] (ci)',checks,ci),...absent('checks[] (affected)',checks,{components:1,sharedPaths:1,default:1}),
     ...absent('codebaseMemoryLimits',row(global,'codebaseMemoryLimits'),limits),
+    ...absent('usageReport',row(global,'usageReport'),{historyDays:1,comparisonDays:1,minimumSamples:1,outlierMultiple:1,verificationShare:1} satisfies Record<keyof UsageReportSettings,1>),
     ...absent('dashboard',row(global,'dashboard'),{origins:1,tailscaleUsers:1}),
     ...absent('costBudgets',row(global,'costBudgets'),{machineDay:1,prices:1}),
   ],[],'explain these keys in references/settings.md');

@@ -9,12 +9,26 @@ import {execFileSync} from 'node:child_process';
 const [tool,...args]=process.argv.slice(2);let stdin='';
 try{stdin=readFileSync(0,'utf8');}catch{}
 const option=name=>args[args.indexOf(name)+1];
-const patch=tool==='az'&&args.includes('--in-file')?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
+// On Windows the real az drops what its code page cannot write; to_string(@) makes the answer one JSON string in ASCII.
+if(tool==='az'){
+  const write=process.stdout.write.bind(process.stdout),ascii=text=>text.replace(/[^\\x00-\\x7f]/g,char=>'\\\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'));
+  process.stdout.write=(value,...rest)=>{
+    let text=String(value);
+    if(option('--query')!=='to_string(@)')text=text.replace(/[^\\x00-\\x7f]/g,'');
+    else try{text=JSON.stringify(ascii(JSON.stringify(JSON.parse(text))));}catch{}
+    return write(text,...rest);
+  };
+}
+const sentBody=tool==='az'&&args.includes('--in-file')?JSON.parse(readFileSync(option('--in-file'),'utf8')):undefined;
+// A work item update travels as one request of the wit batch route; its answer carries the item, or the refusal with its HTTP code.
+const batched=tool==='az'&&option('--resource')==='batch'?sentBody?.[0]:undefined;
+const batchedId=batched&&/^\\/_apis\\/wit\\/workitems\\/(\\d+)\\?api-version=7\\.1$/.exec(batched.uri)?.[1];
+const patch=batched?batched.body:sentBody;
 const resource=option('--resource'),method=option('--http-method');
-const action=tool!=='az'?undefined:args[0]==='boards'?(args[2]??args[1]):resource==='workItems'?
-  (method==='GET'?'list':method==='POST'?(args.some(arg=>arg.startsWith('validateOnly='))?'check':'create'):patch?.[0]?.op==='test'?'acceptance':'update'):resource;
+const action=tool!=='az'?undefined:args[0]==='boards'?(args[2]??args[1]):resource==='batch'?(patch?.[0]?.op==='test'?'acceptance':'update'):resource==='workItems'?
+  (args.some(arg=>arg.startsWith('validateOnly='))?'check':'create'):resource;
 const fields=action==='create'||action==='update'||action==='check'?Object.fromEntries((patch??[]).map(op=>[op.path.slice(8),op.value])):undefined;
-appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch,action,fields})+'\\n');
+appendFileSync(process.env.FAKE_TRACKER_LOG,JSON.stringify({tool,args,stdin,patch,action,fields,id:batchedId})+'\\n');
 // \`az devops invoke\` names its route and query parameters; the fake refuses a name the REST route does not take, as Azure DevOps would.
 const parameters=flag=>{
   const start=args.indexOf(flag)+1;if(!start)return {};
@@ -23,10 +37,16 @@ const parameters=flag=>{
 };
 if(tool==='az'&&args[0]==='devops'&&args[1]==='invoke'){
   const routes=parameters('--route-parameters'),query=parameters('--query-parameters');
-  const accepted={wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},
+  // Seen on a real organization (#933): the CLI knows routes by area and resource name only, and of the routes named workItems it
+  // always takes the one that creates by type; an api version with a preview number is no float to it.
+  if(resource==='workItems'&&!('type' in routes)){process.stderr.write("KeyError: 'type'\\nTo check existing issues, please visit: https://github.com/Azure/azure-cli/issues");process.exit(1);}
+  if(/-preview\\.\\d/.test(option('--api-version'))){process.stderr.write("ERROR: could not convert string to float: '7.1.4'");process.exit(1);}
+  if(resource==='batch'&&(batched?.method!=='PATCH'||!batchedId||sentBody.length!==1||batched.headers?.['Content-Type']!=='application/json-patch+json')){
+    process.stderr.write('fake batch: one PATCH of a work item with a JSON patch');process.exit(2);}
+  const accepted={batch:{PATCH:[[],[]]},wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},
     commits:{GET:[['project','repositoryId'],['searchCriteria.itemVersion.versionType','searchCriteria.itemVersion.version','searchCriteria.$top','searchCriteria.includeWorkItems','searchCriteria.ids']]},workItemTypes:{GET:[['project'],[]]},
     workItemTypeStates:{GET:[['project','type'],[]]},comments:{GET:[['project','workItemId'],['continuationToken']]},
-    workItems:{GET:[['project'],['ids','fields','errorPolicy']],POST:[['project','type'],['validateOnly']],PATCH:[['project','id'],[]]}}[resource]?.[method];
+    workItems:{POST:[['project','type'],['validateOnly']]}}[resource]?.[method];
   const wrong=!accepted?['resource '+resource+' '+method]:[
     ...accepted[0].filter(name=>!(name in routes)).map(name=>'missing route parameter '+name),
     ...Object.keys(routes).filter(name=>!accepted[0].includes(name)).map(name=>'unknown route parameter '+name),
@@ -67,6 +87,12 @@ const assign=(id,names)=>writeFileSync(assignedFile,JSON.stringify({...assigned(
 function retainCreated(item){
   writeFileSync(createdFile,JSON.stringify([...createdItems(),item]));
   if(process.env.FAKE_TRACKER_LOSE_CREATE_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
+}
+if(tool==='az'&&args[0]==='repos'&&['create','show'].includes(args[1])){
+  // FAKE_AZ_REPO_SIZE: the project already has a repository of that name; Azure DevOps refuses a second one.
+  const name=option(args[1]==='create'?'--name':'--repository'),size=process.env.FAKE_AZ_REPO_SIZE;
+  if(args[1]==='create'&&size!==undefined){process.stderr.write('ERROR: TF400948: A Git repository with the name '+name+' already exists.');process.exit(1);}
+  process.stdout.write(JSON.stringify({name,size:Number(size??0),webUrl:'https://dev.azure.com/acme/'+option('--project')+'/_git/'+name}));process.exit(0);
 }
 if(tool==='gh'){
   const action=args[1];
@@ -174,12 +200,6 @@ if(tool==='gh'){
       await new Promise(resolve=>process.stdout.write(JSON.stringify({count:patch.ids.length,value:patch.ids.map(id=>all.find(item=>item.id===id)).map(item=>item?shape(item):null)}),resolve));
       process.exit(0);
     }
-    if(args[0]==='devops'&&option('--resource')==='workItems'&&option('--http-method')==='GET'){
-      const wanted=parameters('--query-parameters').ids.split(',').map(Number);
-      if(wanted.length>200){process.stderr.write('VS403474: The maximum number of work items is 200.');process.exit(1);}
-      await new Promise(resolve=>process.stdout.write(JSON.stringify({count:wanted.length,value:wanted.map(id=>all.find(item=>item.id===id)).map(item=>item?shape(item):null)}),resolve));
-      process.exit(0);
-    }
     if(args[0]==='boards'&&args[1]==='query'&&args.includes('--id')){
       const ids=JSON.parse(process.env.FAKE_AZ_SAVED_QUERY_IDS??'[]');
       await new Promise(resolve=>process.stdout.write(JSON.stringify(all.filter(item=>ids.includes(item.id)).map(item=>({id:item.id,fields:{}}))),resolve));
@@ -246,7 +266,13 @@ if(tool==='gh'){
   const routeStart=args.indexOf('--route-parameters')+1;
   const routeEnd=routeStart&&args.findIndex((arg,index)=>index>=routeStart&&arg.startsWith('--'));
   const routes=Object.fromEntries(routeStart?args.slice(routeStart,routeEnd<0?undefined:routeEnd).map(arg=>[arg.split('=')[0],arg.slice(arg.indexOf('=')+1)]):[]);
-  const invoked=args[0]==='devops'&&option('--resource')==='workItems'?option('--http-method'):undefined;
+  const invoked=args[0]!=='devops'?undefined:batched?'PATCH':option('--resource')==='workItems'?option('--http-method'):undefined;
+  if(batchedId)routes.id=batchedId;
+  // The batch call itself succeeds; the refusal is inside its answer.
+  const refuse=(code,message)=>{
+    if(!batched){process.stderr.write('ERROR: '+message);process.exit(1);}
+    process.stdout.write(JSON.stringify({count:1,value:[{code,headers:{},body:JSON.stringify(code===400?{errorMessage:message}:{count:1,value:{Message:message}})}]}));process.exit(0);
+  };
   const typeNames=(process.env.FAKE_AZ_TYPES??'Epic,Issue,Task').split(',');
   // Each process has its own states: Basic closes as Done, Agile and CMMI as Closed, Scrum as Done; Agile and Scrum also have Removed.
   const process_=process.env.FAKE_AZ_PROCESS??(typeNames.includes('User Story')?'Agile':typeNames.includes('Product Backlog Item')?'Scrum':
@@ -260,6 +286,8 @@ if(tool==='gh'){
     .map(([name,category])=>({name,color:'b2b2b2',category})));
   if(args[0]==='devops'&&option('--resource')==='workItemTypes'){
     process.stdout.write(JSON.stringify({count:typeNames.length,value:typeNames.map(name=>({name,isDisabled:false,
+      // A type's form can lack the Acceptance Criteria field, which the API keeps all the same (#933).
+      ...(process.env.FAKE_AZ_FORM_WITHOUT_ACCEPTANCE?{xmlForm:'<FORM/>'}:{}),
       ...(process.env.FAKE_AZ_TYPES_WITHOUT_STATES?{}:{states:statesOf(name)})}))}));
     process.exit(0);
   }
@@ -274,35 +302,40 @@ if(tool==='gh'){
       process.stderr.write('ERROR: VS402323: Work item type '+routes.type+' does not exist in project '+routes.project+' or you do not have permission to access it.');process.exit(1);
     }
     if(process.env.FAKE_AZ_DENY_CREATE){process.stderr.write('ERROR: TF401027: You need the Create work item permission to perform this action.');process.exit(1);}
+    if(process.env.FAKE_AZ_MISSING_LINK&&patch.some(op=>op.path==='/relations/-'&&op.value.url.endsWith('/'+process.env.FAKE_AZ_MISSING_LINK))){
+      process.stderr.write('ERROR: TF401232: Work item 99 does not exist, or you do not have permissions to read it.');process.exit(1);}
     if(args.some(arg=>arg.startsWith('validateOnly='))){process.stdout.write(JSON.stringify({id:0,fields:sent}));process.exit(0);}
   }
   if(invoked==='POST'||invoked==='PATCH'){
-    if(sent['System.State']&&process.env.FAKE_AZ_STATE_FAIL){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
+    if(sent['System.State']&&process.env.FAKE_AZ_STATE_FAIL)refuse(400,"The field 'State' contains the value 'Done' that is not in the list of supported values");
     if(sent['System.History']!==undefined)retainComment(invoked==='POST'?7+createdItems().length:routes.id,sent['System.History']);
   }
-  const id=invoked==='POST'?7+createdItems().length:invoked==='PATCH'?Number(routes.id):(args[2]==='create'?7+createdItems().length:(Number(patch?option('--route-parameters').split('=')[1]:option('--id'))||7));
+  const id=invoked==='POST'?7+createdItems().length:invoked==='PATCH'?Number(routes.id):(args[2]==='create'?7+createdItems().length:(Number(option('--id'))||7));
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
   if(args.includes('--discussion'))retainComment(id,option('--discussion'));
   const field='Microsoft.VSTS.Common.AcceptanceCriteria';
   const acceptanceFile=process.env.FAKE_TRACKER_LOG+'.acceptance',projectFile=process.env.FAKE_TRACKER_LOG+'.project';
+  // Azure DevOps rewrites the HTML it is given: numeric entities become characters, and list tags get spaces around them.
+  const stored=html=>html.replace(/&#(\\d+);/g,(_,code)=>String.fromCodePoint(Number(code))).replace(/<\\/li>/g,' </li>').replace(/ <\\/li><\\/ul>/g,' </li> </ul>');
   const value=sent[field]??args.find(arg=>arg.startsWith(field+'='))?.slice(field.length+1);
   if((args[2]==='create'||invoked==='POST')&&value&&process.env.FAKE_AZ_NO_ACCEPTANCE){
     process.stderr.write("TF401326: Invalid field status 'InvalidNotEmpty' for field 'Acceptance Criteria'.");process.exit(1);
   }
   if(args[2]==='create'||invoked==='POST'){
-    writeFileSync(acceptanceFile,value??'');
+    writeFileSync(acceptanceFile,stored(value??''));
     writeFileSync(projectFile,invoked?routes.project:option('--project'));
   }
   const ownerEdit=process.env.FAKE_AZ_CONCURRENT_EDIT;
   if(ownerEdit&&(patch||args[2]==='update'&&value!==undefined))writeFileSync(acceptanceFile,ownerEdit);
   const rev=ownerEdit&&existsSync(acceptanceFile)&&readFileSync(acceptanceFile,'utf8')===ownerEdit?2:1;
-  if((args[2]==='update'||invoked==='PATCH'&&patch?.[0]?.op!=='test')&&value!==undefined)writeFileSync(acceptanceFile,value);
+  if((args[2]==='update'||invoked==='PATCH'&&patch?.[0]?.op!=='test')&&value!==undefined)writeFileSync(acceptanceFile,stored(value));
   if(patch&&(!invoked||patch[0]?.op==='test')){
     if(patch[0]?.op!=='test'||patch[0]?.path!=='/rev'||patch[0]?.value!==rev){
-      process.stderr.write('TF401028: The work item has already been updated.');process.exit(1);
+      refuse(412,'VS403351: Test Operation for path /rev failed, value '+rev+' was not equal to test value '+patch[0]?.value+'.');
     }
-    if(patch[1]?.op!=='replace'||patch[1]?.path!=='/fields/'+field){process.stderr.write('Invalid acceptance patch');process.exit(1);}
-    writeFileSync(acceptanceFile,patch[1].value);
+    if(patch[1]?.op!=='replace'||!['/fields/'+field,'/fields/System.Description'].includes(patch[1]?.path)){process.stderr.write('Invalid acceptance patch');process.exit(1);}
+    if(patch[1].path==='/fields/'+field)writeFileSync(acceptanceFile,stored(patch[1].value));
+    else writeFileSync(createdFile,JSON.stringify(createdItems().map(item=>item.id===id?{...item,fields:{...item.fields,'System.Description':stored(patch[1].value)}}:item)));
   }
   const acceptance=existsSync(acceptanceFile)?readFileSync(acceptanceFile,'utf8'):undefined;
   const organization=process.env.FAKE_AZ_ORGANIZATION??option('--org');
@@ -313,7 +346,8 @@ if(tool==='gh'){
     if(shows>=Number(process.env.FAKE_AZ_MOVE_ON_SHOW))project='Other Project';
   }
   const item={id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
-    'System.Description':invoked==='POST'?sent['System.Description']:args[2]==='create'?option('--description'):'<div>Body</div>',
+    'System.Description':invoked==='POST'?stored(sent['System.Description']):args[2]==='create'?option('--description'):
+      createdItems().find(item=>item.id===id)?.fields?.['System.Description']??'<div>Body</div>',
     'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance,...assignee(id)}};
   if(args[2]==='create'||invoked==='POST')retainCreated(item);
   if(args[1]==='query'){
@@ -322,7 +356,7 @@ if(tool==='gh'){
     const items=createdItems().reverse().filter(item=>item.fields['System.TeamProject']===option('--project')&&
       (!wiql.includes('[System.CreatedBy] = @Me')||item.fields['System.CreatedBy'].uniqueName===filingAccount));
     process.stdout.write(process.env.FAKE_AZ_QUERY_OUTPUT??(items.length?JSON.stringify(items):'None\\n'));
-  }else process.stdout.write(JSON.stringify(item));
+  }else process.stdout.write(JSON.stringify(batched?{count:1,value:[{code:200,headers:{},body:JSON.stringify(item)}]}:item));
 }
 `);
   const shim=(name:string)=>{
@@ -336,7 +370,7 @@ if(tool==='gh'){
   };
   const env={...process.env,GH_EXECUTABLE:shim('gh'),AZ_EXECUTABLE:shim('az'),FAKE_TRACKER_LOG:log};
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as
-    {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[];action?:string;fields?:Record<string,string>}):[];
+    {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[];action?:string;fields?:Record<string,string>;id?:string}):[];
   return {env,calls};
 }
 

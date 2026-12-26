@@ -6,3 +6,7 @@ export const remoteWriterRunners: readonly RemoteWriterRunner[] = ['claude', 'co
 export const remoteWriterRunnerLabel: Record<RemoteWriterRunner, string> = {
   claude: 'Claude cloud', codex: 'Codex cloud', copilot: 'Copilot coding agent',
 };
+
+/** Where `remoteWriters.repository` is pushed: a short owner/name uses HTTPS and the saved GitHub sign-in. */
+export const remoteWriterRepositoryUrl=(repository:string)=>/^[^/:]+\/[^/]+$/.test(repository)?
+  `https://github.com/${repository.replace(/\.git$/,'')}.git`:repository;

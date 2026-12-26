@@ -133,6 +133,7 @@ for(const [name,failures,role='verifier',edit] of [['one incomplete response',[i
       assert.equal(attempts.length,2,JSON.stringify(receipt));
       assert.notEqual(attempts[0].id,attempts[1].id);
       assert.notEqual(attempts[0].directory,attempts[1].directory);
+      assert.deepEqual(attempts.map(run=>run.purpose),[undefined,{run:attempts[1].id,recovery:true}],'the workflow says why it ran the role again');
       assert.equal(attempts[0].cwd,attempts[1].cwd);
       assert.equal(attempts[0].stdin,attempts[1].stdin);
       assert.equal(otherRuns,1);

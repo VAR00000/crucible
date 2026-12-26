@@ -61,7 +61,7 @@ after(async()=>{
   }
 });
 export function use(state:keyof typeof states) {writeFileSync(fixture,JSON.stringify(states[state]));}
-export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;
+export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;opening?:boolean;
   errors?:string[];snapshot?:DashboardView;fixedTime?:boolean;deviceScaleFactor?:number;
   trackerQueue?:ProjectTrackerQueue|((project:string)=>Promise<ProjectTrackerQueue>)}={}):Promise<Page> {
   use(state);
@@ -87,6 +87,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
       }));
     }
   }
+  if (!options.opening) await page.addInitScript(()=>sessionStorage.setItem('crucible-opened','1')); // a cold start has its own tests
   await page.clock.install({time:now});
   if (options.fixedTime) await page.clock.setFixedTime(now);
   try {await signIn(page);}

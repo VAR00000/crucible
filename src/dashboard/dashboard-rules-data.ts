@@ -1,5 +1,5 @@
-// Gathers the facts of a project's Rules section (#989) from its repository and the dashboard snapshot. Rules are read at
-// the target branch's tip; their history from that branch's commits to the rule files. Commit-keyed reads never change, so
+// Gathers the facts of a project's Invariants section (#989) from its repository and the dashboard snapshot. Invariants are read at
+// the target branch's tip; their history from that branch's commits to the invariant files. Commit-keyed reads never change, so
 // they are kept; the whole view is kept for a few seconds like the dashboard's spend sums. Every Git read but the tip lookup
 // runs in the background, one call per turn of the event loop, so a first read never holds up the dashboard's requests.
 import {win32} from 'node:path';
@@ -27,10 +27,10 @@ function cached<T>(key:string,read:()=>T):T{
 
 type Git=(args:string[],input?:string)=>string;
 let gitCalls=0;
-/** Git processes the Rules reader started so far (tests bound it). */
+/** Git processes the Invariants reader started so far (tests bound it). */
 export const rulesGitCalls=()=>gitCalls;
 const counted=(git:Git):Git=>(args,input)=>{gitCalls++;return git(args,input);};
-/** A commit's rules, read once: a commit's files never change. */
+/** A commit's invariants, read once: a commit's files never change. */
 const rulesAt=(repo:string,commit:string)=>cached(`rules:${repo}:${commit}`,()=>{gitCalls++;return committedRules(repo,commit);});
 const quote=(part:string)=>/[\s"]/.test(part)?JSON.stringify(part):part;
 const command=(executable:string,args:readonly string[])=>[executable,...args].map(quote).join(' ');
@@ -45,7 +45,7 @@ export function packageScript(executable:string,args:readonly string[]):string|u
   return tool!=='npm'&&first&&!first.startsWith('-')&&!['install','add','exec','dlx','ci'].includes(first)?first:undefined;
 }
 
-/** Each configured check as the page names it, in run order: fast checks, full checks, environment checks, then remote CI. */
+/** Each configured check as the page names it, in run order: fast checks, full checks, environment checks, then hosted CI. */
 export function ruleChecks(project:Pick<Project,'checks'|'ciChecks'>):RuleCheckFact[]{
   const local=project.checks.map(check=>{
     let kind:CheckKind=check.appEvidence?'app evidence':check.coverage?'coverage':check.mutation?'mutation':check.kind==='affected'?'affected check':check.environment?'environment check':'check';
@@ -70,7 +70,7 @@ export function ruleChecks(project:Pick<Project,'checks'|'ciChecks'>):RuleCheckF
   });
   const order=(check:RuleCheckFact)=>check.kind==='app evidence'?3:check.kind==='environment check'?2:check.tier==='full'?1:0;
   return [...local.map((check,index)=>({check,index})).sort((a,b)=>order(a.check)-order(b.check)||a.index-b.index).map(({check})=>check),
-    ...(project.ciChecks??[]).map(check=>({name:check.name,kind:'remote CI' as const,tier:'full' as const,
+    ...(project.ciChecks??[]).map(check=>({name:check.name,kind:'hosted CI' as const,tier:'full' as const,
       tool:`${check.provider} · ${check.workflow}`}))];
 }
 
@@ -85,7 +85,7 @@ function scriptsAt(git:Git,repo:string,commit:string):Record<string,string>|unde
   });
 }
 
-/** Rules (by number) a scope mistake makes apply everywhere: an unreadable `scope:` line, or a path that names nothing at the tip. */
+/** Invariants (by number) a scope mistake makes apply everywhere: an unreadable `scope:` line, or a path that names nothing at the tip. */
 function scopeTypos(repo:string,commit:string,rules:Invariant[],warnings:string[]):number[]{
   const typos=new Set<number>();
   for(const warning of warnings){
@@ -112,13 +112,13 @@ function areaFacts(git:Git,commit:string,rules:Invariant[]):RuleAreaFact[]{
 }
 
 const ruleKey=(rule:Invariant)=>rule.id??String(rule.index);
-/** What one commit did to the rules: compared with its first parent's rules; a root commit adds every rule. */
+/** What one commit did to the invariants: compared with its first parent's invariants; a root commit adds every invariant. */
 async function changeAt(repo:string,git:Git,line:string):Promise<RuleChangeFact|undefined>{
   const [commit,at,subject]=line.split('\x1f');
   if(!commit||!at)return;
   const key=`change:${repo}:${commit}`;
   if(commitCache.has(key))return commitCache.get(key) as RuleChangeFact|undefined;
-  // Read the commit and its parent on separate turns; the parent's rules are usually the next change's.
+  // Read the commit and its parent on separate turns; the parent's invariants are usually the next change's.
   await turn();
   try{rulesAt(repo,commit);}catch{/* Read again below. */}
   await turn();
@@ -150,13 +150,13 @@ export interface RulesInput {
   contract?:{id:string;status:'proven'|'pending'|'missing';tag?:string}[];
   now?:number;
 }
-/** What the rule files at one tip say: read once per tip commit. */
+/** What the invariant files at one tip say: read once per tip commit. */
 interface TipFacts {rules:Invariant[];warnings:string[];areas:RuleAreaFact[];scopeTypos:number[];changes:RuleChangeFact[];scripts?:Record<string,string>}
 const tipCache=new Map<string,TipFacts|{problem:string}>();
 const preparing=new Map<string,Promise<void>>();
-export const RULES_PENDING='Reading the rules…';
+export const RULES_PENDING='Reading the invariants…';
 
-/** Reads what the rule files at a tip say, yielding between Git calls; the result lands in the tip cache. */
+/** Reads what the invariant files at a tip say, yielding between Git calls; the result lands in the tip cache. */
 function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
   const key=`${repo}\0${commit}`;
   const running=preparing.get(key);
@@ -165,7 +165,7 @@ function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
     await turn();
     let set;
     try{set=rulesAt(repo,commit);}
-    catch{tipCache.set(key,{problem:'The rules could not be read from the repository.'});return;}
+    catch{tipCache.set(key,{problem:'The invariants could not be read from the repository.'});return;}
     const rules=set.invariants,warnings=set.warnings;
     await turn();
     let log:string[]=[];
@@ -181,7 +181,7 @@ function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
     const scripts=scriptsAt(git,repo,commit);
     if(tipCache.size>200)tipCache.clear();
     tipCache.set(key,{rules,warnings,areas,scopeTypos:typos,changes,...(scripts?{scripts}:{})});
-  })().catch(()=>{tipCache.set(key,{problem:'The rules could not be read from the repository.'});}).finally(()=>preparing.delete(key));
+  })().catch(()=>{tipCache.set(key,{problem:'The invariants could not be read from the repository.'});}).finally(()=>preparing.delete(key));
   preparing.set(key,work);
   return work;
 }
@@ -195,8 +195,8 @@ function prepareScripts(repo:string,git:Git,commits:string[]){
 }
 
 /**
- * The Rules section of one project, or a problem the page shows in its place. The first read at a new tip starts reading the
- * rule files in the background and answers `pending`; the page asks again shortly.
+ * The Invariants section of one project, or a problem the page shows in its place. The first read at a new tip starts reading the
+ * invariant files in the background and answers `pending`; the page asks again shortly.
  */
 export function readProjectRules({project,view,contract,now=Date.now()}:RulesInput):RulesView|{problem:string;pending?:true}{
   const kept=viewCache.get(project.id);
@@ -230,7 +230,7 @@ export function readProjectRules({project,view,contract,now=Date.now()}:RulesInp
   return value;
 }
 
-/** Reads the rules and waits for any background reading to finish: for tests and the command line. */
+/** Reads the invariants and waits for any background reading to finish: for tests and the command line. */
 export async function readProjectRulesSettled(input:RulesInput):Promise<RulesView|{problem:string;pending?:true}>{
   for(let attempt=0;attempt<100;attempt++){
     const value=readProjectRules(input);

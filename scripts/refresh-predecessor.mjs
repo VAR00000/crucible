@@ -1,4 +1,4 @@
-// Refreshes test/fixtures/predecessor-latest from a published release tag, so activate.test.ts runs the newest
+// Refreshes test/fixtures/predecessor-latest from a published release tag, so activate-2.test.ts runs the newest
 // release's activator under this installer (#875). The upgrade CI job warns when the snapshot is older than the
 // newest published release.
 //   node scripts/refresh-predecessor.mjs <tag>
@@ -19,11 +19,11 @@ const git = args => execFileSync('git', args, {cwd:root, encoding:'utf8', window
 git(['fetch', '--quiet', '--no-tags', '--depth=1', repository.url, 'refs/tags/'+tag]);
 const commit = git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']).trim();
 const snapshot = join(root, 'test', 'fixtures', 'predecessor-latest');
-// The activator and the dashboard launcher it loads; activate.test.ts supplies the rest of src/ from this tree.
+// The activator and the dashboard launcher it loads; activate-2.test.ts supplies the rest of src/ from this tree.
 const files = [['scripts/activate.mjs', 'scripts/activate.mjs'], ['src/dashboard-launch.ts', 'src/dashboard-launch.ts.txt']];
 for (const [source, target] of files) {
   mkdirSync(join(snapshot, target, '..'), {recursive:true});
   writeFileSync(join(snapshot, target), git(['show', commit+':'+source]));
 }
 writeFileSync(join(snapshot, 'TAG'), tag+'\n');
-console.log('Refreshed test/fixtures/predecessor-latest from '+tag+' ('+commit.slice(0, 12)+'). Run test/activate.test.ts on Windows CI.');
+console.log('Refreshed test/fixtures/predecessor-latest from '+tag+' ('+commit.slice(0, 12)+'). Run test/activate-2.test.ts on Windows CI.');

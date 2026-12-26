@@ -28,7 +28,7 @@ export async function completeResumeDigest(state:string,digest:ResumeDigest,gran
       dashboardNote:()=>{
         try{
           const expired=expiredDashboardSessions(dashboardCredentials(state),Date.parse(digest.since),Date.parse(digest.at));
-          return expired?'Dashboard sign-in expired while you were away; the owner opens a fresh link with: crucible dashboard, or clicks Sign in on this machine in a browser on the Factory machine':undefined;
+          return expired?'Dashboard sign-in expired while you were away; the owner opens a fresh link with: crucible dashboard, or clicks Sign in on this machine in a browser on the machine that runs Crucible':undefined;
         }catch{return undefined;}
       },
       staleGrants:async()=>(await Promise.all(grants.map(async grant=>{

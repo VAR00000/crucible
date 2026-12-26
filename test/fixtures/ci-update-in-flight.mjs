@@ -4,7 +4,7 @@ import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {command, installRelease, prepareHerdrCore, prepareWorkspace, releasePlan, requireActionsRunner, timing, workspace} from './ci-release-upgrade.mjs';
+import {command, installRelease, prepareHerdrCore, prepareWorkspace, releasePlan, requireActionsRunner, scratchFolder, timing, workspace} from './ci-release-upgrade.mjs';
 import {findingsLedger, legProject, newerRelease, protocolChange, readRoles, settled, withoutAgentBinding, workersByRole, writeLegResult} from './ci-windows-legs.mjs';
 import {sourceModule} from './source-module.mjs';
 
@@ -229,7 +229,7 @@ async function run() {
     return 'skipped: '+early;
   }
 
-  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-in-flight-'));
+  const scratch = mkdtempSync(join(scratchFolder(), 'crucible-in-flight-'));
   const control = join(scratch, 'control');
   mkdirSync(control, {recursive: true});
   // The Temporal service comes first: the release's setup records its address as Q3, the installed CLI applies that record over the

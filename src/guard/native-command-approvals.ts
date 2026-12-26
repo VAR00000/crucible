@@ -209,7 +209,7 @@ export class NativeCommandApprovals {
     pending.status='decision-issued';pending.decision={by:answer.by==='timeout'?'timeout':'owner',decision,at:new Date().toISOString()};this.save();
     if(answer.by==='timeout'&&pending.turn){
      const minutes=Math.round(this.waitMs/60_000);
-     const text=`The Factory declined your request${pending.command?` to run ${pending.command}`:''} because nobody answered it within ${minutes} minute${minutes===1?'':'s'}`+
+     const text=`Crucible declined your request${pending.command?` to run ${pending.command}`:''} because nobody answered it within ${minutes} minute${minutes===1?'':'s'}`+
       `${pending.reason?` (your reason: ${pending.reason})`:''}. Continue without it. If the assignment cannot be completed without it, return your result as blocked and name exactly what you need, `+
       'for example a host to add under permissions.network in the project configuration.';
      void this.steer?.(pending.thread,pending.turn,text)?.catch(()=>{/* The decline itself already reached the worker. */});

@@ -6,6 +6,7 @@ Crucible records what every agent turn spends and attributes it to the goal, tic
 
 - The ticket detail's **Spend** section: the ticket's spend and each repair round's, so an expensive loop shows before its round cap. A goal's detail shows the whole goal and each ticket.
 - The Project page: spend over 7 or 30 days, today against the project and machine limits, and each goal against its limit.
+- The dashboard's **Usage** page: tokens, estimated cost and agent time of every project in this installation by period, project, ticket, role, model and activity, with **Optimization** for tickets worth a look. It is read-only and uses only recorded data. When the owner wants an analysis, ask for its **Export → Full analysis (JSON)**. A flagged ticket is a reason to read its rounds, not proof that tokens were wasted. A ticket's **Usage** tab lists every run.
 - `crucible status --json` → `cost`: the same numbers per goal, ticket and repair round.
 
 Each total names runs that finished with **usage unknown** (the provider reported nothing, so the real spend is higher) and runs still **in flight** (not reported yet). A total marked **partly unknown** misses some usage too, for example the last output of a Claude worker that was stopped.

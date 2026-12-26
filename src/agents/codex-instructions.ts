@@ -192,7 +192,7 @@ export function codexInstructionJournal(source:CodexInstructionSource,options:{v
   if(!/^[a-f\d-]{36}$/i.test(checkpoint.id)||!/^[a-f\d]{64}$/.test(checkpoint.sha256))throw Error('Invalid factory instruction checkpoint');
   invalidate();injection={...checkpoint,blocked:new Set()};
  },acknowledgeInjection(id:string){
-  if(closed||!injection||injection.id!==id)throw Error('Factory instruction checkpoint acknowledgment does not match');
+  if(closed||!injection||injection.id!==id)throw Error('Crucible instruction checkpoint acknowledgment does not match');
   options.validate();if(injection.after!==undefined)return injection.after;
   const stat=statSync(source.path);
   if(identity(stat)!==source.identity||stat.size<offset)throw Error('Native Codex instruction journal was replaced or truncated');

@@ -461,15 +461,15 @@ test('a rule may list what is out of scope, and a refused proposal reaches the o
   // The first refusal gets its correction turn; the second one is asked, named, with the answer that keeps the acceptance.
   assert.equal(refusedProposalQuestion(mixed,'unbounded',ctx),undefined);
   const asked=refusedProposalQuestion(mixed,'unbounded',{...ctx,previousError:'unbounded',canNarrow:false})!;
-  assert.equal(asked.question,'Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
-  assert.equal(asked.why,'Crucible refused the Orchestrator\'s corrected proposal, a rule ("One accepted pubDate format"): It leaves the inputs it covers open-ended.');
+  assert.equal(asked.question,'Keep the acceptance as written, since my ruling "One accepted pubDate format" could not be offered (it leaves the inputs it covers open-ended)?');
+  assert.equal(asked.why,'Crucible refused the Orchestrator\'s corrected proposal, a ruling ("One accepted pubDate format"): It leaves the inputs it covers open-ended.');
   // The owner reads what is wrong, not the names of the Orchestrator's fields (#1035).
   for(const [broken,plain] of [[{nowRejected:undefined},'it does not say what it would newly refuse and accept'],[{readingPoint:undefined},'it is incomplete'],
     [{caseBlock:'no block'},'its list of cases is missing or unreadable'],[{amendsAcceptance:['one']},'it does not say clearly which acceptance lines it changes']] as const){
     const refused=settleTriage(parseTriageDecision({...rule,...presentation,scope,...broken},true),ctx);
     assert.equal(refused.kind,'invalid');
     const worded=refusedProposalQuestion(rule,(refused as {finding:string}).finding,{...ctx,previousError:'x'})!;
-    assert.equal(worded.question,`Keep the acceptance as written, since my rule "One accepted pubDate format" could not be offered (${plain})?`);
+    assert.equal(worded.question,`Keep the acceptance as written, since my ruling "One accepted pubDate format" could not be offered (${plain})?`);
     assert.ok(worded.why.endsWith(`: ${plain[0]!.toUpperCase()}${plain.slice(1)}.`),worded.why);
   }
   // A refused title that speaks as the owner is not repeated, and a refusal of several sentences stays one question sentence.

@@ -39,7 +39,7 @@ async function goal(t,review,{workflows=bundle,recorded=true,wholeGoal=false,pre
   const connection=await NativeConnection.connect({address:server.address});
   t.after(()=>connection.close());
   const taskQueue=randomUUID(),client=new Client({connection:server.connection,namespace:server.namespace});
-  const project={id:'fixture',repo:'repo',target:'main',checks:[]},reviewers=[],attempts=[],stopped=[];
+  const project={id:'fixture',repo:'repo',target:'main',checks:[]},reviewers=[],attempts=[],stopped=[],purposes=[];
   const spec=(id,cwd=id)=>({id,cwd,directory:id,executable:'node',args:[]});
   let prepared=0;
   const worker=await createFactoryWorker({connection,namespace:server.namespace,taskQueue,workflowBundle:{code:workflows},activities:{
@@ -49,7 +49,7 @@ async function goal(t,review,{workflows=bundle,recorded=true,wholeGoal=false,pre
     acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
     executeInvocation:async invocation=>{
       if(invocation.finalReviewAttempt!=='single')return {...done,directory:invocation.directory};
-      if(!reviewers.includes(invocation.id))reviewers.push(invocation.id);
+      if(!reviewers.includes(invocation.id)){reviewers.push(invocation.id);purposes.push(invocation.purpose);}
       attempts.push([reviewers.length,Context.current().info.attempt]);
       return {...await review?.(reviewers.length,Context.current().info.attempt)??done,directory:invocation.directory};
     },
@@ -80,7 +80,7 @@ async function goal(t,review,{workflows=bundle,recorded=true,wholeGoal=false,pre
     };
     try{
       const hold=await settled();
-      return {hold,reviewers,attempts,stopped,workflowId:(wholeGoal?handle:last).workflowId,history:await (wholeGoal?handle:last).fetchHistory(),
+      return {hold,reviewers,attempts,stopped,purposes,workflowId:(wholeGoal?handle:last).workflowId,history:await (wholeGoal?handle:last).fetchHistory(),
         ...(hold?{}:{aggregate:(await handle.result()).aggregate})};
     }finally{await handle.terminate('Fixture cleanup').catch(()=>{});}
   });
@@ -90,10 +90,11 @@ for(const wholeGoal of [false,true]){
   const where=wholeGoal?'on the goal itself':'in the last ticket';
   test(`a machine that is off for longer than the old limit, and off again, only starts the review ${where} again`,{timeout:120_000},async t=>{
     // The first worker never comes back in time. The next one finds no reviewer left; then the machine goes down once more.
-    const {hold,attempts,aggregate}=await goal(t,(n,attempt)=>n===1?attempt===1?gone():lost:n===2?lost:undefined,{wholeGoal});
+    const {hold,reviewers,attempts,purposes,aggregate}=await goal(t,(n,attempt)=>n===1?attempt===1?gone():lost:n===2?lost:undefined,{wholeGoal});
     assert.equal(hold,undefined,JSON.stringify(hold));
     assert.deepEqual(attempts,[[1,1],[1,2],[2,1],[3,1]],'the second attempt asks whether the reviewer outlived its worker');
     assert.equal(aggregate.pass,true);
+    assert.deepEqual(purposes,reviewers.map(run=>({run,goalReview:true})),'the usage report counts it as the review of the goal');
   });
 }
 
@@ -106,7 +107,7 @@ test('a worker lost while it prepares the review costs no try either',{timeout:1
   assert.equal(reviewers.length,1);
   // No reviewer ran, so the owner reads what did not answer.
   const never=await goal(t,undefined,{workflows:quick,prepare:()=>delay(7000)});
-  assert.match(never.hold.reason,/^Final review could not run: The review was interrupted 3 times without a result\. The last time a step of it did not report back in time \(.*ToClose timeout.*\): the Factory worker or the machine was gone, or the step took too long\.$/);
+  assert.match(never.hold.reason,/^Final review could not run: The review was interrupted 3 times without a result\. The last time a step of it did not report back in time \(.*ToClose timeout.*\): the Crucible worker or the machine was gone, or the step took too long\.$/);
   assert.equal(never.reviewers.length,0);
 });
 

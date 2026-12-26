@@ -9,6 +9,7 @@ import type {TestContext} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {FactoryStore} from '../src/store.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {readLiveProcessIdentity} from '../src/platform/windows-job.ts';
 
 export const limits={pickupMs:10_000,handlingMs:60_000,leaseMs:5_000,listeningMs:12_000};
@@ -143,3 +144,17 @@ export function fixtureGit(state:string){
   git('commit','--allow-empty','-m','Initial');
   return {repo,git};
 }
+
+export const start=Date.UTC(2026,0,15,12);
+export function hold(queue:WatchQueue,time=start,key='hold',goal='t1',project='sample') {
+  queue.observe({time:new Date(time).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[{
+    key,stable:true,hold:'H2',outcome:'capture',holdType:'ticket',
+    event:{kind:'needs-owner',project,goal,ticket:'#42',reason:'A ticket needs an owner decision.'},
+  }]});
+  return queue.superagents.snapshot(time).events.find(item=>item.event.goal===goal)!.event.id;
+}
+export function install(queue:WatchQueue,name:string,opts:{project?:string}={}) {
+  return queue.installSuperagent({name,tool:'codex',tokenHash:hashSuperagentToken(name),credential:randomUUID(),...limits,...opts},start);
+}
+
+export const fixtureRepository=(state:string)=>fixtureGit(state).repo;

@@ -104,7 +104,7 @@ function served(view){
     Array.isArray(value)?value.map(move):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,item])=>[key,move(item)])):value;
   const moved=move(view);
   // The storyline's dashboard data has no worker supervisor (its worker runs in the test process): drop the lines that says so.
-  return {...moved,banners:moved.banners.filter(line=>!/^No Factory worker is running|^Worker log unavailable/.test(line)),bannerEvents:undefined,bannerKeys:undefined};
+  return {...moved,banners:moved.banners.filter(line=>!/^No (?:Crucible|Factory) worker is running|^Worker log unavailable/.test(line)),bannerEvents:undefined,bannerKeys:undefined};
 }
 const instance=randomUUID();
 dashboard=spawn(process.execPath,['--no-warnings',join(root,'src','dashboard.ts'),'--fixture',fixture,'--port','0','--launch-id',instance],
@@ -114,7 +114,7 @@ let tokens=0,stopped,browser;
 try{
 writeFileSync(fixture,JSON.stringify(served(checkpoints[0].capture.view)));
 let port;
-for await(const line of createInterface({input:dashboard.stdout}))if((port=/^Factory dashboard http:\/\/127\.0\.0\.1:(\d+) /.exec(line)?.[1]))break;
+for await(const line of createInterface({input:dashboard.stdout}))if((port=/^Crucible dashboard http:\/\/127\.0\.0\.1:(\d+) /.exec(line)?.[1]))break;
 if(!port)throw Error('The dashboard did not start.');
 const base=ownerOrigin(fixture,Number(port));
 const key=readFileSync(join(dashboardCredentials(fixture,serving),'owner-key'),'utf8');
@@ -192,7 +192,7 @@ function truthOf(view){
   const superagents=registrations.map(item=>({name:item.name,connected:!!item.reach&&(item.chat?item.reach.chatConnected:item.reach.reachable),chat:item.chat?.session??null})).sort((a,b)=>Number(!!b.chat)-Number(!!a.chat));
   // A later ticket of a goal waits for an earlier one (Up next says so); that is not a goal waiting on another goal.
   const tickets=goalsOf(view).map(goal=>(goal.outcomes??[]).map(outcome=>outcome.title)).filter(titles=>titles.length>1);
-  // The Rules section of the first project that has named rules (#989), when the capture holds project details (live runs).
+  // The Invariants section of the first project that has named invariants (#989), when the capture holds project details (live runs).
   const ruled=Object.entries(view.projectDetails??{}).find(([,details])=>details?.rules?.areas?.some(area=>area.rules.length));
   const rules=ruled&&{project:view.projects.find(project=>project.id===ruled[0])?.name??ruled[0],
     rules:ruled[1].rules.areas.flatMap(area=>area.rules.map(rule=>({id:rule.id,enforcement:rule.enforcement}))),
@@ -208,7 +208,7 @@ function questionsOf(truth){
     '4. What needs you right now (goal titles), and where do you answer each?',
     `5. The superagent${truth.superagents.length>1?` ${truth.superagents[0].name}`:''}: its name, is it connected (can it reach you now), which chat, when did it last reach Crucible, what is it doing?`,
     '6. To answer a question or pause a goal, where do you go?',
-    ...truth.rules?[`7. Open project "${truth.rules.project}" and its Rules section: list each rule's ID and how it is enforced (check, pending or Verifier), and the names of the project's configured checks under Health.`]:[],
+    ...truth.rules?[`7. Open project "${truth.rules.project}" and its Invariants section: list each invariant's ID and how it is enforced (check, pending or Verifier), and the names of the project's configured checks under Health.`]:[],
   ].join('\n');
 }
 const schema={projects:[{name:'',workInProgress:0,needsYou:0,delivered24h:0}],workInProgress:[{goal:'',stage:'',who:'',inStage:'',waitsFor:''}],

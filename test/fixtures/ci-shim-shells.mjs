@@ -4,7 +4,7 @@ import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {delimiter, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {command, installRelease, npm, prepareWorkspace, releasePlan, requireActionsRunner, timing} from './ci-release-upgrade.mjs';
+import {command, installRelease, npm, prepareWorkspace, releasePlan, requireActionsRunner, scratchFolder, timing} from './ci-release-upgrade.mjs';
 import {doctorOnlyWantsListener, hostileText, legProject, prependPath, raw, shellInvocation, shells, versionProbe, withoutAgentBinding, writeLegResult} from './ci-windows-legs.mjs';
 
 /*
@@ -107,7 +107,7 @@ export async function main() {
     assert.equal(probe.stdout.trim(), String(shells[shell].major), `${shell} must run ${shells[shell].label}: ${probe.stdout}${probe.stderr}`);
   }
 
-  const scratch = mkdtempSync(join(process.env.LOCALAPPDATA, 'Temp', 'crucible-shims-'));
+  const scratch = mkdtempSync(join(scratchFolder(), 'crucible-shims-'));
   const temporal = await service(scratch);
   // One candidate install serves every shell: its Temporal address is the recorded Q3, so the CLI and the scripted worker agree.
   const at = await installRelease(scratch, plan.candidate.tag, plan.candidate, plan.commit, {temporal, port: dashboardPort});

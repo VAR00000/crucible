@@ -33,7 +33,7 @@ export const remoteWriterPatchLimit = 16 * 1024 * 1024;
 
 /** Where `crucible remote-run finished --patch` keeps a Codex result until the Runner takes it in. */
 export function remoteWriterPatchFile(state: string, request: string): string {
-  if (!/^[0-9a-f-]{36}$/i.test(request)) throw Error('Invalid remote writer request ID');
+  if (!/^[0-9a-f-]{36}$/i.test(request)) throw Error('Invalid hosted Developer request ID');
   return join(state, 'watcher', 'remote-writer-patches', request + '.patch');
 }
 
@@ -55,7 +55,7 @@ export function remoteWriterPatch(bytes: Buffer): Buffer {
 export function remoteWriterRunBranch(ticket: string, attempt: number): string {
   const branch = `crucible/run/${ticket}-${attempt}`;
   if (!runBranch.test(branch) || !Number.isSafeInteger(attempt) || attempt < 1) {
-    throw Error('Invalid remote writer ticket or attempt');
+    throw Error('Invalid hosted Developer ticket or attempt');
   }
   return branch;
 }
@@ -155,7 +155,7 @@ export async function prepareRemoteWriterRun(
   const branch = remoteWriterRunBranch(ticket, attempt);
   const scope = allowedPaths?.map(path => path.replace(/^\.\//, '').replace(/\/$/, '')) ?? null;
   if (!objectId.test(workspace.base) || scope?.some(path => !repositoryPath(path))) {
-    throw Error('Invalid remote writer base or write scope');
+    throw Error('Invalid hosted Developer base or write scope');
   }
 
   const git = gitAt(workspace.path,commitDate);
@@ -210,7 +210,7 @@ async function pushRunRef(git:RunGit,remote:string,refspec:string,lease:string){
   const name='crucible-run-'+randomUUID();
   const config=['-c',`remote.${name}.url=${remote}`,'-c',`remote.${name}.pushurl=${remote}`];
   if(text(await git([...config,'ls-remote','--get-url',name]))!==remote)
-    throw Error('Git rewrote the remote writer push URL');
+    throw Error('Git rewrote the hosted Developer push URL');
   await git([...config,'-c','push.recurseSubmodules=no','push','--no-verify','--no-follow-tags',lease,'--',name,refspec]);
 }
 
@@ -304,7 +304,7 @@ async function findBlockedPaths(git: RunGit, commit: string, parent: string, pro
 async function rewriteCommit(git: RunGit, commit: string, tree: string, parents: string[]) {
   const raw = await git(['cat-file', 'commit', commit]);
   const end = raw.indexOf('\n\n');
-  if (end < 0) throw Error('Invalid remote writer commit');
+  if (end < 0) throw Error('Invalid hosted Developer commit');
   // Keep author, committer and message bytes. Signatures and signed merge tags bind the original history.
   const headers = raw.subarray(0, end).toString('latin1').split(/\n(?! )/).filter(line =>
     !/^(?:tree|parent|gpgsig(?:-sha256)?|mergetag) /.test(line));
@@ -350,7 +350,7 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
   if (!runBranch.test(run.branch) || !objectId.test(run.guardCommit) || !objectId.test(workspace.base) ||
     !remote.trim() || samePath(workspace.path, invocationDirectory) || insidePath(workspace.path, invocationDirectory) ||
     resultBranch !== undefined && (!isCopilotResultBranch(resultBranch) || patch !== undefined)) {
-    throw Error('Invalid remote writer intake binding');
+    throw Error('Invalid hosted Developer intake binding');
   }
 
   const git = gitAt(workspace.path);
@@ -366,18 +366,18 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
         '--refmap=', '--', remote, `${resultBranch === undefined ? ref : 'refs/heads/' + resultBranch}:${scratch}`]);
       tip = text(await git(['rev-parse', '--verify', scratch]));
     }
-    if(requireResult&&tip===run.guardCommit)throw Error('The finished remote writer left only the guard commit');
-    if(expectedCommit&&!tip.startsWith(expectedCommit.toLowerCase()))throw Error('The run branch differs from the reported remote writer commit');
+    if(requireResult&&tip===run.guardCommit)throw Error('The finished hosted Developer left only the guard commit');
+    if(expectedCommit&&!tip.startsWith(expectedCommit.toLowerCase()))throw Error('The run branch differs from the reported hosted Developer commit');
     const history = text(await git(['rev-list', '--topo-order', '--reverse', '--parents', tip, '^' + workspace.base]))
       .split('\n').map(line => line.split(' '));
     if (history[0]?.join(' ') !== run.guardCommit + ' ' + workspace.base) {
-      throw Error('Remote writer history does not start with the expected guard commit');
+      throw Error('Hosted Developer history does not start with the expected guard commit');
     }
     const descended = new Set([run.guardCommit]);
     for (const [commit, firstParent] of history.slice(1)) {
       // Validate each first parent before trusting the log or rewriting any commit.
       if (!firstParent || !descended.has(firstParent)) {
-        throw Error('Remote writer history has commits outside the expected guard commit');
+        throw Error('Hosted Developer history has commits outside the expected guard commit');
       }
       descended.add(commit!);
     }
@@ -409,7 +409,7 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
       rewritten.set(commit!, next);
       commits.push(next);
     }
-    if (blocked.size) throw new IntakeRejection('Remote writer changed prohibited paths', [...blocked].sort());
+    if (blocked.size) throw new IntakeRejection('Hosted Developer changed prohibited paths', [...blocked].sort());
     const candidate = rewritten.get(tip)!;
 
     const log = (await treeEntries(git, tip, {recursive: true, path: legacyRemoteWriterLog})).get(legacyRemoteWriterLog);
@@ -420,7 +420,7 @@ export async function intakeRemoteWriter({workspace, run, remote, invocationDire
     }
 
     const branch = text(await git(['symbolic-ref', '--quiet', 'HEAD']));
-    if (branch !== 'refs/heads/' + workspace.branch) throw Error('Remote writer ticket branch is no longer checked out');
+    if (branch !== 'refs/heads/' + workspace.branch) throw Error('Hosted Developer ticket branch is no longer checked out');
     beforeApply?.();
     await new GitDelivery().publish({repo: workspace.path, target: workspace.branch}, candidate, workspace.base);
     result = {status: 'accepted', candidate, commits};
@@ -519,7 +519,7 @@ export function applyRemoteWriterReport(request:RemoteWriterRequest,report:Remot
     ? report.state!=='finished'
     : request.state==='started'&&report.state!=='started')||
     (allowFinishedCancellation&&request.state==='finished'&&report.state==='cancelled');
-  if(!allowed)throw Error(`Cannot report ${report.state} for a ${request.state} remote writer request.`);
+  if(!allowed)throw Error(`Cannot report ${report.state} for a ${request.state} hosted Developer request.`);
 
   switch(report.state){
     case 'started': {
@@ -543,7 +543,7 @@ export function applyRemoteWriterReport(request:RemoteWriterRequest,report:Remot
       return {...request,...report,finishedAt:at};
     }
     case 'failed': {
-      if(!report.reason.trim())throw Error('Provide a reason for the failed remote writer request.');
+      if(!report.reason.trim())throw Error('Provide a reason for the failed hosted Developer request.');
       return {...request,...report,failedAt:at};
     }
     case 'cancelled': return {...request,...report,cancelledAt:at};

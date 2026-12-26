@@ -50,7 +50,7 @@ test('the host worker announces actual polling and shuts down on request', async
       runnerIsAlive: () => true, runnerOwner: () => owner };
     assert.deepEqual(await ensureTemporalWorker(store, state, 'fixture'), binding);
     const outdated = { ...store, runnerOwner: () => ({ ...owner, protocol: TEMPORAL_WORKER_PROTOCOL - 1 }) };
-    await assert.rejects(ensureTemporalWorker(outdated, state, 'fixture'), /incompatible Factory protocol/);
+    await assert.rejects(ensureTemporalWorker(outdated, state, 'fixture'), /incompatible Crucible protocol/);
     let currentOwner = owner;
     const renewedOwner = { ...owner, token: randomUUID() };
     const renewing = { ...store, runnerOwner: () => currentOwner };
@@ -106,7 +106,7 @@ test('the host worker announces actual polling and shuts down on request', async
         const mismatchedOwner = { ...retainedAddress, runnerOwner: () => ({
           ...owner, temporal: { ...binding, address: '127.0.0.1:1' },
         }) };
-        await assert.rejects(ensureTemporalWorker(mismatchedOwner, state, 'fixture'), /owned Factory worker is bound to a different runtime/);
+        await assert.rejects(ensureTemporalWorker(mismatchedOwner, state, 'fixture'), /owned Crucible worker is bound to a different runtime/);
       } finally { process.env.HERDR_TEMPORAL_ADDRESS = address; }
       await workflow.cancel();
       await assert.rejects(workflow.result(), error => error.cause?.name === 'CancelledFailure');

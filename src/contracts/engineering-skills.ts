@@ -223,7 +223,7 @@ export function engineeringMethods(role:keyof typeof profiles,snapshot?:Instruct
   }
   const embedded=profile.embedded.filter(name=>!options.embed||options.embed.includes(name)).map(name=>options.referencesOnly?`### Required complete method: ${name}\nRead the entire assigned source before applying it: ${paths.get(name)}`:`### ${name}\nSource: ${paths.get(name)}\nSHA-256: ${digest(contents.get(name)!)}\n${contents.get(name)}`).join('\n\n');
   const catalog=names.filter(name=>!options.embed||!options.embed.includes(name)).map(name=>`- [${name}](${paths.get(name)})`).join('\n');
-  return {directory:root,profile,prompt:`${snapshot?`Captured instruction revision: ${snapshot.revision}\n\n`:''}Pinned engineering skills: ${bundle.revision}\nFactory method adaptations, when supplied, are included in the assigned source.\n\n${embedded}\n\nBundled references (read these exact paths; resolve relative links beside each source file):\n${catalog}`};
+  return {directory:root,profile,prompt:`${snapshot?`Captured instruction revision: ${snapshot.revision}\n\n`:''}Pinned engineering skills: ${bundle.revision}\nCrucible method adaptations, when supplied, are included in the assigned source.\n\n${embedded}\n\nBundled references (read these exact paths; resolve relative links beside each source file):\n${catalog}`};
 }
 
 const planningSections=(contract:string,names:readonly string[])=>names.map(name=>{

@@ -69,12 +69,12 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
   try{store.registerProject(project);}finally{store.close();}
   await git.command(bare,'init','--bare','-b','main');
   await git.command(repo,'init','-b','main');
-  await git.command(repo,'config','user.name','Remote writer fixture');
+  await git.command(repo,'config','user.name','Hosted Developer fixture');
   await git.command(repo,'config','user.email','fixture@example.invalid');
   await git.command(repo,'commit','--allow-empty','-m','baseline');
   await git.command(repo,'remote','add','origin',bare);
   await git.command(repo,'push','origin','main');
-  const ssh=join(root,'fake-ssh.cjs'),transfers=join(root,'transfers.log'),rejectPush=join(root,'reject-push');
+  const ssh=join(root,'fake-ssh.cjs'),transfers=join(root,'transfers.log'),rejectPush=join(root,'reject-push'),noCommits=join(root,'no-commits.git');
   const login='git'+'@github.com';
   writeFileSync(ssh,`
     const fs=require('node:fs'),{spawnSync}=require('node:child_process');
@@ -86,7 +86,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
     }
     const env=Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^GIT_/i.test(name)));
     process.exit(spawnSync('git',['-c','core.longpaths=true',match[1].slice(4),'.'],
-      {cwd:${JSON.stringify(bare)},env,stdio:'inherit'}).status??2);
+      {cwd:fs.existsSync(${JSON.stringify(noCommits)})?${JSON.stringify(noCommits)}:${JSON.stringify(bare)},env,stdio:'inherit'}).status??2);
   `);
   const quote=path=>'"'+path.replaceAll('\\','/')+'"';
   await git.command(repo,'config','core.sshCommand',quote(process.execPath)+' '+quote(ssh));
@@ -110,7 +110,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
     return {id:spec.id,directory:spec.directory,address:'fixture:'+spec.id};
   });
   t.mock.method(HerdrAdapter.prototype,'observe',async handle=>observations.get(handle.id));
-  const make=async(name,enabled=true,review=false,runner)=>{
+  const make=async(name,enabled=true,review=false,runner,more={})=>{
     const id=randomUUID(),workspace=await git.create(project,id,join(root,'work-'+name),base);
     const author={id,directory:join(root,'dev-'+name),cwd:workspace.path,executable:process.execPath,args:['-e',''],
       stdin:'Commit there and never push. Read C:/local/instruction-bundle.\n\nAssignment:\n'+JSON.stringify({
@@ -121,7 +121,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       ...(enabled?{remoteWriter:{project:project.id,goal:name,ticket:`fixture/${name}`,ticketLabel:name,
         maxConcurrent:project.remoteWriters.maxConcurrent,checks:['npm test','npm run check'],...(runner?{runner}:{}),
         ...(runner==='codex'?{codexEnvironment:'env-fixture'}:{}),
-        ...(name==='privacy-error'?{}:{tracker:project.tracker})}}:{})};
+        ...(name==='privacy-error'?{}:{tracker:project.tracker}),...more}}:{})};
     const verifier={id:randomUUID(),directory:join(root,'verify-'+name),cwd:workspace.path,executable:process.execPath,
       args:['-e',`const fs=require('node:fs'),cp=require('node:child_process'),assert=require('node:assert/strict');
       assert.equal(fs.readFileSync('change.txt','utf8'),'cloud');
@@ -328,9 +328,9 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       assert.equal(failed.failureCode,'REMOTE_WRITER_SESSION_CREATION_FAILED');
       assert.equal(await git.command(bare,'branch','--list',requested.runBranch),'');
 
-      const assertLocal=async(name,reason,{noPush=true}={})=>{
+      const assertLocal=async(name,reason,{noPush=true,more}={})=>{
         const before=readFileSync(transfers,'utf8');
-        const {author,start}=await make(name);
+        const {author,start}=await make(name,true,false,undefined,more);
         const handle=await start();
         const outcome=await handle.result();
         assert.equal(outcome.exitCode,0,JSON.stringify(outcome));
@@ -348,6 +348,30 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       process.env.FAKE_TRACKER_FAIL='Fixture tracker unavailable';
       await assertLocal('privacy-error',/Fixture tracker unavailable/);
       process.env.FAKE_TRACKER_FAIL='';
+      // Azure Repos: the clouds open GitHub repositories only, so the work goes through a private one there and origin gets nothing.
+      const origin=await git.command(repo,'remote','get-url','--push','origin');
+      await git.command(repo,'remote','set-url','--push','origin','https://dev.azure.com/acme/shop/_git/web');
+      const tracker={type:'azure-devops',organization:'https://dev.azure.com/acme',project:'shop'};
+      await assertLocal('azure-origin',/not on GitHub.*remoteWriters\.repository/,{more:{tracker}});
+      const more={tracker,repository:`ssh://${login}/acme/widgets.git`};
+      process.env.FAKE_GH_VISIBILITY='public';
+      await assertLocal('azure-public-exchange',/must be private/,{more});
+      process.env.FAKE_GH_VISIBILITY='private';
+      mkdirSync(noCommits);
+      await git.command(noCommits,'init','--bare','-b','main');
+      await assertLocal('azure-empty-exchange',/remoteWriters\.repository is empty/,{noPush:false,more});
+      rmSync(noCommits,{recursive:true});
+      const exchange=await make('azure-exchange',true,false,undefined,more);
+      const exchanged=await exchange.start();
+      const handed=await awaitRequest('azure-exchange');
+      assert.equal(handed.repositoryUrl,'https://github.com/acme/widgets.git');
+      start(handed);
+      await finish(handed);
+      const delivered=await exchanged.result();
+      assert.equal(delivered.exitCode,0,JSON.stringify(delivered));
+      assert.equal(readFileSync(join(exchange.workspace.path,'change.txt'),'utf8'),'cloud');
+      assert.equal(await git.command(bare,'branch','--list',handed.runBranch),'');
+      await git.command(repo,'remote','set-url','--push','origin',origin);
       await assertLocal('disconnect-after-slot',/connected superagent chat/);
       connect();
       const requestRemoteWriter=WatchQueue.prototype.requestRemoteWriter;
@@ -363,7 +387,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
       rmSync(rejectPush);
       queue.removeSuperagent(actor.name);
       await assertLocal('disconnected',/connected superagent chat/);
-      assert.deepEqual(local,['full','disabled','public','internal','unknown','privacy-error','disconnect-after-slot',
+      assert.deepEqual(local,['full','disabled','public','internal','unknown','privacy-error','azure-origin','azure-public-exchange','azure-empty-exchange','disconnect-after-slot',
         'disconnect-before-request','push-error','disconnected'].map(name=>({name,kind:'agent'})));
     });
   }finally{await stop(first);}

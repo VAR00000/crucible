@@ -1,32 +1,32 @@
-// The project's Rules section (#989): Rules, Health, Deliveries and Changes. Read-only: rules change through the superagent.
+// The project's Invariants section (#989): Invariants, Health, Deliveries and Changes. Read-only: invariants change through the superagent.
 // The view model comes from /api/project (src/dashboard/dashboard-rules.ts); this file only lays it out.
 import {clock,duration} from './view.js';
 
-export const RULE_TABS = [['rules','Rules'],['health','Health'],['deliveries','Deliveries'],['changes','Changes']];
+export const RULE_TABS = [['rules','Invariants'],['health','Health'],['deliveries','Deliveries'],['changes','Changes']];
 const MARKS = {
-  held:{sym:'✓',label:'Held',hint:'the rule applied and passed',word:'held'},
+  held:{sym:'✓',label:'Held',hint:'the invariant applied and passed',word:'held'},
   'sent-back':{sym:'↺',label:'Sent back, then fixed',hint:'it failed once and the Developer repaired it',word:'sent back, fixed'},
-  changed:{sym:'Δ',label:'Changed by your decision',hint:'this delivery rewrote the rule',word:'changed'},
-  'not-touched':{sym:'',label:'Not touched',hint:'the change was outside this rule’s paths, so it did not apply',word:'not touched'},
-  'not-recorded':{sym:'–',label:'Not reviewed',hint:'no review of this delivery reported the rule',word:'not reviewed'},
+  changed:{sym:'Δ',label:'Changed by your decision',hint:'this delivery rewrote the invariant',word:'changed'},
+  'not-touched':{sym:'',label:'Not touched',hint:'the change was outside this invariant’s paths, so it did not apply',word:'not touched'},
+  'not-recorded':{sym:'–',label:'Not reviewed',hint:'no review of this delivery reported the invariant',word:'not reviewed'},
 };
 const ENFORCEMENT = {
-  check:{short:'Check',label:'Check proves it',plain:'proved by a test',note:'A project check named after this rule runs on every change. The Verifier also judges it.'},
-  pending:{short:'Pending',label:'Check not passing yet',plain:'test not passing yet',note:'A check or test tag is named after this rule but has no pass yet. Until then only the Verifier judges it.'},
-  verifier:{short:'Verifier',label:'Verifier judges',plain:'judged by the reviewer',note:'No check covers this rule. The Verifier reads each change in its scope and reports it held or violated.'},
+  check:{short:'Check',label:'Check proves it',plain:'proved by a test',note:'A project check named after this invariant runs on every change. The Verifier also judges it.'},
+  pending:{short:'Pending',label:'Check not passing yet',plain:'test not passing yet',note:'A check or test tag is named after this invariant but has no pass yet. Until then only the Verifier judges it.'},
+  verifier:{short:'Verifier',label:'Verifier judges',plain:'judged by the Verifier',note:'No check covers this invariant. The Verifier reads each change in its scope and reports it held or violated.'},
 };
 const RESULTS = {passed:'passed',fixed:'failed, then passed after the fix',flaky:'passed on retry (flaky)',failed:'failed','not run':'did not run'};
 // Integration runs the full tier again. Hosted CI runs once, on the change; integration carries its result over.
 const RUNS = {fast:'Every change',full:'Every change and at merge','hosted CI':'Every change'};
-const runGroup = check => check.kind==='remote CI' ? 'hosted CI' : check.tier;
+const runGroup = check => check.kind==='hosted CI' ? 'hosted CI' : check.tier;
 // The public canary branch holds the guide as soon as any release links to it; the stable branch gets it only with a stable release.
 const GUIDE = 'https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md';
-const guideLink = h => h('p',null,h('a',{href:GUIDE,target:'_blank',rel:'noreferrer',class:'desk-link'},'Rule or check? How to choose'));
+const guideLink = h => h('p',null,h('a',{href:GUIDE,target:'_blank',rel:'noreferrer',class:'desk-link'},'Invariant or check? How to choose'));
 const plural = (count,word,many=word+'s') => count+' '+(count===1?word:many);
 const day = value => new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
 const sized = (element,property,value) => {element.style[property]=value;return element;};
 
-/** The selected tab, rule, delivery and opened check list, from the page's hash. */
+/** The selected tab, invariant, delivery and opened check list, from the page's hash. */
 export function rulesState(params) {
   const tab = params.get('rules');
   return {tab:RULE_TABS.some(([id])=>id===tab)?tab:'rules',rule:params.get('rule')??'',delivery:params.get('delivery')??'',checks:params.get('checks')??''};
@@ -36,7 +36,7 @@ const toolLine = (h,check) => check?.tool ? h('code',{class:'rules-tool'},check.
 
 function legend(h) {
   return h('div',{class:'rules-legend'},
-    h('p',{class:'muted'},'Each column is a recent delivery, newest first. Select a rule or a square for details.'),
+    h('p',{class:'muted'},'Each column is a recent delivery, newest first. Select an invariant or a square for details.'),
     h('ul',{class:'rules-key'},Object.entries(MARKS).map(([mark,item])=>h('li',null,
       h('span',{class:'rules-mark','data-mark':mark,'aria-hidden':'true'},item.sym),h('span',null,item.label),' ',h('span',{class:'muted'},item.hint)))),
     h('ul',{class:'rules-key'},Object.entries(ENFORCEMENT).map(([kind,item])=>h('li',null,
@@ -49,7 +49,7 @@ function rulesTab(h,view,state,select) {
   const columns = view.columns;
   const pick = (rule,delivery='') => event => {event.preventDefault();select({rule,delivery});};
   const grids = view.areas.map(area=>h('div',{class:'rules-grid-wrap'},h('table',{class:'rules-grid'},
-    h('caption',{class:'visually-hidden'},area.name+' rules'),
+    h('caption',{class:'visually-hidden'},area.name+' invariants'),
     h('thead',null,h('tr',null,
       h('th',{scope:'col',class:'rules-area'},h('span',{class:'rules-area-name'},area.name),
         h('span',{class:'muted'},[area.file,...(area.prefixes.length?[area.prefixes.map(prefix=>prefix+'-…').join(', ')]:[])].join(' · ')),
@@ -70,11 +70,11 @@ function rulesTab(h,view,state,select) {
       h('td',{class:'rules-count','data-sent':row.sentBack?'true':undefined},String(row.sentBack),h('span',{class:'muted'},' / '+row.applied))))))));
   return [
     h('p',null,h('button',{type:'button',class:'rules-pill',onclick:()=>select({rules:'health',rule:'',delivery:''})},
-      'Last '+view.windowDays+' days: rules sent work back ',h('strong',null,String(view.summary.sentBack)),' '+(view.summary.sentBack===1?'time':'times')+' · ',
-      h('strong',null,String(view.summary.worth)),' '+(view.summary.worth===1?'rule':'rules')+' worth a real check · see Health')),
+      'Last '+view.windowDays+' days: invariants sent work back ',h('strong',null,String(view.summary.sentBack)),' '+(view.summary.sentBack===1?'time':'times')+' · ',
+      h('strong',null,String(view.summary.worth)),' '+(view.summary.worth===1?'invariant':'invariants')+' worth a real check · see Health')),
     guideLink(h),
     legend(h),
-    h('div',{class:'rules-layout'},h('div',{class:'rules-grids'},grids.length?grids:h('p',{class:'muted'},'This project has no rules yet. Ask your superagent to record them.')),
+    h('div',{class:'rules-layout'},h('div',{class:'rules-grids'},grids.length?grids:h('p',{class:'muted'},'This project has no invariants yet. Ask your superagent to record them.')),
       current?rulePage(h,view,current,state):null),
   ];
 }
@@ -88,7 +88,7 @@ function rulePage(h,view,row,state) {
     h('p',{class:'muted'},(area?.name??'')+' · ',h('code',null,row.area)),
     h('h3',{id:'rules-page-title'},h('code',null,row.name)),
     h('p',{class:'rules-text'},row.text),
-    row.scopeTypo?h('p',{class:'rules-warn-box'},'The scope names a path that does not exist, so this rule applies to every change until the scope is fixed. Ask your superagent to correct it.'):null,
+    row.scopeTypo?h('p',{class:'rules-warn-box'},'The scope names a path that does not exist, so this invariant applies to every change until the scope is fixed. Ask your superagent to correct it.'):null,
     h('section',{class:'rules-box','aria-label':'How it is enforced'},h('h4',null,'How it is enforced'),
       h('p',{class:'rules-badge-line'},h('span',{class:'rules-badge','data-enforcement':row.enforcement},enforcement.label)),
       h('p',{class:'muted'},enforcement.note),
@@ -97,7 +97,7 @@ function rulePage(h,view,row,state) {
       row.enforcement==='verifier'?h('p',{class:'muted'},'To guard it with a check, ask your superagent for a check ticket named '+row.name+'.'):null),
     h('section',{class:'rules-box','aria-label':'Where it applies'},h('h4',null,'Where it applies'),
       h('p',null,h('code',null,row.scope?.join(', ')??'Everywhere')),
-      h('p',{class:'muted'},row.scope&&!row.scopeTypo?'The Verifier gets this rule only when a change touches these paths.':'The Verifier gets this rule for every change.')),
+      h('p',{class:'muted'},row.scope&&!row.scopeTypo?'The Verifier gets this invariant only when a change touches these paths.':'The Verifier gets this invariant for every change.')),
     h('section',{'aria-label':'Recent deliveries'},h('h4',null,'Recent deliveries ',h('span',{class:'muted'},'· '+(row.applied?'applied '+plural(row.applied,'time')+' in '+view.windowDays+' days, sent work back '+row.sentBack:'no change reached its paths in '+view.windowDays+' days'))),
       row.cells.length?h('ul',{class:'rules-history'},row.cells.map(cell=>{
         const delivery = deliveries.get(cell.delivery), mark = MARKS[cell.mark];
@@ -106,7 +106,7 @@ function rulePage(h,view,row,state) {
           h('span',null,h('code',null,delivery?.label??''),' '+(delivery?.title??'')+' ',h('span',{class:'muted'},'· '+mark.label),
             cell.evidence?h('span',{class:'rules-evidence'},cell.evidence):null));
       })):h('p',{class:'muted'},'No deliveries yet.')),
-    row.changes.length?h('section',{'aria-label':'History of this rule'},h('h4',null,'History of this rule'),
+    row.changes.length?h('section',{'aria-label':'History of this invariant'},h('h4',null,'History of this invariant'),
       h('ul',{class:'rules-history'},row.changes.map(change=>h('li',null,h('span',null,h('span',{class:'muted'},day(change.at)+(change.ticket?' · '+change.ticket:'')+' '),
         change.what+' ',h('span',{class:'muted'},'Why: '+change.why)))))):null);
 }
@@ -133,7 +133,7 @@ function healthTab(h,view,select) {
   return [
     h('p',{class:'muted'},'Last '+view.windowDays+' days · '+plural(health.deliveries,'delivery','deliveries')+'. Counted from the Verifier and check results Crucible keeps for every delivery.'),
     h('div',{class:'rules-cards'},
-      h('section',{class:'rules-card','aria-label':'Work sent back by rules'},h('h4',null,'Work sent back by rules'),
+      h('section',{class:'rules-card','aria-label':'Work sent back by invariants'},h('h4',null,'Work sent back by invariants'),
         h('p',{class:'rules-big'},String(health.sentBack),h('span',{class:'muted'},' '+(health.sentBack===1?'time':'times'))),
         bars(h,'Sent back per week',health.weeks,maxWeek,week=>week.sentBack,week=>day(week.from))),
       h('section',{class:'rules-card','aria-label':'Who caught it'},h('h4',null,'Who caught it'),
@@ -165,20 +165,20 @@ function healthTab(h,view,select) {
         h('section',{class:'rules-trend','aria-label':'Mutation trend'},h('h5',null,'Mutation: surviving mutants'+(mutation[0]?.maxSurvivors!==undefined?' (maximum '+mutation[0].maxSurvivors+')':'')),
           mutation.length?bars(h,'Surviving mutants per day, from the first run in these 30 days',mutation,Math.max(1,...mutation.map(point=>point.survivors)),point=>point.survivors,point=>day(point.day))
             :h('p',{class:'muted'},mutationCheck?'No mutation run recorded in this window.':'mutation: not configured'),
-          h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per rule.')))),
-    h('section',{class:'rules-card','aria-label':'Each rule'},h('h4',null,'Each rule: how often it applied, and how often it sent work back'),
+          h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')))),
+    h('section',{class:'rules-card','aria-label':'Each invariant'},h('h4',null,'Each invariant: how often it applied, and how often it sent work back'),
       health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button',onclick:pick(bar.id),
         title:bar.name+': applied '+bar.applied+', sent back '+bar.sentBack},
         h('code',null,bar.name),
         h('span',{class:'rules-rule-track','aria-hidden':'true'},sized(h('span',{class:'rules-applied'}),'width',bar.applied/maxApplied*100+'%'),
           sized(h('span',{class:'rules-sent'}),'width',bar.sentBack/maxApplied*100+'%')),
-        h('span',{class:'muted'},bar.sentBack+' of '+bar.applied+(bar.scopeTypo?' · scope typo':'')))))):h('p',{class:'muted'},'No rule applied in this window.')),
+        h('span',{class:'muted'},bar.sentBack+' of '+bar.applied+(bar.scopeTypo?' · scope typo':'')))))):h('p',{class:'muted'},'No invariant applied in this window.')),
     h('div',{class:'rules-cards'},
-      ruleList('Worth a real check','Only the Verifier guards these, yet they sent work back often. A check named after the rule would catch it every time: ask your superagent for a check ticket.',
+      ruleList('Worth a real check','Only the Verifier guards these, yet they sent work back often. A check named after the invariant would catch it every time: ask your superagent for a check ticket.',
         health.worth,item=>'sent back '+item.sentBack+' of '+item.applied),
-      ruleList('Applied often, never sent anything back','Changes reached their code many times and always passed. Either the code is solid or the rule is too easy to meet: a question, not a problem. Rules with a scope typo are left out, since they apply to every change.',
+      ruleList('Applied often, never sent anything back','Changes reached their code many times and always passed. Either the code is solid or the invariant is too easy to meet: a question, not a problem. Invariants with a scope typo are left out, since they apply to every change.',
         health.quiet,item=>'0 of '+item.applied),
-      ruleList('Not tested lately','No change touched the code these rules cover, so there was nothing to judge. This says nothing about whether the rule is useful.',
+      ruleList('Not tested lately','No change touched the code these invariants cover, so there was nothing to judge. This says nothing about whether the invariant is useful.',
         health.untested,()=>'no change reached its paths')),
   ];
 }
@@ -201,8 +201,8 @@ function deliveriesTab(h,view,state,select) {
     let group = '';
     return h('li',{class:'rules-card'},
       h('h4',null,h('code',null,delivery.label),' '+delivery.title,h('span',{class:'muted'},' · '+clock(delivery.deliveredAt)+' · '+plural(delivery.rounds,'round'))),
-      delivery.rules.length?h('ul',{class:'rules-chips','aria-label':'Rules that applied'},delivery.rules.map(rule=>h('li',{'data-mark':rule.mark},h('code',null,rule.name),' '+MARKS[rule.mark].word)))
-        :h('p',{class:'muted'},'No rule applied to this delivery.'),
+      delivery.rules.length?h('ul',{class:'rules-chips','aria-label':'Invariants that applied'},delivery.rules.map(rule=>h('li',{'data-mark':rule.mark},h('code',null,rule.name),' '+MARKS[rule.mark].word)))
+        :h('p',{class:'muted'},'No invariant applied to this delivery.'),
       sent.map(rule=>rule.evidence?h('p',{class:'rules-evidence'},h('code',null,rule.name),' '+rule.evidence):null),
       h('button',{type:'button',class:'rules-checks-toggle','aria-expanded':String(open),onclick:()=>select({checks:open?'':delivery.key})},
         h('span',{class:'rules-pass'},summary.passed),h('span',null,summary.coverage),h('span',null,summary.mutation),
@@ -218,20 +218,21 @@ function deliveriesTab(h,view,state,select) {
 }
 
 function changesTab(h,view) {
-  if(!view.changes.length)return [h('p',{class:'muted'},'No rule changes recorded.')];
+  if(!view.changes.length)return [h('p',{class:'muted'},'No invariant changes recorded.')];
   return [h('ol',{class:'rules-changes'},view.changes.map(change=>h('li',null,
     h('p',{class:'muted'},day(change.at)+(change.ticket?' · '+change.ticket:'')+(change.commit?' · '+change.commit:'')),
-    h('p',null,h('code',null,/^\d+$/.test(change.rule)?'Rule '+change.rule:change.rule),' '+change.what),
+    h('p',null,h('code',null,/^\d+$/.test(change.rule)?'Invariant '+change.rule:change.rule),' '+change.what),
     h('p',{class:'muted'},'Why: '+change.why))))];
 }
 
-/** The Rules section: a summary, its four tabs and the open tab's panel. */
+/** The Invariants section: a summary, its four tabs and the open tab's panel. */
 export function rulesSection(h,{rules,state,select}) {
-  const heading = h('h2',{id:'project-rules'},'Rules');
-  if(!rules||rules.problem)return h('section',{class:'project-section rules-section','aria-labelledby':'project-rules'},heading,
-    h('p',{role:'status'},rules?.problem??'Reading the rules…'));
+  const heading = h('h2',{id:'project-rules'},'Invariants');
+  const meaning = h('p',null,'An invariant is a promise that every change must keep.');
+  if(!rules||rules.problem)return h('section',{class:'project-section rules-section','aria-labelledby':'project-rules'},heading,meaning,
+    h('p',{role:'status'},rules?.problem??'Reading the invariants…'));
   const {summary} = rules;
-  const tabs = h('div',{role:'tablist','aria-label':'Rules views',class:'rules-tabs'},RULE_TABS.map(([id,label])=>h('button',{type:'button',role:'tab',id:'rules-tab-'+id,
+  const tabs = h('div',{role:'tablist','aria-label':'Invariants views',class:'rules-tabs'},RULE_TABS.map(([id,label])=>h('button',{type:'button',role:'tab',id:'rules-tab-'+id,
     'aria-selected':String(state.tab===id),'aria-controls':'rules-panel',tabIndex:state.tab===id?0:-1,onclick:()=>select({rules:id,checks:''}),
     onkeydown:event=>{
       const index = RULE_TABS.findIndex(([tab])=>tab===id), step = event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;
@@ -243,10 +244,10 @@ export function rulesSection(h,{rules,state,select}) {
     }},label)));
   const panel = state.tab==='health'?healthTab(h,rules,select):state.tab==='deliveries'?deliveriesTab(h,rules,state,select)
     :state.tab==='changes'?changesTab(h,rules):rulesTab(h,rules,state,select);
-  return h('section',{class:'project-section rules-section','aria-labelledby':'project-rules'},heading,
-    h('p',{class:'muted'},'As of '+clock(rules.asOf)+' · read-only: change rules through your superagent.'),
-    h('p',null,plural(summary.rules,'rule')+' in '+plural(summary.areas,'area')+'. '+summary.check+' proved by a check on every change, '+
-      summary.pending+' waiting for its check, and '+summary.verifier+' judged by the Verifier alone. In the last '+rules.windowDays+' days the rules sent work back '+plural(summary.sentBack,'time')+'.'),
+  return h('section',{class:'project-section rules-section','aria-labelledby':'project-rules'},heading,meaning,
+    h('p',{class:'muted'},'As of '+clock(rules.asOf)+' · read-only: change invariants through your superagent.'),
+    h('p',null,plural(summary.rules,'invariant')+' in '+plural(summary.areas,'area')+'. '+summary.check+' proved by a check on every change, '+
+      summary.pending+' waiting for its check, and '+summary.verifier+' judged by the Verifier alone. In the last '+rules.windowDays+' days the invariants sent work back '+plural(summary.sentBack,'time')+'.'),
     rules.warnings.length?h('ul',{class:'rules-warnings'},rules.warnings.map(warning=>h('li',null,warning))):null,
     tabs,h('div',{role:'tabpanel',id:'rules-panel','aria-labelledby':'rules-tab-'+state.tab,class:'rules-panel'},panel));
 }

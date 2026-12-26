@@ -25,7 +25,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     assert.equal(await header.getByRole('link',{name:"What's new"}).isVisible(),true);
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const sections = nav.getByRole('button');
-    assert.deepEqual((await sections.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Now','Needs you','Projects','History','Drafts']);
+    assert.deepEqual((await sections.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Now','Needs you','Projects','History','Drafts',...phone?[]:['Usage']]);
     assert.equal(await sections.nth(1).innerText(),'Needs you');
     assert.equal(await sections.nth(0).getAttribute('aria-current'),'page');
     const tiles = page.locator('.desk-metric');
@@ -47,7 +47,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     if (width!==360) await shot(page,`dashboard-${width}-start`);
     await ticket.click();
     const tabs = page.getByRole('tablist',{name:'Ticket detail'});
-    assert.deepEqual(await tabs.getByRole('tab').allInnerTexts(),['Pipeline','Event history','Evidence']);
+    assert.deepEqual(await tabs.getByRole('tab').allInnerTexts(),['Pipeline','Event history','Evidence','Usage']);
     assert.equal(await page.getByRole('link',{name:/Temporal workflow/}).isVisible(),true);
     assert.equal(await overflow(page),0);
     if (phone) {
@@ -285,7 +285,7 @@ test('parallel review highlights both running steps on phone and desktop',async 
       assert.deepEqual(await running.locator('.desk-step-line > strong').allInnerTexts(),['Verifier','Checks']);
       const verifier = running.nth(0), checks = running.nth(1);
       assert.deepEqual(await running.locator('.desk-step-content').evaluateAll(rows=>rows.map(row=>getComputedStyle(row).backgroundColor)),
-        ['rgb(36, 34, 56)','rgb(36, 34, 56)']);
+        ['rgb(23, 24, 29)','rgb(23, 24, 29)']);
       assert.deepEqual(await running.locator('.desk-marker').evaluateAll(markers=>markers.map(marker=>getComputedStyle(marker,'::after').animationName)),
         ['desk-pulse','desk-pulse']);
       assert.deepEqual(await running.locator('.desk-step-current').allInnerTexts(),['Reviewing','Running']);
@@ -312,7 +312,7 @@ test('desktop screenshots and live ruling review',async t=>{
     await shot(page,'crucible-desktop-now');
     await desk.getByRole('button',{name:/#24 Enforce provider-wide/}).click();
     const detail = page.locator('#desk-detail');
-    assert.match(await detail.locator('.desk-current').innerText(),/A proposed rule is being checked/);
+    assert.match(await detail.locator('.desk-current').innerText(),/A proposed ruling is being checked/);
     const current = detail.locator('[aria-current=step]');
     assert.equal(await current.getAttribute('data-marker'),'running');
     assert.match(await current.innerText(),/Ruling review/);
@@ -345,16 +345,16 @@ test('a long proposed rule stays readable at phone width',async t=>{
     const card=page.locator('.desk-case .need-rule');
     assert.deepEqual(await card.locator('.need-summary').allInnerTexts(),[
       'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
-    assert.deepEqual(await card.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed rule']);
-    assert.match(await card.innerText(),/concrete rule[\s\S]*last ticket/);
+    assert.deepEqual(await card.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed ruling']);
+    assert.match(await card.innerText(),/concrete ruling[\s\S]*last ticket/);
     assert.doesNotMatch(await card.innerText(),/acceptance|finding class|boundary:|hold H1|End of rule/);
-    const disclosure=card.getByText('Show the full rule',{exact:true});
+    const disclosure=card.getByText('Show the full ruling',{exact:true});
     await disclosure.click();
     assert.match(await card.locator('.full-rule').innerText(),/End of rule/);
     const textWidth=(await card.locator('.need-summary').first().boundingBox())!.width;
     assert.ok((await card.locator('.full-rule').boundingBox())!.width>=textWidth-2);
     assert.equal(await overflow(page),0);
-    await offersInChat(card,'Use the proposed rule');
+    await offersInChat(card,'Use the proposed ruling');
   }finally{await page.close();}
 });
 
@@ -594,8 +594,8 @@ test('a multi-ticket goal shows a line per live ticket and, opened, each ticket 
   const liveTicket = page.locator('#now-running [data-desk-row]',{hasText:'Monthly budgets per category'});
   assert.match(await liveTicket.innerText(),/#21 check 2 of 3 running/i);
   await liveTicket.locator('.desk-ticket').click();
-  assert.match(await page.locator('#sheet-body .in-request').innerText(),/In request:/);
-  await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
+  assert.match(await page.locator('#sheet-body .in-request').innerText(),/In goal:/);
+  await page.locator('#sheet-body').getByRole('button',{name:'Open the whole goal'}).click();
   const card = page.locator('#desk-detail');
   assert.match(await card.locator('.desk-request-progress').innerText(),/1 of 3 delivered · 1 running · 1 queued/);
   assert.match(await card.locator('.desk-request-tickets li').nth(1).locator('p').innerText(),/^Check 2 of 3 running/);
@@ -632,7 +632,7 @@ test('repair, blocked and provider-limit states say what happened and what comes
   assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair/);
   await activityCommand(body);
   await body.getByRole('tab',{name:'Evidence'}).click();
-  assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/);
+  assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by Crucible: architecture invariant 1 violated/);
   await shot(page,'repair-wide');
   await page.close();
   page = await open('blocked');
@@ -657,7 +657,7 @@ test('repair, blocked and provider-limit states say what happened and what comes
   assert.match(await current.locator('strong').innerText(),/^Waiting for provider limit, resumes ~\d\d:\d\d/);
   assert.match(await current.getAttribute('title')??'',/resumes this ticket automatically/);
   assert.equal(await pipeline.locator('[data-marker=owner]').count(),0);
-  assert.equal(await body.locator('.need .action-bar').count(),0,'nothing to press for a wait outside the Factory');
+  assert.equal(await body.locator('.need .action-bar').count(),0,'nothing to press for a wait outside Crucible');
   await shot(page,'limit-wide-dark');
   await page.close();
 });

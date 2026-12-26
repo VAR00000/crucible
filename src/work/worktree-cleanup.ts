@@ -98,9 +98,9 @@ export async function cleanupFactoryWorktrees(options:{repo:string;target:string
      insidePath(state,path+'.cleanup')&&lstatSync(path+'.cleanup',{throwIfNoEntry:false})?.isFile());
    }
    if(worktree&&(!insidePath(state,worktree)||lstatSync(worktree,{throwIfNoEntry:false})?.isSymbolicLink())){
-    result('kept','worktree is outside this Factory state');continue;
+    result('kept','worktree is outside this Crucible state');continue;
    }
-   if(!owner){result('kept','no goal in this Factory state owns it');continue;}
+   if(!owner){result('kept','no goal in this Crucible state owns it');continue;}
    const goal=await options.goal(owner.intake,id,owner.directory,owner.outcomeDirectory);
    if(!goal){result('kept','goal status unavailable');continue;}
    if(goal.reclaimable===false){result('kept','the goal has no confirmed safe stop');continue;}

@@ -79,7 +79,7 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
       }
       attemptInputs=`${prepared.candidate}@${prepared.target}|${prepared.invocation.backend?`${prepared.invocation.backend.cli}:${prepared.invocation.backend.model}`:''}`;
       if(boundary)await boundary();
-      const invocation:Invocation=stopPending={...prepared.invocation,finalReviewAttempt:'single'};
+      const invocation:Invocation=stopPending={...prepared.invocation,finalReviewAttempt:'single',purpose:{run:prepared.invocation.id,goalReview:true}};
       try{
         const observed=await executeVerifier(invocation);
         if(observed.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE){
@@ -107,8 +107,9 @@ export async function runFinalGoalReview(manifest:GoalManifest,outcomes:Aggregat
         if('status' in result&&result.status==='invalid'&&result.correctable&&retiredPatch('final-review-correction-turn')){
           // The same reviewer is asked once to resubmit its verdict with exactly what was missing, before the hold (#61).
           const first=result;
-          const correction:Invocation=stopPending={...await correctionInvocation({...prepared.invocation,finalReviewAttempt:'single'},observed.directory,
-            finalReviewCorrection(first.reason??noVerdict,first.fields),'-correction'),finalReviewAttempt:'single'};
+          const next=await correctionInvocation({...prepared.invocation,finalReviewAttempt:'single'},observed.directory,
+            finalReviewCorrection(first.reason??noVerdict,first.fields),'-correction');
+          const correction:Invocation=stopPending={...next,finalReviewAttempt:'single',purpose:{run:next.id,recovery:true,goalReview:true}};
           if(boundary)await boundary();
           const redone=await executeVerifier(correction);
           if(redone.state==='completed')stopPending=undefined;

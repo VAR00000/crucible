@@ -26,5 +26,5 @@ export function factoryObligation(criterion:string):boolean{
 }
 
 export function factoryObligationFinding(criterion:string):string{
-  return `Acceptance criterion "${criterion.trim()}" is something only the factory does (delivering or merging this ticket, closing it, or ordering it among the plan's tickets), so no review can find it met. Express ordering as a dependency or plan order and keep acceptance to observable behaviour of the candidate.`;
+  return `Acceptance criterion "${criterion.trim()}" is something only Crucible does (delivering or merging this ticket, closing it, or ordering it among the plan's tickets), so no review can find it met. Express ordering as a dependency or plan order and keep acceptance to observable behaviour of the candidate.`;
 }

@@ -206,7 +206,11 @@ const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
   });
 });
 const recordWait=(name:string,value:unknown)=>{
-  if(name==='provider-wait')holdDeadline();
+  if(name==='provider-wait'){
+    holdDeadline();
+    // The measured time is for the usage report only, so it never fails a role.
+    try{cost?.pause();}catch(error){console.error('The wait could not be recorded: '+String(error));}
+  }
   // Nobody stops a decision turn that its activity gave up on (two attempts), so it waits for its permit on its own time.
   if(name==='provider-wait-ready'&&invocation.decisionRole)moveDeadline();
   record(name,name==='provider-wait-ended'?{...value as object,deadlineAt:moveDeadline()}:value);
@@ -383,7 +387,12 @@ try{
   record('result',{id:invocation.id,exitCode:-1,failure:failure.message,failureCode:failure.code,
     ...(retryCheckInputs?{retryCheckInputs}:{}),
     verificationTiming:completedVerificationTiming(),completedAt:new Date().toISOString()});
-  closeSync(stdout);closeSync(stderr);if(input!==undefined)closeSync(input);process.exit(1);
+  closeSync(stdout);closeSync(stderr);if(input!==undefined)closeSync(input);
+  // `process.exit` joins V8's background threads while the heap still runs, so a background compilation that waits for a garbage
+  // collection hangs it for good (nodejs/node#67596, seen on Windows with Node 24.24). An ordinary exit stops the compilations first.
+  // The timer is for work that would keep the process open.
+  process.exitCode=1;setTimeout(()=>process.exit(1),5000).unref();
+  throw await new Promise<never>(()=>{});
 }
 if(input!==undefined)closeSync(input);
 if(invocation.agent){

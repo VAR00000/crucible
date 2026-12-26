@@ -534,7 +534,11 @@ test(`Windows Temporal verifier transport: ${mode}`,
           'The review only starts after its candidate checks pass');
         assert.equal(outcome.repairs ?? 0, 0, 'An unverified candidate does not spend a repair round');
       };
-      if (mode === 'recover') assert.equal(admissionQueries, 1);
+      if (mode === 'recover') {
+        assert.equal(admissionQueries, 1);
+        const replacement = runs.find(run => run.directory === verifier.directory + '-transport-retry');
+        assert.deepEqual(replacement.purpose, { run: replacement.id, recovery: true });
+      }
       if (lostDispatchResponse || lookupBeforeDispatch || lookupDuringObservation || stopUnavailable) {
         assert.equal(outcome.verification.status, 'unavailable');
         assert.match(outcome.verification.resumeCondition, stopUnavailable
@@ -659,7 +663,7 @@ test(`Windows Temporal verifier transport: ${mode}`,
         assert.equal(existsSync(join(reviewers[1].directory, pauseAfterDispatch ? 'child.json' : 'started.json')), false);
         assert.equal(existsSync(join(reviewers[2].directory, 'started.json')), true);
       } else {
-        assert.equal(reviewers.length, pauseAfterStart || ['recover', 'paused', 'exhausted', 'exhausted-with-child'].includes(mode) ? 2 : 1);
+        assert.equal(reviewers.length, pauseAfterStart || ['recover', 'paused', 'exhausted', 'exhausted-with-child', 'malformed'].includes(mode) ? 2 : 1);
       }
       assert.equal(outcome.directory, author.directory);
       assert.equal(runs.filter(run => run.id === author.id).length, 1);

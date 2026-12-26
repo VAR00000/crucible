@@ -182,7 +182,7 @@ test('CLI recovery starts, reuses and replaces the owned native Temporal worker'
     } finally { database.close(); }
     assert.equal(processIdentity(previous.pid), previous.identity);
     await assert.rejects(recover(intake.id, { ...recoveryEnvironment, HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1' }),
-      /owned Factory worker is bound to a different runtime/);
+      /owned Crucible worker is bound to a different runtime/);
     assert.equal(processIdentity(previous.pid), previous.identity);
     await assert.rejects(recover(intake.id, { ...recoveryEnvironment, COPILOT_HOME: join(root, 'other-provider-home') }),
       /different native launch environment/);

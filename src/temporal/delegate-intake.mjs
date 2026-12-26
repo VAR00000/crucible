@@ -16,6 +16,7 @@ import { bootstrapChecks } from './policy.mjs';
 import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../project/prototype-delivery.ts';
 import { temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
 import {assertContinuationScope} from '../work/continuation-scope.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 /** A settled plan that never started and waits for the owner's go. */
 function waitsForGo(intake) {
@@ -186,7 +187,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
       ...(claimed.notice || opened.notice ? {ticketNotice:[claimed.notice, opened.notice].filter(Boolean).join(' ')} : {}) };
   };
   if (providedClient) return dispatch(providedClient);
-  const connection = Connection.lazy({ address: worker.address, connectTimeout: temporalConnectTimeout });
+  const connection = Connection.lazy({ ...directAddress(worker.address), connectTimeout: temporalConnectTimeout });
   try {
     await temporalRpc(`Temporal dispatch connection/GetSystemInfo at ${worker.address}`, () => connection.ensureConnected());
     const client = new Client({ connection, namespace: worker.namespace });

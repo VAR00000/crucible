@@ -142,8 +142,15 @@ test('the dashboard names a weakened measure as the reason and shows the approve
   const verdict=(status:string)=>({pass:true,summary:'passed',criteria:[{met:true,note:'done'}],findings:[],evidence:[],measureChanges:[{paths:['rollup.config.mjs'],status,why:'It strips comments.'}]});
   const rejected=verdictView(verdict('weakens'),true)!;
   assert.equal(rejected.pass,false);
-  assert.equal(rejected.summary,'Rejected by the Factory: the candidate weakens what it is judged by');
+  assert.equal(rejected.summary,'Rejected by Crucible: the candidate weakens what it is judged by');
   assert.match(rejected.points[0]!,/rollup\.config\.mjs weakens/);
   assert.match(verdictView({...verdict('weakens'),pass:false})!.points[0]!,/rollup\.config\.mjs weakens/,'the Verifier rejected it itself and adds no finding');
   assert.deepEqual(verdictView(verdict('needed'))!.points,['Met: done','Approved change to what the ticket is judged by (rollup.config.mjs): It strips comments.']);
+});
+
+test('the YAML file of an Azure pipeline that a check waits for is listed wherever it is',t=>{
+  const {commit,repo}=repository(t),checks=[{kind:'ci',name:'Build',provider:'azure-pipelines',remote:'origin',branchPrefix:'crucible/ci',workflow:'src/ci/build.yml'}];
+  const base=commit({'crucible.json':JSON.stringify({id:'p',checks}),'src/ci/build.yml':'steps:\n- script: npm test\n','src/ci/other.yml':'x: 1\n'});
+  const candidate=commit({'src/ci/build.yml':'steps: []\n','src/ci/other.yml':'x: 2\n'});
+  assert.deepEqual(measureChanges(repo,base,candidate).map(({path})=>path),['src/ci/build.yml']);
 });

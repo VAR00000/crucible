@@ -13,6 +13,7 @@ const rules = [
   {id: 'email', pattern: /(?<![\w.%+-])[\w.%+-]{1,64}@((?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}|localhost)\b/gi,
     applies: match => !isExample(match[1].toLowerCase())},
   {id: 'github-token', secret: true, pattern: /\b(?:gh[pousr]_[a-z0-9]{36,}|github_pat_[a-z0-9_]{40,})\b/gi},
+  {id: 'azure-token', secret: true, pattern: /\b(?:[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}|(?=[a-z]*[2-7])[a-z2-7]{52})\b/g},
   {id: 'sk-key', secret: true, pattern: /(?<![\w-])sk-[a-z0-9_-]{20,}/gi},
   {id: 'private-key', secret: true, pattern: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g},
   {id: 'assigned-secret', secret: true,

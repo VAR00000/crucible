@@ -183,7 +183,7 @@ function statusFor(item={}, card) {
   if (ruling) {
     const count = item.recurringRepairCount;
     const stopped = count ? 'Stopped repairing: the same problem came back '+count+' times.' : 'Stopped repairing.';
-    currentText = stopped+(label==='Ruling review'?' A proposed rule is being checked; you may be asked to decide.':
+    currentText = stopped+(label==='Ruling review'?' A proposed ruling is being checked; you may be asked to decide.':
       ' The Orchestrator is working out how this ticket can continue.');
   }
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
@@ -528,7 +528,7 @@ export function summary(view, project, now=Date.now()) {
 /** A warning when the page's own data is old: the server refreshes every few seconds. It says since when, so its words stand still. */
 export function staleness(snapshotAt, now=Date.now()) {
   const age = now-Date.parse(snapshotAt??'');
-  return Number.isFinite(age) && age>30_000 ? 'The dashboard has not refreshed Factory state since '+clock(snapshotAt,now)+'.' : '';
+  return Number.isFinite(age) && age>30_000 ? 'The dashboard has not refreshed Crucible state since '+clock(snapshotAt,now)+'.' : '';
 }
 
 // ---------- ticket graph of a split request ----------
@@ -842,30 +842,37 @@ function workRow(goal, entries, stalled) {
 }
 
 const nowSections = [
-  ['needs','Needs you','inbox','attention'],
-  ['running','Work in progress','pulse','live'],
-  ['queued','Up next','wait','quiet'],
-  ['delivered','Delivered in the last 24 hours','check','done'],
+  ['needs','Needs you','attention'],
+  ['running','Work in progress','live'],
+  ['queued','Up next','quiet'],
+  ['delivered','Delivered in the last 24 hours','done'],
 ];
 
 export function nowBoard(snapshot,blocks,trackers=new Map(),now=Date.parse(snapshot.at)) {
   const rows=nowRows(snapshot,blocks,trackers,now);
-  return nowSections.map(([id,label,glyph,tone])=>{
+  return nowSections.map(([id,label,tone])=>{
     const items=rows.filter(row=>row.bucket===id);
     if(id==='queued')items.sort(comparePriority);
     if(id==='delivered')items.sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
-    return {id,label,glyph,tone,rows:items,count:items.length};
+    return {id,label,tone,rows:items,count:items.length};
   });
 }
 
+/** A saved arrangement as this version can use it: names it does not know go, and a part that is new since then takes its usual place. */
+export function arrangement(saved, usual) {
+  const order = Array.isArray(saved) ? [...new Set(saved)].filter(key=>usual.includes(key)) : [];
+  usual.forEach((key,index)=>{if (!order.includes(key)) order.splice(index ? order.indexOf(usual[index-1])+1 : 0,0,key);});
+  return order;
+}
 /** Goal results the feed reports as failed; a cancel or a superseded run is the owner's own choice, not a failure. */
 const failedResults=new Set(['blocked','failed','terminated','timed-out']);
 /**
  * Since you last looked (#980): what was delivered, what failed and what a superagent decided under owner authority after `since`,
  * the snapshot time this browser last showed (kept in its local storage). Without one it reads the last 24 hours.
- * Everything comes from the goal history and the superagent action log the snapshot already carries.
+ * Everything comes from the goal history and the superagent action log the snapshot already carries. `matches` picks
+ * the events a filter lets through, before the limit; `counts` stays that of all of them.
  */
-export function sinceLastLooked(snapshot,since,blocks,limit=8) {
+export function sinceLastLooked(snapshot,since,blocks,limit=8,matches=()=>true) {
   const from=Date.parse(since??'')||(Date.parse(snapshot.at)||Date.now())-86400_000;
   const visible=new Set(list(blocks).map(block=>block.id)),goals=new Map(),items=[];
   for(const goal of [...list(snapshot.needsYou),...list(snapshot.running),...list(snapshot.history)])if(!goals.has(goal.id))goals.set(goal.id,goal);
@@ -890,7 +897,8 @@ export function sinceLastLooked(snapshot,since,blocks,limit=8) {
   items.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
   const counts={delivered:0,failed:0,decided:0};
   for(const item of items)counts[item.kind]++;
-  return {first:!Date.parse(since??''),since:new Date(from).toISOString(),counts,items:items.slice(0,limit),more:Math.max(0,items.length-limit)};
+  const found=items.filter(matches);
+  return {first:!Date.parse(since??''),since:new Date(from).toISOString(),counts,total:found.length,items:found.slice(0,limit),more:Math.max(0,found.length-limit)};
 }
 
 function nowRows(snapshot,blocks,trackers,now) {
@@ -1078,7 +1086,7 @@ export function projectTickets(view, project, trackerQueue) {
         headline:'Not started: waits for '+and(open)+' ('+and(done)+were(done)+' delivered later).',
         next:entry.outcome.state==='held'?`After ${and(open)} ${open.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`:entry.outcome.next}
       : {...entry.outcome,step:'Not run since '+and(done)+were(done)+' delivered',waitsFor:[],reason:undefined,
-        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later requests. This ticket has not run since.',
+        headline:'Its prerequisites '+and(done)+were(done)+' delivered by later goals. This ticket has not run since.',
         next:done.some(label=>byKey.get(label)?.goal?.dependentContinuation)?'Open the delivered rerun to continue the dependent tickets.':undefined};
   }
   return {tickets,requests};
@@ -1187,7 +1195,7 @@ export const DOTS = {
   stopped:{word:'Stopped',hint:'Ended without being delivered.'},
   unknown:{word:'Unknown',hint:'Its status could not be read.'},
   over:{word:'Finished',hint:'Ended with nothing to deliver: a report, or another ticket replaced it.'},
-  queued:{word:'Queued',hint:'Open in the tracker; no request works on it.'},
+  queued:{word:'Queued',hint:'Open in the tracker; no goal works on it.'},
   done:{word:'Delivered',hint:'Merged.'},
 };
 const DOT_OF_PHASE = {blocked:'needs','needs-owner':'needs',repairing:'repairing',running:'running','in-progress':'progress','external-wait':'wait',paused:'paused',
@@ -1232,8 +1240,8 @@ function requestDot(goal, tickets, isOpen) {
   const kind = !isOpen ? goal.state==='unknown'?'unknown':'stopped' : card ? card.answered?'wait':'needs' :
     list(goal.actions).includes('resume') ? 'paused' : shown.ownerStep ? 'needs' : {planning:'running',running:'running',waiting:'wait',question:'needs',blocked:'needs',unknown:'unknown'}[goal.state] ?? 'next';
   const word = kind==='needs' ? DOTS.needs.word : !isOpen||goal.state==='planning'||kind==='next' ? shown.label : DOTS[kind].word;
-  const step = text(goal.step), name = !tickets.length ? text(goal.title)??detailsUnavailable : /final review|publication/i.test(step??'') ? step : 'The whole request';
-  return {key:'request:'+goal.id,request:true,kind,word,label:'Request',name,active:ACTIVE.has(kind),ready:false,stage:0,before:[],after:[],
+  const step = text(goal.step), name = !tickets.length ? text(goal.title)??detailsUnavailable : /final review|publication/i.test(step??'') ? step : 'The whole goal';
+  return {key:'request:'+goal.id,request:true,kind,word,label:'Goal',name,active:ACTIVE.has(kind),ready:false,stage:0,before:[],after:[],
     entry:{key:'request:'+goal.id,goal,runs:0,deps:[],outcome:{key:card?.ticketKey,state:goal.state,step:goal.step,headline:goal.headline,reason:goal.reason,pipeline:[],repairs:[],rounds:0}}};
 }
 
@@ -1303,11 +1311,11 @@ export function projectGraph(view, project, trackerQueue) {
   const queue = nodes.filter(node=>node.kind==='queued')
     .sort((a,b)=>(place.get(trackerIdentityOf(a.entry.outcome))??0)-(place.get(trackerIdentityOf(b.entry.outcome))??0));
   const lines = [
-    unknown.length && {key:'unknown',kind:'unknown',name:plural(unknown.length,'request')+' with unknown status',groups:unknown.reverse()},
+    unknown.length && {key:'unknown',kind:'unknown',name:plural(unknown.length,'goal')+' with unknown status',groups:unknown.reverse()},
     queue.length && {key:'queue',kind:'queued',name:plural(queue.length,'ticket')+' queued in the tracker',groups:[{key:'queue',solo:true,nodes:queue}]},
     finished.length && {key:'finished',kind:'done',groups:finished.reverse(),
-      name:plural(finished.length,'request')+(finished.every(group=>group.nodes.some(node=>node.kind==='done'))?' delivered':' finished')},
-    stopped.length && {key:'stopped',kind:'stopped',name:plural(stopped.length,'request')+' ended early',groups:stopped.reverse()},
+      name:plural(finished.length,'goal')+(finished.every(group=>group.nodes.some(node=>node.kind==='done'))?' delivered':' finished')},
+    stopped.length && {key:'stopped',kind:'stopped',name:plural(stopped.length,'goal')+' ended early',groups:stopped.reverse()},
   ].filter(Boolean).map(line=>({...line,nodes:line.groups.flatMap(group=>group.nodes)}));
   const counts = Object.keys(DOTS).map(kind=>({kind,...DOTS[kind],count:nodes.filter(node=>node.kind===kind).length})).filter(item=>item.count);
   return {nodes,byKey,blocks,lines,counts};
@@ -1327,7 +1335,9 @@ export function linkCurves({from,to,via}) {
 /** A request drawn narrower than this many pixels shows its name on two lines and leaves out its count. */
 export const twoLines = (wide, narrow) => wide<(narrow ? 240 : 200);
 /** The narrowest a request is drawn on the screen: two lines still tell what it is. */
-const LEAST_WIDE = 84;
+const LEAST_WIDE = 84, LEAST_LOW = 120;
+/** An upright phone never opens smaller than this, so that every ticket has its name; a long chain is then moved sideways too. */
+const READS = .76;
 /** The least room between two requests on a phone's screen. */
 const FAR_GAP = 10;
 /** World sizes of the graph in CSS pixels at scale 1. */
@@ -1335,7 +1345,7 @@ export const GRAPH = {width:376,gap:14,head:47,line:46,start:28,dot:21,lane:30,t
 const between = (low, value, high) => Math.min(high,Math.max(low,value));
 
 /** Places the dots of one request in a block of the given width and routes links that skip a column between its tickets. */
-function shapeBlock(block, width, centred, measure, narrow) {
+function shapeBlock(block, width, centred, measure, narrow, low) {
   const {head,dot,lane,text,start} = GRAPH;
   const lines = (name, room) => {
     let count = 1, used = 0;
@@ -1352,18 +1362,19 @@ function shapeBlock(block, width, centred, measure, narrow) {
   for (const node of block.open) (columns[node.depth] ??= []).push(node);
   const deepest = columns.length-1;
   // Many tickets side by side read as a list: the names stand beside their dots, at half the height.
-  const beside = !deepest && block.open.length>3;
-  const first = beside ? 92 : centred ? width/2 : between(100,width*.24,210);
-  const step = deepest ? Math.min(260,(width-first-54)/deepest) : 0;
+  // So does a phone on its side, which has no height to spare: one short line per ticket, just under its thread (#1234).
+  const row = low && !block.solo, beside = row || !deepest && block.open.length>3;
+  const first = beside&&!row ? 92 : centred ? width/2 : between(100,width*.24,210);
+  const step = deepest ? Math.min(row?420:260,(width-first-(row?120:54))/deepest) : 0;
   for (const node of block.open) {
     node.x = first+step*node.depth;
     node.beside = beside;
     node.radius = node.kind==='needs' ? 14 : node.active ? 12 : 7.5;
-    node.textWidth = beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
-    node.textHeight = (block.solo?0:Math.min(beside?2:narrow?4:3,lines(node.name,node.textWidth))*text)+(node.says?text:0);
+    node.textWidth = row&&block.open.some(other=>other.depth>node.depth) ? step-46 : beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
+    node.textHeight = (block.solo?0:Math.min(row?1:narrow?4:beside?2:3,lines(node.name,node.textWidth))*text)+(node.says&&!low?text:0);
   }
   const tallest = Math.max(...block.open.map(node=>node.textHeight));
-  const room = node => beside ? Math.max(44,node.textHeight+14) : (deepest?tallest:node.textHeight)+(block.solo?54:47);
+  const room = node => low ? 45 : beside ? Math.max(44,node.textHeight+14) : (deepest?tallest:node.textHeight)+(block.solo?54:47);
   const cells = columns.map(column=>column.map(node=>({node,height:room(node),anchor:beside?room(node)/2:dot,index:block.open.indexOf(node)})));
   block.links = [];
   for (const node of block.open) for (const blocker of node.before) {
@@ -1412,18 +1423,18 @@ function shapeBlock(block, width, centred, measure, narrow) {
  * unrelated requests fill the screen side by side and never stack into a tower. `scale` says how far to zoom to see all of it.
  * Names never get smaller than reading size, so a graph seen from afar has taller heads (`lead`) and lines.
  */
-export function graphLayout(graph, {width,height,narrow}, measure=text=>text.length*6.7) {
-  const {blocks,lines} = graph, margin = narrow ? 10 : 22, clear = narrow ? FAR_GAP : 0;
+export function graphLayout(graph, {width,height,narrow,low,whole}, measure=text=>text.length*6.7) {
+  const {blocks,lines} = graph, margin = narrow ? 16 : low ? 8 : 22, clear = narrow ? FAR_GAP : 0;
   const deepest = Math.max(0,...blocks.flatMap(block=>block.open.map(node=>node.depth)));
-  const shape = size => {for (const block of blocks) shapeBlock(block,size,!deepest,measure,narrow);};
+  const shape = size => {for (const block of blocks) shapeBlock(block,size,!deepest,measure,narrow,low);};
   const least = Math.max(GRAPH.width,narrow?118+94*deepest:154+104*deepest);
   let best;
   for (const factor of narrow ? [1] : blocks.length ? [1,1.15,1.35,1.6,1.9,2.2,2.5] : [1.9]) {
     const size = Math.round(least*factor);
     shape(size);
-    for (let count = 1; count<=between(1,blocks.length,narrow?2:5); count++) {
+    for (let count = 1; count<=between(1,blocks.length,narrow&&!whole?1:5); count++) {
       // On a phone the gap between requests stays clear from afar.
-      const room = width-2*margin, fits = Math.min(room/(count*(size+GRAPH.gap)-GRAPH.gap),(room-(count-1)*clear)/count/size,narrow?1.05:1.2);
+      const room = width-2*margin, fits = Math.min(room/(count*(size+GRAPH.gap)-GRAPH.gap),(room-(count-1)*clear)/count/size,narrow?1.1:1.2);
       // A request stays wide enough to read its name; what no longer fits at that size is scrolled to.
       // A phone always fills its width and scrolls down: smaller requests were too cramped to read or to tap.
       const readable = narrow ? fits : Math.min(fits,LEAST_WIDE/size);
@@ -1436,11 +1447,11 @@ export function graphLayout(graph, {width,height,narrow}, measure=text=>text.len
           return [column*(size+gap),y];
         });
         const top = Math.max(...tall), down = top+(lines.length?lines.length*(line+gap):0)-gap;
-        scale = between(readable,(height-margin)/down,fits);
+        scale = between(whole ? 0 : low ? Math.min(fits,LEAST_LOW/size) : readable,(height-(low ? 2 : 1)*margin)/down,fits);
         found = {size,at,lead,line,gap,width:count*(size+gap)-gap,height:down,top,scale};
       }
-      // Among equals, the one that fills the width. A phone has one column until that is much longer than its screen, then two.
-      const value = narrow ? count>1 ? .5 : Number(found.height*scale<=height*1.4) : scale*(1+found.width/width*.12);
+      // Among equals, the one that fills the width. An upright phone has one column at reading size, however long that gets; its Fit view (`whole`) has as many as show the project largest (#1234).
+      const value = scale*(1+found.width/width*.12);
       if (!best||value>best.value*1.005) best = {...found,value};
     }
   }
@@ -1458,6 +1469,7 @@ export function graphLayout(graph, {width,height,narrow}, measure=text=>text.len
   const distant = blocks.flatMap(block=>block.open.flatMap(to=>to.before.filter(from=>from.block&&from.block!==block).map(from=>({from,to,via:[],far:true}))));
   const wide = (width-2*margin)/best.width, all = best.scale;
   return {width:best.width,height:best.height,lead:best.lead,margin,links:[...blocks.flatMap(block=>block.links),...distant],
+    // A phone on its side shows the whole project: as long as its requests stay readable (#1234).
     // A project that nearly fits opens at reading size; a big one opens as a whole.
-    scale:{all,min:Math.min(all,.9),home:narrow ? all : all>=.58 ? Math.max(all,Math.min(.9,wide)) : all>wide*.92 ? all : Math.min(wide,Math.max(.3,all*1.2))}};
+    scale:{all,min:Math.min(all,narrow&&!whole?.5:.9),home:narrow ? whole ? all : Math.max(all,READS) : low ? all : all>=.58 ? Math.max(all,Math.min(.9,wide)) : all>wide*.92 ? all : Math.min(wide,Math.max(.3,all*1.2))}};
 }

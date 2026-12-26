@@ -14,7 +14,7 @@
 
 Crucible bundles 21 skills from Matt Pocock under `skills/third-party/matt-pocock/`. The local catalogue records the upstream commit `6634aff3416b6cd9cc6ac825ab68349096ff35eb`. `bundle.json` names the selected files and their Git blob hashes, including supporting references and the MIT license. The loader checks the hashes after normalizing line endings. [Pinned upstream](https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb) · [Vendor attribution](../skills/third-party/matt-pocock/README.md) · [Bundle manifest](../skills/third-party/matt-pocock/bundle.json)
 
-Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `skills/worker/`, beside its `architecture` and `codebase-memory` skills. The runtime captures the upstream files, effective skills, role guidance and role profiles under `instructions/<revision>/` in Factory state. The revision is a hash of the manifest, which contains each file's SHA-256. Resumed work uses its assigned capture. Required methods resolve to exact captured paths or prompt text. There is no upstream fetch at launch. [Capture implementation](../src/contracts/engineering-skills.ts)
+Crucible keeps its adaptations of `implement`, `tdd` and `code-review` under `skills/worker/`, beside its `architecture` and `codebase-memory` skills. The runtime captures the upstream files, effective skills, role guidance and role profiles under `instructions/<revision>/` in Crucible state. The revision is a hash of the manifest, which contains each file's SHA-256. Resumed work uses its assigned capture. Required methods resolve to exact captured paths or prompt text. There is no upstream fetch at launch. [Capture implementation](../src/contracts/engineering-skills.ts)
 
 ## Skill catalogue
 

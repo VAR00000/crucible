@@ -7,6 +7,7 @@ import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {mergeTimings} from '../scripts/refresh-ci-test-durations.mjs';
 import * as suite from './full-suite.ts';
 
 /** Replacing process.env changes TEMP for Windows' tmpdir(); POSIX tmpdir() reads the real environment, so point it there too. */
@@ -47,11 +48,13 @@ test('the CI shards cover the full inventory exactly once, including every fast 
     .map((file, index) => [file, index * 3 + 1]));
   const committed = suite.readShardTimings(root);
   const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
-  const countMatch = /^\s+shard: \[([^\]]+)\]/m.exec(workflow);
+  const countMatch = /^\s+shard: .*?\[(\d[^\]]+)\]/m.exec(workflow);
   assert.ok(countMatch);
   const ciShards = countMatch[1]!.split(',').map(Number);
   assert.deepEqual(ciShards, Array.from({length: ciShards.length}, (_, index) => index + 1));
   assert.ok(ciShards.length > 6);
+  // A run of only some shards still splits the files by the full count.
+  assert.ok(workflow.includes('matrix.shard }}/' + ciShards.length + '\n') || workflow.includes('matrix.shard }}/${{ strategy.job-total }}'));
   for (const previous of [{}, timings, committed]) {
     for (const count of [1, 6, ciShards.length]) {
       const actual = Array.from({length: count}, (_, index) =>
@@ -60,13 +63,14 @@ test('the CI shards cover the full inventory exactly once, including every fast 
       assert.ok(suite.suiteFiles(root, true).every(file => actual.flat().includes(file)));
     }
   }
-  const assigned = ciShards.map(index => suite.shardFiles(files, {index, count: ciShards.length}, committed));
-  for (const file of files.filter(file => (committed[file] ?? 0) >= 180)) {
-    assert.deepEqual(assigned.find(shard => shard.includes(file)), [file]);
+  // The slowest shard decides how long a run takes, so no shard may carry much more than its share.
+  for (const platform of ['win32', 'linux'] as const) {
+    const measured = suite.readShardTimings(root, platform);
+    assert.ok(Object.keys(measured).length > files.length * 0.9, `${platform} timings cover the suite`);
+    const ends = Array.from({length: 5}, (_, index) => suite.shardSeconds(
+      suite.shardFiles(files, {index: index + 1, count: 5}, measured), file => measured[file] ?? 10));
+    assert.ok(Math.max(...ends) < Math.min(...ends) * 1.1, `${platform} shards are even: ${ends.map(Math.round).join(', ')}`);
   }
-  const formerlyOverloaded = ['test/publish-public.test.ts', 'test/publish-public-promotion.test.ts',
-    'test/temporal/goal-history-replay.test.mjs', 'test/temporal/goal-history-stages.test.mjs'];
-  assert.equal(assigned.filter(shard => shard.some(file => formerlyOverloaded.includes(file))).length, formerlyOverloaded.length);
 });
 
 test('shards balance recorded durations and resolve ties by file name', () => {
@@ -74,10 +78,19 @@ test('shards balance recorded durations and resolve ties by file name', () => {
   const previous = {a: 9, b: 8, c: 7, d: 6, e: 5, f: 4};
   const first = {index: 1, count: 2};
   const second = {index: 2, count: 2};
-  assert.deepEqual(suite.shardFiles(files, first, previous), ['a', 'd', 'e']);
-  assert.deepEqual(suite.shardFiles(files.toReversed(), second, previous), ['b', 'c', 'f']);
+  // The others share four slots and end within a's 9 seconds, so nothing joins a.
+  assert.deepEqual(suite.shardFiles(files, first, previous), ['a']);
+  assert.deepEqual(suite.shardFiles(files.toReversed(), second, previous), ['b', 'c', 'd', 'e', 'f']);
   assert.deepEqual(suite.shardFiles(files, first, {}), ['a', 'c', 'e']);
   assert.deepEqual(suite.shardFiles(files, second, {}), ['b', 'd', 'f']);
+});
+
+test('a shard is timed by its longest file, its four slots and the files that run alone', () => {
+  const seconds = (file: string) => ({'test/long.test.ts': 100, 'test/herdr.test.ts': 30}[file] ?? 12);
+  assert.equal(suite.shardSeconds(['test/long.test.ts', 'test/x.test.ts'], seconds), 100);
+  assert.equal(suite.shardSeconds(Array.from({length: 40}, (_, n) => `test/${n}.test.ts`), seconds), 120);
+  assert.equal(suite.shardSeconds(Array.from({length: 30}, (_, n) => `test/temporal/${n}.test.mjs`), seconds), 120);
+  assert.equal(suite.shardSeconds(['test/long.test.ts', 'test/herdr.test.ts'], seconds), 130);
 });
 
 test('shard indexes are one-based and bounded by the shard count', () => {
@@ -175,29 +188,15 @@ for(const {fast,shard,stem,timings} of [
   assert.ok(output.mock.calls.some(call=>call.arguments[0]==='Failing file output: '+failure));
 });
 
-test('refresh merges complete shard reports into an ordered table and rejects incomplete or overlapping reports', () => {
-  const folder = mkdtempSync(join(tmpdir(), 'ci-timings-'));
-  const output = join(folder, 'durations.json');
-  const files = suite.suiteFiles(root);
-  const reports = [1, 2].map(index => {
-    const artifact = join(folder, `suite-timings-${index}`);
-    mkdirSync(artifact);
-    return join(artifact, `full-suite-shard-${index}-of-2-latest-file-seconds.json`);
-  });
-  const data = Object.fromEntries(files.map((file, index) => [file, index + 1]));
-  const writeReport = (index: number, selected: string[]) =>
-    writeFileSync(reports[index]!, JSON.stringify(Object.fromEntries(selected.map(file => [file, data[file]]))));
-  writeReport(0, files.slice(0, 5));
-  writeReport(1, files.slice(5));
-  const refresh = () => execFileSync(process.execPath, ['scripts/refresh-ci-test-durations.mjs', folder, output], {cwd: root, stdio: 'pipe'});
-  refresh();
-  const expected = JSON.stringify(Object.fromEntries(files.toSorted().map(file => [file, data[file]])), null, 2) + '\n';
-  assert.equal(readFileSync(output, 'utf8'), expected);
-  writeReport(1, files.slice(6));
-  assert.throws(refresh, /Missing timing for/);
-  writeReport(1, files.slice(4));
-  assert.throws(refresh, /Duplicate timing for/);
-  assert.equal(readFileSync(output, 'utf8'), expected);
+test('the timing refresh reads the passed attempts from job logs and takes the median run', () => {
+  const log = (a: string, b: string) => [
+    `2026-12-25T00:08:06.2617949Z ok      test/a.test.ts  1/1 pass, 0 fail, 0 skip, ${a} s`,
+    `2026-12-25T00:08:07.2617949Z FAIL    test/b.test.ts  0/1 pass, 1 fail, 0 skip, 999.0 s`,
+    `2026-12-25T00:08:08.2617949Z Retry ok      test/b.test.ts  1/1 pass, 0 fail, 0 skip, ${b} s`,
+    '2026-12-25T00:08:09.2617949Z ok      test/gone.test.ts  1/1 pass, 0 fail, 0 skip, 5.0 s',
+    '2026-12-25T00:08:09.2617949Z ok              1     1     0     0      7.6  test/a.test.ts'].join('\r\n');
+  assert.deepEqual(mergeTimings(['test/b.test.ts', 'test/a.test.ts', 'test/private.test.ts'],
+    [log('10.4', '30.0'), log('90.0', '20.0'), log('12.0', '40.0')]), {'test/a.test.ts': 12, 'test/b.test.ts': 30});
 });
 
 test('hosted CI logs each failing test diagnostics, capped, because failure artifacts may be unreachable',()=>{

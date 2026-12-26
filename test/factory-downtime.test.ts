@@ -31,7 +31,7 @@ const running=(queue:WatchQueue,from:number,to:number)=>{
 };
 const escalations=(queue:WatchQueue,now:number)=>queue.superagents.snapshot(now).events.filter(item=>item.event.kind==='escalation');
 
-test('time the Factory was down is not lateness: deadlines resume after boot plus the grace period (public #55)',t=>{
+test('time Crucible was down is not lateness: deadlines resume after boot plus the grace period (public #55)',t=>{
   clock(t);
   const {queue}=fixture(t);
   install(queue,'lookout',start-1);

@@ -1289,7 +1289,7 @@ test('offline doctor gives the owner the saved remote and name of a leftover CI 
   const warnings=async()=>{
     f.output.length=0;
     assert.equal(await f.run(['doctor','--offline','--json']),0,f.output.join('\n'));
-    return JSON.parse(f.output.join('\n')).checks.filter((check:{name:string})=>check.name==='Remote CI cleanup');
+    return JSON.parse(f.output.join('\n')).checks.filter((check:{name:string})=>check.name==='Hosted CI cleanup');
   };
   const [warning]=await warnings();
   assert.equal(warning.status,'WARN');
@@ -1327,7 +1327,7 @@ test('doctor lists an unrecorded export branch and doctor fix sweeps it',async t
   f.output.length=0;
   assert.equal(await f.run(['doctor','--json']),0,f.output.join('\n'));
   const report=JSON.parse(f.output.join('\n'));
-  assert.ok(report.checks.some((check:{name:string;detail:string})=>check.name==='Remote CI cleanup'&&
+  assert.ok(report.checks.some((check:{name:string;detail:string})=>check.name==='Hosted CI cleanup'&&
     check.detail.includes(branch+' on acme/public')));
   assert.equal(await command('rev-parse','refs/heads/'+branch),base);
   f.output.length=0;
@@ -1456,9 +1456,9 @@ test('doctor reads the release, exit log and watcher detector without writing st
   const report = f.output.join('\n');
   assert.match(report, /Release \| Crucible 4\.5\.6 \(commit aaaaaaa, activated /);
   assert.match(report, /PASS \| Release channel \| stable/);
-  assert.match(report, /Last Factory worker exit.*code 17.*cause unknown: termination source unavailable.*fixture worker/);
-  assert.match(report, /Watchers \| 1 registration.*owner/);
-  assert.match(report, /Watcher registration \| Done/);
+  assert.match(report, /Last Crucible worker exit.*code 17.*cause unknown: termination source unavailable.*fixture worker/);
+  assert.match(report, /Watchers \| 1 listener.*owner/);
+  assert.match(report, /Listener \| Done/);
   assert.match(report, /Watcher detector \| Running/);
   assert.deepEqual(contents(), prior);
   assert.deepEqual(readFileSync(database),snapshot);
@@ -1705,6 +1705,19 @@ test('setup reports failed prerequisites in a dry run', async t => {
   for (const label of [...(windows ? ['Windows', 'long paths'] : []), 'Node', 'Git', 'Docker', 'Compose', 'Herdr', 'GitHub'])
     assert.match(f.output.join('\n'), new RegExp(label, 'i'));
   assert.equal(existsSync(f.root), false);
+});
+
+test('setup with an Azure DevOps project checks the Azure CLI, its extension and the sign-in', async t => {
+  const f = fixture(t);
+  f.missing.add('gh');
+  f.missing.add('az devops project show --project Shop --org https://dev.azure.com/acme --output json');
+  writeFileSync(f.answerFile, 'Q11: https://dev.azure.com/acme/Shop\n');
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  const lines = f.output.join('\n');
+  assert.match(lines, /PASS \| Azure CLI/);
+  assert.match(lines, /PASS \| Azure DevOps extension/);
+  assert.match(lines, /FAIL \| Azure DevOps sign-in \|.*az login.*project Shop exists/);
+  assert.doesNotMatch(lines, /FAIL \| GitHub/, 'GitHub is not needed then');
 });
 
 const expectedSetupModels = {
@@ -3068,7 +3081,7 @@ test('doctor reports the pause instead of worker and listener failures (#60)', a
   assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
   f.output.length = 0;
   await f.run(['doctor', '--offline']);
-  assert.match(f.output.join('\n'), /Factory paused since .* by owner/);
+  assert.match(f.output.join('\n'), /Crucible paused since .* by owner/);
 });
 
 test('doctor --fix during a pause leaves autostart and the worker off until resume (#1070)', async t => {

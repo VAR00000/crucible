@@ -193,7 +193,7 @@ function returnLostStart(store:FactoryStore,intake:Intake):boolean{
 
 /** An update refusing the start is not the start failing: its window does not age the start, so it ends only on another cause (public #64). */
 export function startRetryTime(store:FactoryStore,id:string,error:unknown){
-  if(!/Factory activation is in progress/.test(errorText(error)))return;
+  if(!/Crucible activation is in progress/.test(errorText(error)))return;
   const current=store.intake(id);
   if(current.startWait?.landed&&!current.temporalAdmission?.runId&&!current.deliveryStartFailure)store.updateIntake(id,current.revision,{deliveryStartAt:Date.now()});
 }

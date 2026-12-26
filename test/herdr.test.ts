@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { HerdrAdapter, readInvocationResult, type Invocation } from '../src/agents/herdr.ts';
+import { HerdrAdapter, readInvocationResult, sameLaunch, type Invocation } from '../src/agents/herdr.ts';
 import {ROLE_PROCESS_KILLED} from '../src/agents/role-process.ts';
 import { processIdentity } from '../src/platform/process-identity.ts';
 import { execFile, spawn } from 'node:child_process';
@@ -187,10 +187,11 @@ test('physical invocation inspection requires a matching Windows host and sessio
     assert.equal(adapter.inspectInvocationProcesses({ ...invocation, args: ['different'] }), 'UNAVAILABLE');
     assert.equal(observations, 1);
     assert.equal(adapter.inspectInvocationProcesses({ ...invocation, timeoutMs: undefined }), 'LIVE');
-    assert.equal(observations, 2);
+    assert.equal(adapter.inspectInvocationProcesses({ ...invocation, purpose: { run: id, goalReview: true } }), 'LIVE', 'a label for the usage report does not make it another worker');
+    assert.equal(observations, 3);
     native.workerJobScope = () => undefined;
     assert.equal(adapter.inspectInvocationProcesses(owner), 'UNAVAILABLE');
-    assert.equal(observations, 2);
+    assert.equal(observations, 3);
   } finally {
     Object.defineProperty(process, 'platform', platform);
     rmSync(directory, { recursive: true, force: true });
@@ -914,4 +915,11 @@ test('removed Herdr display records do not lose completion evidence or replay th
   const retained = await replacement.launch(invocation);
   assert.deepEqual(await replacement.observe(retained), { state: 'completed', exitCode: 0 });
   assert.equal(readFileSync(join(directory, 'effects'), 'utf8'), 'once');
+});
+
+test('a retained manifest belongs to its launch whatever the usage report was told about it',()=>{
+  const invocation={id:'run',directory:'d',cwd:'c',executable:'node',args:[]},labelled={...invocation,purpose:{run:'run',goalReview:true as const},timeoutMs:5};
+  assert.equal(sameLaunch(JSON.stringify({...invocation,timeoutMs:5}),labelled),true,'started before an update that added the label');
+  assert.equal(sameLaunch(JSON.stringify({...invocation,timeoutMs:6}),labelled),false);
+  assert.equal(sameLaunch('{',labelled),false);
 });

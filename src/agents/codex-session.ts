@@ -216,7 +216,7 @@ async function reconcileCheckpoint(journal:CheckpointJournal,thread:string,check
 export async function persistCodexThread(connection:Pick<CodexConnection,'request'>,
  options:Pick<CodexSessionOptions,'id'|'prompt'|'session'|'assignmentAtTurn'>&Partial<Pick<CodexSessionOptions,'record'>>&{checkpoint?:CheckpointJournal},thread:string):Promise<void>{
  const guidance=createHash('sha256').update(options.prompt).digest('hex');
- const checkpoint=options.session&&!options.assignmentAtTurn?options.prompt:'Factory session persistence checkpoint. Assignment instructions are supplied through native developer or application context. '
+ const checkpoint=options.session&&!options.assignmentAtTurn?options.prompt:'Crucible session persistence checkpoint. Assignment instructions are supplied through native developer or application context. '
   +'This is machine context, not a human request or new authorization. '+JSON.stringify({invocation:options.id,guidanceSha256:guidance});
  const started=performance.now(),subject={session:thread,invocation:options.id};
  const journal=!options.session?options.checkpoint:undefined;

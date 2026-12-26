@@ -367,7 +367,7 @@ test('a passing warning never pushes, a lasting one pushes after two minutes, an
     queue.observe({time:new Date(now).toISOString(),complete:true,active,uncertain:[],candidates});
     store.observe(queue,goal=>titles.get(goal));
   };
-  const down:WatchCandidate={key:'worker-down',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The Factory worker is down.'}};
+  const down:WatchCandidate={key:'worker-down',event:{kind:'banner',project:null,goal:null,ticket:null,reason:'The Crucible worker is down.'}};
   const ending=(goal:string):WatchCandidate=>({key:'end-'+goal,event:{kind:'goal-ended',project:'p',goal,ticket:null,state:'delivered',reason:'Goal delivered.'}});
   try{
     store.subscribe(subscription('quiet-phone'));
@@ -387,7 +387,7 @@ test('a passing warning never pushes, a lasting one pushes after two minutes, an
     now++;
     observe(['a','b'],[down]);
     await store.deliver();
-    assert.deepEqual(sent,[{title:'Warning',body:'The Factory worker is down.',url:'/'}]);
+    assert.deepEqual(sent,[{title:'Warning',body:'The Crucible worker is down.',url:'/'}]);
     // #954: two goals end in one poll and nothing runs: one digest.
     now+=60_000;
     observe([],[down,ending('a'),ending('b')]);
@@ -399,6 +399,14 @@ test('a passing warning never pushes, a lasting one pushes after two minutes, an
     assert.equal((await store.deliver()).sent,0);
     assert.deepEqual(sent[1],{title:'2 goals ended',body:'2 goals delivered: Use JSON, Add CSV. Nothing is running.',url:'/'});
     assert.equal(sent.length,2);
+    // A worker whose restarts fail pushes at once, also when a version that said Factory recorded the warning.
+    const failed=['The Crucible worker cannot restart.','The Factory worker cannot restart.'];
+    for(const [index,reason] of failed.entries()){
+      now+=60*60_000;
+      observe([],[{key:'worker-recovery-'+index,event:{...down.event,reason}}]);
+      await store.deliver();
+    }
+    assert.deepEqual(sent.slice(2),failed.map(body=>({title:'Warning',body,url:'/'})));
   }finally{store.close();queue.close();}
 });
 

@@ -175,7 +175,7 @@ test('a Copilot run installs the guard as a cloud agent hook and takes the resul
   f.write(f.writer, 'src/copilot.txt', 'Copilot result\n');
   const tip = f.commit(f.writer, 'Add the Copilot result');
   f.git(f.writer, 'push', 'origin', 'copilot/fix-wrk-7');
-  await assert.rejects(f.intake(undefined, {resultBranch: 'main'}), /Invalid remote writer intake binding/);
+  await assert.rejects(f.intake(undefined, {resultBranch: 'main'}), /Invalid hosted Developer intake binding/);
   const result = await f.intake(undefined, {resultBranch: 'copilot/fix-wrk-7', expectedCommit: tip, requireResult: true});
   assert.equal(result.status, 'accepted', JSON.stringify(result));
   assert.equal(result.remoteBranchCleanup, 'succeeded');
@@ -497,7 +497,7 @@ for (const accepted of [true, false]) {
   });
 }
 
-test('a remote writer request reaches the connected chat once and accepts only matching reports',async t=>{
+test('a hosted Developer request reaches the connected chat once and accepts only matching reports',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-remote-writer-'));
   new FactoryStore(join(state,'factory.sqlite')).close();
   const queue=new WatchQueue(state,{autoOwnerWake:false,busyMs:750});
@@ -546,7 +546,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   assert.deepEqual(JSON.parse(otherList.stdout),[]);
   const report=(action:string,...flags:string[])=>run(['remote-run',action,request.id,...flags],'writer-chat');
   refused(report('finished'),/requested/);
-  refused(other(['remote-run','started',request.id,'--session','cloud-session'],'other-chat'),/no remote writer request/i);
+  refused(other(['remote-run','started',request.id,'--session','cloud-session'],'other-chat'),/no hosted Developer request/i);
   refused(run(['remote-run','started',request.id,'--session','cloud-session']),/--as is required/);
 
   queue.superagents.pause('writer-chat',true);
@@ -564,7 +564,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const briefOutput=run(['remote-run','brief',request.id],'writer-chat');
   ok(briefOutput);
   assert.equal(briefOutput.stdout,input.brief+'\n');
-  refused(other(['remote-run','brief',request.id],'other-chat'),/no remote writer request/i);
+  refused(other(['remote-run','brief',request.id],'other-chat'),/no hosted Developer request/i);
   refused(run(['remote-run','brief',request.id]),/--as is required/);
 
   const sessionUrl='https://192.0.2.1/session';
@@ -654,7 +654,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   const patchFile=join(state,'codex-final-message.md');
   writeFileSync(patchFile,'Done.\n\n```diff\ndiff --git a/src/x b/src/x\nnew file mode 100644\n```\n');
   refused(run(['remote-run','finished',copilot.id,'--patch',patchFile],'writer-chat'),/Only a Codex request/);
-  refused(other(['remote-run','finished',codex.id,'--patch',patchFile],'other-chat'),/no remote writer request/i);
+  refused(other(['remote-run','finished',codex.id,'--patch',patchFile],'other-chat'),/no hosted Developer request/i);
   ok(run(['remote-run','finished',codex.id,'--patch',patchFile],'writer-chat'));
   const stored=readFileSync(remoteWriterPatchFile(state,codex.id),'utf8');
   assert.equal(stored,'diff --git a/src/x b/src/x\nnew file mode 100644\n');
@@ -664,7 +664,7 @@ test('a remote writer request reaches the connected chat once and accepts only m
   refused(run(['remote-run','finished',codex.id,'--patch',patchFile],'writer-chat'),/different Codex cloud result/);
 });
 
-test('project settings choose a remote writer runner and a Codex environment', () => {
+test('project settings choose a hosted Developer runner and a Codex environment', () => {
   const options = (remoteWriters: unknown) => parseProjectOptions({remoteWriters} as never).remoteWriters;
   assert.deepEqual(options({enabled: true, runner: 'copilot'}), {enabled: true, runner: 'copilot'});
   assert.deepEqual(options({enabled: true, runner: 'codex', codexEnvironment: 'env_123'}), {enabled: true, runner: 'codex', codexEnvironment: 'env_123'});

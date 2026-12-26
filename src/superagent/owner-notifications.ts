@@ -294,7 +294,7 @@ export class OwnerNotifications{
           }).filter(([,value])=>typeof value==='string'&&value)) as WakeDetail;
         this.enqueue(hash(event.id),event.kind==='stalled'?'needs-owner':event.kind,at,event.hold,reasonKey,event.standalone,
           // A worker whose restarts fail is not passing: it pushes at once.
-          event.kind==='banner'&&event.reason!=='The Factory worker cannot restart.'?at+this.settle:event.kind==='goal-ended'||event.kind==='idle'?at+this.gather:null,detail);
+          event.kind==='banner'&&!/^The (?:Crucible|Factory) worker cannot restart\.$/.test(event.reason)?at+this.settle:event.kind==='goal-ended'||event.kind==='idle'?at+this.gather:null,detail);
       }
       save.run('watch_cursor',String(batch.cursor));
     });

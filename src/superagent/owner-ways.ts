@@ -1,6 +1,8 @@
 // The owner's ways out of a Needs you item that are not a hold's own answer (#973). `crucible superagent answer <event>` takes
 // each of them as {"answer":"<way>"}, so every owner decision has one answer verb; the per-kind commands run the same code.
+import {blockedRoots} from '../platform/outcome-text.ts';
 import type {FactoryStore} from '../store.ts';
+import {ticketCloseFailure} from '../work/tickets.ts';
 
 /**
  * Ways out answered by `superagent answer` besides a hold's offered answers and rulings. `recheck` keeps its own permission; the rest are
@@ -10,16 +12,36 @@ export const ownerWays=['recheck','retry','continue-dependants'] as const;
 export type OwnerWay=typeof ownerWays[number];
 export const isOwnerWay=(answer:string|undefined):answer is OwnerWay=>ownerWays.includes(answer as OwnerWay);
 
-/** Run again: a ticket stopped by a Crucible fault starts again with the same brief. */
-export async function retryFaultedTicket(state:string,store:FactoryStore,intake:string,outcome:string,address:string){
-  const {inspectTemporalGoalReceipts}=await import('../work/temporal-assignment-status.ts');
-  const {CRUCIBLE_GUARD_DENIED}=await import('../contracts/temporal-evidence-signatures.ts');
+type Receipts=Awaited<ReturnType<typeof import('../work/temporal-assignment-status.ts').inspectTemporalGoalReceipts>>['receipts'];
+
+/** The stopped ticket Run again starts. The dashboard offers Run again for the same tickets (#1237). */
+export function stoppedTicket(receipts:Receipts,outcome:string):Receipts[number]{
+  const stopped=receipts.filter(receipt=>receipt.status==='Blocked'&&!receipt.cancelled);
+  const receipt=stopped.find(item=>item.key===outcome);
+  const roots=receipt?blockedRoots(receipts,receipt.key):[];
+  const cancelled=roots.filter(key=>receipts.some(item=>item.key===key&&(item.cancelled||item.status==='Cancelled')));
+  if(cancelled.length)throw Error(`${receipt!.key} did not start because it waits for ${cancelled.join(' and ')}, which was cancelled. Ask for this work in a new request.`);
+  if(roots.length)throw Error(`${receipt!.key} did not start because it waits for ${roots.join(' and ')}. Run ${roots.length>1?'those':'that'} again first; its dependents can continue after that delivery.`);
+  if(receipt)return receipt;
+  const own=stopped.filter(item=>!blockedRoots(receipts,item.key).length);
+  throw Error(own.length?`Choose a stopped ticket: ${own.map(item=>item.key).join(', ')}.`:'This goal has no stopped ticket to run again.');
+}
+
+/** Run again: a stopped ticket starts again with the same brief. For a delivered ticket whose close failed, the close is tried again. */
+export async function retryStoppedTicket(state:string,store:FactoryStore,intake:string,outcome:string,address:string){
+  const {inspectTemporalGoalReceipts,inspectTemporalIntake}=await import('../work/temporal-assignment-status.ts');
   const {performAction}=await import('../dashboard/dashboard-actions.ts');
+  const failed=store.tickets(intake).filter(binding=>binding.outcome===outcome&&ticketCloseFailure(binding));
+  if(failed.length){
+    await inspectTemporalIntake(store,intake,address);
+    const binding=store.tickets(intake).find(item=>item.outcome===outcome)!,name=binding.ticket?.url??outcome;
+    if(!binding.settlement?.closed)throw Error(binding.settlement?.pending?`Crucible is already closing ${name}. Look again in a minute.`
+      :`The tracker still refuses to close ${name}: ${ticketCloseFailure(binding)}. Crucible keeps trying by itself.`);
+    return `Closed ${name}.`;
+  }
   const report=await inspectTemporalGoalReceipts(store,intake,address);
-  const fault=report.receipts.find(receipt=>receipt.key===outcome&&receipt.status==='Blocked'&&
-    !receipt.cancelled&&receipt.failureCode===CRUCIBLE_GUARD_DENIED);
-  if(!fault)throw Error('Choose a ticket stopped by a Crucible fault.');
-  const result=await performAction(state,{kind:'retry',intake,outcome,text:fault.reason},{report:()=>report});
+  const receipt=stoppedTicket(report.receipts,outcome);
+  const result=await performAction(state,{kind:'retry',intake,outcome:receipt.key,text:receipt.reason},{report:()=>report});
   if(!result.ok)throw Error(result.message);
   return result.message;
 }

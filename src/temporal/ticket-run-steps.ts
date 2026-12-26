@@ -407,7 +407,8 @@ export async function writeDryRun(location:LedgerLocation,hold:OwnerHold&{id:str
 }
 
 export function retryModelInvocation(spec:Invocation):Invocation{
-  return {...spec,id:uuid4(),directory:derivedArtifactDirectory(spec.directory,'-model-retry'),nativeResume:undefined};
+  const id=uuid4();
+  return {...spec,id,purpose:{run:id,recovery:true},directory:derivedArtifactDirectory(spec.directory,'-model-retry'),nativeResume:undefined};
 }
 
 /**
@@ -417,6 +418,7 @@ export function retryModelInvocation(spec:Invocation):Invocation{
 export async function correctionInvocation(spec:Invocation,completedDirectory:string,instruction:string,suffix:string):Promise<Invocation>{
   const session=await boundedFinalReviewActivities.bindReviewerSession({...spec,directory:completedDirectory}).catch(()=>undefined);
   const {stdin:_,stdinArtifact:__,...fresh}=spec;
-  return {...(session?fresh:spec),id:uuid4(),nativeResume:session,directory:derivedArtifactDirectory(completedDirectory,suffix),
+  const id=uuid4();
+  return {...(session?fresh:spec),id,purpose:{run:id,recovery:true},nativeResume:session,directory:derivedArtifactDirectory(completedDirectory,suffix),
     stdin:(session?'':spec.stdin??'')+instruction};
 }

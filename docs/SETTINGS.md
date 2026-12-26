@@ -6,7 +6,7 @@ These are the settings people ask about most. The full list is under [Configurat
 
 ## Quality gates: tests, lint, coverage and mutation
 
-A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. [Set them up step by step](CHECKS.md). There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Rule or check?](RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture rule.
+A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. [Set them up step by step](CHECKS.md). There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Invariant or check?](RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture invariant.
 
 | Gate | How to turn it on | What blocks delivery |
 | --- | --- | --- |
@@ -14,10 +14,10 @@ A project's `checks` are its whole quality policy. Crucible runs them on a clean
 | Lint | `crucible setup checks add lint -- npm run lint`. Setup suggests a linter for your stack: Biome or ESLint for npm, Ruff or flake8 for Python, `dotnet format --verify-no-changes`, `go vet`, `cargo clippy -- -D warnings`. A suggestion marked "to install" becomes the first ticket's job. | Any lint error. |
 | Coverage | `crucible setup coverage --report coverage/lcov.info --min-lines 80 --min-branches 70 --baseline coverage-baseline.json -- npm run coverage`. Reads LCOV, Cobertura XML or a Go cover profile. | A failed run, a missing or stale report, a total under a minimum, or a total more than 0.5 points below the baseline committed on the target branch, so a change can never quietly lower coverage. |
 | Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. | More survivors than allowed. The Developer gets the list of survivors to kill. |
-| Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](REFERENCE.md#running-app-evidence) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
-| Architecture rules | Numbered invariants in `ARCHITECTURE.md`, or named rules such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Verifier must report on every rule in scope. A violation, or a change to a rule without authorization, sends the ticket back. |
+| Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](REFERENCE.md#running-app-check) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
+| Architecture invariants | Numbered invariants in `ARCHITECTURE.md`, or named invariants such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Verifier must report on every invariant in scope. A violation, or a change to an invariant without authorization, sends the ticket back. |
 | Evals | For behaviour a model produces: a check that runs a small fixed case set against a pinned model and exits non-zero below a pass rate, usually `full` and `exclusive`. | A pass rate under the threshold. |
-| Remote CI | A check with `"kind": "ci"` ([guide](HOSTED-CI.md)) that waits for your hosted pipeline's result on the candidate. | A failed or missing pipeline result. |
+| Hosted CI | A check with `"kind": "ci"` ([guide](HOSTED-CI.md)) that waits for your hosted pipeline's result on the candidate. | A failed or missing pipeline result. |
 
 Each check has a `tier`: both tiers run on every candidate before review, and `full` checks run again at integration, before delivery. Mark a check `exclusive` when it needs a shared port, database or device, so runs take turns. Tickets show `coverage: not configured` or `mutation: not configured` when a gate is absent, so you always see what was not measured. The Verifier also reads `coverage.json` for the coverage of the files the candidate changed.
 
@@ -46,7 +46,7 @@ Crucible's work is split into roles, and each role can run on a different agent 
 | --- | --- | --- |
 | `orchestrator` | The planner. Interviews you, chooses an intake route, writes acceptance criteria and splits the work into tickets. | General coding model, such as Claude Sonnet, at `medium`. |
 | `developer` | The engineer. Owns one ticket, writes tests first, implements and repairs. | General coding model, at `medium`. |
-| `verifier` | The independent reviewer. Runs as a separate agent that judges the committed candidate against the acceptance criteria, the retained evidence and the project's rules, then accepts it or sends findings back. | Strongest review model, such as Claude Opus, at `medium`. |
+| `verifier` | The independent reviewer. Runs as a separate agent that judges the committed candidate against the acceptance criteria, the retained evidence and the project's invariants, then accepts it or sends findings back. | Strongest review model, such as Claude Opus, at `medium`. |
 | `triage` | The referee for a stuck ticket. Proposes a ruling, a split, a narrowing or a re-check, or asks you. Falls back to `orchestrator`. | Same as the Orchestrator. |
 
 Every CLI is a first-class choice: `claude` (Claude Code), `codex` (Codex) and `copilot` (Copilot CLI) can each fill any role. Mixing them is a deliberate way to get independent opinions, for example a Codex Developer reviewed by a Claude Verifier. Setup recommends a model for each role from the CLIs you have signed in, and you can change any of them.
@@ -101,7 +101,7 @@ With `"parallelism": "auto"`, the default, Crucible looks at your processors, CP
 
 | What | At most |
 | --- | --- |
-| Tickets | Half your processors. A ticket that waits for you does not count. |
+| Tickets | Half your processors. A ticket that waits for you or for its hosted Developer does not count. |
 | Agents per ticket | One for every 5 GB of RAM in the machine, up to 3. |
 | All agents together | As many as fit in the free RAM: 0.6 GB for each new one, with 2 GB left over. |
 | Checks, such as tests and builds | Half your processors. Of these, one long check per 8 processors runs at a time on the whole machine, plus one that is [marked as short](REFERENCE.md#verification-admission). |
@@ -114,7 +114,7 @@ So a PC with 16 processors and 32 GB of RAM works on up to 8 tickets, with up to
 - After two minutes with the CPU below 70% on average and more than 4 GB free, it starts more again.
 - Crucible's own merge of a target branch that moved never waits: it is a few seconds of Git.
 
-A ticket with nothing running that waits for its turn says **Waiting for a free place on this machine** in the portal, with the reason.
+A ticket with nothing running that waits for its turn says **Waiting for a free place on this machine** on the dashboard, with the reason.
 
 **What it does not see:** the GPU and the disk. It also counts tickets, agents and checks for each repository by itself, so two busy projects can start twice as many. Only the CPU, the RAM and the limit on long checks hold for all of them together.
 
@@ -136,14 +136,14 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
 | Project | `target` | Local branch that receives delivery. |
 | Project | `deliveryBranches` | Branch prefixes, such as `["feature/*"]`, that a request may [deliver to](REFERENCE.md#feature-branch-delivery) instead. |
-| Project | `checks` | Required local commands and opt-in [remote CI checks](REFERENCE.md#remote-ci-checks). |
+| Project | `checks` | Required local commands and opt-in [hosted CI checks](REFERENCE.md#hosted-ci-checks). |
 | Project | `coverage` | A [coverage check](REFERENCE.md#project-checks) with optional minimums and a baseline. |
 | Project | `mutation` | A mutation testing check on the changed files, with `maxSurvivors`. |
-| Project | `appEvidence` | The [running-app check](REFERENCE.md#running-app-evidence). |
+| Project | `appEvidence` | The [running-app check](REFERENCE.md#running-app-check). |
 | Project | `environments` | How agents reach your [real environments](REFERENCE.md#environment-profiles). |
 | Project | `costBudgets` | Spending limits `goal` and `projectDay`, and `roleShares`. |
-| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Developer turns using the private `origin` remote and a connected superagent chat. `runner` picks the host: `claude` (Claude cloud session, the default), `codex` (Codex cloud task) or `copilot` (Copilot coding agent); Codex cloud and Copilot need the owner's account set up for them, so a project names them explicitly. `codexEnvironment` names the Codex cloud environment ID. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. Claude and Copilot writers run Crucible's guard as a hook; Codex cloud runs no repository hooks. The Runner checks Codex and Copilot results against the ticket's write scope again on return. The Runner verifies returned work locally. |
-| Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories remote writer results cannot change. Matches are case-insensitive. |
+| Project | `remoteWriters` | Set `enabled: true` to authorize hosted Developer turns using the private `origin` remote and a connected superagent chat. `repository` names a private GitHub repository (`owner/name` or its address) to exchange the work through instead of `origin`; a project in Azure Repos needs it, because the three hosts open only GitHub repositories. `runner` picks the host: `claude` (Claude cloud session, the default), `codex` (Codex cloud task) or `copilot` (Copilot coding agent); Codex cloud and Copilot need the owner's account set up for them, so a project names them explicitly. `codexEnvironment` names the Codex cloud environment ID. `maxConcurrent` defaults to 4. Turns fall back to local execution when no chat or slot is available. Claude and Copilot writers run Crucible's guard as a hook; Codex cloud runs no repository hooks. The Runner checks Codex and Copilot results against the ticket's write scope again on return. The Runner verifies returned work locally. |
+| Project | `remoteWriterProtectedPaths` | Extra repository-relative files or directories hosted Developer results cannot change. Matches are case-insensitive. |
 | Project | `bootstrap` | Lets a new repository start with empty checks and declare them in its first delivery. |
 | Project | `backend` | Default and `roles` bindings for `orchestrator`, `developer`, `verifier` and `triage`. |
 | Project | `permissions` | Per-project overrides for access, network hosts and approval wait. |
@@ -173,6 +173,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Global | `holds` | Default `ownerTimeoutHours`. |
 | Global | `dashboard` | `origins` allows external dashboard addresses. `tailscaleUsers` allows owner sign-in by Tailscale login. |
 | Global | `codebaseMemoryLimits` | Limits of the [code map](INTEGRATIONS.md#codebase-memory-mcp). |
+| Global | `usageReport` | How far back the dashboard's [Usage report](REFERENCE.md#usage-report) reads, and when it flags a ticket. |
 | Global | `projectDefaults` | What a new project starts with, from the installation questions. |
 | Global | `superagentChatCommand` | Another program that [delivers messages](REFERENCE.md#connect-the-owners-chat) to a Claude Code chat. |
 | Global | `selfTarget` | Only for developing Crucible itself. |

@@ -88,8 +88,8 @@ test('interruptions: a push about a goal that is not under Needs you, or the sam
 test('interruptions: a warning that clears within two minutes, an escalation and its goal-less copy, and goals ending together reach the phone as one push or none',async t=>{
   let now=Date.now();
   const attention=new OwnerAttention({now:()=>now});t.after(()=>attention.close());
-  const q=queue(()=>now),down='No Factory worker is running for this state. Start it with crucible worker.';
-  q.push({id:'b1',kind:'banner',reason:'The Factory worker is down.'});q.showing.add('b1');
+  const q=queue(()=>now),down='No Crucible worker is running for this state. Start it with crucible worker.';
+  q.push({id:'b1',kind:'banner',reason:'The Crucible worker is down.'});q.showing.add('b1');
   await attention.observe(q,view({banners:[down]}),'boot');
   now+=50_000;q.showing.clear();
   await attention.observe(q,view(),'worker up');
@@ -114,14 +114,14 @@ test('interruptions: a passing warning pushed anyway, one thing in two pushes, a
   let now=Date.now();
   // A longer window than the store's two-minute wait makes a pushed warning that cleared soon after count as passing.
   const attention=new OwnerAttention({now:()=>now,transientMs:5*60_000});t.after(()=>attention.close());
-  const q=queue(()=>now),down='No Factory worker is running for this state. Start it with crucible worker.';
-  q.push({id:'b1',kind:'banner',reason:'The Factory worker is down.'});q.showing.add('b1');
+  const q=queue(()=>now),down='No Crucible worker is running for this state. Start it with crucible worker.';
+  q.push({id:'b1',kind:'banner',reason:'The Crucible worker is down.'});q.showing.add('b1');
   await attention.observe(q,view({banners:[down]}),'boot');
   now+=125_000;
   await attention.observe(q,view({banners:[down]}),'still down');
   now+=20_000;q.showing.clear();
   await attention.observe(q,view(),'up');
-  assert.match(attention.take().join('\n'),/still down: interruption for a passing warning: "The Factory worker is down\." was pushed and cleared by itself 145 s after it showed/);
+  assert.match(attention.take().join('\n'),/still down: interruption for a passing warning: "The Crucible worker is down\." was pushed and cleared by itself 145 s after it showed/);
   // The store sends one push for each group; the oracle judges by what each wake went out in.
   q.push({id:'x1',kind:'escalation',reason:'Pick-up deadline missed.',goal:'a'},{id:'x2',kind:'escalation',reason:'Pick-up deadline missed.'},
     {id:'g1',kind:'goal-ended',reason:'Goal delivered.',goal:'a'},{id:'g2',kind:'goal-ended',reason:'Goal delivered.',goal:'b'});

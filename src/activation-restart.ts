@@ -10,7 +10,7 @@ async function restartInstallationWorker(root:string,{state,workerArgs,environme
   if(!hasCompleteNativeLaunchEnvironment(capture))throw Error('The previous worker has an incomplete launch environment record');
   const [,,address,namespace,mode]=workerArgs??[];
   if(!address||!namespace)throw Error('The previous worker launch binding is incomplete');
-  if(activationInProgress(root))throw Error('Factory activation is in progress');
+  if(activationInProgress(root))throw Error('Crucible activation is in progress');
   const environment=nativeChildEnvironment(process.env,capture);
   environment.HERDR_TEMPORAL_ADDRESS=address;
   environment.HERDR_TEMPORAL_NAMESPACE=namespace;

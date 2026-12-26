@@ -91,12 +91,12 @@ export async function startRoutedGoal(
   // Hold the same gate as the activation inventory until the start RPC is reconciled.
   const gate = await lockInstallationStartup();
   try {
-    if (activationInProgress()) throw Error('Factory activation is in progress');
+    if (activationInProgress()) throw Error('Crucible activation is in progress');
     if(readGoal(manifest).project.ciChecks?.length){
       const owner=store.runnerOwner(),worker=owner?.temporal;
       if(!worker||(owner.protocol??0)<TEMPORAL_WORKER_PROTOCOL||!store.runnerIsAlive()||
         worker.taskQueue!==taskQueue||worker.namespace!==client.options.namespace||worker.address!==temporalClientAddress(client))
-        throw Error(`Remote CI requires worker protocol ${TEMPORAL_WORKER_PROTOCOL} or later on the selected Temporal route. Start a current worker and retry admission.`);
+        throw Error(`Hosted CI requires worker protocol ${TEMPORAL_WORKER_PROTOCOL} or later on the selected Temporal route. Start a current worker and retry admission.`);
     }
     return await startRoutedWorkflow<typeof goalWorkflow>(client, store, intake, revision, taskQueue, 'goalWorkflow', [manifest]);
   } finally { gate?.close(); }

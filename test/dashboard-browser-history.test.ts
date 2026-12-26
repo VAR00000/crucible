@@ -67,8 +67,13 @@ test('what is active glows in its own colour, what is queued, a draft or empty d
         return {
           chips:shown('.desk-chip').filter(node=>node.querySelector('i')).map(node=>
             ({name:'chip '+node.textContent,active:toned(node),...light(getComputedStyle(node.querySelector('i')!),getComputedStyle(node).color)})),
-          counts:shown('.desk-metric').map(node=>{const icon = getComputedStyle(node.querySelector('svg')!);
-            return {name:'count '+node.textContent,active:toned(node)&&node.querySelector('strong')!.textContent!=='0',...light(icon,icon.color)};}),
+          // A count's light is drawn (#1234): the dot its threads run to, beside its bright middle. What waits
+          // has one too, in grey, so that the four belong together; an empty count has only a dim dot.
+          counts:shown('.desk-metric').map(node=>{
+            const canvas = node.querySelector('canvas')!, scale = canvas.width/canvas.getBoundingClientRect().width;
+            const [r,g,b,a] = canvas.getContext('2d')!.getImageData(Math.round(canvas.width*193/220+2.6*scale),Math.round(canvas.height/2),1,1).data;
+            const tone = paint(getComputedStyle(node).getPropertyValue('--tone'));
+            return {name:'count '+node.textContent,active:node.querySelector('strong')!.textContent!=='0',lit:a!>=200,own:a!<200||[r,g,b].every((part,index)=>Math.abs(part!-tone[index]!)<=16)};}),
           marks:shown('.now-board h2').map(node=>{const mark = getComputedStyle(node,'::before'), section = node.closest('section')!;
             return {name:'mark '+node.textContent,active:section.id!=='now-queued'&&!!section.querySelector('tbody tr,.now-since-item'),...light(mark,mark.backgroundColor)};}),
           // The brightest spot the light can give: the first colour of the gradient over what is below it.
@@ -83,7 +88,7 @@ test('what is active glows in its own colour, what is queued, a draft or empty d
       assert.deepEqual(parts.filter(part=>part.lit!==part.active).map(part=>part.name),[],where+': exactly the active parts glow');
       assert.deepEqual(parts.filter(part=>!part.own).map(part=>part.name),[],where+': each in its own colour');
       assert.ok(seen.menu.every(item=>item.ratio>=4.5),where+': the menu keeps at least 4.5:1 contrast: '+JSON.stringify(seen.menu));
-      for (const group of state==='busy' ? [seen.chips,seen.counts,seen.marks] : [seen.counts,seen.marks]) assert.ok(group.some(part=>!part.active),where+': shows a part at rest');
+      for (const group of state==='busy' ? [seen.chips,seen.marks] : [seen.counts,seen.marks]) assert.ok(group.some(part=>!part.active),where+': shows a part at rest');
       if (state==='busy') for (const group of [seen.chips,seen.counts,seen.marks]) assert.ok(group.some(part=>part.active),where+': shows an active part');
       if (width===1440) await shot(page,state+'-small-lights');
     } finally {await page.close();}
@@ -131,7 +136,7 @@ test('a split request says what it is, runs its tickets in order with their own 
   if (skip()) return t.skip(skip() as string);
   const page = await open('multi-done');
   const card = (await detail(page,/./,'History')).locator('#desk-detail');
-  assert.match(await card.locator('.split-line').innerText(),/^1 request · 3 tickets · 3 of 3 delivered/);
+  assert.match(await card.locator('.split-line').innerText(),/^1 goal · 3 tickets · 3 of 3 delivered/);
   assert.match(await card.locator('.split-more').evaluate(node=>node.textContent??''),/Route: grill-with-docs, then architecture/);
   const steps = (await card.locator('.desk-step-line > strong').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
   assert.deepEqual(steps,['Planning','Tickets filed','Tickets','Final review']);
@@ -141,7 +146,7 @@ test('a split request says what it is, runs its tickets in order with their own 
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.story-item').innerText(),/Passed: the module and the agreed documents are in place/);
   assert.equal(await card.locator('.acceptance li.met').count(),2);
-  await card.getByRole('button',{name:'Open the whole request'}).click();
+  await card.getByRole('button',{name:'Open the whole goal'}).click();
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.story-item').innerText(),/Final review[\s\S]*the three tickets together deliver/);
   await card.getByRole('tab',{name:'Pipeline'}).click();
@@ -159,7 +164,7 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   // A ticket links to the whole request and its dependency order.
   await tab(page,'Now');
   await page.locator('#now-running .desk-ticket',{hasText:'Monthly budgets per category'}).click();
-  await page.getByRole('button',{name:'Open the whole request'}).click();
+  await page.getByRole('button',{name:'Open the whole goal'}).click();
   const body = page.locator('#sheet-body');
   await body.locator('article').first().waitFor();
   const titles = await body.locator('.desk-step').evaluateAll(items=>items.map(item=>item.getAttribute('title')??''));
@@ -194,10 +199,10 @@ test('an invariant rejection reads plainly, and a slow or flaky delivery shows i
   let page = await open('repair');
   const body = await detail(page,'Summary statistics');
   await body.getByRole('tab',{name:'Evidence'}).click();
-  assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by the Factory: architecture invariant 1 violated/,'a Verifier pass the Factory overruled reads as the rejection');
+  assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by Crucible: architecture invariant 1 violated/,'a Verifier pass the Factory overruled reads as the rejection');
   assert.match(await body.locator('.invariants').innerText(),/Architecture invariants[\s\S]*Invariant 1\s+violated[\s\S]*Invariant 6\s+held/i);
   await body.locator('details.invariant > summary').first().click();
-  assert.match(await body.locator('.invariant-body').first().innerText(),/Evidence: src\/summary\.js:42[\s\S]*rule text this review received was not retained/);
+  assert.match(await body.locator('.invariant-body').first().innerText(),/Evidence: src\/summary\.js:42[\s\S]*invariant text this review received was not retained/);
   await shot(page,'invariant-rejection');
   await page.close();
   page = await open('idle');
@@ -259,7 +264,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   const card = body.locator('article').first();
   await card.getByRole('tab',{name:'Evidence'}).click();
   const banner = card.locator('.desk-evidence');
-  assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: the Verifier rejected all 6 reviews for the same rule, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
+  assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: the Verifier rejected all 6 reviews for the same invariant, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
   assert.match(await banner.innerText(),/Next: Amend the accepted requirement/);
   const reviews = card.locator('details.review');
   assert.equal(await reviews.count(),6);
@@ -267,7 +272,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   heads.forEach((text,index)=>assert.match(text,new RegExp('^✕\\s*Review '+(index+1)+'\\s+rejected\\s+· \\d\\d:\\d\\d')));
   assert.match(heads[1]!,/Repair 1.5 min 00 s · review.3 min 00 s/);
   assert.match(heads[5]!,/revalidating a legacy receipt still backdates/);
-  assert.match(await card.locator('.repeated').innerText(),/Same rule rejected 6 times in a row: Invariant 3: Availability controls every decision/);
+  assert.match(await card.locator('.repeated').innerText(),/Same invariant rejected 6 times in a row: Invariant 3: Availability controls every decision/);
   await card.getByRole('tab',{name:'Pipeline'}).click();
   const notes = await card.locator('[data-marker=failed] .desk-rejection > summary').allInnerTexts();
   assert.equal(notes.length,6);
@@ -280,7 +285,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   await card.locator('details.rule > summary').click();
   assert.equal((await card.innerText()).split('Every decision pins').length-1,1,'and shown once on demand');
   await reviews.nth(5).locator(':scope > summary').click();
-  assert.match(await reviews.nth(5).innerText(),/Rule: Invariant 3: Availability controls every decision[\s\S]*Evidence: registry_capture\.py:292/);
+  assert.match(await reviews.nth(5).innerText(),/Rejected for: Invariant 3: Availability controls every decision[\s\S]*Evidence: registry_capture\.py:292/);
   assert.match(await card.locator('.acceptance .who').first().innerText(),/^ACCEPTANCE AS OF THE LAST REVIEW \(\d\d:\d\d\)$/i);
   assert.match(await card.locator('.invariants .who').innerText(),/AS OF THE LAST REVIEW/i);
   await shot(page,'repair-cap');
@@ -295,13 +300,13 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   assert.equal(await page.locator('.desk-case').count(),1);
   const item = page.locator('.desk-case');
   assert.match(await item.locator('.need-options li',{hasText:'Runs #31 again'}).innerText(),
-    /Runs #31 again unchanged\. The same rule failed 6 times in a row\. After delivery, look for the continuation on the rerun\.$/);
+    /Runs #31 again unchanged\. The same invariant failed 6 times in a row\. After delivery, look for the continuation on the rerun\.$/);
   const body = await detail(page,/./,'Needs you');
-  await body.getByRole('button',{name:'Open the whole request'}).click();
+  await body.getByRole('button',{name:'Open the whole goal'}).click();
   const card = body.locator('article');
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.desk-evidence-result').first().innerText(),/Blocked at #31 \(repair cap, Invariant 3\)\. #33 and #34 did not start\./);
-  assert.match(await card.locator('.split-line').innerText(),/1 request · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
+  assert.match(await card.locator('.split-line').innerText(),/1 goal · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
   const children = card.locator('.desk-request-tickets li');
   assert.equal(await children.count(),5);
   assert.deepEqual(await card.locator('.desk-request-tickets .order').allInnerTexts(),['runs first','after #30','after #30','after #31 and #32','after #33']);
@@ -317,11 +322,11 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   await page.close();
 });
 
-test('waiting on a running prerequisite, on something outside the Factory and on a stopped ticket are three different states',async t=>{
+test('waiting on a running prerequisite, on something outside Crucible and on a stopped ticket are three different states',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('split-partly');
   const body = await detail(page,'Deliver the Stage 2 data path');
-  await body.getByRole('button',{name:'Open the whole request'}).click();
+  await body.getByRole('button',{name:'Open the whole goal'}).click();
   const rows = body.locator('article .desk-request-tickets li');
   assert.match(await rows.nth(1).locator('.desk-chip').first().innerText(),/Repairing/);
   assert.match(await rows.nth(3).locator('.desk-chip').first().innerText(),/Queued/);
@@ -335,7 +340,7 @@ test('waiting on a running prerequisite, on something outside the Factory and on
   await page.close();
   const blocked = await open('split-blocked');
   const blockedBody = await detail(blocked,/./,'Needs you');
-  await blockedBody.getByRole('button',{name:'Open the whole request'}).click();
+  await blockedBody.getByRole('button',{name:'Open the whole goal'}).click();
   assert.match(await blockedBody.locator('.desk-request-tickets [data-phase="not-started"]').first().innerText(),/Not started/);
   await blocked.close();
 });
@@ -381,7 +386,7 @@ test('at phone widths nothing is wider than the screen, on the tabs and in a det
     if (state==='split-partly') {
       await tab(page,'Now');
       await page.locator('#now-running .desk-ticket',{hasText:'Deliver the Stage 2 data path'}).click();
-      await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
+      await page.locator('#sheet-body').getByRole('button',{name:'Open the whole goal'}).click();
       const summarySize = await page.locator('#sheet-body .split-line').evaluate(node=>parseFloat(getComputedStyle(node).fontSize));
       assert.ok(summarySize>=15,`split-request summary at ${width} px has body text at ${summarySize} px`);
       const text = await page.locator('#sheet-body article').innerText();

@@ -85,5 +85,5 @@ try{
 }catch(error){
  // Fail closed at the supported host pre-action boundary. Timeouts are a
  // separate native host behavior and must be verified in live acceptance.
- if(!passive)deny('Factory scope guard failed: '+String(error));
+ if(!passive)deny('Crucible scope guard failed: '+String(error));
 }

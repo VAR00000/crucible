@@ -25,6 +25,12 @@ export interface CostScope {
  ticket?:string;
  role:CostRole;
  repair?:number;
+ /** A retry or a correction of an earlier invocation. */
+ recovery?:true;
+ /** The number of a parallel first-pass Verifier: 2 or 3. The primary one has none. */
+ pass?:number;
+ /** The final review of the whole goal, also when a ticket's workflow runs it. */
+ goalReview?:true;
 }
 interface UsageRow extends CostScope {
  day:string;
@@ -34,8 +40,22 @@ interface UsageRow extends CostScope {
  effort:string;
  /** 'admitted' until the invocation ends, then 'finished'. Rows written before #795 have neither and count as finished. */
  run?:'admitted'|'finished';
+ startedAt?:string;
+ /** The end of the last stretch of work. An admitted row has one while its worker waits for its provider. */
+ finishedAt?:string;
+ /** Set when a run went on after it had ended: its earlier stretches in milliseconds, and the start of the current one. */
+ workedMs?:number;
+ resumedAt?:string;
+ /** Its worker stopped before it recorded its own finish. */
+ interrupted?:true;
  /** The invocation's first row id; rows split at UTC midnight share it, so stopping the invocation ends all of them. */
  invocation?:string;
+}
+/** Opens an ended row again. The time between its end and `at` was a wait, so it never counts as work. */
+function reopened({finishedAt,interrupted,...row}:UsageRow,at:string):UsageRow{
+ if(!finishedAt||!row.startedAt)return row;
+ const stretch=Date.parse(finishedAt)-Date.parse(row.resumedAt??row.startedAt);
+ return {...row,workedMs:(row.workedMs??0)+Math.max(0,stretch),resumedAt:at};
 }
 interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
 type ScopeKind='machine'|'project'|'goal'|'role';
@@ -408,6 +428,42 @@ export class CostLedger {
  private rows(sql:string,...args:string[]):UsageRow[]{
   return this.db.prepare('SELECT document FROM cost_usage WHERE '+sql).all(...args).map(row=>JSON.parse(String(row.document)));
  }
+ /**
+  * Return a bounded projection. The shared ledger also holds other installations and local paths.
+  * A row's agent time is (workedMs ?? 0) + (finishedAt ?? now while running) - (resumedAt ?? startedAt).
+  */
+ usagePage(state:string,prices:CostPolicy['prices'],after=0,limit=1000,{goal,since=''}:{goal?:string;since?:string}={}){
+  // The plus signs keep SQLite on the row order: by an index it would sort the whole ledger again for every page.
+  const batch=this.db.prepare('SELECT rowid,id,document FROM cost_usage WHERE '+(goal===undefined?'+':'')+'state=? AND rowid>? AND +day>=?'+(goal===undefined?'':' AND goal=?')+' ORDER BY rowid LIMIT ?')
+    .all(state,after,since,...(goal===undefined?[]:[goal]),limit+1);
+  const rows=batch.slice(0,limit).flatMap(record=>{
+   const row=JSON.parse(String(record.document)) as UsageRow;
+   if(row.state!==state||row.goal==='removed')return [];
+   const {day,goal,project,ticket,role,provider,repair,pass,goalReview,startedAt,finishedAt,workedMs,resumedAt,interrupted}=row;
+   const invocation=hash('report',String(row.invocation??record.id));
+   const activity=row.recovery?'Recovery':goalReview?'Final review':role==='developer'?(repair?'Repairs':'Implementation'):
+     role==='verifier'?(pass?'Parallel review':'Verification'):role==='orchestrator'?'Planning':'Coordination';
+   // Copilot reports every request and a stopped Claude worker every message, so a run has one row for each model and effort it used.
+   const samples=row.usage==='unknown'||!row.usage.length?[undefined]:row.usage;
+   return [...Map.groupBy(samples,sample=>JSON.stringify([sample?.model??row.model,sample?.effort??row.effort]))].map(([key,own])=>{
+    const [model,effort]=JSON.parse(key) as [string,string];
+    const used=own.filter(sample=>!!sample&&[sample.input,sample.output,sample.cached,sample.cacheCreation].some(n=>n!==undefined)) as TokenSample[];
+    const total=spend([{...row,usage:used.length?used:'unknown'}],prices);
+    const complete=used.length===own.length&&used.every(sample=>sample.input!==undefined&&sample.output!==undefined&&sample.cached!==undefined&&
+      (provider==='codex'||sample.cacheCreation!==undefined));
+    const add=(key:'input'|'output'|'cached'|'cacheCreation')=>used.some(sample=>sample[key]!==undefined)?used.reduce((sum,sample)=>sum+(sample[key]??0),0):undefined;
+    // The final review judges the whole goal, whichever ticket was the last to finish.
+    return {day,goal,project,ticket:goalReview?undefined:ticket,role,provider,model,effort,invocation,activity,startedAt,finishedAt,workedMs,resumedAt,parallel:pass?true:undefined,
+      round:repair??0,running:row.run==='admitted',interrupted,usageStatus:complete?'complete':used.length?'partly unknown':'unknown',
+      costStatus:!used.length?'unknown':used.length<own.length&&total.costStatus==='complete'?'partly unknown':total.costStatus,unpriced:!!total.unpriced,
+      tokens:used.length?total.tokens:null,usd:!used.length||total.costStatus==='unknown'?null:total.usd,
+      input:add('input'),output:add('output'),cached:add('cached'),writes:add('cacheCreation')};
+   });
+  });
+  return {rows,next:batch.length>limit?Number(batch[limit-1]!.rowid):undefined};
+ }
+ /** Every installation on this machine today, removed projects included. Only the total: the rows belong to others. */
+ machineSpend(prices:CostPolicy['prices'],at=now()){return spend(this.dailyRows(at),prices);}
  goalRows(state:string,goal:string){return this.rows('state=? AND goal=?',state,goal);}
  dailyRows(at:string){return this.rows('day=?',utcDay(at));}
  projectSpend(state:string,project:string,at:string,policy:CostPolicy){
@@ -470,10 +526,12 @@ export class CostLedger {
     return {admitted:false,reason};
    }
    this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(holdId);
-   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:holdId};
+   const row:UsageRow={...scope,day,provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',startedAt:at,invocation:holdId};
+   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
    // A readmitted (resumed) invocation is running again.
-   this.db.prepare("INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=json_set(document,'$.run','admitted')")
-    .run(id,day,scope.state,scope.goal,JSON.stringify(row));
+   const document=retained?{...reopened(JSON.parse(String(retained.document)),at),run:'admitted'}:row;
+   this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
+    .run(id,day,scope.state,scope.goal,JSON.stringify(document));
    return {admitted:true};
   });
  }
@@ -481,10 +539,10 @@ export class CostLedger {
   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
   if(retained)return JSON.parse(String(retained.document)) as UsageRow;
   if(!start)throw Error('Usage has no admitted invocation');
-  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',invocation:id};
+  return {...start.scope,day:utcDay(start.at),provider:start.provider,usage:'unknown',model:'unknown',effort:'unknown',run:'admitted',startedAt:start.at,invocation:id};
  }
  readmit(id:string,policy:CostPolicy,at=now(),start?:UsageStart):Admission&{id:string}{
-  const {day,provider,usage,model,effort,...scope}=this.usageRow(id,start);
+  const {day,provider,usage,model,effort,finishedAt,workedMs,resumedAt,interrupted,...scope}=this.usageRow(id,start);
   const today=utcDay(at),usageId=day===today?id:hash(id,today);
   return {...this.admit(usageId,scope,provider,policy,at,hasCostLimits(policy),undefined,id),id:usageId};
  }
@@ -498,11 +556,11 @@ export class CostLedger {
    this.warn(row,this.budgets(row,policy,at),at);
   });
  }
- observe(id:string,samples:TokenSample[],policy:CostPolicy,_at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart,finished=false){
+ observe(id:string,samples:TokenSample[],policy:CostPolicy,at=now(),model?:string,effort?:string,provider?:UsageProvider,start?:UsageStart,finished=false){
   return this.transaction(()=>{
    const previous=this.usageRow(id,start);
    if(provider&&provider!==previous.provider&&previous.usage!=='unknown')throw Error('Invocation usage changed provider');
-   const row:UsageRow={...previous,provider:provider??previous.provider,usage:samples.length?samples:'unknown',
+   const row:UsageRow={...reopened(previous,at),...(finished?{finishedAt:at}:{}),provider:provider??previous.provider,usage:samples.length?samples:'unknown',
     // Usage arriving means the invocation runs (again, after a resume); legacy rows keep no run state.
     model:model??'unknown',effort:effort??'unknown',...(finished?{run:'finished' as const}:previous.run?{run:'admitted' as const}:{})};
    this.db.prepare('INSERT INTO cost_usage VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document')
@@ -512,13 +570,23 @@ export class CostLedger {
   });
  }
  /** Ends an admitted row whose invocation moved its usage to a new UTC day's row. */
- finish(id:string){
-  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE id=? AND json_extract(document,'$.run')='admitted'").run(id);
+ finish(id:string,at=now()){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished','$.finishedAt',coalesce(json_extract(document,'$.finishedAt'),?)) WHERE id=? AND json_extract(document,'$.run')='admitted'").run(at,id);
  }
- /** Ends every admitted row of an invocation that stopped without its worker finishing it (stop, remote writer, wait). */
- finishInvocation(invocation:string){
-  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished') WHERE (id=? OR json_extract(document,'$.invocation')=?) "+
-   "AND json_extract(document,'$.run')='admitted'").run(invocation,invocation);
+ /** The worker of an admitted row waits for its provider: that is not agent time. */
+ pause(id:string,at=now()){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.finishedAt',coalesce(json_extract(document,'$.finishedAt'),?)) WHERE id=? AND json_extract(document,'$.run')='admitted'").run(at,id);
+ }
+ resume(id:string,at=now()){
+  this.transaction(()=>{
+   const retained=this.db.prepare('SELECT document FROM cost_usage WHERE id=?').get(id);
+   if(retained)this.db.prepare('UPDATE cost_usage SET document=? WHERE id=?').run(JSON.stringify(reopened(JSON.parse(String(retained.document)),at)),id);
+  });
+ }
+ /** Ends every admitted row of an invocation that stopped without its worker finishing it (stop, hosted Developer, wait). A hosted Developer that `settled` was not interrupted. */
+ finishInvocation(invocation:string,settled=false,at=now()){
+  this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.run','finished','$.finishedAt',coalesce(json_extract(document,'$.finishedAt'),?)"+(settled?'':",'$.interrupted',json('true')")+") WHERE (id=? OR json_extract(document,'$.invocation')=?) "+
+   "AND json_extract(document,'$.run')='admitted'").run(at,invocation,invocation);
  }
  recheckHolds(state:string,goal:string,ticket?:string):Hold[]{
   const query=ticket===undefined?'':' AND ticket=?';

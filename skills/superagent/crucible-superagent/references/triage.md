@@ -19,23 +19,23 @@ From `crucible superagent brief <event> --as <name> --json`:
 | Verifier demands evidence nobody can produce (live CI, original-source proof, provider vintages) | Unattainable evidence | Owner decision on what counts as met locally. Fix the brief for next time. |
 | Findings about behaviour the ticket never asked for; a new lint rule each round | Scope creep / arms race | "Outside acceptance: follow-up ticket." End the arms race with a closed list of agreed rules. |
 | "Repairs wait, because the failure is in doubt" (the old version fails the same way) or "Repairs stopped, because …" (the same failure came back after a repair) | No progress | Do not ask for another round of the same. Read what the reason says about the old version. If the old version fails too, or the limit lies inside the machine's noise, the requirement is the problem: bring the owner a corrected limit or a check that measures it steadily. If the old version passes, the change is at fault: suggest a different approach or a smaller ticket. |
-| Worker waits on a permission / network prompt | Permission | **Not yours.** Tell the human exactly what is asked. |
-| Orchestrator asks a product question | Question | Answer from documents and the owner's earlier choices; otherwise ask the human. |
+| Worker waits on a permission / network prompt | Permission | **Not yours.** Tell the owner exactly what is asked. |
+| Orchestrator asks a product question | Question | Answer from documents and the owner's earlier choices; otherwise ask the owner. |
 
 ## 3. Decide who answers
 
 When a separable part could ship independently and further repairs would delay it, bring the owner a narrowing recommendation while repair is active. `crucible narrow` needs owner authority for the project; without it, narrowing is the owner's. The next eligible rejection brings the request to triage, even below `triage.narrowingRounds`. Send any proposed acceptance deferral to the owner through this path. The owner approves **Narrow as proposed** for the current brief, or keeps the acceptance. At delivery, verify the **Narrowed** link and the final Verifier's evidence for each kept criterion on the delivered commit.
 
 - Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
-- Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the human. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
-- Changes a recorded rule (a finding says that the ticket "does not change that decision") → the human, unless you hold owner authority for the project. The ticket may change the rule only after an answer or amendment with a line that starts `Change the recorded rule <number or ID>:`. An approval in other words is refused again at the next review.
+- Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the owner. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
+- Changes a recorded invariant (a finding says that the ticket "does not change that decision") → the owner, unless you hold owner authority for the project. The ticket may change the invariant only after an answer or amendment with a line that starts `Change the recorded invariant <number or ID>:`. An approval in other words is refused again at the next review.
 - The owner said this project runs "without you" → never answer for them; recommend.
 
 ## 4. Choose an answer
 
 Select an offered ticket answer by ID and give the reason from the event evidence. Before using a proposed ruling, check its decidable rule, scope, residual risk and "Now refused" list. For a different ruling, recommend a bounded scope to the owner with the affected requirement, observable test and product consequences. Once the owner states the ruling, answer the hold with `{"decision":"<the owner's ruling>","reason":"<evidence>"}` under the `amend` grant. Crucible records it and applies it as an amendment. A goal ticket takes the ruling only under owner authority over its project; otherwise the brief's `ruling` line says to escalate it to the owner.
 
-When the Verifier keeps asking for a failing run that cannot exist, such as for a rule or invariant that already holds before the change or for a module that does not exist yet, recommend this ruling: a stub with the public interface that fails on its assertion is the failing run for new code, and a deliberate break of the finished code, shown failing and then passing, is the failing run for a rule that already holds.
+When the Verifier keeps asking for a failing run that cannot exist, such as for an invariant that already holds before the change or for a module that does not exist yet, recommend this ruling: a stub with the public interface that fails on its assertion is the failing run for new code, and a deliberate break of the finished code, shown failing and then passing, is the failing run for an invariant that already holds.
 
 ## 5. After answering
 
@@ -49,4 +49,4 @@ When the Verifier keeps asking for a failing run that cannot exist, such as for 
 - Every repair has to earn the next one. Crucible runs a failed check a second time, and once on the old version, before anyone repairs it, and stops repairs when one brings the work no closer. The Orchestrator may then give the Developer one different approach under the same acceptance (the ticket's log says "Orchestrator decided: a different approach"). When the same failure returns after that, the ticket waits for the owner. A flaky check named on a delivery was never repaired: offer a ticket to steady it.
 - Step in at the **second** repeat of a class. Crucible does the same: a finding the Verifier marks as an undefined term goes to the Orchestrator for a ruling at once, repairs stop at the second rejection of one class at the same spot, and the proposed ruling reaches the owner as a plain three-line card with one recommended action. It is never applied without the owner. Each extra round costs 15–30 minutes.
 - One ticket at nine rounds means the brief was wrong. Fix the *next* brief, not just this ticket.
-- A stuck ticket blocks its dependents. Always tell the human what is waiting behind a pending decision.
+- A stuck ticket blocks its dependents. Always tell the owner what is waiting behind a pending decision.

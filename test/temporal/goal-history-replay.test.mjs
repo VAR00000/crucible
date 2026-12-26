@@ -507,6 +507,7 @@ async function repeatedRecheck(t,fail){
       acquireDispatchSlot:()=>({admitted:true}),releaseDispatchSlot:()=>{},
       executeInvocation:invocation=>{
         if(invocation.id.startsWith('reconcile'))candidate=integrated;
+        if(invocation.directory.endsWith('-correction'))assert.deepEqual(invocation.purpose,{run:invocation.id,recovery:true,goalReview:true});
         if(fail.correctionFails&&invocation.directory.endsWith('-correction'))return {state:'completed',exitCode:1,failure:'The reviewer stopped',directory:invocation.directory};
         if(invocation.finalReviewAttempt==='single'&&fail.unavailable)return {state:'completed',exitCode:1,failure:'The reviewer is unavailable',directory:invocation.directory};
         return {state:'completed',exitCode:0,directory:invocation.directory};

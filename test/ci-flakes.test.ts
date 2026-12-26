@@ -121,6 +121,10 @@ test('the aggregate CI step enforces three distinct runs in seven days, with exa
   writeFileSync(event, JSON.stringify({before: git('rev-parse', 'HEAD~1').toString().trim()}));
   const moduleSource = run();
   assert.equal(moduleSource.status, 0, moduleSource.stderr);
+  // A continuation file of a split test covers the same sources.
+  writeFileSync(ledger, JSON.stringify({sources: {}, occurrences: occurrences.map(row => ({...row, file: 'test/brittle-2.test.ts'}))}));
+  const continuation = run();
+  assert.equal(continuation.status, 0, continuation.stderr);
 });
 
 test('maintainer refresh ranks recent tests and deduplicates reports across matrix jobs and reruns', () => {

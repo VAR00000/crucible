@@ -4,7 +4,9 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {openTracker} from '../src/project/tracker.ts';
+import {acceptanceSection,openTracker} from '../src/project/tracker.ts';
+import {workItemHtml} from '../src/project/work-item-html.ts';
+import {workItemText} from '../src/project/work-item-text.ts';
 import {FactoryStore} from '../src/store.ts';
 import {openTickets} from '../src/work/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
@@ -75,7 +77,7 @@ test('#81: a description over 32 KB is sent in a body file, never as a command-l
   assert.equal(write.length,1);
   const description=String(write[0]!.patch!.find(op=>op.path==='/fields/System.Description')!.value);
   assert.ok(description.length>32*1024,'the file carries the whole description');
-  assert.ok(description.includes('Line 699: &lt;spec&gt; &amp; 100&#37; of the long'));
+  assert.ok(description.includes('Line 699: &lt;spec&gt; &amp; 100% of the long'));
   assert.equal(write[0]!.patch!.find(op=>op.path==='/fields/System.Title')!.value,'Long spec');
   assert.equal(write[0]!.patch!.find(op=>op.path==='/fields/System.AreaPath')!.value,'Shop\\Web');
   const history=sent.filter(call=>call.patch?.some(op=>op.path==='/fields/System.History'));
@@ -228,5 +230,113 @@ test('review of #80: a failed work item type lookup is not remembered, and a hun
   assert.equal(hung.ok,false);
   assert.match(!hung.ok?hung.reason:'',/timed out/);
   assert.equal(!hung.ok&&hung.binding,undefined);
+  assert.ok(Date.now()-started<3000,`took ${Date.now()-started} ms`);
+});
+
+test('#933: a work item reads as text, and acceptance is recognised after Azure DevOps rewrote its HTML',async()=>{
+  assert.equal(workItemText('<div>A &amp;lt; B &#9744; &quot;q&quot;</div><ul><li>one </li><li>two</li> </ul><a target="_blank" href="https://x.example/a">see</a>&nbsp;<<b>script>'),
+    'A &lt; B \u2610 "q"\n\n- one\n- two\n\nsee (https://x.example/a) script>');
+  const root=mkdtempSync(join(tmpdir(),'hf-az-accept-')),{env,calls}=fakeTrackerTools(root),acceptance=['Shows "50%" & <b>','Second'];
+  const tracker=openTracker(config,root,env)!,created=await tracker.create({title:'t',body:'b',acceptance});
+  assert.ok(created.ok&&created.value.acceptanceHash,JSON.stringify(created));
+  if(!created.ok)return;
+  const mark=(met:boolean[])=>tracker.markAcceptance(created.value,acceptance.map((text,index)=>({text,met:met[index]!})),{writtenHash:created.value.acceptanceHash});
+  assert.deepEqual(await mark([true,false]),{ok:true,value:{ticked:[acceptance[0]],complete:true,repeated:[]}});
+  assert.deepEqual(await mark([false,true]),{ok:true,value:{ticked:['Second'],complete:true,repeated:[]}},'an earlier tick stays');
+  assert.equal(calls().at(-1)!.patch![1]!.value,'<ul><li>\u2611 Shows &quot;50%&quot; &amp; &lt;b&gt;  </li><li>\u2611 Second  </li> </ul>');
+});
+
+const field=(call:{patch?:{path:string;value:unknown}[]}|undefined,name:string)=>call?.patch?.find(op=>op.path==='/fields/'+name)?.value as string|undefined;
+
+test('#933: a ticket shows as formatted text in Azure DevOps, with its links, tag and one acceptance list',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-az-look-')),{env,calls}=fakeTrackerTools(root),acceptance=['Shows `a<b`','Second'];
+  execFileSync('git',['init','-q'],{cwd:root,windowsHide:true});
+  execFileSync('git',['remote','add','origin','https://dev.azure.com/acme/Shop/_git/shop'],{cwd:root,windowsHide:true});
+  const at='Uses `Map<K>` & **bold** <b>\n\n- one\n\n',footer='_Crucible intake 1, outcome `month_totals`._';
+  const body=`${at}${acceptanceSection(acceptance)}\n\n## Delivery\n\n${footer}`;
+  const item=(id:number)=>`https://dev.azure.com/acme/Shop/_workitems/edit/${id}`;
+  const open=(scope?:object,extra={})=>openTracker({...config,...(scope?{scope}:{})} as typeof config,root,{...env,...extra})!;
+  const created=await open({kind:'tag',value:'widgets'}).create({title:'Show `total` in src/**/*.ts and test/**/*.ts',body,acceptance,acceptanceOffset:at.length,dependsOn:[item(3),item(3)],related:[item(4)]});
+  assert.ok(created.ok&&created.value.acceptanceHash,JSON.stringify(created));
+  const sent=calls().at(-1)!;
+  assert.equal(field(sent,'System.Title'),'Show total in src/**/*.ts and test/**/*.ts');
+  assert.equal(field(sent,'System.Tags'),'widgets','it joins the chosen queue');
+  assert.equal(field(sent,'System.Description'),'<p>Uses <code>Map&lt;K&gt;</code> &amp; <strong>bold</strong> &lt;b&gt;</p>\n<ul>\n<li>one</li>\n</ul>'+
+    '<h2>Delivery</h2>\n<p><em>Crucible intake 1, outcome <code>month_totals</code>.</em></p>');
+  assert.equal(field(sent,'Microsoft.VSTS.Common.AcceptanceCriteria'),'<ul><li>\u2610 Shows <code>a&lt;b</code></li><li>\u2610 Second</li></ul>');
+  assert.deepEqual(sent.patch!.filter(op=>op.path==='/relations/-').map(op=>op.value),[['Dependency-Reverse',3],['Related',4]]
+    .map(([rel,id])=>({rel:'System.LinkTypes.'+rel,url:'https://dev.azure.com/acme/_apis/wit/workItems/'+id})));
+  assert.deepEqual(await open().findByBodyMarker(footer,'2026-01-01T00:00:00Z'),{ok:true,value:{tracker:'azure-devops',id:'7',url:item(7)}});
+
+  // The commit and the work item it names lead there, and the marker is not displayed.
+  const marker='<!-- Crucible settlement 1 -->',sha='a'.repeat(40);
+  if(!created.ok)return;
+  await open().comment(created.value,`In commit ${sha}, see AB#3.\n\n${marker}`);
+  assert.equal(field(calls().at(-1),'System.History'),`<p>In commit <a href="https://dev.azure.com/acme/Shop/_git/shop/commit/${sha}">aaaaaaaa</a>, see <a href="${item(3)}">AB#3</a>.</p>\n`+
+    '<div style="display:none">Crucible settlement 1</div>');
+  assert.deepEqual(await open().findCommentByBodyMarker(created.value,marker),{ok:true,value:true});
+  assert.deepEqual(await open().findCommentByBodyMarker(created.value,'<!-- Crucible settlement 2 -->'),{ok:true,value:false});
+
+  await open({kind:'parent',value:'12'}).create({title:'t',body:'b'});
+  assert.deepEqual(calls().at(-1)!.patch!.at(-1)!.value,{rel:'System.LinkTypes.Hierarchy-Reverse',url:'https://dev.azure.com/acme/_apis/wit/workItems/12'});
+  await open({kind:'area',value:'Shop\\Web'}).create({title:'t',body:'b'});
+  assert.equal(field(calls().at(-1),'System.AreaPath'),'Shop\\Web');
+  await open({kind:'tag',value:'widgets',inferred:true}).create({title:'t',body:'b'});
+  assert.equal(field(calls().at(-1),'System.Tags'),undefined,'an inferred scope is only a guess');
+  assert.equal((await open({kind:'parent',value:'12'},{FAKE_AZ_MISSING_LINK:'99'}).create({title:'t',body:'b',dependsOn:[item(3),item(99)]})).ok,true,'a deleted item does not stop the ticket');
+  assert.deepEqual(calls().at(-1)!.patch!.filter(op=>op.path==='/relations/-').map(op=>(op.value as {url:string}).url.split('/').at(-1)),['3','12'],'the other links stay');
+});
+
+test('#933: a type whose form has no Acceptance Criteria field shows and ticks the list in the description',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-az-basic-')),{env,calls}=fakeTrackerTools(root),acceptance=['Shows `a<b`','Second'];
+  const tracker=openTracker(config,root,{...env,FAKE_AZ_FORM_WITHOUT_ACCEPTANCE:'1'})!;
+  const created=await tracker.create({title:'t',body:`Before\n\n${acceptanceSection(acceptance)}\n\nAfter`,acceptance});
+  assert.ok(created.ok&&created.value.acceptanceHash,JSON.stringify(created));
+  assert.equal(field(calls().at(-1),'Microsoft.VSTS.Common.AcceptanceCriteria'),undefined);
+  assert.equal(field(calls().at(-1),'System.Description'),'<p>Before</p><h2>Acceptance</h2><ul><li>\u2610 Shows <code>a&lt;b</code></li><li>\u2610 Second</li></ul><p>After</p>');
+  if(!created.ok)return;
+  const marked=await tracker.markAcceptance(created.value,acceptance.map((text,index)=>({text,met:index===1})),{writtenHash:created.value.acceptanceHash});
+  assert.deepEqual(marked,{ok:true,value:{ticked:['Second'],complete:true,repeated:[]}});
+  const read=await tracker.read(created.value);
+  assert.equal(read.ok&&read.value.body,'Before\n\n## Acceptance\n\n- [ ] Shows `a<b`\n- [x] Second\n\nAfter');
+  const changed=await tracker.markAcceptance(created.value,[{text:'Other',met:true}],{writtenHash:created.value.acceptanceHash});
+  assert.match((changed.ok&&changed.value.conflict)||'',/could not verify the acceptance list/);
+});
+
+test('#933: a list and markers written before the text was formatted are still recognised',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-az-old-')),{env,calls}=fakeTrackerTools(root),acceptance=['Shows `a`'];
+  const tracker=openTracker(config,root,env)!,created=await tracker.create({title:'t',body:'b',acceptance});
+  assert.ok(created.ok);
+  if(!created.ok)return;
+  writeFileSync(join(root,'calls.jsonl.acceptance'),'<ul><li>\u2610 Shows `a` </li> </ul>');
+  assert.deepEqual(await tracker.markAcceptance(created.value,[{text:'Shows `a`',met:true}],{writtenHash:created.value.acceptanceHash}),{ok:true,value:{ticked:acceptance,complete:true,repeated:[]}});
+  writeFileSync(env.FAKE_TRACKER_LOG+'.az.comments',JSON.stringify({7:['Done<br><br>Crucible settlement 1']}));
+  assert.deepEqual(await tracker.findCommentByBodyMarker(created.value,'<!-- Crucible settlement 1 -->'),{ok:true,value:true});
+  // Only the field that Crucible wrote counts, not a list of the same items in the description, and never a quote of a marker.
+  writeFileSync(join(root,'calls.jsonl.acceptance'),'<ul><li>\u2610 Changed by the owner </li> </ul>');
+  writeFileSync(env.FAKE_TRACKER_LOG+'.az.created',JSON.stringify([{id:7,fields:{'System.Description':'<h2>Acceptance </h2><ul><li>\u2610 Shows `a` </li> </ul>'}}]));
+  const marked=await tracker.markAcceptance(created.value,[{text:'Shows `a`',met:true}],{writtenHash:created.value.acceptanceHash});
+  assert.match((marked.ok&&marked.value.conflict)||'',/could not verify/);
+  writeFileSync(env.FAKE_TRACKER_LOG+'.az.comments',JSON.stringify({7:['<blockquote><blockquote>x</blockquote><div>Crucible settlement 1</div></blockquote>']}));
+  assert.deepEqual(await tracker.findCommentByBodyMarker(created.value,'<!-- Crucible settlement 1 -->'),{ok:true,value:false});
+  // An unclosed comment in the text does not swallow the marker.
+  await tracker.comment(created.value,'Parse error at\n<!-- header\nmore.\n\n<!-- Crucible settlement 3 -->');
+  assert.match(field(calls().at(-1),'System.History')!,/&lt;!-- header<br>more\./);
+  assert.deepEqual(await tracker.findCommentByBodyMarker(created.value,'<!-- Crucible settlement 3 -->'),{ok:true,value:true});
+});
+
+test('#933: Markdown reads back as it was written, after Azure DevOps rewrote it',()=>{
+  const links={workItem:(id:string)=>'https://dev.azure.com/acme/Shop/_workitems/edit/'+id};
+  // Azure DevOps ends the text of a block with a space.
+  const stored=(markdown:string)=>workItemHtml(markdown,links).replace(/([^>\s])(<\/(?:li|p|h\d|ul|ol)>)/g,'$1 $2');
+  for(const text of ['src/**/*.ts and test/**/*.ts','> **no** ~~old rule~~\n> _new_','3. a\n4. b\n   - c\n   - d','## Head\n\nText `a<b` &copy; & more\n\n- one\n- two',
+    '```\nif(a<b)\n\n  next();\n```','<b>raw</b> &amp; x','Done\n\n<!-- Crucible settlement 1 -->'])
+    assert.equal(workItemText('<div></div>'+stored(text)).replace(/^ {2,}(?=-)/gm,'   '),text.replace('&amp;','&'));
+  assert.equal(workItemHtml('[x](javascript:alert) [y](https://e.example/a)',links),'<p>x (javascript:alert) <a href="https://e.example/a">y</a></p>');
+});
+
+test('#933: reading a hostile work item text takes no quadratic time',()=>{
+  const started=Date.now();
+  for(const text of ['<ul>'+' '.repeat(100_000)+'x','<ul>'+'\n'.repeat(100_000)+'x','<blockquote>'.repeat(40_000),'<p>'+'<code>'.repeat(40_000),'<p>'+'<ul><li>'.repeat(20_000)])workItemText(text);
   assert.ok(Date.now()-started<3000,`took ${Date.now()-started} ms`);
 });

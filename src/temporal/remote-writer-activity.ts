@@ -9,9 +9,10 @@ import {publishInvocationArtifact,readInvocationInput} from '../contracts/invoca
 import {suppliedAssignment} from '../checks/invariant-verdict.ts';
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
   remoteWriterChecks,remoteWriterPatchFile,remoteWriterRunnerLabel,type RemoteWriterRun,type RemoteWriterRunner} from '../agents/remote-writer.ts';
+import {remoteWriterRepositoryUrl} from '../agents/remote-writer-runner.ts';
 import {configuredCheckCommand} from '../checks/serialized-check.ts';
 import {FactoryStore} from '../store.ts';
-import {assertPrivateRemoteWriterOrigin,projectTracker} from '../project/tracker.ts';
+import {assertPrivateRemoteWriterRepository,projectTracker} from '../project/tracker.ts';
 import {connectedRemoteWriterChat,readRemoteWriterRequests,WatchQueue} from '../superagent/watch-queue.ts';
 import {costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {dispatchKind} from './dispatch-slots.mjs';
@@ -45,7 +46,7 @@ function readPatch(state:string,request:RemoteWriterRequest){
 function requestFor(state:string,spec:Writer){
   const {project,goal,ticket}=spec.remoteWriter;
   const request=readRemoteWriterRequests(state,{project,goal,ticket,attempt:attempt(spec)})[0];
-  if(request&&request.invocation!==spec.id)throw Error('Remote writer request belongs to a different invocation');
+  if(request&&request.invocation!==spec.id)throw Error('Hosted Developer request belongs to a different invocation');
   return request;
 }
 
@@ -72,8 +73,9 @@ async function preparePlan(spec:Writer):Promise<Plan> {
   if(!branch||await git.command(spec.cwd,'symbolic-ref','--quiet','HEAD')!=='refs/heads/'+branch)
     throw Error('The ticket branch is no longer checked out');
   const base=await git.candidate(spec.cwd);
-  const urls=(await git.command(spec.cwd,'remote','get-url','--push','--all','origin')).split(/\r?\n/);
-  if(urls.length!==1||!urls[0])throw Error('Remote writers need exactly one origin push URL');
+  const urls=spec.remoteWriter.repository?[remoteWriterRepositoryUrl(spec.remoteWriter.repository)]:
+    (await git.command(spec.cwd,'remote','get-url','--push','--all','origin')).split(/\r?\n/);
+  if(urls.length!==1||!urls[0])throw Error('Hosted Developers need exactly one origin push URL');
   const url=urls[0],parsed=URL.parse(url),ssh=/^(?:[\w.-]+@)?([\w.-]+):([^/:].+)$/.exec(url);
   let remote=url,repositoryUrl=url;
   if(isAbsolute(url)||!parsed&&!ssh){
@@ -82,18 +84,21 @@ async function preparePlan(spec:Writer):Promise<Plan> {
     if(parsed.protocol!=='file:')repositoryUrl=`https://${parsed.host}${parsed.pathname}`;
   }else if(ssh){
     repositoryUrl=`https://${ssh[1]}/${ssh[2]}`;
-  }else throw Error('The origin has an unsupported remote writer URL');
+  }else throw Error('The origin has an unsupported hosted Developer URL');
   return {workspace:{path:spec.cwd,branch,base},remote,repositoryUrl,createdAt:new Date().toISOString()};
 }
 
-async function checkOriginPrivacy(state:string,spec:Writer,plan:Plan){
+async function checkRepository(state:string,spec:Writer,plan:Plan){
   let config=spec.remoteWriter.tracker;
   if(!config){
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
     try{config=projectTracker(store.project(spec.remoteWriter.project));}
     finally{store.close();}
   }
-  await assertPrivateRemoteWriterOrigin(config,spec.cwd,plan.remote);
+  await assertPrivateRemoteWriterRepository(config,spec.cwd,plan.remote);
+  // GitHub makes the first branch of an empty repository its default one, and a default branch cannot be deleted afterwards.
+  if(spec.remoteWriter.repository&&!await new GitDelivery().command(spec.cwd,'ls-remote','--heads','--',plan.remote))
+    throw Error('The repository in remoteWriters.repository is empty. Create a first commit in it, for example a README.');
 }
 
 async function clean(spec:Invocation,plan:Plan,run:RemoteWriterRun,remote?:string,tip?:string){
@@ -131,10 +136,10 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
   };
   const assertActive=()=>{
     signal.throwIfAborted();
-    if(cancelled(spec))throw Error('The remote writer invocation was stopped');
+    if(cancelled(spec))throw Error('The hosted Developer invocation was stopped');
   };
   const identify=(current:RemoteWriterRequest)=>{
-    if(current.invocation!==spec.id)throw Error('Remote writer request belongs to a different invocation');
+    if(current.invocation!==spec.id)throw Error('Hosted Developer request belongs to a different invocation');
     const changed=current.id!==request?.id||current.sessionId!==request?.sessionId;
     request=current;
     if(changed)beat({requestId:current.id,...(current.sessionId?{sessionId:current.sessionId}:{})});
@@ -147,7 +152,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     const retainedRequest=requestFor(state,spec);
     requestChecked=true;
     if(previous&&(retainedRequest?.id!==previous.requestId||previous.sessionId&&retainedRequest.sessionId!==previous.sessionId))
-      throw Error('The retained remote writer request or session is unavailable');
+      throw Error('The retained hosted Developer request or session is unavailable');
     if(retainedRequest)identify(retainedRequest);
     plan=read<Plan>(spec,'plan');
     run=read<RemoteWriterRun>(spec,'guard');
@@ -162,7 +167,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     if(!request&&!superagent)throw Error('The connected superagent chat is unavailable');
     plan??=await preparePlan(spec);
     if(!request){
-      await checkOriginPrivacy(state,spec,plan);
+      await checkRepository(state,spec,plan);
       assertActive();
       const hold=costHold();
       if(hold)return {state:'unavailable' as const,directory:spec.directory,failure:hold,failureCode:costBudgetHold};
@@ -187,7 +192,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
         codex:`Start from commit ${workspace.base} (branch ${run.branch} holds the same files). Make your source changes in the working tree. `+
           'When you are done, run `git add -A` and end your final message with the complete output of `git diff --cached --binary '+workspace.base+'` in exactly one ```diff block and no other diff block; Crucible applies that diff. '+
           (spec.mvpAllowedPaths&&!spec.mvpAllowedPaths.includes('**')?'Change only these paths: '+spec.mvpAllowedPaths.join(', ')+'. ':'')+
-          'Do not change CI files, .github/, .claude/ or .crucible-run/.',
+          'Do not change CI files, .github/, .azuredevops/, .claude/ or .crucible-run/.',
       }[runner];
       const brief=[
         start,
@@ -219,7 +224,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
       await setTimeout(500,undefined,{signal});
       assertActive();
       const next=requestFor(state,spec);
-      if(next?.id!==request.id)throw Error('The remote writer request disappeared');
+      if(next?.id!==request.id)throw Error('The hosted Developer request disappeared');
       identify(next);
     }
     assertActive();
@@ -260,7 +265,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
     }
     cancelRequest(state,request);
     const message=error instanceof Error?error.message:String(error);
-    const reason=(plan?message.replaceAll(plan.remote,plan.repositoryUrl):message)||'The remote writer could not create or complete its request.';
+    const reason=(plan?message.replaceAll(plan.remote,plan.repositoryUrl):message)||'The hosted Developer could not create or complete its request.';
     if(!request&&!previous){
       if(plan&&run)await clean(spec,plan,run,existsSync(artifact(spec,'push'))?plan.remote:undefined,run.guardCommit);
       assertActive();

@@ -54,7 +54,7 @@ test('the workflow bundle imports no Node module (TEMPORAL-001)',()=>{
 });
 
 test('the decision and view modules do no I/O (DASHBOARD-002)',()=>{
-  const pure=files.filter(file=>/^dashboard\/(?:dashboard-model|dashboard-rules|.+-view)\.ts$/.test(file));
+  const pure=files.filter(file=>/^dashboard\/(?:dashboard-model|dashboard-rules|dashboard-usage|.+-view)\.ts$/.test(file));
   assert.ok(pure.length>=4);
   // Calling a function of another file that does I/O is left to review: those files also hold pure functions the views need.
   assert.deepEqual(pure.flatMap(file=>loaded(read('src/'+file)).filter(name=>name.startsWith('node:')).map(name=>`${file} loads ${name}`)),[]);
@@ -72,7 +72,19 @@ test('every child process started from src/ hides its Windows console (PLATFORM-
   assert.deepEqual(open,[],'pass windowsHide:true');
 });
 
-test('only remote CI, the remote writer and init push to a remote (PROJECT-004)',()=>{
+test('every read-only database connection waits for its lock (PLATFORM-006)',()=>{
+  const open=files.filter(file=>file!=='platform/sqlite-read-only.ts').flatMap(file=>calls(read('src/'+file),'DatabaseSync')
+    .filter(({call})=>/\breadOnly\b/.test(call)&&!/\btimeout\b/.test(call)).map(({line,call})=>`src/${file}:${line} ${call.slice(0,140)}`));
+  assert.deepEqual(open,[],'open it with openReadOnlyDatabase');
+});
+
+test('every Temporal client connection goes around the proxy on this machine (PLATFORM-007)',()=>{
+  const open=files.flatMap(file=>calls(read('src/'+file),'Connection\\.(?:connect|lazy)')
+    .filter(({call})=>!/directAddress\(/.test(call)).map(({line,call})=>`src/${file}:${line} ${call.slice(0,140)}`));
+  assert.deepEqual(open,[],'pass ...directAddress(address)');
+});
+
+test('only hosted CI, the hosted Developer and init push to a remote (PROJECT-004)',()=>{
   // A Git argument: not a CI event filter (`event:'push'`) or the name of a recorded step (`'push',true`).
   const pushing=files.filter(file=>/(?<![:=]\s*)['"]push['"]\s*(?:,\s*(?!true\b)|\])|['"]--push['"]\s*\]/.test(read('src/'+file)));
   assert.deepEqual(pushing,['agents/remote-writer.ts','checks/remote-ci.ts','init.ts'],'only these may publish; deliveries stay local');

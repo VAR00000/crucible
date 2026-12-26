@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { type Invocation } from '../contracts/invocation.ts';
 import type { Intake, Job, TemporalAdmission } from '../store.ts';
 import type { Project } from '../contracts/project-types.ts';
+import { openReadOnlyDatabase } from '../platform/sqlite-read-only.ts';
 import { migratedIdentity } from '../platform/state-home.ts';
 import { installedGit } from '../platform/windows-long-paths.ts';
 
@@ -340,15 +341,15 @@ export class RepositoryOwnership {
     const blockers: string[] = [];
     for (const file of files) {
       if (!existsSync(file)) {
-        blockers.push(`Factory state unavailable: ${file}`);
+        blockers.push(`Crucible state unavailable: ${file}`);
         continue;
       }
-      const state = new DatabaseSync(file, { readOnly: true });
+      const state = openReadOnlyDatabase(file);
       try {
         state.exec('BEGIN');
         const { registered, jobs, intakes } = repositoryRecords(state, common);
         if (requireRegistration && file === this.state && !registered) {
-          blockers.push('repository is not registered in this Factory state');
+          blockers.push('repository is not registered in this Crucible state');
         }
         blockers.push(...jobs.filter(job => !terminalPhases.has(job.phase) || job.invocation || job.control || job.coordinationRequest)
           .map(job => `job ${job.id} (${job.phase})`));
@@ -370,7 +371,7 @@ export class RepositoryOwnership {
       if (retained.effect) blockers.push('unreconciled publication effect');
       else if (!retained.owner && retained.state !== this.state && typeof retained.state === 'string') {
         const owner = dirname(retained.state);
-        blockers.push(`the repository is bound to the Factory state ${owner}; when its work is finished, free it with: crucible release <project.json> --state "${owner}"`);
+        blockers.push(`the repository is bound to the Crucible state ${owner}; when its work is finished, free it with: crucible release <project.json> --state "${owner}"`);
       } else if (retained.owner || retained.state !== this.state ||
         (retained.admission !== undefined && retained.admission !== 'fenced')) {
         blockers.push('repository ownership requires reconciliation');

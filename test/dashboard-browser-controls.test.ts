@@ -35,7 +35,7 @@ for (const [state,action] of [['sibling-recheck','Re-check'],['sibling-approval'
       await page.locator('#now-running .desk-ticket').click();
       await detail.waitFor();
       assert.equal(await detail.locator('.need-options li',{hasText:action}).count(),0);
-      await detail.getByRole('button',{name:'Open the whole request'}).click();
+      await detail.getByRole('button',{name:'Open the whole goal'}).click();
       if (state==='sibling-approval') assert.match(await detail.locator('.approval').innerText(),/on Pin the uv bootstrap/);
       else await offersInChat(detail,action);
     } finally {await page.close();}
@@ -231,9 +231,9 @@ for (const width of [390,1440]) {
     ticket.codebaseMemoryUsage = {graphCalls:5,shellReads:20,nativeReads:0,graphToShellRatio:0.25};
     snapshot.history.unshift(delivered);
     const warnings = [
-      'Automatically restarting the Factory worker.',
-      'Factory worker restarts are failing: Herdr refused launch.',
-      'Factory worker was stopped on request. To start it, run crucible run --intake b1.',
+      'Automatically restarting the Crucible worker.',
+      'Crucible worker restarts are failing: Herdr refused launch.',
+      'Crucible worker was stopped on request. To start it, run crucible run --intake b1.',
     ];
     const health = (workerRecovery:string)=>dashboardView([],{...snapshot,
       health:{worker:'down',temporal:'up',workerRecovery,lastWorkerExit:'Last worker exited with code 1.',
@@ -388,7 +388,7 @@ test('round 2: Needs you keeps the scroll inside an expanded ruling on a worker 
   const page = await open('desktop-owner',{width:1280});
   try {
     await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
-    await page.getByText('Show the full rule',{exact:true}).click();
+    await page.getByText('Show the full ruling',{exact:true}).click();
     const ruling = page.locator('.full-rule > div');
     const scroll = await ruling.evaluate(node=>{node.scrollTop=180;return node.scrollTop;});
     assert.ok(scroll>0,'the expanded ruling can scroll');
@@ -434,7 +434,7 @@ test('round 2: a three-round phone ticket shows its stopped repairs and ruling p
   const page = await open('desktop-review',{width:390,height:844,mobile:true});
   try {
     const sheet = await detail(page,/Enforce provider-wide/);
-    assert.match(await sheet.innerText(),/Stopped repairing: the same problem came back 3 times\. A proposed rule is being checked; you may be asked to decide\./);
+    assert.match(await sheet.innerText(),/Stopped repairing: the same problem came back 3 times\. A proposed ruling is being checked; you may be asked to decide\./);
     assert.equal(await sheet.locator('.desk-chip').first().innerText(),'Ruling review');
     const flow = sheet.getByLabel('Pipeline',{exact:true});
     const names = (marker:string) => flow.locator(`[data-marker="${marker}"] .desk-step-line strong`).allTextContents();

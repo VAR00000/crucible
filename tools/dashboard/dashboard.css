@@ -79,7 +79,7 @@ h3 { margin:0; }
 .card { background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:18px 20px; }
 .card-head { display:flex; align-items:center; gap:10px 12px; flex-wrap:wrap; }
 .card-head .title { font-size:1.14rem; font-weight:650; display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; flex:1 1 320px; min-width:0; overflow-wrap:anywhere; }
-#whats-new-title { font-size:1.9rem; font-weight:460; }
+#whats-new-title { font-weight:460; }
 .elapsed { color:var(--muted); font-variant-numeric:tabular-nums; }
 .reason { margin:8px 0; }
 /* Long commands, paths and URLs wrap instead of widening the page. */
@@ -138,7 +138,6 @@ button.ghost:hover { color:var(--text); }
 .superagent-page { max-width:1100px; margin:auto; padding:16px max(12px,env(safe-area-inset-right)) 20px max(12px,env(safe-area-inset-left)); overflow-wrap:anywhere; }
 .superagent-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0 12px; margin-bottom:12px; }
 .superagent-heading :is(h2,p) { margin:0; }
-.superagent-heading h2 { font-size:1.9rem; }
 .superagent-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:0 18px; }
 .superagent-section, .superagent-page > .superagent-selected { padding:14px 16px; margin:0 0 14px; }
 .superagent-section h3, .superagent-selected h3 { margin:0 0 8px; font:460 1.35rem/1.25 var(--title); letter-spacing:-.01em; }
@@ -387,38 +386,26 @@ html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { dis
 
 /* ---------- App shell: what shows from the first paint until the first snapshot ---------- */
 html.refreshing :is(main,#sheet,#toast,#state,.updated:not([data-state=offline])) { visibility:hidden; }
-/* The loading screen: threads run from the logo into a dot whose ring fills. It covers the page until the first snapshot; a refresh keeps the header and the navigation in view. */
+/* The quiet loading state: a line of words, over an empty page until the first snapshot and below the header on a refresh. */
 .boot { position:fixed; inset:0; z-index:80; display:none; place-content:center; justify-items:center; padding:0 24px 6vh; text-align:center; pointer-events:none; }
-html:is(.booting,.boot-failed,.refreshing) .boot { display:grid; opacity:1; transition:none; }
+html:is(.booting,.boot-failed,.refreshing) .boot { display:grid; }
 html:is(.booting,.boot-failed) .boot { background-color:var(--bg); pointer-events:auto; }
-.boot-mark { width:58px; height:58px; }
-.boot-art { margin:-7px 0 24px; overflow:visible; fill:none; stroke-linecap:round; }
-.boot-halo { fill:url(#boot-halo); }
-.boot-ball { fill:url(#boot-ball); }
-.boot-rail, .boot-ring { stroke:color-mix(in srgb,var(--muted) 24%,transparent); stroke-width:2.6; }
-.boot-ring { stroke:var(--live); stroke-dasharray:1; stroke-dashoffset:.3; }
 .boot-status { margin:0; font:460 21px/1.3 var(--title); letter-spacing:-.01em; color:var(--soft); text-wrap:balance; }
-html.boot-failed .boot-art { filter:saturate(.12) brightness(.62); }
 html.boot-failed .boot-status { color:var(--text); }
 #boot-retry { min-height:44px; min-width:120px; margin-top:20px; }
-@media (prefers-reduced-motion:no-preference) {
-  .boot { opacity:0; transition:opacity .4s ease-out,background-color .4s ease-out,display .4s allow-discrete; }
-  html:not(.boot-failed) {
-    & .boot-threads path { transform-origin:60px 0; stroke-dasharray:1; animation:boot-thread 3s cubic-bezier(.5,0,.2,1) infinite backwards,boot-sway 4.6s ease-in-out infinite alternate; }
-    & .boot-threads path:nth-child(2) { animation-delay:.22s,-1.3s; animation-duration:3s,5.8s; }
-    & .boot-threads path:nth-child(3) { --sway:.35; animation-delay:.09s,-3.1s; animation-duration:3s,3.9s; }
-    & .boot-threads path:nth-child(4) { --sway:.4; animation-delay:.34s,-.6s; animation-duration:3s,6.7s; }
-    & .boot-threads path:nth-child(5) { animation-delay:.16s,-4.2s; animation-duration:3s,5.1s; }
-    & .boot-threads path:nth-child(6) { --sway:.3; animation-delay:.27s,-2.4s; animation-duration:3s,7.3s; }
-    & .boot-ring { animation:boot-ring 3s ease-in-out infinite; }
-    & :is(.boot-ball,.boot-halo) { animation:boot-ball 3s ease-in-out infinite; }
-  }
-}
-@keyframes boot-thread { from { stroke-dashoffset:1; } 38%,78% { stroke-dashoffset:0; opacity:1; } 92%,to { stroke-dashoffset:0; opacity:0; } }
-/* Both ends lie on the axis, so a thread sways without leaving the logo or the dot. */
-@keyframes boot-sway { from { transform:scaleX(1.1); } to { transform:scaleX(var(--sway,.6)); } }
-@keyframes boot-ring { from,34% { stroke-dashoffset:1; } 74%,82% { stroke-dashoffset:0; opacity:1; } 94%,to { stroke-dashoffset:0; opacity:0; } }
-@keyframes boot-ball { from,30% { opacity:.12; } 42%,82% { opacity:1; } to { opacity:.12; } }
+/* The opening (#1234): the loom flows down through the crucible while a cold start loads, and fades into the page. `opening.js` draws it. */
+.opening { position:fixed; inset:0; z-index:81; overflow:hidden; isolation:isolate; opacity:0; visibility:hidden; pointer-events:none; cursor:pointer;
+  background:radial-gradient(ellipse at 50% 46%,#1c202b 0%,#11151e 48%,#090c12 100%); transition:opacity .88s,visibility .88s; }
+html.show-opening .opening { opacity:1; visibility:visible; pointer-events:auto; transition:none; }
+.opening canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; mix-blend-mode:screen; }
+.opening-bloom { filter:blur(10px); opacity:.85; }
+.opening p { position:absolute; left:50%; top:calc(46% + clamp(38px,6vmin,76px)); transform:translate(-50%,0); margin:0; opacity:0; color:#fffaf4;
+  font:550 clamp(32px,5vmin,66px)/1.15 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; letter-spacing:-.055em;
+  text-shadow:0 1px 9px #0e121c,0 1px 25px #12141b; animation:opening-word 1.35s .65s both; }
+.opening p::before { content:""; position:absolute; z-index:-1; inset:-55% -27%; background:radial-gradient(ellipse,#111620e0 10%,transparent 70%); }
+@media (min-aspect-ratio:1/1) { .opening p::before { inset:-55% -35%; background:radial-gradient(ellipse,#10131bed 12%,#11151eb0 42%,transparent 72%); } }
+@keyframes opening-word { from { opacity:0; filter:blur(6px); transform:translate(-50%,6px); } to { opacity:1; filter:none; transform:translate(-50%,0); } }
+@media (prefers-reduced-motion:reduce) { .opening { transition:none; } .opening p { animation:none; opacity:1; } }
 /* A pinned app draws under the status bar: the header keeps clear of it. */
 .top { padding-top:env(safe-area-inset-top); }
 

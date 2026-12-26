@@ -95,8 +95,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     ...(job.prototype?{prototype:{rule:prototypeDelivery,artifactDirectory:job.artifactDirectory}}:{}),
     ...(job.securityReview?{securityReview:securityAssignment(job.securityReview,role)}:{}),
     ...(job.seededDocuments?{agreedDocuments:{...job.seededDocuments,rule:role==='verifier'
-      ?`The factory committed these files verbatim at ${job.seededDocuments.commit} with the text agreed at intake. Compare each at the candidate with that commit (git diff ${job.seededDocuments.commit} <candidate> -- <path>); a removed or reworded agreed rule, formula or decision that the acceptance does not ask to change is a finding.`
-      :`The factory already committed these files at ${job.seededDocuments.commit} with the text agreed at intake. Build on them; do not shorten, rewrite or re-create them. Change them only where the acceptance requires it.`}}:{}),
+      ?`Crucible committed these files verbatim at ${job.seededDocuments.commit} with the text agreed at intake. Compare each at the candidate with that commit (git diff ${job.seededDocuments.commit} <candidate> -- <path>); a removed or reworded agreed rule, formula or decision that the acceptance does not ask to change is a finding.`
+      :`Crucible already committed these files at ${job.seededDocuments.commit} with the text agreed at intake. Build on them; do not shorten, rewrite or re-create them. Change them only where the acceptance requires it.`}}:{}),
     ...(role==='verifier'&&hasMvpReviewPolicy(job.instructions)?{reviewBinding:{
       candidate:job.candidate??job.workspace!.base,base:job.workspace!.base,
       briefRevision:job.briefRevision??1,policyHash:job.verificationPolicy??''

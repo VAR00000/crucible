@@ -609,7 +609,7 @@ test('the Crucible logo, favicons, Apple touch icon and web app manifest are ser
   assert.match(page.body,/<title>Crucible<\/title>/);
   assert.match(page.body,/<link rel="apple-touch-icon" href="\/apple-touch-icon\.png">/);
   assert.match(page.body,/<link rel="manifest" href="\/manifest\.webmanifest">/);
-  assert.match(page.body,/<img src="\/logo-64\.png" srcset="\/logo-64\.png 1x, \/logo-128\.png 2x"/);
+  assert.match(page.body,/<img src="\/mark\.png" width="72" height="54"/);
   assert.match(String(page.headers['content-security-policy']),/manifest-src 'self'/);
   const manifest=await call('/manifest.webmanifest');
   assert.equal(manifest.status,200);
@@ -617,7 +617,7 @@ test('the Crucible logo, favicons, Apple touch icon and web app manifest are ser
   const parsed=JSON.parse(manifest.body);
   assert.equal(parsed.name,'Crucible');
   assert.deepEqual(parsed.icons.map((icon:{sizes:string})=>icon.sizes),['192x192','512x512']);
-  for(const path of ['/favicon.ico','/favicon-16.png','/favicon-32.png','/apple-touch-icon.png','/logo-64.png','/logo-128.png',...parsed.icons.map((icon:{src:string})=>icon.src)]){
+  for(const path of ['/favicon.ico','/favicon-16.png','/favicon-32.png','/apple-touch-icon.png','/mark.png',...parsed.icons.map((icon:{src:string})=>icon.src)]){
     const icon=await call(path);
     assert.equal(icon.status,200,path);
     assert.match(String(icon.headers['content-type']),path.endsWith('.ico')?/^image\/x-icon$/:/^image\/png$/,path);
@@ -637,7 +637,7 @@ const signIn=(extra:Record<string,string>={},body?:unknown)=>call('/api/local-si
   body:JSON.stringify(body)});
 const nonce=async(headers:Record<string,string>={})=>JSON.parse((await call('/api/local-signin',{headers:{host:localHost(),...headers}})).body).nonce as string;
 
-test('a browser on the Factory machine signs in from the page: loopback peer, owner Host and Origin, a single-use nonce, POST only (#903)',async()=>{
+test('a browser on the machine that runs Crucible signs in from the page: loopback peer, owner Host and Origin, a single-use nonce, POST only (#903)',async()=>{
   const signedOut=JSON.parse((await call('/api/dashboard',{headers:{host:localHost()}})).body);
   assert.equal(signedOut.localSignIn,true,'the page is told it may offer the button');
   const first=await nonce();
@@ -690,7 +690,7 @@ test('local sign-in is never granted to a non-loopback peer or a configured orig
   for (const address of ['192.0.2.2','::ffff:192.0.2.2','2001:db8::1','10.0.0.5',''])
     assert.equal(localSignInAllowed(request({host,origin},address),origin,origin),false,'peer '+address);
   assert.equal(localSignInAllowed(request({host,'x-forwarded-for':'127.0.0.1'},'192.0.2.2'),origin,origin),false,'X-Forwarded-For cannot make a remote peer local');
-  assert.equal(localSignInAllowed(request({host,'x-forwarded-for':'127.0.0.1'}),origin,origin),false,'a loopback proxy is not the Factory machine');
+  assert.equal(localSignInAllowed(request({host,'x-forwarded-for':'127.0.0.1'}),origin,origin),false,'a loopback proxy is not the machine that runs Crucible');
   assert.equal(localSignInAllowed(request({host:'evil.example',origin}),origin,origin),false);
   assert.equal(localSignInAllowed(request({host:'127.0.0.1:'+port}),'http://127.0.0.1:'+port,origin),false);
   assert.equal(localSignInAllowed(request({host:'desk.example.com'}),remoteOrigin,origin),false);

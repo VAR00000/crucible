@@ -3,7 +3,7 @@ import {dirname,isAbsolute,join,relative} from 'node:path';
 import {checkRecordPath} from '../checks/check-records.ts';
 import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiRequest} from '../checks/ci-check.ts';
 import type {GoalView} from './dashboard-model.ts';
-import {githubActionsCi} from '../checks/github-actions-ci.ts';
+import {hostedCi} from '../checks/hosted-ci.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
 import {stallDefaults,type Project} from '../project/project.ts';
@@ -20,7 +20,7 @@ const roleStages=new Set(['Working','Verifying','Triage','Reviewing ruling']);
 const validTime=(at:unknown):at is string=>typeof at==='string'&&Number.isFinite(Date.parse(at));
 
 async function inspectCi(request:CiRequest,signal:AbortSignal,fetcher:typeof fetch):Promise<StallSample['provider']> {
-  const provider=githubActionsCi(fetcher);
+  const provider=hostedCi(fetcher);
   const destination=await remoteCi(provider).resolve(request);
   if('reason' in destination)return;
   // The attempt branch binds a public export to its private candidate. The published SHA can differ.
@@ -188,7 +188,7 @@ export function failingSamples(failing:readonly FailingStep[]=[],workerSince?:nu
       since:workerLost&&!(workerSince!==undefined&&Date.parse(since)>workerSince+60_000)?undefined:kind!=='unclaimed'?since:workerSince===undefined?undefined:new Date(Math.max(Date.parse(since),workerSince)).toISOString(),
       ...(kind==='unclaimed'?{waitingSince:since}:{}),
       waitsFor:kind==='failing'?`${attempts===undefined?'Its last try failed.':`Failures in a row so far: ${attempts}.`} Crucible keeps trying.`:
-        kind==='paused'?'It is paused in Temporal and goes on once it is unpaused there.':'No Factory worker has taken this step.',
+        kind==='paused'?'It is paused in Temporal and goes on once it is unpaused there.':'No Crucible worker has taken this step.',
       ...(detail?{detail}:{})}));
 }
 

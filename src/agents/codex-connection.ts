@@ -99,7 +99,7 @@ export async function connectCodex(options:CodexConnectionOptions,socketFactory?
      const handler=options.serverRequest;
      if(!handler)respond({error:{code:-32601,message:'Unsupported factory server request'}});
      else void Promise.resolve().then(()=>closed||!retained.active?DEFER_CODEX_SERVER_REQUEST:handler(message))
-      .then(result=>{if(result!==DEFER_CODEX_SERVER_REQUEST)respond({result});},()=>respond({error:{code:-32603,message:'Factory server request failed'}}))
+      .then(result=>{if(result!==DEFER_CODEX_SERVER_REQUEST)respond({result});},()=>respond({error:{code:-32603,message:'Crucible server request failed'}}))
       .catch(()=>finish(Error('Codex server response could not be sent'),true));
     }
     return;

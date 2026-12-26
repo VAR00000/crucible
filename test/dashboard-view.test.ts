@@ -365,7 +365,7 @@ test('a partial dashboard snapshot keeps the project usable and marks unavailabl
 });
 
 test('checks resumed after a hold stay in the attempt they belong to',()=>{
-  for (const decision of ['Re-check','Use the proposed rule']) {
+  for (const decision of ['Re-check','Use the proposed ruling']) {
     const lanes = pipelineLanes({step:'Delivered',state:'delivered',pipeline:[
       {name:'Developer',state:'done'}, {name:'Checks',state:'failed',note:'Check failed'},
       {name:'Waited for you',state:'done',owner:true,note:'decided: '+decision},
@@ -470,7 +470,7 @@ test('the project filter applies to every group and history groups by project, n
 
 test('the page warns when its data is older than thirty seconds',()=>{
   assert.equal(staleness(before(0.2),now),'');
-  assert.equal(staleness(before(2),now),'The dashboard has not refreshed Factory state since '+clock(before(2),now)+'.');
+  assert.equal(staleness(before(2),now),'The dashboard has not refreshed Crucible state since '+clock(before(2),now)+'.');
   assert.equal(staleness(before(2),now),staleness(before(2),now+5_000),'its words stand still while it lasts');
 });
 
@@ -587,7 +587,7 @@ test('the ring round a ticket counts its steps: Developer, Verifier, Checks, Mer
   assert.equal(stage(step('Developer','done'),step('Verifier','failed'),step('Repair 1','current'),step('Verifier','todo')),1);
   assert.equal(stage(step('Developer','done'),step('Verifier','failed'),step('Repair 1','done'),step('Verifier','current')),2);
   const [developer,verifier,checks] = ['Developer','Verifier','Checks'].map(name=>step(name,'done'));
-  assert.equal(stage(developer!,verifier!,checks!,step('CI · build','todo'),step('Merged','todo')),3,'the remote CI is one of the checks');
+  assert.equal(stage(developer!,verifier!,checks!,step('CI · build','todo'),step('Merged','todo')),3,'the hosted CI is one of the checks');
   assert.equal(stage(developer!,verifier!,checks!,step('CI · build','current'),step('Merged','todo')),3);
   assert.equal(stage(developer!,verifier!,checks!,step('CI · build','failed'),step('Merged','todo')),3);
   assert.equal(stage(developer!,verifier!,checks!,step('CI · lint','failed'),step('CI · build','done'),step('Merged','todo')),3);
@@ -622,7 +622,7 @@ test('the project graph folds what is over into lines and draws one block per op
   assert.deepEqual([three!.before.map(dot=>dot.label),three!.ready,three!.depth],[['#2'],false,1],'a delivered prerequisite is no link');
   assert.deepEqual([four!.before,four!.ready,four!.depth],[[],true,0],'it waits for a free place only');
   assert.deepEqual(graph.lines.map(line=>[line.key,line.name,line.nodes.length]),[
-    ['queue','2 tickets queued in the tracker',2],['finished','2 requests delivered',3],['stopped','1 request ended early',2]]);
+    ['queue','2 tickets queued in the tracker',2],['finished','2 goals delivered',3],['stopped','1 goal ended early',2]]);
   assert.deepEqual(graph.lines[0]!.nodes.map(dot=>dot.label),['#12','#11'],'the queue keeps the tracker\'s order');
   assert.deepEqual(graph.lines[2]!.nodes.map(dot=>[dot.label,dot.kind,dot.word]),[['#9','stopped','Blocked'],['#10','stopped','Not started']],'nothing of an ended request asks for the owner');
   assert.deepEqual(graph.counts.map(item=>item.count+' '+item.word),['1 Needs you','1 Running','2 Not started','2 Stopped','2 Queued','4 Delivered']);
@@ -653,11 +653,11 @@ test('a finished request is never called ended early, and only a ticket that sti
   const superseded = goal('swap','p',{state:'delivered',outcomes:[dotOf('1','delivered'),over('2','Superseded')]});
   const report = goal('report','p',{state:'finished',outcomes:[over('3','Report ready')]});
   const history = graphOf([],[superseded,report]);
-  assert.deepEqual(history.lines.map(line=>line.name),['2 requests finished']);
+  assert.deepEqual(history.lines.map(line=>line.name),['2 goals finished']);
   assert.deepEqual(history.counts.map(item=>item.count+' '+item.word),['2 Finished','1 Delivered']);
-  assert.deepEqual(graphOf([],[superseded]).lines.map(line=>line.name),['1 request delivered']);
+  assert.deepEqual(graphOf([],[superseded]).lines.map(line=>line.name),['1 goal delivered']);
   const replaced = graphOf([],[goal('chain','p',{state:'delivered',outcomes:[dotOf('8','delivered'),{...dotOf('9','not-started',['8']),state:'delivered',step:'Superseded'}]})]);
-  assert.deepEqual([replaced.lines.map(line=>line.name),replaced.nodes.map(dot=>dot.label+' '+dot.kind+' '+dot.word)],[['1 request delivered'],['#8 done Delivered','#9 over Superseded']],'also when its prerequisite was delivered');
+  assert.deepEqual([replaced.lines.map(line=>line.name),replaced.nodes.map(dot=>dot.label+' '+dot.kind+' '+dot.word)],[['1 goal delivered'],['#8 done Delivered','#9 over Superseded']],'also when its prerequisite was delivered');
   const running = graphOf([request('r',[over('4','Superseded'),dotOf('5','running',['4','7']),dotOf('6','waits-for-ticket',['4','5']),dotOf('7','running')])]);
   assert.deepEqual(running.nodes.map(dot=>[dot.label,dot.word,dot.before.map(other=>other.label)]),[['#4','Superseded',[]],['#5','Running',[]],['#6','Not started',['#5']],['#7','Running',[]]]);
 });
@@ -666,12 +666,12 @@ test('a request that ended undelivered is never among the delivered ones, and on
   const done = [dotOf('1','delivered'),dotOf('2','delivered')], told = (graph:ReturnType<typeof graphOf>) => graph.nodes.filter(dot=>dot.request).map(dot=>[dot.name,dot.kind,dot.word,dotReason(dot)]);
   // Dismissed, or older than the week in which it asks the owner.
   const dismissed = graphOf([],[goal('r','p',{state:'blocked',result:'blocked',step:'Final review blocked',headline:'All 2 tickets were delivered. The final review of the whole goal did not pass: Totals differ.',outcomes:done})]);
-  assert.deepEqual(dismissed.lines.map(line=>line.name),['1 request ended early']);
+  assert.deepEqual(dismissed.lines.map(line=>line.name),['1 goal ended early']);
   assert.deepEqual(told(dismissed),[['Final review blocked','stopped','Blocked','All 2 tickets were delivered. The final review of the whole goal did not pass: Totals differ.']]);
   const rerun = graphOf([request('new',[dotOf('3','running')])],[goal('old','p',{state:'stopped',result:'cancelled',step:'Cancelled',outcomes:[...done,dotOf('3','stopped')],startedAt:before(900)})]);
-  assert.deepEqual([rerun.lines.map(line=>line.name),told(rerun)],[['1 request ended early'],[['The whole request','stopped','Cancelled','']]],'its open ticket moved to a newer request');
+  assert.deepEqual([rerun.lines.map(line=>line.name),told(rerun)],[['1 goal ended early'],[['The whole goal','stopped','Cancelled','']]],'its open ticket moved to a newer request');
   const unread = graphOf([],[goal('u','p',{state:'unknown',step:'Status unavailable',reason:'Temporal is unreachable.',outcomes:[done[0]!,dotOf('4','stopped',[],{step:'Not delivered'})]})]);
-  assert.deepEqual(unread.lines.map(line=>[line.name,line.nodes.map(dot=>dot.label+' '+dot.word)]),[['1 request with unknown status',['#1 Delivered','#4 Unknown']]]);
+  assert.deepEqual(unread.lines.map(line=>[line.name,line.nodes.map(dot=>dot.label+' '+dot.word)]),[['1 goal with unknown status',['#1 Delivered','#4 Unknown']]]);
   assert.equal(dotReason(unread.nodes[1]!),'Temporal is unreachable.');
 });
 
@@ -688,7 +688,7 @@ test('a ticket\'s card in the graph says one line that adds to its status, and n
     dotOf('3','not-started',[],{step:'Not started'}),dotOf('4','paused',[],{step:'Paused'}),dotOf('5','blocked',[],{step:'Blocked',headline:'Blocked at #5 (repair cap)\nmore'})])],
   [],{issues:[{...link('6'),identity:'github:example-owner/ledger-lab#6',title:'Queued',dependencies:[]}]} as never);
   assert.deepEqual(graph.nodes.map(dot=>[dot.label,dotReason(dot)]),[['#1','Developer working'],['#2',''],['#3','Waits for a free place.'],['#4',''],
-    ['#5','Blocked at #5 (repair cap). Answer in your superagent chat.'],['#6','Open in the tracker; no request works on it.']]);
+    ['#5','Blocked at #5 (repair cap). Answer in your superagent chat.'],['#6','Open in the tracker; no goal works on it.']]);
 });
 
 test('one-ticket requests fill the screen side by side and never stack into a tower',()=>{
@@ -733,28 +733,24 @@ test('links keep clear of every other ticket, also past a column they skip, betw
       const {all,home} = drawn.scale;
       assert.ok(drawn.width*all<=stage.width,'nothing to pan sideways');
       if (stage!==PHONE) assert.ok(drawn.height*all<=stage.height+1,'the whole project fits the screen');
-      else assert.equal(home,all,'a phone opens with the overview');
+      else assert.ok(home>=.76&&(home===.76||drawn.width*home<=stage.width),'a phone opens at reading width, moved sideways only for a long chain');
     }
   }
 });
 
-test('on a phone the overview has one column or two that fill the width, with clear gaps, and scrolls down (#1095)',()=>{
+test('a phone opens with one column at reading width, however long, and Fit shows all of it (#1234)',()=>{
   const single = (index:number) => request('s'+index,[dotOf(String(900+index),'running')]);
   const split = (index:number) => request('r'+index,[1,2,3].map(ticket=>dotOf(String(index*10+ticket),ticket>1?'waits-for-ticket':'running',ticket>1?[String(index*10+1)]:[])));
   for (const width of [320,360,390,430]) for (const count of [1,2,3,4,6,12,40]) for (const make of [single,split]) {
-    const graph = graphOf(Array.from({length:count},(_,index)=>make(index))), stage = {...PHONE,width}, drawn = graphLayout(graph,stage), {all,home} = drawn.scale;
-    const said = `${count} requests at ${width} px`, columns = [...new Set(graph.blocks.map(block=>block.x))].sort((a,b)=>a-b), wide = graph.blocks[0]!.width*all;
-    assert.ok(columns.length<=2,said+': '+columns.length+' columns');
-    assert.equal(home,all,said);
-    assert.ok(Math.abs(drawn.width*all-(width-2*drawn.margin))<1||all>1,said+' fill the width: '+drawn.width*all);
-    if (columns.length>1) assert.ok((columns[1]!-columns[0]!)*all-wide>=9.9,said+' stand clear of each other');
-    for (const x of columns) {
-      const column = graph.blocks.filter(block=>block.x===x).sort((a,b)=>a.y-b.y);
-      assert.ok(column.every((block,index)=>!index||(block.y-column[index-1]!.y-column[index-1]!.height)*all>=9.9),said+' have a gap below');
-    }
-    // Two columns only when one would be much longer than the screen.
-    if (columns.length>1) assert.ok(graph.blocks.reduce((sum,block)=>sum+block.height,0)>stage.height*1.2,said+' need two columns');
-    else assert.ok(drawn.height*all<=stage.height*1.4+1,said+' need no second column');
+    const graph = graphOf(Array.from({length:count},(_,index)=>make(index))), stage = {...PHONE,width}, drawn = graphLayout(graph,stage), {home} = drawn.scale;
+    const said = `${count} requests at ${width} px`, columns = [...new Set(graph.blocks.map(block=>block.x))].sort((a,b)=>a-b), wide = graph.blocks[0]!.width*home;
+    assert.equal(columns.length,1,said);
+    const whole = graphOf(Array.from({length:count},(_,index)=>make(index))), fit = graphLayout(whole,{...stage,whole:true});
+    assert.ok(fit.height*fit.scale.all<=stage.height&&fit.width*fit.scale.all<=width,said+' all fit');
+    assert.deepEqual(drawingProblems(whole,fit),[],said+' in the Fit view');
+    assert.ok(Math.abs(wide-(width-2*drawn.margin))<1||home>=1.1,said+' fill the width: '+wide);
+    const column = [...graph.blocks].sort((a,b)=>a.y-b.y);
+    assert.ok(column.every((block,index)=>!index||(block.y-column[index-1]!.y-column[index-1]!.height)*home>=9.9),said+' have a gap below');
     assert.deepEqual(drawingProblems(graph,drawn),[],said);
   }
 });
@@ -778,9 +774,9 @@ test('on a phone a ticket name of up to four lines keeps its room, on the deskto
 test('a project too big for the screen keeps every request wide enough to read, without an empty band above its tickets',()=>{
   const graph = graphOf(Array.from({length:40},(_,index)=>request('r'+index,[1,2,3].map(ticket=>dotOf(String(index*10+ticket),ticket>1?'waits-for-ticket':'running',ticket>1?[String(index*10+1)]:[])))));
   // A phone on its side leaves the graph hardly any height.
-  for (const stage of [PHONE,DESKTOP,{width:844,height:126,narrow:false}]) {
-    const drawn = graphLayout(graph,stage), {all} = drawn.scale;
-    assert.ok(graph.blocks[0]!.width*all>=83.9,stage.width+' px: '+graph.blocks[0]!.width*all);
+  for (const stage of [PHONE,DESKTOP,{width:778,height:184,narrow:false,low:true}]) {
+    const drawn = graphLayout(graph,stage), all = drawn.scale[stage===PHONE?'home':'all'];
+    assert.ok(graph.blocks[0]!.width*all>=('low' in stage?119.9:83.9),stage.width+' px: '+graph.blocks[0]!.width*all);
     assert.ok(drawn.width*all<=stage.width,'nothing to pan sideways at the opening size');
     assert.ok(drawn.lead*all<=52,stage.width+' px: '+drawn.lead*all);
   }
@@ -1030,4 +1026,30 @@ test('rows of projects with different superagent chats each say where they are a
   assert.deepEqual(answerPlaces([row('service'),row('side')]),{shared:{chats:[],projects:['service','side']},rows:[]});
   assert.deepEqual(answerPlaces([unread]),{shared:{chats:undefined,projects:[]},rows:[]});
   assert.deepEqual(answerPlaces([]),{rows:[]});
+});
+
+test('a phone on its side sees the whole project in low rows, with one short line per ticket that never runs into the next ticket (#1234)',()=>{
+  const lane = (index:number) => request('r'+index,[1,2,3,4,5].map(ticket=>dotOf(String(index*10+ticket),ticket>3?'waits-for-ticket':'running',ticket===4?[String(index*10+1),String(index*10+2)]:ticket===5?[String(index*10+4)]:[],
+    {title:'Payment provider adapter with idempotent retries and a fallback'})));
+  for (const [width,height] of [[780,196],[792,282],[600,200]] as const) for (const count of [1,2,3]) {
+    const graph = graphOf(Array.from({length:count},(_,index)=>lane(index))), drawn = graphLayout(graph,{width,height,narrow:false,low:true}), {all,home} = drawn.scale;
+    const said = `${count} requests at ${width}x${height}`;
+    assert.equal(home,all,said);
+    assert.ok(drawn.width*all<=width&&drawn.height*all<=height,said+' all fit: '+[drawn.width*all,drawn.height*all]);
+    assert.deepEqual(drawingProblems(graph,drawn),[],said);
+    for (const block of graph.blocks) for (const node of block.open) {
+      assert.equal(node.textHeight,17,said+': one line');
+      const next = block.open.filter(other=>other.x>node.x&&Math.abs(other.y-node.y)<17).map(other=>other.x-other.radius);
+      assert.ok(node.x+node.radius+8+node.textWidth<=Math.min(...next,block.x+block.width),said+' '+node.key+' keeps clear of the next ticket');
+    }
+  }
+});
+
+test('the Fit view of an upright phone uses as many columns as show the project largest (#1234)',()=>{
+  const graph = () => graphOf(Array.from({length:12},(_,index)=>request('s'+index,[dotOf(String(900+index),'running')])));
+  const tall = graph(), whole = graph(), stage = {...PHONE,height:500}, fit = graphLayout(whole,{...stage,whole:true});
+  graphLayout(tall,stage);
+  assert.equal(new Set(tall.blocks.map(block=>block.x)).size,1);
+  assert.ok(new Set(whole.blocks.map(block=>block.x)).size>1);
+  assert.ok(fit.height*fit.scale.all<=stage.height&&fit.width*fit.scale.all<=stage.width);
 });

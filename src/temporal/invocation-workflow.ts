@@ -1207,7 +1207,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const sameRejectedCandidate=rejectedAttempt&&rejected&&rejected.candidate===candidate&&rejected.base===review.base&&rejectedAttempt.policyHash===policy?.policyHash;
       if(sameRejectedCandidate&&rejectedAttempt.ownerRecheck)priorReview=rejectedAttempt.passedReview;
       if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck&&!rejected.gateRejected&&rejected.checkFailure?.kind==='ci'){
-        const reason='The remote CI finding still applies to the unchanged candidate. Choose Re-check to try the same commit again.';
+        const reason='The hosted CI finding still applies to the unchanged candidate. Choose Re-check to try the same commit again.';
         return {...result,contributions,ciChecks:rejectedAttempt.outcome.ciChecks,ciReview:rejectedAttempt.outcome.ciReview,verification:{...rejected,status:'unavailable',
           ownerHold:{kind:'recheck',reason,findings:rejected.findings},resumeCondition:reason}};
       }
@@ -1245,7 +1245,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         if(!changed&&!rebuttal)return {...result,contributions,checks:rejectedAttempt.outcome.checks,
           ...((failed||checkHold)&&rejectedAttempt.outcome.integrationChecks?{integrationChecks:rejectedAttempt.outcome.integrationChecks}:{}),
           verification:{...rejected,status:'unavailable',...(checkHold?{ownerHold:checkHold}:{}),
-            findings:[checkHold?.reason??'The rejected candidate is unchanged under the same base and policy.',...rejected.findings],
+            findings:[checkHold?.reason??'The repair changed nothing, so the earlier rejection stands: '+
+              (rejected.findings[0]?.split('\n')[0]!.slice(0,400)??'no reason was recorded.'),...rejected.findings],
             resumeCondition:failed?'Restore the failed command’s executable or launcher, correct its environment, or resolve the retained finding before rechecking.':
               'Resolve the retained finding or change the failed command’s environment before rechecking.'}};
         if(rebuttal)result={...result,rebuttal:true};
@@ -1308,7 +1309,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
               await runRemoteCheck({check,repo,target,cwd:invocation.cwd,candidate,base:review.base,policyHash,identity,directory,...(state?{state}:{})},
               directoryForEvidence,ticket,deadline,(reason,run,attempt)=>observeStage?.('Waiting for CI',
                 {...invocation,id:attempt?.identity??identity,directory:attempt?.directory??directory},candidate,review.base,reason,
-                undefined,undefined,{name:check.name,url:run?.url}),boundary);
+                undefined,undefined,{name:check.name,url:run?.url}),boundary,review);
             ciChecks.push(receipt);
             if(receipt.status==='passed')ciPasses[index]=receipt;
             observeStage?.(receipt.status==='passed'?'CI passed':receipt.status==='failed'?'CI failed':'CI unavailable',
@@ -1319,7 +1320,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
               if(actual!==review.base&&actual!==candidate)return {checks:ciChecks,moved:true};
             }
             if(receipt.status!=='passed'){
-              const finding=`Required CI check ${check.name}: ${receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
+              const slow=receipt.status==='unavailable'&&receipt.conclusion==='timed_out';
+              const finding=`Required CI check ${check.name}: ${slow?'took too long':receipt.conclusion}.${receipt.run?' '+receipt.run.url:''}${receipt.reason?' '+receipt.reason:''}`;
               const recheck=(receipt.status==='unavailable'||receipt.setupFailure)&&(!beforeReview||retiredPatch(candidateCiGateRecovery));
               return {checks:ciChecks,
                 verification:{candidate,base:review.base,pass:false,status:recheck?'unavailable':'rejected',
@@ -1328,6 +1330,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
                 ...(beforeReview?{gateRejected:true}:{}),
                 ...(recheck?{resumeCondition:receipt.setupFailure?'Resolve the reported CI setup failure and choose Re-check.':
                   receipt.conclusion==='queued'?'Choose Re-check when a CI runner is available.':
+                  slow?'Choose Re-check to run it again.':
                   receipt.conclusion==='cancelled'?'Choose Re-check when ready to start a new CI run.':
                     'Restore access to the configured CI service and choose Re-check.'}:{})}};
             }
@@ -1463,7 +1466,8 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         let reason='No usable verdict';
         let last:Invocation|undefined;
         for(let attempt=1;attempt<=2;attempt++){
-          const other=last={...verifier,id:uuid4(),directory:derivedArtifactDirectory(verifier.directory,`-pass-${pass}${attempt>1?'-retry':''}`)};
+          const id=uuid4();
+          const other=last={...verifier,id,purpose:{run:id,pass,...(attempt>1?{recovery:true as const}:{})},directory:derivedArtifactDirectory(verifier.directory,`-pass-${pass}${attempt>1?'-retry':''}`)};
           observeStage?.('Verifying',other,candidate,review.base);
           let observedOther:InvocationOutcome|undefined;
           try{
@@ -1551,7 +1555,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         const project=review.project;
         const target=project&&(review.deliver||review.concurrentDelivery)?{repo:project.repo,target:project.target}:undefined;
         const {workflowId,runId}=workflowInfo();
-        verifier={...predecessor,id,directory:derivedArtifactDirectory(predecessor.directory,'-transport-retry'+(deferredAdmission?`-${id}`:'')),
+        verifier={...predecessor,id,purpose:{run:id,recovery:true},directory:derivedArtifactDirectory(predecessor.directory,'-transport-retry'+(deferredAdmission?`-${id}`:'')),
           verifierTransportPredecessor:{id:predecessor.id,directory:predecessor.directory,
             revision:{candidate,base:review.base,...(target?{target}:{})},
             ...(transportRecovery?{control:{workflowId,runId,revision:transportRecovery.revision()},fenceDispatch:true as const}:{})}};
@@ -1573,6 +1577,19 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       if(observed?.execution)verifier=observed.execution;
       const completed=observed?.state==='completed'&&observed.exitCode===0;
       const reportedFailure=completed&&Boolean(observed?.failure||observed?.failureCode);
+      // An answer that is no JSON at all, also after that session's own reminder, gets one fresh Verifier: the session tends to repeat its
+      // text (#1236). Only the reading Activity sets `unstructured`, so an older history replays without it.
+      const freshVerdict=async(read:Verification):Promise<Verification>=>{
+        if(!read.unstructured||transportHold)return read;
+        const id=uuid4();
+        const fresh:Invocation={...verifier,id,purpose:{run:id,recovery:true},directory:derivedArtifactDirectory(verifier.directory,'-fresh'),nativeResume:undefined};
+        observeStage?.('Verifying',fresh,candidate,review.base);
+        const again=await runAssignmentChild(`${workflowInfo().workflowId}/review/${fresh.id}`,[fresh],startNested)
+          .catch(error=>{if(isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;});
+        if(!again||again.state!=='completed'||again.exitCode!==0||again.failure||again.failureCode)return read;
+        verifier=again.execution??fresh;
+        return readVerdict(verifier);
+      };
       // The same Verifier is asked once to resubmit a verdict refused for its own fields before it counts as unavailable (#61).
       const correctVerdict=async(read:Verification):Promise<Verification>=>{
         if(!read.correctable||transportHold)return read;
@@ -1587,7 +1604,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         return readVerdict(verifier);
       };
       const verdict:Verification=retainedReview?.verification??(completed&&!reportedFailure
-        ?await correctVerdict(await readVerdict(verifier))
+        ?await correctVerdict(await freshVerdict(await readVerdict(verifier)))
         :{candidate,base:review.base,pass:false,status:'unavailable',findings:[modelFailure??'Independent verifier did not complete successfully'],
           evidence:[`Observed ${observed!.state}, exit code ${observed!.exitCode??'unavailable'}${reportedFailure?', with a recorded failure':''}`],directory:verifier.directory,
           ...(vanishedVerifier?{resumeCondition:'The owner asks for the review to run again.',vanished:true as const}:{}),
@@ -1926,7 +1943,7 @@ export async function intakeTurnWorkflow(invocation: Invocation, issue?: IssueRe
   return correctPlanningReply(await intakeReplies.retainIntakeReply(observed.directory),async instruction=>{
     const id = uuid4();
     // Each attempt owns its artifacts beside the original immutable input.
-    const retry = await invocationProof({ ...invocation, id, directory: boundedPlanningResumeDirectory(invocation.directory,id),
+    const retry = await invocationProof({ ...invocation, id, purpose: { run: id, recovery: true }, directory: boundedPlanningResumeDirectory(invocation.directory,id),
       stdin: (invocation.stdin ?? '') + '\n\n' + instruction });
     if (retry.state !== 'completed' || retry.exitCode !== 0 || retry.failure || retry.failureCode) {
       return planningFailure(retry, 'The intake role did not complete successfully during plan correction');

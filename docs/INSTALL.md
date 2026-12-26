@@ -4,16 +4,16 @@ Windows and Linux are both supported. The sections marked for one system apply o
 
 ## Agent runbook
 
-1. Find the latest tag on the repository's Tags page. In an interactive terminal (native Windows, or a shell on Linux), substitute the human's chosen tag in the setup command. The public Git repository requires no credentials. From a prepared checkout, run `npm run setup`. Expect a prerequisites table and questions. On a failure, give the human the fix printed in the table and rerun after they apply it. Leave software installs, system settings and sign-ins to the human. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
+1. Find the latest tag on the repository's Tags page. In an interactive terminal (native Windows, or a shell on Linux), substitute the owner's chosen tag in the setup command. The public Git repository requires no credentials. From a prepared checkout, run `npm run setup`. Expect a prerequisites table and questions. On a failure, give the owner the fix printed in the table and rerun after they apply it. Leave software installs, system settings and sign-ins to the owner. [Crucible Tags](https://github.com/VAR00000/crucible/tags)
 
    The command is the same in PowerShell on Windows and in a shell on Linux ([requirements](#linux)). Linux needs 1.5.0 or later.
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.2" setup
+   npx "github:VAR00000/crucible#v1.5.3" setup
    ```
-2. Setup is an interview: ask the human every question, one at a time, with its explanation and current default. Relay the human's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the human to choose an update or a separate installation. `setup --separate` installs a second Crucible with its own folder, state and ports, and prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. Q16 asks whether that superagent may act as the owner for every project; a connected chat cannot grant this to itself later, so ask it now. Its default `ask` leaves the decision to each project's setup. When you run setup with an answers file, put every answer the human gave in it. Setup ends with **Setup decisions**, listing each answer and its source (asked, answers file, kept, stopped setup or default); read the defaults line to the human and rerun setup for any they want to change. [Question list](install-questions.yaml)
-3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` (in a Linux shell `CrucibleCommand=<path>` and so on) to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`, on Linux `"$CrucibleCommand" doctor --install "$CrucibleInstall"`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the human and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized paths and reports the installed version, last worker exit, watcher registrations and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
-4. If the human wants you to be their superagent, continue the interview with the installed skill's project setup (`crucible-setup`): it asks each project decision, including owner authority before it connects the chat. Check **Superagent skill**, **Superagent listeners** and **Watcher detector** in doctor. Automatic waking uses a protected launcher chosen by the owner at install. Open the **Superagent** page to check the listener and its first reminder. [Superagent setup](../skills/superagent/crucible-superagent/references/watchers.md#install-and-start) · [Dashboard sign-in](REFERENCE.md#dashboard-sign-in)
+2. Setup is an interview: ask the owner every question, one at a time, with its explanation and current default. Relay the owner's answer. The installer shows the accepted forms. If setup detects an existing installation, ask the owner to choose an update or a separate installation. `setup --separate` installs a second Crucible with its own folder, state and ports, and prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. Q16 asks whether that superagent may act as the owner for every project; a connected chat cannot grant this to itself later, so ask it now. Its default `ask` leaves the decision to each project's setup. When you run setup with an answers file, put every answer the owner gave in it. Setup ends with **Setup decisions**, listing each answer and its source (asked, answers file, kept, stopped setup or default); read the defaults line to the owner and rerun setup for any they want to change. [Question list](install-questions.yaml)
+3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` (in a Linux shell `CrucibleCommand=<path>` and so on) to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`, on Linux `"$CrucibleCommand" doctor --install "$CrucibleInstall"`. Expect exit 0 and PASS for required rows. Apply the printed fixes with the owner and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized paths and reports the installed version, last worker exit, listeners and detector health. Use `--fix` with permission to start a missing worker for a state that already has an intake route. Ask before `--deep`, which sends one small prompt per configured role.
+4. If the owner wants you to be their superagent, continue the interview with the installed skill's project setup (`crucible-setup`): it asks each project decision, including owner authority before it connects the chat. Check **Superagent skill**, **Superagent listeners** and **Watcher detector** in doctor. Automatic waking uses a protected launcher chosen by the owner at install. Open the **Superagent** page to check the listener and its first reminder. [Superagent setup](../skills/superagent/crucible-superagent/references/watchers.md#install-and-start) · [Dashboard sign-in](REFERENCE.md#dashboard-sign-in)
 
 Use `setup --yes` for current defaults. To supply answers, create a YAML mapping keyed by question ID and run `setup --answers <file>`. Omitted answers use the displayed defaults, and the closing **Setup decisions** summary names each one as a default. For example, on a machine with signed-in Codex:
 
@@ -29,7 +29,7 @@ Setup installs the release that the tag or ref names. A canary ref (`#canary` or
 
 If setup stops partway, it names the steps it did not finish and records them with the answers they still need (the first project, the superagent and its owner authority). Fix the reported problem and run setup again: it keeps the finished steps, offers the recorded answers as defaults (source `stopped setup`) and completes the rest. A dashboard that cannot start does not stop setup. Autostart and the superagent skill are still installed, setup exits 1 with the dashboard error, and `crucible dashboard --ensure` starts the dashboard once the problem is fixed.
 
-`--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the human whether to switch to it or choose different ports.
+`--dry-run` previews filesystem, service and other planned changes. Updating config requires explicit approval in a real run and reports a timestamped backup next to the file. `--use-existing` authorizes a clean, idle `main` checkout. Run ordinary setup again to inspect current settings. Startup keeps a running Temporal deployment in place. If setup encounters an unverified listener, ask the owner whether to switch to it or choose different ports.
 
 Setup offers to start the dashboard automatically (a scheduled task on Windows, a systemd user timer on Linux). Set `Q15: false` in an answers file to disable it. On an existing installation, run `doctor --fix` using its command path to register the task. Use `doctor --json` for the dashboard listener and task status. See [dashboard autostart](REFERENCE.md#dashboard-autostart). To see next to the Windows clock whether the dashboard runs, run `crucible tray on` on Windows. See [dashboard tray icon](REFERENCE.md#dashboard-tray-icon).
 
@@ -37,13 +37,14 @@ Setup offers to start the dashboard automatically (a scheduled task on Windows, 
 
 | Prerequisite | Check and fix |
 | --- | --- |
-| Windows 10 22H2 or newer | Run `winver`. Update Windows through the human's normal process. |
+| Windows 10 22H2 or newer | Run `winver`. Update Windows through the owner's normal process. |
 | Node.js | Run `node --version` and compare with `engines.node` in [package.json](../package.json). Install a supported [Node.js version](https://nodejs.org/en/download) and reopen the terminal. |
 | Git for Windows and long paths | Run `git --version`. Follow setup's exact registry and Git commands after approval. Recheck in the project root for a scoped override. [Git for Windows](https://git-scm.com/download/win) |
 | Docker and Compose | For bundled Temporal, run `docker compose version` and `docker info`. Use [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) on a supported Windows client, or [Docker Engine in WSL2](#docker-engine-in-wsl2) with the Windows Docker CLI. You can also choose an existing Temporal server in Q3. |
 | Herdr Core | Run `hc ls --json`. Start Herdr, install the Core if missing, or point `HERDR_CORE_PATH` to its executable. |
 | Agent tool | Use setup's native CLI and sign-in results. Run `codex login`, open `copilot.exe` and complete sign-in, or run `claude auth login` as applicable. A GitHub CLI login does not verify Copilot sign-in. |
 | GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. Version 2.99 or newer can also put app screenshots into pull requests. |
+| Azure DevOps tickets | Install the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), run `az extension add --name azure-devops` and sign in with `az login`. Answer setup's tracker question with the project's address, `https://dev.azure.com/<organization>/<project>`. |
 | TCP ports | Setup checks the chosen ports. The defaults are 7233 for Temporal, 8233 for its web UI and 8240 for the dashboard. Ask the owner of any competing listener to free its port or select different ports. |
 
 ### Docker Engine in WSL2
@@ -70,6 +71,7 @@ Crucible runs on glibc Linux (x64 or arm64) and is tested on Ubuntu 24.04 (x64).
 | Herdr Core | Run `~/.local/bin/herdr-core ls --json`, or point `HERDR_CORE_PATH` to the executable. Setup and `doctor --fix` offer to install the pinned build into `~/.local/bin`; an existing file is never replaced. |
 | Agent tool | Use setup's native CLI and sign-in results. Run `codex login`, open `copilot` and complete sign-in, or run `claude auth login` as applicable. A GitHub CLI login does not verify Copilot sign-in. |
 | GitHub tickets | Run `gh auth status --hostname github.com`. For GitHub issue binding, install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login --hostname github.com`. Version 2.99 or newer can also put app screenshots into pull requests. |
+| Azure DevOps tickets | Install the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), run `az extension add --name azure-devops` and sign in with `az login`. Answer setup's tracker question with the project's address, `https://dev.azure.com/<organization>/<project>`. |
 | TCP ports | Setup checks the chosen ports. The defaults are 7233 for Temporal, 8233 for its web UI and 8240 for the dashboard. Ask the owner of any competing listener to free its port or select different ports. |
 
 - **Folders.** Per-user data lives under `$XDG_DATA_HOME`, by default `~/.local/share`: the program in `Programs/Crucible`, the state in `crucible`.
@@ -106,7 +108,7 @@ Linux:
 "$CrucibleCommand" init "$PWD"
 ```
 
-Expect the config path, current delivery branch and detected checks. For a first example use a disposable Git repository the human authorizes, with a known passing test and one small change to request. Confirm that checks install their own dependencies, work without outside services, use `exclusive: true` if they own a port, and have realistic budgets. Check that secret files are git-ignored with `git check-ignore -v -- <path>`. `init` also lists optional checks it does not turn on: lint, coverage and, for a repository with a user interface, [screenshots of the running app](REFERENCE.md#running-app-evidence).
+Expect the config path, current delivery branch and detected checks. For a first example use a disposable Git repository the owner authorizes, with a known passing test and one small change to request. Confirm that checks install their own dependencies, work without outside services, use `exclusive: true` if they own a port, and have realistic budgets. Check that secret files are git-ignored with `git check-ignore -v -- <path>`. `init` also lists optional checks it does not turn on: lint, coverage and, for a repository with a user interface, [screenshots of the running app](REFERENCE.md#running-app-check).
 
 To prepare a sample with an existing Git identity, run the following before `crucible init`. Expect one passing test and a clean Git branch. If a command fails, check Git identity, Node and the test output before continuing.
 
@@ -142,7 +144,7 @@ If the last line stops early, fix the sample test or set the sample repository's
 
 For the first delivery after the planning smoke turn, an example request is “Change the greeting to ‘Hello, Crucible!’ and update the test to check the exact new text. Keep the existing API. Start after I approve the plan.”
 
-Ask the human to approve a request. From the project root, run this planning-only smoke turn using the `suggest` intake workflow that `init` writes. Check the project's `crucible.json` before using it.
+Ask the owner to approve a request. From the project root, run this planning-only smoke turn using the `suggest` intake workflow that `init` writes. Check the project's `crucible.json` before using it.
 
 ```powershell
 $ProjectConfig = Join-Path (Get-Location).Path 'crucible.json'
@@ -162,7 +164,7 @@ printf '%s' 'Planning only. Describe the files in this repository. Wait for my a
 "$CrucibleCommand" intake "$PWD/crucible.json" "$RequestFile" --json
 ```
 
-Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the human wants to start the draft, pass the arguments shown in `next` to the command (`& $CrucibleCommand`, or `"$CrucibleCommand"` on Linux). A normal implementation request starts once the brief is settled. Open the dashboard (the command with `dashboard`) and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the human, submit their answer with the `crucible intake` answer command, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
+Expect exit 0, an `id`, a final assistant message (`role` and `content`), and a `next` command. `lastError` reports a failed turn, `ready` means the plan is settled, and `started` indicates delivery began. If work starts during this planning-only turn, stop and inspect that intake in the dashboard. When the owner wants to start the draft, pass the arguments shown in `next` to the command (`& $CrucibleCommand`, or `"$CrucibleCommand"` on Linux). A normal implementation request starts once the brief is settled. Open the dashboard (the command with `dashboard`) and follow **Drafts**, **Now**, **Needs you**, then **History**. Relay a hold to the owner, submit their answer with the `crucible intake` answer command, and continue with the same intake ID. Check the dashboard and the local delivery commit before reporting delivery.
 
 ## Non-admin Windows account
 
@@ -172,7 +174,7 @@ What needs an administrator once:
 
 - Docker Desktop and membership of `docker-users`, for bundled Temporal (setup question Q3, bundled). This route stays fully supported: after IT installs Docker Desktop and adds your account to `docker-users`, sign out and in. When Docker is installed but its engine is denied, the Docker engine row says to ask for `docker-users`.
 - The `LongPathsEnabled` registry key. Without it deep worktrees can fail.
-- Git and GitHub CLI, unless you install them per user: the Git for Windows installer offers "Only for me", and `gh` ships as a zip release to unpack into a folder on your PATH.
+- Git, GitHub CLI and, for Azure DevOps, the Azure CLI, unless you install them per user: the Git for Windows installer offers "Only for me", and `gh` and the Azure CLI ship as zip releases to unpack into a folder on your PATH.
 
 Without Docker, choose an existing Temporal server in Q3 and run `temporal server start-dev` on this machine. When Q3 names a loopback address that nothing answers, setup (and `doctor --fix`) offers to install the pinned Temporal CLI for this account into `%LOCALAPPDATA%\Programs\temporal-cli` and prints the command that starts the dev server on your port with its database under the state folder. Nothing starts it for you: run it in its own terminal, or register it yourself.
 
@@ -242,13 +244,13 @@ Linux:
 | Docker engine unavailable | Windows: start Docker Desktop on a supported client or [Docker Engine in WSL2](#docker-engine-in-wsl2). Linux: `sudo systemctl start docker`. Check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>` (Linux: `ss -ltnp "sport = :<port>"`). Identify the owning PID before discussing shutdown. Choose another port for an independent install. |
 | CLI installed but sign-in failed | Use the provider's login command and rerun setup. Copilot also needs its installed SDK available for the metadata probe. |
-| Long paths disabled (Windows) | Ask the human to run the registry fix elevated and the scoped Git fix as shown, then open a fresh terminal. |
-| Defender flags a dependency or slows repeated builds (Windows) | Check the reported file and threat history. Ask the human to review a specific, verified path with their administrator before considering an exclusion. |
-| Dashboard says you are signed out | Have the human run `& $CrucibleCommand dashboard` (Linux: `"$CrucibleCommand" dashboard`) to open a fresh owner session. Open owner links privately. |
+| Long paths disabled (Windows) | Ask the owner to run the registry fix elevated and the scoped Git fix as shown, then open a fresh terminal. |
+| Defender flags a dependency or slows repeated builds (Windows) | Check the reported file and threat history. Ask the owner to review a specific, verified path with their administrator before considering an exclusion. |
+| Dashboard says you are signed out | Have the owner run `& $CrucibleCommand dashboard` (Linux: `"$CrucibleCommand" dashboard`) to open a fresh owner session. Open owner links privately. |
 
 ## Appendix: manual installation
 
-1. Confirm with the human that the checkout and state are new. Read the repo's HTTPS clone URL from the public repository page and have the human choose the program folder. Check for an existing install before proceeding.
+1. Confirm with the owner that the checkout and state are new. Read the repo's HTTPS clone URL from the public repository page and have the owner choose the program folder. Check for an existing install before proceeding.
 
    Windows:
 
@@ -264,7 +266,7 @@ Linux:
        (Test-Path (Join-Path $env:LOCALAPPDATA 'herdr-factory')) -or
        ($Links | Where-Object { Test-Path $_ }) -or $Listeners -or
        (Get-Command crucible -ErrorAction SilentlyContinue)) {
-     throw 'Existing installation or listener. Ask the human to update it or choose a separate installation.'
+     throw 'Existing installation or listener. Ask the owner to update it or choose a separate installation.'
    }
    git clone --branch main -- $ReleaseRepository $CrucibleInstall
    if ($LASTEXITCODE) { throw 'Clone failed. Check the release URL and network.' }
@@ -290,7 +292,7 @@ Linux:
    ss -ltn | grep -E ':(7233|8233|8240) '
    ```
 
-   Expect no output. Anything printed is an existing installation or listener: ask the human to update it or choose a separate installation. Otherwise:
+   Expect no output. Anything printed is an existing installation or listener: ask the owner to update it or choose a separate installation. Otherwise:
 
    ```bash
    git clone --branch main -- "$repository" "$CrucibleInstall" && cd "$CrucibleInstall" && npm ci && npm run build
