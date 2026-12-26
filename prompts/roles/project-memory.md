@@ -10,7 +10,7 @@ The independent verifier checks material memory changes against the actual candi
 
 # Defect reports
 
-Report every confirmed defect to the Orchestrator with its evidence, expected and observed behavior, impact and exactly one priority. Use the target project's tracker only where its contract or the human authorizes it.
+Report every confirmed defect to the Orchestrator with its evidence, expected and observed behavior, impact and exactly one priority. Use the target project's tracker only where its contract or the owner authorizes it.
 
 - **P0**. An outage or defect that blocks core operation without a safe workaround, causes or imminently risks data loss, or causes an active security compromise.
 - **P1**. A serious regression or failure of an important workflow with limited scope or a costly workaround.

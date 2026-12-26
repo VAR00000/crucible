@@ -70,6 +70,6 @@ async function readCoreTerminal(terminal:string,environment=process.env):Promise
 export async function inspectFactoryTerminal(state:string,terminal:string,environment=process.env){
   const detail=await readCoreTerminal(terminal,environment);
   const owner=detail.labels?.['factory-state'];
-  if(!owner||!samePath(owner,state))throw Error('Factory startup terminal ownership changed');
+  if(!owner||!samePath(owner,state))throw Error('Crucible startup terminal ownership changed');
   return detail;
 }

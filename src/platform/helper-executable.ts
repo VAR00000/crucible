@@ -23,10 +23,10 @@ function outsideCheckout(directory:string) {
   }
 }
 
-/** Use only absolute helper paths outside the current folder and supplied projects. */
+/** Use only absolute helper paths outside the current folder and supplied projects. `batch` also takes a .cmd launcher on Windows. */
 export function findHelperExecutable(candidates:Iterable<string|undefined>,{
-  outside=[],excludeCheckouts=false,skip,
-}: {outside?:readonly string[];excludeCheckouts?:boolean;skip?:string} = {}):string|undefined {
+  outside=[],excludeCheckouts=false,skip,batch=false,
+}: {outside?:readonly string[];excludeCheckouts?:boolean;skip?:string;batch?:boolean} = {}):string|undefined {
   const paths=(directory:string)=>{
     const path=resolve(directory);
     try {return [path,realpathSync.native(path)];}
@@ -50,7 +50,7 @@ export function findHelperExecutable(candidates:Iterable<string|undefined>,{
       if(blocked(resolvedDirectory))continue;
       const file=realpathSync.native(candidate);
       const fileDirectory=dirname(file);
-      if(file===skip||blocked(fileDirectory)||process.platform==='win32'&&extname(file).toLowerCase()!=='.exe')continue;
+      if(file===skip||blocked(fileDirectory)||process.platform==='win32'&&!(batch?['.exe','.cmd']:['.exe']).includes(extname(file).toLowerCase()))continue;
       if(excludeCheckouts&&![...new Set([directory,resolvedDirectory,fileDirectory])].every(outsideCheckout))continue;
       if(statSync(file).isFile())return file;
     } catch { /* Continue when a candidate is missing or inaccessible. */ }

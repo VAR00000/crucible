@@ -65,6 +65,7 @@ export function windowsAdmin(system:AdminSystem,rows:Row[]):Row[]{
   asks.push(String.raw`Long paths: ask IT to set LongPathsEnabled to 1 (REG_DWORD) under HKLM\SYSTEM\CurrentControlSet\Control\FileSystem.`);
  if(failed('Git'))asks.push('Git: run the Git for Windows installer (git-scm.com/download/win) and choose "Only for me", which needs no administrator, or ask IT to install it.');
  if(failed('GitHub CLI'))asks.push('GitHub CLI: unzip the gh Windows zip from github.com/cli/cli/releases into a folder on your PATH, which needs no administrator, or ask IT to install it.');
+ if(failed('Azure CLI'))asks.push('Azure CLI: unpack the azure-cli Windows zip (aka.ms/installazurecliwindowszipx64) into a folder and add its bin folder to your PATH, which needs no administrator, or ask IT to install it.');
  return [...changed,info(`${user} is a standard user (not elevated). ${asks.length?`${asks.length} item(s) need an administrator, listed below.`:'Nothing needs an administrator.'}`,asks)];
 }
 

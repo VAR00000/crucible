@@ -57,7 +57,7 @@ export type TransportCause='Codex connection failed'|'Codex connection closed';
 
 export interface VerifierTransportFailure {cause:TransportCause;invocation:string;directory:string;session?:string}
 
-export interface Verification {correctable?:true;vanished?:true;candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
+export interface Verification {correctable?:true;/** The answer was no readable JSON, also after the same session was asked again (#1236). */unstructured?:true;vanished?:true;candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
   ticketCriteria?:TicketCriterionEvidence[];
   /** Compact rejecting verdicts in the order their findings and evidence appear. */
   verdictReferences?:SourceVerdictReference[];

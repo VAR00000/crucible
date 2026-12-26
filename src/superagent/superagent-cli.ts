@@ -581,7 +581,7 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
           `delegates owner authority with crucible superagent permissions ${actor.name} --grant owner --project ${event.project??'<id>'}.`);
       if(input.action!=='answer'||(input.answer!=='approve'&&input.answer!=='decline'))
         throw new SuperagentDecisionRefused('Answer a worker prompt with {"answer":"approve"} or {"answer":"decline"}. A worker waiting at its terminal is answered in that terminal.');
-      if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Factory goal was found for this event.');
+      if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Crucible goal was found for this event.');
       const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
       try{
         const intake=store.intake(event.goal);
@@ -594,7 +594,7 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
         return;
       }finally{store.close();}
     }
-    if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Factory goal was found for this event.');
+    if(!event.goal||!existsSync(join(state,'factory.sqlite')))throw new SuperagentDecisionRefused('No Crucible goal was found for this event.');
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:holdType!=='planning'});
     try{
       if(store.intake(event.goal).project!==event.project)throw new SuperagentDecisionRefused('The recorded event no longer matches the goal’s project.');

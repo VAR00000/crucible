@@ -1,10 +1,12 @@
-import {ago,answerPlaces,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,plural,projectGraph,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks} from './view.js';
+import {ticketUsage,usagePage} from './usage.js';
+import {ago,answerPlaces,arrangement,answerWhere,checkSeconds,clock,goalStatus,nowBoard,sinceLastLooked,outcomeCase,outcomeStatus,phaseOf,pipelineLanes,pipelineMarkers as markers,plural,projectGraph,queueGroups,queueRow,spendText,splitProgress,stepDuration,ticketLabel,statusHint,ticketStatusItem,trackerLabelOf,trackerLinks} from './view.js';
 import {decisionKey,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
 import {projectGraphPanel} from './project-graph.js';
+import {createLoom} from './loom.js';
 
-const views = [['now','Now','pulse'],['needs','Needs you','inbox'],['projects','Projects','graph'],['history','History','history'],['drafts','Drafts','draft']];
+const views = [['now','Now','pulse'],['needs','Needs you','request'],['projects','Projects','stack'],['history','History','history'],['drafts','Drafts','draft']];
 const columns = [['ticket','Ticket'],['project','Project'],['status','Status'],['role','Current role'],['activity','Latest activity'],['updated','Updated']];
 /** Work in progress (#979): one row per running goal with its stage, who works on it, time in that stage and spend so far. */
 const workColumns = [['ticket','Goal'],['project','Project'],['status','Stage'],['role','Who'],['activity','Latest activity'],['updated','In stage'],['spend','Spend']];
@@ -14,11 +16,11 @@ const permissions = {
   sandboxed:['sandboxed','Codex workers ask for approval before working outside their sandbox.'],
 };
 const icons = {
-  pulse:'M2 12h4l3-7 4 14 3-7h6', inbox:'M4 5h16l2 9v5H2v-5l2-9ZM2 14h6l2 2h4l2-2h6',
-  graph:'M2 9h5v6H2zM17 2h5v6h-5zM17 16h5v6h-5zM7 12h5m5-7h-5v14h5',
-  history:'M4 9a9 9 0 1 1-1 6M4 4v5h5m3-2v5l3 2', draft:'M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h6',
+  pulse:'M2 12h4.5l2.7-7 5 14 2.8-7h5', request:'M5 4.5h14a2 2 0 0 1 2 2v8.2a2 2 0 0 1-2 2h-6.8L7.5 20.5v-3.8H5a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2ZM12 7.6v3.2M12 13.5v.1',
+  stack:'m12 3 9 4.6-9 4.6-9-4.6ZM3 12.1l9 4.6 9-4.6M3 16.4 12 21l9-4.6', graph:'M2 9h5v6H2zM17 2h5v6h-5zM17 16h5v6h-5zM7 12h5m5-7h-5v14h5',
+  history:'M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.4M3.5 3.9v4.5H8M12 7.4V12l3.2 2', draft:'m4 20 1-4.2L16.2 4.6a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.2 19ZM14.1 6.7l3.2 3.2M13 20h7',
   plus:'M12 5v14M5 12h14', search:'M15.5 10a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Zm-1.6 3.9L20 20',
-  next:'m9 6 6 6-6 6', check:'m5 12 4 4L19 6', wait:'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-8-5v5l3 2',
+  next:'m9 6 6 6-6 6', usage:'M4 20v-6M9.3 20V9M14.7 20V4M20 20v-9', layout:'M4 4h16v16H4zM4 9.5h16M11 9.5V20',
 };
 function icon(name) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -30,7 +32,10 @@ function icon(name) {
 }
 
 const gridKey = 'crucible-dashboard-grid', minColumn = 64;
-/** Filters, sort and column widths live in this browser so a refresh keeps the owner's view of the grids. */
+/** Every column of every grid in its usual order. One arrangement holds for all grids, as one width does (#1234). */
+const usualOrder = workColumns.map(([key])=>key);
+const nowParts = [['needs','Needs you'],['since','Since you last looked'],['running','Work in progress'],['queued','Up next'],['delivered','Delivered in the last 24 hours']];
+/** Filters, sort, column widths and the arrangement live in this browser so a refresh keeps the owner's view of the grids. */
 function readGrid() {
   try {
     const saved = JSON.parse(localStorage.getItem(gridKey)??'{}');
@@ -50,13 +55,16 @@ export function desktopDashboard(root, ui) {
   const nowView = {search:text(saved.now?.search),project:text(saved.now?.project),status:text(saved.now?.status)};
   const widths = Object.fromEntries(Object.entries(saved.widths??{}).filter(([key,value])=>
     [...columns,...workColumns].some(([name])=>name===key)&&Number.isFinite(value)&&value>=minColumn));
+  let sections = arrangement(saved.sections,nowParts.map(([key])=>key)), order = arrangement(saved.order,usualOrder);
   const saveGrid = () => {
-    try {localStorage.setItem(gridKey,JSON.stringify({...filters,now:nowView,widths}));} catch {/* Storage may be disabled; the view lasts for this page. */}
+    try {localStorage.setItem(gridKey,JSON.stringify({...filters,now:nowView,widths,sections,order}));} catch {/* Storage may be disabled; the view lasts for this page. */}
   };
-  let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, projectId = '', graph;
+  let usage, loom, pipelineLoom;
+  let page, blocks, snapshot, selected, signature, railSignature, rows = [], board, looked, projectId = '', graph;
   const sortColumn = () => filters.sort ?? 'updated';
   const sortValue = () => sortColumn()+':'+filters.descending;
-  let detailKey, detailTab = 'pipeline';
+  let detailKey, detailTab = 'pipeline', nextTab;
+  const usageTab = ticketUsage(ui);
   const button = (text,click,{className='secondary',glyph,focus,...attrs}={}) => h('button',
     {type:'button',class:className,onclick:click,'data-desk-focus':focus,...attrs},glyph?icon(glyph):null,text);
   const mark = block => h('span',{class:'desk-mark',style:'--project:'+accentOf(block.id),'aria-hidden':'true'},block.mark);
@@ -89,7 +97,9 @@ export function desktopDashboard(root, ui) {
     rail.replaceChildren(
       h('nav',{'aria-label':'Dashboard'},views.map(([name,label,glyph])=>button(
         [h('span',null,label),name==='needs'&&page!=='now'?count(needs):null],()=>navigate(name),
-        {className:'desk-nav',glyph,focus:name,'aria-current':page===name?'page':undefined}))),
+        {className:'desk-nav',glyph,focus:name,'aria-current':page===name?'page':undefined})),
+        // A phone has this entry in its header, so the bottom bar keeps its five.
+        button(h('span',null,'Usage'),()=>navigate('usage'),{className:'desk-nav usage-nav',glyph:'usage',focus:'usage','aria-current':page==='usage'?'page':undefined})),
       h('nav',{class:'desk-project-nav','aria-label':'Project list'},h('h2',null,'Project list'),
         blocks.map(block=>button([mark(block),h('span',null,block.name),block.archived?h('small',null,'Archived'):null],
           ()=>navigate('project',block.id),{className:'desk-nav desk-project-link',focus:'project:'+block.id,
@@ -103,73 +113,134 @@ export function desktopDashboard(root, ui) {
     if (selection?.[0]!=null) next?.setSelectionRange(...selection);
   }
   function nowPage(board) {
-    const cards=board.map(({id,label,glyph,tone})=>button(
-      [icon(glyph),h('span',null,label,h('strong')),icon('next')],()=>{
+    const cards=board.map(({id,label,tone})=>button(
+      [h('span',null,label,h('strong')),icon('next')],()=>{
         const section=content.querySelector('#now-'+id);
         section.focus({preventScroll:true});
         section.scrollIntoView({block:'start'});
       },{className:'desk-metric '+tone,focus:'metric:'+label,'aria-controls':'now-'+id}));
+    loom?.dispose();
+    loom=createLoom();
+    loom.counts=cards.map((card,index)=>loom.count(card,index));
     // The controls outlive this board: a snapshot update keeps the page and swaps the board, so they filter the current one.
-    const refilter = () => {saveGrid();refreshNow(currentBoard());};
+    const refilter = () => {saveGrid();refreshNow(currentBoard());refreshSince();};
     const search = h('input',{type:'search',placeholder:'Search tickets…','aria-label':'Search tickets',value:nowView.search,
       'data-desk-focus':'search',oninput:event=>{nowView.search=event.currentTarget.value;refilter();}});
+    const list=h('ul',{class:'now-since-list'}), dialog=layoutDialog();
+    const parts={since:h('section',{id:'now-since',class:'now-since','aria-labelledby':'now-since-heading'},
+      h('h2',{id:'now-since-heading'},'Since you last looked'),h('p',{class:'now-since-when muted'}),h('div',{class:'now-since-feed'},list))};
+    loom.events=loom.timeline(list,()=>[...list.querySelectorAll('.now-since-item')]);
+    for(const {id,label} of board)parts[id]=h('section',{id:'now-'+id,'data-now-section':id,
+      'aria-labelledby':'now-heading-'+id,tabIndex:-1},h('h2',{id:'now-heading-'+id},label),
+      // Needs you says where to answer (#977).
+      id==='needs'?h('div',{class:'now-answer-where'}):null,
+      h('div',{class:'now-table-wrap'},queueTable(false,id==='running'?workColumns:columns),h('p',{class:'now-empty muted'})));
     return [title('Now',''),h('nav',{class:'desk-metrics','aria-label':'Now sections'},cards),
       h('div',{class:'desk-filters now-filters',role:'search','aria-label':'Filter tickets'},
         h('label',{class:'desk-search'},icon('search'),search),
         projectSelect(value=>{nowView.project=value;refilter();},nowView.project),
-        select('Filter by status',nowStatuses(board),nowView.status,value=>{nowView.status=value;refilter();})),
-      h('div',{class:'now-board'},board.flatMap(({id,label})=>{
-        const section=h('section',{id:'now-'+id,'data-now-section':id,
-          'aria-labelledby':'now-heading-'+id,tabIndex:-1},h('h2',{id:'now-heading-'+id},label),
-          // Needs you comes first and says where to answer (#977).
-          id==='needs'?h('div',{class:'now-answer-where'}):null,
-          h('div',{class:'now-table-wrap'},queueTable(false,id==='running'?workColumns:columns),h('p',{class:'now-empty muted'})));
-        // What happened since this browser last looked follows Needs you (#980).
-        return id==='needs'?[section,h('section',{id:'now-since',class:'now-since','aria-labelledby':'now-since-heading'},
-          h('h2',{id:'now-since-heading'},'Since you last looked'),h('p',{class:'now-since-when muted'}),h('ul',{class:'now-since-list'}))]:[section];
-      }))];
+        select('Filter by status',nowStatuses(board),nowView.status,value=>{nowView.status=value;refilter();}),
+        button(h('span',null,'Layout'),()=>dialog.showModal(),{className:'secondary now-layout',glyph:'layout',focus:'layout','aria-label':'Layout','aria-haspopup':'dialog'})),
+      // Unless the owner moved them: Needs you first, then what happened since this browser last looked (#980).
+      h('div',{class:'now-board'},sections.map(id=>parts[id])),dialog];
   }
+  /** Arranges Now's sections and the columns of the grids, for this browser only (#1234). */
+  function layoutDialog() {
+    const lists=h('div');
+    const move=(kind,keys,key,step)=>{
+      const from=keys.indexOf(key);
+      keys.splice(from+step,0,...keys.splice(from,1));
+      saveGrid();arrange();draw();
+      const [same,other]=[step,-step].map(way=>lists.querySelector(`[data-move="${kind}:${key}:${way}"]`));
+      (same.disabled?other:same).focus();
+    };
+    const group=(kind,name,keys,names)=>h('fieldset',{class:'layout-'+kind},h('legend',null,name),h('ol',null,keys.map((key,index)=>h('li',null,h('span',null,names.get(key)),
+      [[-1,'up','↑'],[1,'down','↓']].map(([step,word,sign])=>h('button',{type:'button',class:'secondary','data-move':[kind,key,step].join(':'),
+        'aria-label':'Move '+names.get(key)+' '+word,disabled:!keys[index+step],onclick:()=>move(kind,keys,key,step)},sign))))));
+    const columnNames=new Map(columns);
+    columnNames.set('ticket','Ticket or goal').set('status','Status or stage').set('role','Current step or who').set('updated','Time').set('spend','Spend');
+    const draw=()=>lists.replaceChildren(group('sections','Sections',sections,new Map(nowParts)),group('columns','Columns, in every table',order,columnNames));
+    draw();
+    const close=()=>dialog.close();
+    const dialog=h('dialog',{class:'layout-dialog','aria-labelledby':'layout-title',onclick:event=>{if(event.target===dialog)close();}},
+      h('div',null,h('header',null,h('h2',{id:'layout-title'},'Layout'),h('button',{type:'button',class:'secondary',onclick:close},'Close')),
+        h('p',{class:'muted'},'Kept in this browser.',h('span',{class:'layout-columns'},' You can also drag a column heading to move it, or its edge to resize it.')),lists,
+        h('button',{type:'button',class:'secondary',onclick:()=>{
+          sections=nowParts.map(([key])=>key);order=[...usualOrder];
+          for(const key of Object.keys(widths)){delete widths[key];for(const col of content.querySelectorAll('col.desk-col-'+key))col.style.removeProperty('width');}
+          saveGrid();arrange();draw();
+        }},'Reset layout')));
+    return dialog;
+  }
+  /** Puts sections, headings and cells that are already on the page in the arranged order; nothing is drawn again. */
+  function arrange() {
+    const now=content.querySelector('.now-board');
+    if(now)orderChildren(now,sections.map(id=>now.querySelector(':scope > #now-'+id)),now.firstElementChild);
+    for(const table of content.querySelectorAll('.desk-table')){
+      for(const parent of [table.querySelector('colgroup'),table.tHead.rows[0],...table.querySelectorAll('[data-desk-row]')]){
+        const byKey=new Map([...parent.children].map(node=>[node.dataset.column,node]));
+        orderChildren(parent,order.map(key=>byKey.get(key)).filter(Boolean),parent.firstElementChild);
+      }
+    }
+  }
+  const arranged = shown => order.map(key=>shown.find(([name])=>name===key)).filter(Boolean);
   const sinceLabels = {delivered:['Delivered','done'],failed:['Failed','blocked'],decided:['Decided for you','attention']};
   function sinceItem(item) {
     const [label,tone] = sinceLabels[item.kind], name = [item.ticket,item.title].filter(Boolean).join(' ');
     // A decision opens its row in the Superagent action log; a delivery or a failure opens its goal.
-    const target = item.kind==='decided' ? h('a',{class:'desk-link',href:'/superagent?decision='+encodeURIComponent(decisionKey(item.row))},name)
+    const target = item.kind==='decided' ? h('a',{class:'desk-link',href:'/superagent?decision='+encodeURIComponent(decisionKey(item.row)),'data-desk-focus':'since:'+decisionKey(item.row)},name)
       : button(name,()=>openSheet({detail:item.goal}),{className:'desk-link',focus:'since:'+item.goal});
     const note = item.kind==='decided' ? item.superagent+' as owner'+(item.text!==item.title?': '+item.text:'') : item.kind==='failed' ? item.text : '';
-    return h('li',{class:'now-since-item','data-since-kind':item.kind},chip({label,tone}),
-      item.projectName?h('span',{class:'muted'},item.projectName):null,target,note?h('span',{class:'now-since-note'},note):null,
+    return h('li',{class:'now-since-item '+tone,'data-since-kind':item.kind,onclick:event=>{if (!event.target.closest('button,a')) target.click();}},chip({label,tone}),
+      h('span',{class:'now-since-project muted'},item.projectName??''),h('div',{class:'now-since-what'},target,note?h('span',{class:'now-since-note'},note):null),
       h('time',{dateTime:item.at,title:item.at,class:'muted'},clock(item.at)));
   }
-  function refreshSince(feed) {
-    const section = content.querySelector('#now-since'), key = JSON.stringify(feed);
+  /** The timeline follows the page's filters; without one it says how much happened. */
+  function refreshSince() {
+    const filtering = !!(nowView.search.trim()||nowView.project||nowView.status);
+    const feed = sinceLastLooked(snapshot,looked.since,looked.projects,8,filtering?item=>
+      nowMatches(item,sinceLabels[item.kind][0],[item.ticket,item.title,item.projectName,item.text,item.superagent]):undefined);
+    const section = content.querySelector('#now-since'), key = JSON.stringify([feed,filtering]);
     if (!section||section.dataset.key===key) return;
     section.dataset.key = key;
     const {counts} = feed;
-    const tally = [[counts.delivered,'delivered'],[counts.failed,'failed'],[counts.decided,'decided for you']]
-      .filter(([value])=>value).map(([value,word])=>value+' '+word).join(' · ');
+    const tally = filtering ? feed.total+(feed.total===1?' matching event':' matching events')
+      : [[counts.delivered,'delivered'],[counts.failed,'failed'],[counts.decided,'decided for you']]
+        .filter(([value])=>value).map(([value,word])=>value+' '+word).join(' · ');
     setText(section.querySelector('.now-since-when'),
       (feed.first?'First look from this browser: the last 24 hours':'Since '+clock(feed.since))+(tally?' · '+tally:'')+'.');
-    const empty = feed.first ? 'Nothing was delivered, failed or decided for you in the last 24 hours.' : 'Nothing new since you last looked.';
+    const empty = filtering ? 'No events match your filters.'
+      : feed.first ? 'Nothing was delivered, failed or decided for you in the last 24 hours.' : 'Nothing new since you last looked.';
     section.toggleAttribute('data-empty',!feed.items.length);
-    section.querySelector('.now-since-list').replaceChildren(...(feed.items.length?feed.items.map(sinceItem):[h('li',{class:'muted'},empty)]),
+    const list = section.querySelector('.now-since-list'), focused = list.contains(document.activeElement)&&document.activeElement.dataset.deskFocus;
+    list.replaceChildren(...(feed.items.length?feed.items.map(sinceItem):[h('li',{class:'muted'},empty)]),
       feed.more?h('li',{class:'muted'},feed.more+' more in History and the Superagent action log.'):'');
+    if (focused) restoreFocus(list,focused);
+    loom.events.update();
+  }
+  /** Whether a row or an event passes Now's three filters: its project, the word its chip shows, and every word typed. */
+  function nowMatches({project}, label, texts) {
+    const text = [label,...texts].join(' ').toLocaleLowerCase();
+    return (!nowView.project||project===nowView.project)&&(!nowView.status||label===nowView.status)&&
+      nowView.search.toLocaleLowerCase().trim().split(/\s+/).every(word=>text.includes(word));
   }
   function currentBoard() {return board;}
   /** Now filters by the status its chips show, so Stuck and Paused rows can be picked out too. */
   function nowStatuses(board) {
-    const labels = new Set(board.flatMap(({rows})=>rows.map(row=>row.chip.label)));
+    const events = sinceLastLooked(snapshot,looked.since,looked.projects).counts;
+    const labels = new Set([...board.flatMap(({rows})=>rows.map(row=>row.chip.label)),...Object.keys(sinceLabels).filter(kind=>events[kind]).map(kind=>sinceLabels[kind][0])]);
     if (nowView.status) labels.add(nowView.status);
     return [['','All statuses'],...[...labels].sort().map(label=>[label,label])];
   }
   function refreshNow(board) {
-    const words = nowView.search.toLocaleLowerCase().trim().split(/\s+/);
-    const matches = row => (!nowView.project||row.project===nowView.project)&&(!nowView.status||row.chip.label===nowView.status)&&
-      words.every(word=>[row.ticket,row.title,row.summary,row.projectName,row.chip.label,row.status,row.role,row.who,row.currentStep,row.activity].join(' ').toLocaleLowerCase().includes(word));
-    for (const {id,label,rows:all} of board) {
+    const matches = row => nowMatches(row,row.chip.label,[row.ticket,row.title,row.summary,row.projectName,row.status,row.role,row.who,row.currentStep,row.activity]);
+    for (const [index,{id,label,rows:all}] of board.entries()) {
       const items = all.filter(matches), count = items.length, places = id==='needs'?answerPlaces(items):{rows:[]};
       const card=content.querySelector(`[data-desk-focus="metric:${label}"]`), section=content.querySelector('#now-'+id);
+      const changed=card.querySelector('strong').textContent!==String(count);
       setText(card.querySelector('strong'),String(count));
       for (const part of [card,section]) part.toggleAttribute('data-empty',!count);
+      if(changed)loom.counts[index].update();
       const table=section.querySelector('table'), body=table.tBodies[0];
       table.hidden=!items.length;
       const message=section.querySelector('.now-empty');
@@ -190,18 +261,68 @@ export function desktopDashboard(root, ui) {
     }
   }
   function queueTable(sortable=true,shown=columns) {
-    const headings=shown.map(([key,label])=>{
+    const headings=arranged(shown).map(([key,label])=>{
       const name=sortable||shown!==columns?label:({role:'Current step',updated:'Time'}[key]??label);
       const control=sortable?button([name,h('span',{'aria-hidden':'true'})],()=>{
         filters.descending = key===sortColumn() ? !filters.descending : key==='updated';
         filters.sort = key;saveGrid();refreshQueue('sort:'+key);
       },{className:'desk-sort',focus:'sort:'+key}):name;
-      return h('th',{scope:'col',role:'columnheader','aria-label':name,'data-sort':key},control,resizeHandle(key,name));
+      const heading=h('th',{scope:'col',role:'columnheader','aria-label':name,title:'Drag to move this column, or press Alt and an arrow key','data-sort':key,'data-column':key},control,resizeHandle(key,name));
+      movable(heading,key);
+      return heading;
     });
     return h('table',{class:'desk-table',role:'table','aria-label':'Tickets'},
-      h('colgroup',null,shown.map(([key])=>h('col',{class:'desk-col-'+key,style:widths[key]?'width:'+widths[key]+'px':undefined}))),
+      h('colgroup',null,arranged(shown).map(([key])=>h('col',{class:'desk-col-'+key,'data-column':key,style:widths[key]?'width:'+widths[key]+'px':undefined}))),
       h('thead',{role:'rowgroup'},h('tr',{role:'row'},headings)),
       sortable?null:h('tbody',{role:'rowgroup'}));
+  }
+  /** Moves a column to where another one is; both stay in the grids that show them. */
+  function moveColumn(key, to) {
+    const place = order.indexOf(to);
+    order.splice(order.indexOf(key),1);
+    order.splice(place,0,key);
+    saveGrid();arrange();
+  }
+  /** A heading moves with the mouse or a pen, or with Alt and an arrow key from its controls. A finger scrolls; the Layout panel serves it. */
+  function movable(heading, key) {
+    const siblings = () => [...heading.parentElement.children];
+    let dragged = false;
+    heading.addEventListener('pointerdown',event=>{
+      dragged = false;
+      if (event.button!==0||event.pointerType==='touch'||event.target.closest('.desk-resize')) return;
+      const from = event.clientX;
+      let over = heading;
+      const aim = next => {
+        if (over!==next) over.classList.remove('desk-drop');
+        over = next;
+        over.classList.toggle('desk-drop',over!==heading);
+        heading.classList.add('desk-moving');
+      };
+      const move = other => {
+        if (!dragged&&Math.abs(other.clientX-from)<6) return;
+        // Taken only now: a plain click must still reach the sort button.
+        if (!dragged) {dragged = true;heading.setPointerCapture(event.pointerId);}
+        aim(siblings().find(node=>{const {left,right} = node.getBoundingClientRect();return other.clientX>=left&&other.clientX<right;})??over);
+      };
+      const stop = drop => {
+        ended.abort();
+        heading.classList.remove('desk-moving');over.classList.remove('desk-drop');
+        if (drop&&dragged&&over!==heading&&over.isConnected) moveColumn(key,over.dataset.column);
+      };
+      const ended = new AbortController(), {signal} = ended;
+      addEventListener('pointermove',move,{signal});
+      addEventListener('pointerup',()=>stop(true),{signal});
+      addEventListener('pointercancel',()=>stop(false),{signal});
+      addEventListener('keydown',other=>{if (dragged&&other.key==='Escape') {other.preventDefault();other.stopPropagation();stop(false);}},{signal,capture:true});
+    });
+    heading.addEventListener('click',event=>{if (dragged) {dragged = false;event.preventDefault();event.stopPropagation();}},true);
+    heading.addEventListener('keydown',event=>{
+      const step = {ArrowLeft:-1,ArrowRight:1}[event.key];
+      if (!step||!event.altKey) return;
+      event.preventDefault();event.stopPropagation(); // Alt and an arrow is also the browser's Back
+      const list = siblings(), next = list[list.indexOf(heading)+step], control = document.activeElement;
+      if (next) {moveColumn(key,next.dataset.column);control.focus();}
+    },true);
   }
   function setWidth(key, pixels) {
     widths[key] = Math.round(Math.max(minColumn,pixels));
@@ -253,15 +374,17 @@ export function desktopDashboard(root, ui) {
       {className:'desk-ticket',focus:'row:'+row.id});
     const node = h('tr',{role:'row','data-desk-row':row.id,class:row.sub?'desk-contributor':undefined,
       onclick:event=>{if (!event.target.closest('button,a')) {ticket.focus();ticket.click();}}},
-      shown.map(([key,label])=>h('td',{role:'cell',class:'desk-cell-'+key},
+      arranged(shown).map(([key,label])=>h('td',{role:'cell',class:'desk-cell-'+key,'data-column':key},
         now?null:h('span',{class:'desk-field-label','aria-hidden':'true'},label),
         h('div',{class:key==='activity'?'desk-cell-value desk-activity-cell':'desk-cell-value'},key==='ticket'?ticket:null))));
     node.row = row;
+    // By name and not by place: the owner may have moved the columns.
+    node.values = Object.fromEntries([...node.cells].map(cell=>[cell.dataset.column,cell.lastElementChild]));
     return node;
   }
   function updateRow(node, row, now=false, place=undefined) {
     node.row = row;
-    const [ticket,project,status,role,activity,updated,spend] = [...node.cells].map(cell=>cell.lastElementChild);
+    const {ticket,project,status,role,activity,updated,spend} = node.values;
     const link = ticket.firstElementChild;
     setText(link.firstElementChild,row.ticket||(now||row.goal?.state==='planning'?'':'—'));
     if (link.firstElementChild.title!==(row.ticket??'')) link.firstElementChild.title = row.ticket??'';
@@ -489,7 +612,7 @@ export function desktopDashboard(root, ui) {
   }
   function showProjects(block, queue, full) {
     graph ??= projectGraphPanel({...ui,
-      foot:()=>getComputedStyle(rail).position==='fixed' ? rail.offsetHeight : 14+Math.ceil(document.getElementById('state').getBoundingClientRect().height)});
+      foot:()=>getComputedStyle(rail).position==='fixed' ? rail.offsetHeight : innerWidth<1024 ? 0 : 14+Math.ceil(document.getElementById('state').getBoundingClientRect().height)});
     if (graph.root.parentNode!==content) content.replaceChildren(h('header',{class:'desk-projects-head'}),graph.root);
     replaceKeepingScroll(content.firstElementChild,projectsHead(block));
     graph.update({project:block,graph:projectGraph(snapshot,block.id,queue),note:queue?.note,full});
@@ -512,7 +635,7 @@ export function desktopDashboard(root, ui) {
   function projectDetailsPage(block,details,days,selection) {
     if(!block)return [title('Project','',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
     return [
-      title(block.name,'',h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Project graph')),
+      title(block.name,'',h('a',{href:'/usage?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Usage'),h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link'},'Project graph')),
       ...projectPage(h,{details,snapshot,id:block.id,days,now:Date.now(),selection,selectMetric:ui.selectMetric,openTicket:openSheet,
         rulesState:rulesState(hashParams()),selectRules:ui.selectRules,
         windowControl:select('Stats window',[['7','7 days'],['30','30 days']],String(days),ui.statsWindow)}),
@@ -536,10 +659,21 @@ export function desktopDashboard(root, ui) {
     const queue = page==='projects'&&block ? trackerQueue(block.id) : undefined;
     const nowProjects=scopedProject?[scopedProject]:blocks;
     board=page==='now'?nowBoard(snapshot,nowProjects,new Map(nowProjects.map(({id})=>[id,trackerQueue(id)])),Date.now()):undefined;
-    const feed=page==='now'?sinceLastLooked(snapshot,ui.lookedSince(),nowProjects):undefined;
+    looked=page==='now'?{since:ui.lookedSince(),projects:nowProjects}:undefined;
+    const feed=looked?sinceLastLooked(snapshot,looked.since,looked.projects):undefined;
     const needs = blocks.reduce((sum,block)=>sum+block.needsCount,0);
     const full = hashParams().get('full')==='1'&&page==='projects';
     drawRail(needs,full);
+    if(page!=='now'){loom?.dispose();loom=undefined;}
+    if(page==='usage'){
+      root.dataset.view=page;
+      signature=undefined;
+      usage??=usagePage(content,{...ui,openUsage(next) {nextTab='usage';openSheet(next);}});
+      usage.update(view);
+      return;
+    }
+    usage?.dispose();
+    usage=undefined;
     const attention = page==='needs'?attentionData():undefined;
     const options = blocks.map(({id,name,mark})=>[id,name,mark]);
     const key = JSON.stringify(page==='projects'
@@ -580,12 +714,12 @@ export function desktopDashboard(root, ui) {
         :page==='project'?projectDetailsPage(block,details,days,metric):attention?needsPage(attention):tablePage();
       replaceKeepingScroll(content,section.filter(Boolean));
     }
-    if(board){refreshNow(board);refreshSince(feed);}
+    if(board){refreshNow(board);refreshSince();}
     if (content.querySelector('.desk-table-wrap')) refreshQueue();
     if (focus) restoreFocus(content,focus,selection);
   }
   function queueKeys(event) {
-    if (root.hidden||!document.getElementById('sheet').hidden||event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||
+    if (root.hidden||!document.getElementById('sheet').hidden||document.querySelector('dialog[open]')||event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||
         event.target.closest?.('input,textarea,select,[contenteditable]')||!content.querySelector('.desk-table')) return;
     const key = event.key.toLowerCase();
     if (key==='/') {
@@ -614,11 +748,14 @@ export function desktopDashboard(root, ui) {
   return {
     render,
     unmount(signedOut) {
+      usage?.dispose(); usage=undefined;
+      loom?.dispose(); loom=undefined;
+      pipelineLoom?.dispose(); pipelineLoom=undefined;
       document.removeEventListener('keydown',queueKeys);
       rail.replaceChildren();content.replaceChildren();
       signature = railSignature = undefined;
       delete root.dataset.view;
-      page = blocks = snapshot = board = undefined;rows = [];
+      page = blocks = snapshot = board = looked = undefined;rows = [];
       if (signedOut) {
         graph?.clear();
         filters.search = filters.project = filters.status = '';
@@ -635,11 +772,16 @@ export function desktopDashboard(root, ui) {
     },
     selectDetail(goal,outcome) {
       const key = goal.id+'/'+(outcome?.key??'');
-      if (detailKey!==key) {detailKey=key;detailTab='pipeline';}
+      if (detailKey!==key||nextTab) {detailKey=key;detailTab=nextTab??'pipeline';nextTab=undefined;}
       return detailTab;
     },
     detail(goal,outcome,presentation) {
-      return ticketDetail(ui,{goal,outcome,...presentation,tab:detailTab,setTab(value) {detailTab=value;ui.render();}});
+      pipelineLoom?.dispose();
+      const sheet = ticketDetail(ui,{goal,outcome,...presentation,usageTab,tab:detailTab,setTab(value) {detailTab=value;ui.render();}});
+      const lanes = sheet.querySelector('.desk-lanes');
+      pipelineLoom = lanes?createLoom({inSheet:true}):undefined;
+      pipelineLoom?.pipeline(lanes,[...lanes.querySelectorAll('.desk-step')]);
+      return sheet;
     },
     queuedTicket(id) {return board?.find(section=>section.id==='queued')?.rows.find(row=>row.id===id&&row.url);},
     queuedDetail(row) {
@@ -652,7 +794,7 @@ export function desktopDashboard(root, ui) {
   };
 }
 
-function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab}) {
+function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,usageTab,tab,setTab}) {
   const {h,external,openSheet,needBlock,activityBlock,decidedLine,decisionDetail,requestTickets,splitLine,helpFor,
     reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,withEarlier,commitLink,live} = ui;
   const item = outcome??(goal.outcomes.length===1 ? goal.outcomes[0] : goal);
@@ -680,7 +822,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
   const context = (heading, ...children) => ui.kept(owner+':context:'+heading,{class:'desk-context-section',open:true},
     h('summary',null,heading),...children);
   const recent = activityBlock(item) ?? (item!==goal && goal.outcomes.length===1 ? activityBlock(goal) : null);
-  const tabs = [['pipeline','Pipeline'],['events','Event history'],['evidence','Evidence']];
+  const tabs = [['pipeline','Pipeline'],['events','Event history'],['evidence','Evidence'],['usage','Usage']];
   const showTab = (next, focus=true) => {
     setTab(next);
     if (focus) queueMicrotask(()=>document.querySelector(`#desk-detail [data-detail-tab="${next}"]`)?.focus());
@@ -720,7 +862,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
       item.next&&!cases.length&&item.state!=='delivered'?h('p',{class:'muted desk-next'},item.next):null,
       guardObservationLine(item.observedGuardDenials),
       outcome&&goal.outcomes.length>1
-        ? h('p',{class:'in-request'},'In request: ',h('strong',null,goal.title),' ',button('Open the whole request',()=>open(goal)))
+        ? h('p',{class:'in-request'},'In goal: ',h('strong',null,goal.title),' ',button('Open the whole goal',()=>open(goal)))
         : !outcome&&goal.outcomes.length>1
           ? h('div',{class:'desk-request-progress'},goal.split?splitLine(goal):h('p',{class:'muted'},splitProgress(goal)))
           : null),
@@ -730,7 +872,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
       h('div',{class:'desk-detail-main'},h('div',{class:'desk-detail-tabs',role:'tablist','aria-label':'Ticket detail',
         onkeydown:event=>{
           const index = tabs.findIndex(([key])=>key===tab);
-          const next = {ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[event.key];
+          const next = {ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
           if (next!==undefined) {event.preventDefault();showTab(tabs[next][0]);}
         }},tabs.map(([key,name])=>button(name,()=>showTab(key),{id:'desk-tab-'+key,'data-detail-tab':key,'data-keep':'tab:'+key,role:'tab',
           'aria-selected':String(tab===key),'aria-controls':'desk-ticket-panel',tabIndex:tab===key?0:-1}))),
@@ -781,6 +923,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
                 })) : null));
           }))))) : null,
         tab==='events' ? eventHistory(ui,{...item,pipeline}) : null,
+        tab==='usage' ? usageTab.show(goal,outcome) : null,
         tab==='evidence' ? h('div',{class:'desk-evidence'},
           value.headlineText?h('p',{class:'desk-evidence-result '+value.tone},value.headlineText):null,
           item.next&&item.state!=='delivered'?h('p',null,h('strong',null,'Next: '),item.next):null,
@@ -795,6 +938,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,tab,setTab})
       requests),
       h('aside',{class:'desk-context','aria-label':'Ticket context'},
         h('h3',{class:'desk-context-heading'},'Context'),
+        h('a',{class:'desk-link',href:'/usage?'+new URLSearchParams({project:goal.project,goal:goal.id,...(outcome?{ticket:outcome.key}:{})})},'Usage report'),
         context('Worker output',finishedWorkerBlock(item)??recent??h('p',{class:'muted'},'No worker output recorded.'),
           item.team?.map(member=>h('p',{class:'desk-team-line'},h('strong',null,member.name),member.tail?' · '+member.tail.text:null)),
           workers.length?h('ul',{class:'desk-models','aria-label':'Live worker models'},workers.map(worker=>h('li',null,

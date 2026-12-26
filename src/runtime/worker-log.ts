@@ -121,7 +121,7 @@ export function lastWorkerExit(events:WorkerEvent[],{includeClean=true}={}):stri
     ? workerTerminalExit({exit_code:exit.code??undefined,signal:exit.signal??undefined}).reason : exit.reason;
   const status=reason===`exited with ${code}, cause unknown`?'':` (${result})`;
   return workerLine(stripVTControlCharacters(
-    `Last Factory worker exit at ${exit.at}${status}: ${reason}${exit.detail?' — '+exit.detail:''}`));
+    `Last Crucible worker exit at ${exit.at}${status}: ${reason}${exit.detail?' — '+exit.detail:''}`));
 }
 
 export function isCleanWorkerStop(reason:string|undefined):boolean {

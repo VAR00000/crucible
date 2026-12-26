@@ -66,5 +66,5 @@ test('a command refuses two separate homes with a message instead of picking one
  mkdirSync(join(localAppData,'herdr-factory'));mkdirSync(join(localAppData,'crucible'));
  const run=cli('cli.ts',repo,localAppData,'status');
  assert.equal(run.status,1);
- assert.match(run.stderr,/Both .*crucible and .*herdr-factory exist as separate Factory homes/);
+ assert.match(run.stderr,/Both .*crucible and .*herdr-factory exist as separate Crucible homes/);
 });

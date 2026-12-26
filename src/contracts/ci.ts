@@ -1,12 +1,13 @@
 export interface CiCheckFields {
   kind: 'ci';
   name: string;
-  provider: 'github-actions';
+  provider: 'github-actions' | 'azure-pipelines';
   branchPrefix: string;
   workflow: string;
   timeoutMs?: number;
 }
 export interface CiExport {
+  /** owner/repository on GitHub, organization/project/repository on Azure DevOps. */
   repository: string;
   base: string;
   author: string;
@@ -18,9 +19,9 @@ export interface CiRun {
   url: string;
   github?: GitHubRunStatus;
 }
-/** GitHub's observation, separate from the Runner's check verdict. */
+/** The CI service's observation in GitHub's words, separate from the Runner's check verdict. Azure Pipelines uses it too. */
 export interface GitHubRunStatus {status:string; conclusion?:string; startedAt?:string}
-export interface CiJobEvidence {id?:number; name:string; steps?:string[]; tail?:string; logGap?:string}
+export interface CiJobEvidence {id?:number|string; name:string; steps?:string[]; tail?:string; logGap?:string}
 export interface CiRequest {
   check: CiCheck;
   repo: string;

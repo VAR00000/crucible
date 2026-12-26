@@ -4,7 +4,7 @@ import {factoryObligation,factoryObligationFinding} from './factory-obligation.t
 import {validPrototype} from '../project/prototype-delivery.ts';
 import {contractFile,parseProjectContract} from '../project/project-contract.ts';
 import {validSecurity} from '../checks/review-obligations.ts';
-import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSpec } from '../store.ts';
+import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSize,TicketSpec } from '../store.ts';
 import type {IntakeReply} from '../state/intake-reply.ts';
 import {validatePlan} from '../state/plan-validation.ts';
 export {validatePlan} from '../state/plan-validation.ts';
@@ -39,9 +39,25 @@ export function keepsPlanOnly({asked,before,start,goAhead}:
 
 // Both native tools and the runner enforce one reply format before retaining it.
 export type {IntakeReply};
+/** Only the usage report reads the size, so a missing or unknown one never costs another planning turn. */
+const plannedSize=(size:unknown)=>(['XS','S','M','L','XL'] as const).find(option=>option===size);
+function sizedPlan(plan:unknown):unknown{
+  return Array.isArray(plan)?plan.map(item=>{
+    if(!item||typeof item!=='object'||!Object.hasOwn(item,'size')||plannedSize(item.size))return item;
+    const {size:_,...rest}=item;
+    return rest;
+  }):plan;
+}
+/** The estimate made before work began is the one to compare with, so planning a started ticket again keeps it. */
+export function keepPlannedSizes(before:Pick<Intake,'brief'|'plan'|'deliveryStartAt'>,next:Pick<Intake,'brief'|'plan'>):Pick<Intake,'brief'|'plan'>{
+  if(!before.deliveryStartAt)return next;
+  const kept=<T extends {size?:TicketSize}>(item:T,earlier?:{size?:TicketSize}):T=>earlier?.size?{...item,size:earlier.size}:item;
+  return {brief:next.brief&&kept(next.brief,before.brief),plan:next.plan?.map(item=>kept(item,before.plan?.find(old=>old.key===item.key)))};
+}
 /**
  * Use the recorded validation version when reading a retained reply. Version 3 accepts the current submission shapes.
  */
+
 export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3,security:securityRequired=false}:{version?:1|2|3;security?:boolean}={}):IntakeReply{
   if(typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||typeof result.ready!=='boolean')
     throw Error('Intake needs a message, retained notes and readiness');
@@ -56,12 +72,13 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   const returnedBrief=result.brief as (NonNullable<Intake['brief']>&{plan?:Intake['plan']})|undefined;
   if(result.plan!==undefined&&returnedBrief?.plan!==undefined&&JSON.stringify(result.plan)!==JSON.stringify(returnedBrief.plan))
     throw Error('Intake returned conflicting plans');
-  const plan=(result.plan!==undefined?result.plan:returnedBrief?.plan) as Intake['plan'];
+  const plan=sizedPlan(result.plan!==undefined?result.plan:returnedBrief?.plan) as Intake['plan'];
   // Every assignment is a change assignment that may end with an empty diff; a legacy effect is ignored.
   const ticket=validTicket(returnedBrief?.ticket);
   const documents=validDocuments(returnedBrief?.documents),changesDecision=validChangesDecision(returnedBrief?.changesDecision);
   const briefInputs=validInputs(returnedBrief?.inputs),prototype=validPrototype(returnedBrief?.prototype,returnedBrief),security=validSecurity(returnedBrief?.security);
-  const brief=returnedBrief?{outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(prototype?{prototype}:{}),...(briefInputs?{inputs:briefInputs}:{}),...(security?{security}:{})}:undefined;
+  const size=plannedSize(returnedBrief?.size);
+  const brief=returnedBrief?{...(size?{size}:{}),outcome:returnedBrief.outcome,acceptance:returnedBrief.acceptance,dependencies:returnedBrief.dependencies,...(ticket?{ticket}:{}),...(documents?{documents}:{}),...(changesDecision?{changesDecision}:{}),...(prototype?{prototype}:{}),...(briefInputs?{inputs:briefInputs}:{}),...(security?{security}:{})}:undefined;
   const caseQuestion=version===3&&typeof result.caseQuestion==='string'&&!ready?result.caseQuestion:undefined;
   if((ready||caseQuestion)&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
     ||!Array.isArray(brief.acceptance)||!brief.acceptance.length||brief.acceptance.some(item=>typeof item!=='string'||!item.trim())
@@ -205,13 +222,13 @@ export function validInputs(value:unknown):InputForm[]|undefined{
 }
 
 /**
- * The recorded invariants an outcome explicitly changes: numbers in ARCHITECTURE.md, or IDs of named rules in
- * docs/invariants (such as "LEDGER-001"), stored as the named rule's verdict number.
+ * The recorded invariants an outcome explicitly changes: numbers in ARCHITECTURE.md, or IDs of named invariants in
+ * docs/invariants (such as "LEDGER-001"), stored as the named invariant's verdict number.
  */
 export function validChangesDecision(value:unknown):number[]|undefined{
   if(value===undefined||value===null||Array.isArray(value)&&!value.length)return;
   if(!Array.isArray(value)||value.some(item=>typeof item==='string'?!NAMED_INVARIANT_ID.test(item.trim()):!Number.isSafeInteger(item)||item<1))
-    throw Error('changesDecision needs the numbers of the recorded invariants the outcome changes, or the IDs of named rules, for example [2] or ["LEDGER-001"]');
+    throw Error('changesDecision needs the numbers of the recorded invariants the outcome changes, or the IDs of named invariants, for example [2] or ["LEDGER-001"]');
   return [...new Set(value.map(item=>typeof item==='string'?namedInvariantIndex(item.trim()):item as number))];
 }
 

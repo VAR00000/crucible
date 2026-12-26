@@ -1,7 +1,7 @@
-import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost} from '../runtime/invocation-cost.ts';
-import {assertTemporalIssueSources,captureGithubIssue,githubIssueRequest,retainIssue} from '../project/issues.ts';
+import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost,recordHostedDeveloper} from '../runtime/invocation-cost.ts';
+import {assertTemporalIssueSources,captureIssue,issueRequest,retainIssue} from '../project/issues.ts';
 import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../checks/architecture.ts';
-import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult} from '../agents/herdr.ts';
+import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult,sameLaunch} from '../agents/herdr.ts';
 import {sharedCheckActive} from '../runtime/shared-check.ts';
 import {retainedNativeModel} from '../agents/native-worker-model.ts';
 import {readNativeRoleCheckpoint} from '../agents/native-role-resume.ts';
@@ -16,6 +16,7 @@ import {dirname,join} from 'node:path';
 import {insidePath} from '../platform/path-identity.ts';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
+import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {clearPublication,jointPublicationExpired,publicationGoalClosed,publicationOwnership,recordPublicationOutcome,reservePublication} from './publication-ownership.mjs';
 import {beginPublication,publicationGoal,sweepClosedPublication} from './publication-sweep.mjs';
@@ -214,7 +215,7 @@ const sameVerdict=(current,recorded)=>isDeepStrictEqual({...current,followUps:un
 
 export async function canRetainCheckReview(spec,verdict,sourceMvp){
   try{
-    if(readFileSync(join(spec.directory,'invocation.json'),'utf8')!==JSON.stringify(spec))return false;
+    if(!sameLaunch(readFileSync(join(spec.directory,'invocation.json'),'utf8'),spec))return false;
     const observed=readInvocationResult(spec);
     if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return false;
     const current=await readVerification(spec,verdict.candidate,verdict.base,sourceMvp,true);
@@ -400,7 +401,7 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
       return {...await contributionVerdict(true,[],[]),ticketCriteria};
     }
     return await contributionVerdict(pass,!pass&&!findings.length?[unspecifiedSourceFinding]:findings,findings);
-  }catch(error){return rejected([`Independent verification is unresolved: ${error.message}`]);}
+  }catch(error){return {...rejected([`Independent verification is unresolved: ${error.message}`]),...(error instanceof RoleFormatError?{unstructured:true}:{})};}
 }
 
 // Only route findings with explicit, tracked locations wholly outside the reviewed diff.
@@ -480,7 +481,7 @@ export async function prepareReconciledReview(previous,current){
   try{
     const {verifier,verification,sourceMvp}=previous;
     if(!verification.pass||previous.policyHash!==current.policyHash||verification.base===current.base||
-      readFileSync(join(verifier.directory,'invocation.json'),'utf8')!==JSON.stringify(verifier)) return;
+      !sameLaunch(readFileSync(join(verifier.directory,'invocation.json'),'utf8'),verifier)) return;
     const observed=readInvocationResult(verifier);
     if(observed.state!=='completed'||observed.exitCode!==0||observed.failure||observed.failureCode)return;
     const input=readInvocationInput(verifier),marker='\n\nVerification candidate:\n';
@@ -589,7 +590,7 @@ export async function stopPublication(owner,review,candidate){
   context.heartbeat({stoppingPublication:owner.id});
   const directory=foldCase(realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   const database=join(directory,'herdr-factory-owner.sqlite');
-  const lock=existsSync(database)?new DatabaseSync(database,{readOnly:true}):undefined;
+  const lock=existsSync(database)?openReadOnlyDatabase(database):undefined;
   let reservation;
   try{
     const row=lock?.prepare('SELECT document FROM ownership WHERE id=1').get();
@@ -954,13 +955,13 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     const required=[...(configured??[]),...(review.checks??[])];
     const ciChecks=current.ciChecks??[];
     if(!isDeepStrictEqual(current.ciChecks,policy.ciChecks)||(outcome.ciChecks?.length??0)!==ciChecks.length)
-      throw Error('Required remote CI evidence is incomplete');
+      throw Error('Required hosted CI evidence is incomplete');
     for(const [index,check] of ciChecks.entries()){
       const receipt=outcome.ciChecks[index];
       if(receipt.status!=='passed'||receipt.conclusion!=='success'||!receipt.run||receipt.candidate!==candidate||receipt.base!==base||
         receipt.policyHash!==current.policyHash||!isDeepStrictEqual(receipt.check,check)||!(/^[a-f0-9-]{36}$/.test(receipt.identity))||
         receipt.branch!==ciBranch(check,receipt.identity)||!matchesRemoteCiReceipt(verifier.directory,`ci-${receipt.identity}.json`,receipt))
-        throw Error('Required remote CI evidence is stale');
+        throw Error('Required hosted CI evidence is stale');
     }
     const reconciled=review.candidateChecksBase!==undefined;
     if(reconciled&&(!review.concurrentDelivery||review.candidateChecksBase===base))
@@ -1260,7 +1261,7 @@ export async function executeInvocation(scheduled,admission){
   const heartbeat=globalThis.setInterval(beat,1000);
   try{
     // This also intercepts intake commands already recorded with a bare gh executable.
-    const issue=context.info.workflowType==='intakeTurnWorkflow'&&githubIssueRequest(scheduled.args);
+    const issue=context.info.workflowType==='intakeTurnWorkflow'&&issueRequest(scheduled.args);
     if(issue){
       const projects=[scheduled.cwd];
       if(state){
@@ -1268,7 +1269,7 @@ export async function executeInvocation(scheduled,admission){
         try {projects.push(...store.projects().map(project=>project.repo));}
         finally {store.close();}
       }
-      const source=await captureGithubIssue(issue,scheduled.id,scheduled.directory,projects,undefined,context.cancellationSignal);
+      const source=await captureIssue(issue,scheduled.id,scheduled.directory,projects,undefined,context.cancellationSignal);
       context.cancellationSignal.throwIfAborted();
       return {state:'completed',directory:source.directory,exitCode:source.status==='read'?0:1};
     }
@@ -1295,8 +1296,8 @@ export async function executeInvocation(scheduled,admission){
     if(pauseRecorded())return await settlePause();
     if(recoveredStop())
       return {state:'unavailable',directory:invocation.directory,failure:stopped.message,failureCode:VERIFIER_TRANSPORT_STOPPED,...execution};
-    const finishCost=()=>{
-      if(state)try{finishInvocationCost(state,invocation);}
+    const finishCost=settled=>{
+      if(state)try{finishInvocationCost(state,invocation,settled);}
       catch(error){workerLogger(state)('cost-finish',{invocation:invocation.id,reason:String(error)});}
     };
     // The fence proves that no try started the role and that none will, so its owner can run it again or ask.
@@ -1309,7 +1310,8 @@ export async function executeInvocation(scheduled,admission){
     };
     if(!hosted)try{recordBackendRebind(invocation,await currentBackendSelection(invocation));}
     catch(error){return await neverStarted(error);}
-    const provider=hosted?'claude':effectiveProvider(invocation),controlledWait=!!provider;
+    const hostedRunner=hosted&&(invocation.remoteWriter.runner??'claude');
+    const provider=hostedRunner||effectiveProvider(invocation),controlledWait=!!provider;
     const waitControl=join(invocation.directory,'provider-wait-control.json');
     const writeWaitControl=value=>{
       const staging=waitControl+'.tmp';
@@ -1333,13 +1335,16 @@ export async function executeInvocation(scheduled,admission){
       }
     }:undefined;
     if(hosted)try{
-      return await executeRemoteWriter(state,invocation,context,details=>{remoteWriter=details;beat();},()=>{
+      const ended=await executeRemoteWriter(state,invocation,context,details=>{remoteWriter=details;beat();},()=>{
         try{costCheck?.();}
         catch(error){if(error!==budgetBlocked)throw error;return budgetReason??budgetBlocked.message;}
       });
+      if(ended.state==='completed')try{recordHostedDeveloper(invocation,hostedRunner);}
+      catch(error){workerLogger(state)('cost-finish',{invocation:invocation.id,reason:String(error)});}
+      return ended;
     }finally{
-      // A remote writer reports no provider usage here: once it settles, its admission is no longer in flight.
-      finishCost();
+      // A hosted Developer reports no provider usage here: once it settles, its admission is no longer in flight.
+      finishCost(!context.cancellationSignal.aborted);
     }
     let lostLaunch;
     const planningRules=invocation.planningArchitectureRules;
@@ -1738,7 +1743,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   const manifest=join(invocation.directory,'invocation.json');
   if(context.info.activityType==='stopInvocation' && await noLaunchAtOverlongLocation(adapter,invocation))return finish('unstarted');
   if(recovered){
-    if(existsSync(manifest)?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
+    if(existsSync(manifest)?!sameLaunch(readFileSync(manifest,'utf8'),invocation):hasNativeLaunchEvidence(invocation.directory))
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     // The wrapper can publish process records before competing for startup.
     // Only the startup decision determines whether role work still needs stopping.
@@ -1754,7 +1759,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
   const heartbeat=globalThis.setInterval(()=>context.heartbeat({stopping:invocation.id}),1000);
   try{
     const retainedManifest=existsSync(manifest);
-    if(retainedManifest?readFileSync(manifest,'utf8')!==JSON.stringify(invocation):hasNativeLaunchEvidence(invocation.directory))
+    if(retainedManifest?!sameLaunch(readFileSync(manifest,'utf8'),invocation):hasNativeLaunchEvidence(invocation.directory))
       throw Error('Invocation launch needs reconciliation before cancellation can be acknowledged');
     if(!fenced&&!recovered&&context.info.activityType==='stopInvocation'&&!exceedsWindowsComponentLimit(invocation.directory)&&
       await launchIsOver(adapter,invocation))return finish('unstarted');

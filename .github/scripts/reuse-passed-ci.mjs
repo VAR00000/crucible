@@ -2,6 +2,8 @@
 // run skips its test jobs and points to that pass. A release goes through several commits with the same files (the CI
 // export, `next`, the release pull request, `main`), and tests its files once. Tests repeat when a
 // public release came out since that pass or the pass is over 24 hours old. When the lookup itself fails, the tests run.
+// When only test files that nothing else uses differ from an earlier run, only the shards that hold them and the jobs that
+// failed there run again; the others keep the earlier result.
 // It lives in .github/ because a CI export takes that folder from its base: a candidate never decides whether it is tested.
 import {execFileSync} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
@@ -15,12 +17,32 @@ const rerunWindowMs = 30 * 24 * 3600_000;
 const legsFailedArtifact = 'windows-legs-failed';
 // Only these branches hold commits with a PUBLISHED marker, whose date can differ between two commits of one release.
 const markedBranches = ['next', 'main', 'canary'];
+// A run that kept jobs of an earlier one names it in this artifact.
+const carriedArtifact = 'carried-from-';
+const testFile = /^test\/(?:temporal\/(?:deploy\/)?)?[^/]+\.test\.(?:ts|mjs)$/;
+const shardJob = /^(suite|linux) \((\d+)\)$/;
+// They name test files without reading them, or belong to the type check, which always runs.
+const listings = [':!*.json', ':!*.md', ':!test/full-suite*', ':!*test-changed*'];
 
 /** The tree of `commit` without its root PUBLISHED marker, which is also the tree of a CI export of the same private commit. */
 export function unmarkedTree(git, commit) {
   const rows = git(['ls-tree', '-z', commit]).split('\0').filter(row => row && row.slice(row.indexOf('\t') + 1) !== marker);
   return git(['mktree', '-z', '--missing'], {input: rows.map(row => row + '\0').join('')}).trim();
 }
+
+const earliest = jobs => Math.min(...jobs.map(job => Date.parse(job.started_at)));
+// `fast` runs on manual dispatch only. A rerun lists the jobs it kept with their first start time.
+const jobsOf = (github, id) => github('actions/runs/'+id+'/jobs?per_page=100').jobs.filter(job => job.name !== 'fast');
+const artifactsOf = (github, id) => github('actions/runs/'+id+'/artifacts?per_page=100').artifacts;
+// GitHub lists the artifacts of every attempt. Only those of the upgrade job that counts matter: a rerun of the failed
+// jobs keeps that job from an earlier attempt, and a full rerun replaces it.
+const legFailed = (artifacts, upgrade) => artifacts.some(artifact => artifact.name.startsWith(legsFailedArtifact) &&
+  !(Date.parse(artifact.created_at) < Date.parse(upgrade.started_at)));
+
+// The upgrade job installs the newest published releases, so a release published since a pass needs a new run. The
+// stable release of these very files does not: a release then never invalidates its own pass.
+const newestRelease = (github, isOwn) => Math.max(0, ...github('releases?per_page=100')
+  .filter(release => !release.draft && !isOwn(release.tag_name)).map(release => Date.parse(release.published_at)));
 
 const rootEntries = rows => rows.filter(row => !row.endsWith('\t'+marker)).sort().join('\n');
 
@@ -48,48 +70,114 @@ export function passedRun({git, github, commit, now = Date.now()}) {
   const sameFiles = run => run.head_commit?.tree_id === tree ||
     (markedBranches.includes(run.head_branch) && !!run.head_commit?.tree_id && holdsTree(run.head_commit.tree_id));
   const own = 'v'+JSON.parse(git(['show', commit+':package.json'])).version;
-  // The upgrade job installs the newest published releases, so a release published since a pass needs a new run. The
-  // stable release of these very files does not: a release then never invalidates its own pass.
-  const newestRelease = () => Math.max(0, ...github('releases?per_page=100')
-    .filter(release => !release.draft && !(release.tag_name === own && holdsTree(own))).map(release => Date.parse(release.published_at)));
   let released;
   for (const run of candidates()) {
     // The last attempt started before the pass could count: skip it without asking for its jobs.
     if (Date.parse(run.run_started_at) <= now - maxAgeMs) continue;
     if (run.path?.split('@')[0] !== ciWorkflow || run.event !== 'push' || run.status !== 'completed' || run.conclusion !== 'success') continue;
     if (!sameFiles(run)) continue;
-    // `fast` runs on manual dispatch only. A rerun lists the jobs it kept with their first start time.
-    const jobs = github('actions/runs/'+run.id+'/jobs?per_page=100').jobs.filter(job => job.name !== 'fast');
+    const ran = jobsOf(github, run.id), artifacts = artifactsOf(github, run.id);
+    const from = artifacts.find(artifact => artifact.name.startsWith(carriedArtifact))?.name.slice(carriedArtifact.length);
+    // Its gate accepted a skipped job only when the earlier run passed it. The age of that evidence counts too.
+    const earlier = from ? jobsOf(github, from).filter(job => job.conclusion === 'success') : [];
+    const jobs = ran.map(job => from && job.conclusion === 'skipped' ? earlier.find(({name}) => name === job.name) ?? job : job);
     const upgrade = jobs.find(job => job.name === 'upgrade');
     if (!upgrade || jobs.some(job => job.conclusion !== 'success')) continue;
-    const tested = Math.min(...jobs.map(job => Date.parse(job.started_at)));
+    const tested = earliest([...jobs, ...earlier]);
     if (!(tested > now - maxAgeMs)) continue;
-    released ??= newestRelease();
+    released ??= newestRelease(github, tag => tag === own && holdsTree(tag));
     if (!(released < tested)) continue;
-    const artifacts = github('actions/runs/'+run.id+'/artifacts?per_page=100').artifacts;
-    // GitHub lists the artifacts of every attempt. Only those of the upgrade job that counts matter: a rerun of the failed
-    // jobs keeps that job from an earlier attempt, and a full rerun replaces it.
-    if (artifacts.some(artifact => artifact.name.startsWith(legsFailedArtifact) &&
-      !(Date.parse(artifact.created_at) < Date.parse(upgrade.started_at)))) continue;
+    if (legFailed(artifacts, upgrade)) continue;
     return run;
   }
+}
+
+/**
+ * What an earlier run already answers when only test files differ from it: its ID, the shards that have to run on each
+ * platform, and the other jobs that need not. Undefined means a full run. Everything else must be identical, so the
+ * shards hold the same files, and no other code may use a changed one. Failed shards of the earlier run run again.
+ * The one test that reads all test files, harness-guard, runs in `check`, which always runs.
+ */
+export function carriedRun({git, github, log, commit, now = Date.now()}) {
+  const local = new Map(git(['ls-tree', '-r', '-z', commit]).split('\0').filter(Boolean).map(row => {
+    const [meta, path] = row.split('\t'), [mode, , sha] = meta.split(' ');
+    return [path, mode+' '+sha];
+  }).filter(([path]) => path !== marker));
+  const since = new Date(now - maxAgeMs).toISOString().slice(0, 19)+'Z';
+  let released;
+  for (const run of github('actions/workflows/ci.yml/runs?event=push&status=completed&per_page=100&created=%3E%3D'+since).workflow_runs) {
+    if (run.path?.split('@')[0] !== ciWorkflow || run.event !== 'push' || !['success', 'failure'].includes(run.conclusion) || !run.head_commit?.tree_id) continue;
+    const tree = github('git/trees/'+run.head_commit.tree_id+'?recursive=1');
+    if (tree.truncated) continue;
+    const remote = new Map(tree.tree.filter(({type, path}) => type !== 'tree' && path !== marker).map(({path, mode, sha}) => [path, mode+' '+sha]));
+    if (remote.size !== local.size) continue;
+    const changed = [...local].filter(([path, entry]) => remote.get(path) !== entry).map(([path]) => path);
+    if (!changed.length || !changed.every(path => testFile.test(path) && remote.has(path))) continue;
+    if (changed.some(path => usedElsewhere(git, commit, path))) continue;
+    const artifacts = artifactsOf(github, run.id);
+    // Only a run that tested everything itself is evidence, so the evidence never forms a chain.
+    if (artifacts.some(artifact => artifact.name.startsWith(carriedArtifact))) continue;
+    const jobs = jobsOf(github, run.id), passed = jobs.filter(job => job.conclusion === 'success');
+    if (!(earliest(jobs) > now - maxAgeMs)) continue;
+    // Any release since then forces a full run, as no version is released yet that holds these files.
+    released ??= newestRelease(github, () => false);
+    if (!(released < earliest(jobs))) continue;
+    const again = {suite: new Set(), linux: new Set()};
+    const shards = jobs.flatMap(job => {
+      const match = shardJob.exec(job.name);
+      return match ? [{job, platform: match[1], shard: Number(match[2])}] : [];
+    });
+    const upgrade = passed.find(job => job.name === 'upgrade');
+    for (const {job, platform, shard} of shards) if (!passed.includes(job)) again[platform].add(shard);
+    // The logs say which shard ran a file. A shard that stopped before it does not, and then runs again as a failed one.
+    const logs = shards.map(item => ({...item, log: log(item.job.id)}));
+    const ranIn = (platform, path) => logs.filter(item => item.platform === platform && item.log.includes(' '+path+'  ')).map(item => item.shard);
+    const complete = platform => {
+      const own = logs.filter(item => item.platform === platform);
+      return own.some(({log}) => Number(/ shard \d+\/(\d+):/.exec(log)?.[1]) === own.length);
+    };
+    if (!['suite', 'linux'].every(platform => complete(platform) && changed.every(path => {
+      const found = ranIn(platform, path);
+      for (const shard of found) again[platform].add(shard);
+      return found.length === 1;
+    }))) continue;
+    const kept = [upgrade && !legFailed(artifacts, upgrade) && 'upgrade', passed.some(job => job.name === 'linux-install') && 'linux-install'].filter(Boolean);
+    const list = platform => [...again[platform]].sort((a, b) => a - b);
+    return {run, changed, suite: list('suite'), linux: list('linux'), kept};
+  }
+}
+
+/** Whether code elsewhere has the path of this test file in quotes, as an import or a file it reads or starts. Comments do not count. */
+function usedElsewhere(git, commit, path) {
+  const name = path.split('/').at(-1).replaceAll('.', '[.]');
+  try { return !!git(['grep', '-lE', `['"\`/]${name}['"\`?#]`, commit, '--', '.', ':!'+path, ...listings]).trim(); }
+  catch (error) { if (error.status === 1) return false; throw error; }
 }
 
 function cli() {
   const {GITHUB_REPOSITORY: repository, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary} = process.env;
   const git = (args, {input} = {}) => execFileSync('git', args, {encoding: 'utf8', input});
   const github = path => JSON.parse(execFileSync('gh', ['api', 'repos/'+repository+'/'+path], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024}));
-  let run;
-  try { run = passedRun({git, github, commit: 'HEAD'}); }
+  // Without the flag, the newer gh on the runners refuses a log with color codes.
+  const log = id => execFileSync('gh', ['api', 'repos/'+repository+'/actions/jobs/'+id+'/logs', '--allow-escape-sequences'], {encoding: 'utf8', maxBuffer: 256 * 1024 * 1024});
+  let run, carried;
+  try {
+    run = passedRun({git, github, commit: 'HEAD'});
+    carried = run ? undefined : carriedRun({git, github, log, commit: 'HEAD'});
+  }
   catch (error) {
     console.log('::warning::Could not look for an earlier passed run, so every test runs. '+String(error.message).split('\n', 1)[0]);
     return;
   }
   const note = run ? `Tests skipped: [CI run ${run.id}](${run.html_url}) passed all of them on the same files.` :
+    carried ? `Only these test files differ from [CI run ${carried.run.id}](${carried.run.html_url}): ${carried.changed.join(', ')}. `+
+      `Windows shards ${carried.suite.join(', ')} and Linux shards ${carried.linux.join(', ')} run again; the others keep that run's result.`+
+      (carried.kept.length ? ` So do: ${carried.kept.join(', ')}.` : '') :
     'No usable earlier pass on the same files, so every test runs.';
   console.log(note);
   if (summary) appendFileSync(summary, note+'\n');
   if (run) appendFileSync(output, 'run='+run.id+'\n');
+  if (carried) appendFileSync(output, `from=${carried.run.id}\nsuite=${JSON.stringify(carried.suite)}\nlinux=${JSON.stringify(carried.linux)}\nkept=${JSON.stringify(carried.kept)}\n`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) cli();

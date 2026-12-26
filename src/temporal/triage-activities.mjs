@@ -104,6 +104,7 @@ export async function prepareOrchestratorTriage(request){
     catch(error){return {finding:String(error.message),context};}
   }
   const turn=roleTurn(team,owner,'triage',triagePrompt(context),request,context.bounded);
+  if(turn.invocation&&request.previousError)turn.invocation.purpose={run:request.id,recovery:true};
   return {...turn,context};
 }
 

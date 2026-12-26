@@ -61,7 +61,7 @@ export function clearFactoryPause(state:string):void {
 
 /** The line doctor shows while the Factory is paused instead of listener and worker failures. */
 export function factoryPausedLine(record:Pick<FactoryPauseRecord,'since'|'by'>):string {
-  return `Factory paused since ${record.since} by ${record.by}`;
+  return `Crucible paused since ${record.since} by ${record.by}`;
 }
 
 
@@ -172,7 +172,7 @@ export async function pauseFactory(host:FactoryHost,{timeoutMs,pollMs=5_000}:Fac
   for(const state of recordStates(host))writeFactoryPause(state,record);
 
   const nothing=!toPause.length&&!schedules.length&&!listeners.length&&!autostart.length&&!stopped.length;
-  const text=wasPaused&&nothing?`The Factory is already paused since ${record.since} by ${record.by}. Nothing to do.`:
+  const text=wasPaused&&nothing?`Crucible is already paused since ${record.since} by ${record.by}. Nothing to do.`:
     describe({goals:record.goals.length,waited:waited.size,stopped:record.stopped,started:[],schedules:record.schedules.length,
       listeners:record.listeners.length,autostart:record.autostart.length},'paused')+
     ` Resume with crucible resume.`;
@@ -208,7 +208,7 @@ export async function resumeFactory(host:FactoryHost):Promise<FactorySummary> {
     for(const state of new Set([...recordStates(host),...record.states]))clearFactoryPause(state);
   }
   const nothing=!record&&!autostart.length&&!started.length;
-  const text=nothing?'The Factory is not paused and everything is running. Nothing to do.':
+  const text=nothing?'Crucible is not paused and everything is running. Nothing to do.':
     describe({goals:resumed.length,waited:0,stopped:[],started,schedules:record?.schedules.length??0,listeners:record?.listeners.length??0,
       autostart:autostart.length},'resumed')+(record?'':' No pause record was found (an unplanned shutdown): no goal was paused by Crucible, so none was changed.');
   return {status:nothing?'not-paused':'resumed',since:record?.since,by:record?.by,goals:resumed,waitedFor:[],stopped:[],
@@ -227,6 +227,6 @@ export function pausedDoctorRows<R extends {name:string;ok:boolean;note:string;r
     row.ok=true;row.required=false;row.info=true;delete row.warning;
     row.note=`${line}. ${row.note}`;
   }
-  rows.unshift({name:'Factory pause',ok:true,note:line+'. Resume with crucible resume.',required:false,info:true} as R);
+  rows.unshift({name:'Crucible pause',ok:true,note:line+'. Resume with crucible resume.',required:false,info:true} as R);
   return rows;
 }

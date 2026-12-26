@@ -1,0 +1,121 @@
+import './require-harness.ts';
+import assert from 'node:assert/strict';
+import {mkdirSync,mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {FactoryStore} from '../src/store.ts';
+import {stoppedTicket} from '../src/superagent/owner-ways.ts';
+import {openTickets,settleObservedTickets,settleTicket} from '../src/work/tickets.ts';
+import {retryTicketSettlements} from '../src/work/ticket-retries.ts';
+import type {Project} from '../src/project/project.ts';
+import {fakeTrackerTools} from './fake-tracker.ts';
+
+const minute=60_000,trackers:NonNullable<Project['tracker']>[]=[{type:'github',repo:'acme/widgets'},{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'}];
+
+async function goal(tracker:NonNullable<Project['tracker']>){
+  const root=mkdtempSync(join(tmpdir(),'hf-ticket-retries-')),repo=join(root,'repo');mkdirSync(repo);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  store.registerProject({id:'p',repo,target:'main',checks:[],tracker});
+  const tools=fakeTrackerTools(root);
+  if(tracker.type==='azure-devops')Object.assign(tools.env,{FAKE_AZ_PROJECT:tracker.project});
+  const draft=store.createIntake('p','Two totals');
+  const intake=store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,brief:{outcome:'Two totals',acceptance:['a','b'],dependencies:[]},
+    plan:[{key:'a',outcome:'A',acceptance:['a'],covers:[0],dependencies:[]},{key:'b',outcome:'B',acceptance:['b'],covers:[1],dependencies:[]}],
+    temporalAdmission:{workflowType:'goalWorkflow',workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+  await openTickets(store,intake.id,{env:tools.env});
+  return {store,id:intake.id,...tools};
+}
+
+for(const tracker of trackers)test(`a close that failed during an outage is tried again by itself, also while the goal still works on other tickets (${tracker.type}, #1243)`,async()=>{
+  const {store,id,env}=await goal(tracker);
+  try{
+    const observed={status:'RUNNING',outcomeReceipts:[{key:'a',status:'Delivered'}]};
+    const outage={...env,FAKE_TRACKER_FAIL:'HTTP 502'};
+    await settleObservedTickets(store,id,{...observed,status:'COMPLETED',outcomeReceipts:[{key:'a',status:'Delivered'},{key:'b',status:'Superseded'}]},{env:outage});
+    const settlement=()=>store.tickets(id).find(item=>item.outcome==='a')!.settlement!;
+    assert.match(settlement().error??'',/HTTP 502/);
+    let down=true,tries=0;
+    const waits=new Map(),start=Date.parse(settlement().at);
+    const pass=(minutes:number)=>retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:async()=>{tries++;await settleObservedTickets(store,id,observed,{env:down?outage:env});}},waits,undefined,start+minutes*minute);
+    await pass(.5);assert.equal(tries,0,'the first try waits a minute');
+    await pass(1);assert.equal(tries,1);
+    await pass(2);assert.equal(tries,1,'the gaps grow');
+    await pass(3);assert.equal(tries,2);
+    down=false;
+    await pass(8);assert.equal(tries,3);
+    assert.equal(settlement().closed,true);
+    assert.equal(settlement().error,undefined);
+    await pass(500);assert.equal(tries,3,'a closed ticket is left alone');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`an outage never loses the end of a ticket when its goal is cancelled (${tracker.type}, #1243)`,async()=>{
+  const {store,id,env,calls}=await goal(tracker);
+  try{
+    const outage={...env,FAKE_TRACKER_FAIL:'HTTP 502'},cancelled={status:'CANCELLED'};
+    const settlement=(key:string)=>store.tickets(id).find(item=>item.outcome===key)!.settlement!;
+    await settleObservedTickets(store,id,{status:'RUNNING',outcomeReceipts:[]},{env});
+    await settleTicket(store,id,'a',{outcome:'Delivered',commit:'abc1234'},{env:outage});
+    await settleTicket(store,id,'a',{outcome:'Cancelled',reason:'the human cancelled it'},{env});
+    assert.equal(settlement('a').outcome,'Delivered','the cancel leaves the delivery alone');
+    await settleObservedTickets(store,id,cancelled,{env:outage});
+    assert.deepEqual([settlement('a').outcome,settlement('a').commit,settlement('a').closed],['Delivered','abc1234',false]);
+    assert.deepEqual([settlement('b').outcome,/HTTP 502/.test(settlement('b').error??'')],['Cancelled',true]);
+    let tries=0;
+    const waits=new Map(),start=Date.now(),before=calls().length;
+    const pass=(minutes:number)=>retryTicketSettlements(store,{observe:async()=>({active:false,closedAt:start}),
+      settle:async()=>{tries++;await settleObservedTickets(store,id,cancelled,{env});}},waits,undefined,start+minutes*minute);
+    await pass(2);
+    assert.equal(settlement('a').closed,true);
+    assert.equal(settlement('b').error,undefined);
+    const saying=(text:RegExp)=>calls().slice(before).filter(call=>text.test(JSON.stringify(call))).length;
+    assert.equal(saying(/Delivered by Crucible in commit abc1234/),1);
+    assert.equal(saying(/the goal was cancelled/),1,'only the ticket that was not delivered hears of the cancel');
+    await pass(500);
+    assert.equal(tries,1,'nothing is left to say');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a cancelled ticket hears of it after an outage, while its goal goes on (${tracker.type}, #1243)`,async()=>{
+  const {store,id,env,calls}=await goal(tracker);
+  try{
+    await settleTicket(store,id,'a',{outcome:'Cancelled',reason:'the human cancelled it'},{env:{...env,FAKE_TRACKER_FAIL:'HTTP 502'}});
+    const before=calls().length,running={status:'RUNNING',outcomeReceipts:[]};
+    for(let pass=0;pass<2;pass++)await retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:()=>settleObservedTickets(store,id,running,{env})},new Map(),undefined,Date.now()+2*minute);
+    const [a,b]=store.tickets(id);
+    assert.deepEqual([a!.settlement?.outcome,a!.settlement?.error,b!.settlement],['Cancelled',undefined,undefined]);
+    assert.equal(calls().slice(before).filter(call=>/the human cancelled it/.test(JSON.stringify(call))).length,1);
+  }finally{store.close();}
+});
+
+test('a goal that ended without telling its ticket tells it, but not for goals that ended long ago',async()=>{
+  const {store,id,env}=await goal(trackers[0]!);
+  try{
+    const now=Date.now(),settled:string[]=[];
+    const pass=(closedAt:number|undefined,waits=new Map())=>retryTicketSettlements(store,{observe:async()=>({active:closedAt===undefined,closedAt}),
+      settle:async intake=>{settled.push(intake.id);await settleObservedTickets(store,id,{status:'COMPLETED',outcomeReceipts:[{key:'a',status:'Cancelled'},
+        {key:'b',status:'Blocked',blockedBy:['a'],reason:'Waits for a, which is cancelled'}]},{env});}},waits,undefined,now);
+    await pass(undefined);
+    await pass(now-10_000);
+    await pass(now-25*60*minute);
+    assert.deepEqual(settled,[]);
+    await pass(now-2*minute);
+    assert.deepEqual(settled,[id]);
+    assert.deepEqual(store.tickets(id).map(item=>item.settlement?.outcome),['Cancelled','Blocked']);
+    await pass(now-2*minute);
+    assert.equal(settled.length,1);
+  }finally{store.close();}
+});
+
+test('Run again takes every ticket that stopped by itself, and says what to do for the others (#1237)',()=>{
+  const receipts=[{key:'done',status:'Delivered' as const},{key:'server',status:'Blocked' as const,reason:'Role produced no structured result'},
+    {key:'client',status:'Blocked' as const,blockedBy:['server']},{key:'old',status:'Blocked' as const,cancelled:true as const}] as Parameters<typeof stoppedTicket>[0];
+  assert.equal(stoppedTicket(receipts,'server').key,'server');
+  assert.throws(()=>stoppedTicket(receipts,'client'),/client did not start because it waits for server\. Run that again first/);
+  for(const key of ['done','old','unknown'])assert.throws(()=>stoppedTicket(receipts,key),/Choose a stopped ticket: server\./);
+  assert.throws(()=>stoppedTicket([receipts[0]!],'done'),/no stopped ticket/);
+  assert.throws(()=>stoppedTicket([receipts[3]!,{key:'child',status:'Blocked',blockedBy:['old']}] as Parameters<typeof stoppedTicket>[0],'child'),/waits for old, which was cancelled/);
+});

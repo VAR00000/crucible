@@ -9,7 +9,7 @@ import type {Project} from '../project/project.ts';
 export async function releaseRepository(store:FactoryStore,project:Pick<Project,'repo'>,
   goalRunning:(intake:string)=>Promise<boolean|undefined>=temporalGoalRunning(store)):Promise<{released:boolean;reason:string}>{
   const bound=store.repositoryBoundState(project.repo);
-  if(!bound)return {released:false,reason:`${project.repo} is not bound to any Factory state.`};
+  if(!bound)return {released:false,reason:`${project.repo} is not bound to any Crucible state.`};
   if(!store.repositoryBoundHere(project.repo))return {released:false,reason:`${project.repo} is bound to ${dirname(bound)}, not this state; release it there.`};
   const projects=new Set(store.projects().filter(item=>item.repo.toLowerCase()===project.repo.toLowerCase()).map(item=>item.id));
   for(const intake of store.intakes().filter(item=>projects.has(item.project))){

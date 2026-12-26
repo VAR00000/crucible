@@ -39,7 +39,7 @@ flowchart TB
 
 | Job | How it does it |
 | --- | --- |
-| Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, screenshots of the running app, architecture rules, tracker, models, budgets, chat connection), applying only what you approve. |
+| Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, screenshots of the running app, architecture invariants, tracker, models, budgets, chat connection), applying only what you approve. |
 | Start and steer work | Turns your request into a written brief and sends it to the Orchestrator with `crucible intake ... --as <name>` once you granted `start` for the project. Changes of direction, re-plans, questions to a goal's Orchestrator and new attempts go through it too. |
 | Answer holds | Claims a hold, reads its brief (ticket, reviews, findings, proposal, earlier owner decisions in the same project) and answers with one of the offered answers and a reason. |
 | Run grilling with you | A grilling, grill-with-docs, to-questionnaire or wayfinder round is yours, even when it holds owner authority. Its event says `Audience: owner`; the superagent puts every question to you in full in the chat (context, options, recommendation), explains when you ask, and sends your decision for each question back to the Orchestrator in one answer. Crucible refuses an answer that lacks your decision for any question. |
@@ -106,7 +106,7 @@ A message can get lost when your chat's model is at a usage limit or its connect
 A [schedule](SCHEDULING.md) sends a note to one superagent. Use `--cron` for a recurring UTC time or `--at` for one future time. Try the [five-minute delivery test](SCHEDULING.md#test-delivery-in-five-minutes) to check that your agent picks up the event and records a result.
 
 ```powershell
-crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Factory health.'
+crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Crucible health.'
 crucible schedule add check-results --name superagent --at '2027-01-15T16:30:00Z' --note 'Review the latest outcome.'
 ```
 
@@ -118,12 +118,12 @@ A superagent acts only through its own credential (`--as <name>`), and each comm
 | --- | --- | --- |
 | `status`, `reports`, `watch`, `note` | On | Read status, reports, conversations and hold briefs; listen, claim and complete events; keep its notebook. |
 | `answer` | On | Answer a ticket hold with one of the offered answers, reply to a planning question, or record a change you landed by hand. |
-| `recheck`, `restart` | On | Re-check a held ticket after an environment fix; restart a stopped Factory worker. |
+| `recheck`, `restart` | On | Re-check a held ticket after an environment fix; restart a stopped Crucible worker. |
 | `start` (per project) | Off | Send new requests for that project to the Orchestrator. The grant pins the project's repository, target branch, checks and worker policy as you approved them. If any of those changes later, the grant shows as stale with each change listed, and the superagent cannot start work until you approve again, so it can never loosen its own checks. |
 | `amend` | Off | Apply rulings you type in chat to held tickets. |
 | `pause`, `resume`, `cancel`, `discard`, `dismiss` | Off | Control goals and drafts. |
 | `manage`, `schedule` | Off | Pause or resume listeners; add or remove its own schedules. |
-| `owner` (per project or all) | Off | Act as you: anything you can do, when you ask it in the chat. For its projects: goals and holds, worker prompts, its own `start` grant and permissions, removing the project. It also widens its own scope and owner authority when you ask for something outside them. With owner authority for all projects: other superagents' permissions and owner authority, scopes, removing identities, listeners, schedules and pausing the whole Factory. |
+| `owner` (per project or all) | Off | Act as you: anything you can do, when you ask it in the chat. For its projects: goals and holds, worker prompts, its own `start` grant and permissions, removing the project. It also widens its own scope and owner authority when you ask for something outside them. With owner authority for all projects: other superagents' permissions and owner authority, scopes, removing identities, listeners, schedules and pausing the whole installation. |
 
 ```powershell
 crucible superagent permissions superagent                        # show grants
@@ -133,7 +133,7 @@ crucible superagent permissions superagent --grant owner --project shop
 crucible superagent permissions superagent --revoke owner
 ```
 
-Owner authority is the one opt-in: a superagent holding it has parity with you, so you never have to make a change yourself that you asked it for. Everything it does as owner is in its action log under its name, and each change to who may do what (permissions, owner authority, scopes, identities, removed projects, the whole-Factory pause) shows a notice on the **Superagent** page until it is marked handled. Those notices and `idle` events never escalate to you for a missed pick-up. The page only shows; every owner action is a command, so when you ask, the superagent closes escalations (its own included) and marks notices handled itself (`crucible notify handled <event> --as <name>`). A superagent without owner authority stays limited to its grants.
+Owner authority is the one opt-in: a superagent holding it has parity with you, so you never have to make a change yourself that you asked it for. Everything it does as owner is in its action log under its name, and each change to who may do what (permissions, owner authority, scopes, identities, removed projects, the whole-installation pause) shows a notice on the **Superagent** page until it is marked handled. Those notices and `idle` events never escalate to you for a missed pick-up. The page only shows; every owner action is a command, so when you ask, the superagent closes escalations (its own included) and marks notices handled itself (`crucible notify handled <event> --as <name>`). A superagent without owner authority stays limited to its grants.
 
 A connected chat is also never treated as you. Crucible recognises the chat by its session ID, its process and the chat CLI processes above any command it runs, and refuses owner commands from it, even after you say "yes" in that chat. The chat uses `--as <name>` with what you granted. Because a chat without owner authority cannot grant itself anything, setup asks the `start`, `amend` and owner-authority questions before it connects the chat. To approve something later, use your own terminal or another chat.
 

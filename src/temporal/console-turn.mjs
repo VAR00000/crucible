@@ -5,7 +5,7 @@ import { Client, Connection } from '@temporalio/client';
 import { ArchitectureRulesChanged, assertArchitectureRules } from '../checks/architecture.ts';
 import { backendIntakeCommand } from '../agents/backend-command.ts';
 import { captureInstructions } from '../contracts/engineering-skills.ts';
-import { assertTemporalIssueSources, githubIssueArgs, nextIssue } from '../project/issues.ts';
+import { assertTemporalIssueSources, issueArgs, nextIssue } from '../project/issues.ts';
 import { withTemporalIntake } from '../work/temporal-assignment-status.ts';
 import { invocationTimeouts } from '../platform/timeouts.ts';
 import { planningCostHold } from '../runtime/invocation-cost.ts';
@@ -13,6 +13,7 @@ import { intakeProject } from '../work/intake-workflow.ts';
 import { startRoutedIntakeTurn } from './assignment-client.ts';
 import { reconcileIntakeTurn } from './intake-turn-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
+import {directAddress} from '../platform/temporal-address.ts';
 
 function verifyPlanningInputs(store, turn) {
   if (turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return turn;
@@ -37,7 +38,7 @@ function reserveConsoleInvocation(store, state, turn) {
   const invocationId = randomUUID();
   const identity = { cwd: project.repo, id: invocationId, directory: join(state, 'invocations', invocationId) };
   if (issue) {
-    const spec = { ...identity, executable:process.execPath, args:githubIssueArgs(issue.url), timeoutMs: 60_000 };
+    const spec = { ...identity, executable:process.execPath, args:issueArgs(issue.url), timeoutMs: 60_000 };
     return store.updateIntake(turn.id, turn.revision, { temporalTurnInvocation: spec, temporalTurnIssue: issue });
   }
   const selection = store.selection();
@@ -93,7 +94,7 @@ export async function processConsoleTurn(store, state, id, signal, ensureWorker 
   turn = verifyPlanningInputs(store, turn);
   if (!turn.pending) return turn;
   worker ??= await ensureWorker(store, state, id);
-  const connection = await Connection.connect({ address: worker.address, connectTimeout: 5_000 });
+  const connection = await Connection.connect({ ...directAddress(worker.address), connectTimeout: 5_000 });
   try {
     const client = new Client({ connection, namespace: worker.namespace });
     while (turn.pending) {

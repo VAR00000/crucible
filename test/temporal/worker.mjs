@@ -55,7 +55,7 @@ try{
   if(localCommands)HerdrAdapter.prototype.checkEnvironment=async()=>checkEnvironment();
   const executeRemoteFixture=async(spec,cost)=>{
     if(!await usesRemoteWriter(spec,process.env.HERDR_TEMPORAL_FACTORY_STATE,Context.current().info.workflowExecution.workflowId))
-      throw Error('Expected a remote writer in the restart fixture');
+      throw Error('Expected a hosted Developer in the restart fixture');
     return configured.executeInvocation(spec,cost);
   };
   const worker=await createFactoryWorker({connection,namespace,taskQueue,maxHeartbeatThrottleInterval:'1 second',

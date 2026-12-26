@@ -4,7 +4,7 @@
 import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {lstat,readdir} from 'node:fs/promises';
 import {basename,join,resolve} from 'node:path';
-import {backup,DatabaseSync} from 'node:sqlite';
+import {backup} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
 import {costLedgerFile,CostLedger} from '../checks/cost-budget.ts';
 import {goalProject} from '../work/dependent-tickets.ts';
@@ -13,6 +13,7 @@ import {GitDelivery,KeepWorktreeError,UncommittedChangesError} from '../project/
 import {canonicalPath,insidePath,samePath} from '../platform/path-identity.ts';
 import {removeOwnedDirectory} from '../platform/remove-owned-directory.ts';
 import {releaseBackupDirectory} from '../platform/release.ts';
+import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {unansweredPlannerChat,type FactoryStore,type Intake,type Job} from '../store.ts';
 import {ticketLedgerName} from '../work/ticket-verdict.ts';
 
@@ -245,7 +246,7 @@ async function survey(state:string,store:FactoryStore,id:string,options:RemovalO
       const worktree=byBranch.get(branch);
       if(worktree){
         if(otherWorkspaces.some(path=>samePath(path,worktree))){shared.push({kind:'worktree',item:worktree,reason:'another project uses it'});continue;}
-        if(!insidePath(state,worktree)){shared.push({kind:'worktree',item:worktree,reason:'it is outside the Factory state, so Crucible does not own it'});continue;}
+        if(!insidePath(state,worktree)){shared.push({kind:'worktree',item:worktree,reason:'it is outside the Crucible state, so Crucible does not own it'});continue;}
         candidates.push({path:worktree,branch,commit});
       }
       branches.push({branch,commit,repo});
@@ -411,7 +412,7 @@ const journalFile=(state:string,id:string)=>join(state,'project-removals',safeNa
 
 function snapshot(source:string,destination:string){
   mkdirSync(join(destination,'..'),{recursive:true});
-  const database=new DatabaseSync(source,{readOnly:true});
+  const database=openReadOnlyDatabase(source);
   try{writeFileSync(destination,'',{flag:'wx'});return backup(database,destination);}finally{database.close();}
 }
 

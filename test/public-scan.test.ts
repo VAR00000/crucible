@@ -41,6 +41,8 @@ test('reports generic hits in tracked text, binary and file names', t => {
     'host.demo.'+'ts.net',
     'someone@'+'example.biz',
     'ghp'+'_'+ 'a'.repeat(36),
+    'A1'.repeat(38)+'AZ'+'DO'+'x9Yz',
+    'a2b3'.repeat(13),
     'sk'+'-'+ 'b'.repeat(32),
     '-----BEGIN '+'OPENSSH PRIVATE KEY-----',
     'token = '+ '0123456789abcdef'.repeat(2),
@@ -52,7 +54,7 @@ test('reports generic hits in tracked text, binary and file names', t => {
   const result = f.scan();
   assert.equal(result.status, 1, result.stderr);
   const rules = ['user-path', 'user-path', 'user-path', 'tailnet-host', 'email', 'github-token',
-    'sk-key', 'private-key', 'assigned-secret', 'assigned-secret', 'assigned-secret'];
+    'azure-token', 'azure-token', 'sk-key', 'private-key', 'assigned-secret', 'assigned-secret', 'assigned-secret'];
   for (const [index, rule] of rules.entries()) assert.ok(result.stderr.includes(`rules.txt:${index+1}: ${rule}`), result.stderr);
   assert.match(result.stderr, /\.bin:1: tailnet-host \(filename\)/);
   assert.match(result.stderr, /\.bin:1: email/);

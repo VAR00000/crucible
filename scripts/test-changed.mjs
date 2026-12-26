@@ -49,7 +49,7 @@ export function selectTests(paths,contents,changed){
    for(const importer of importers.get(current)??[])queue.add(importer);
   }
   if(/^tools\/dashboard\//.test(path)||/^src\/(?:dashboard\/.*|dashboard[^/]*)\.ts$/.test(path)){
-   for(const test of tests.filter(test=>/^test\/dashboard(?:-browser(?:-[^/]+)?)?\.test\.ts$/.test(test)))
+   for(const test of tests.filter(test=>/^test\/dashboard(?:-\d+|-browser(?:-[^/]+)?)?\.test\.ts$/.test(test)))
     add(test,`dashboard coverage for ${path}`);
   }else if(/^test\/(?:run-tests|full-suite|suite-worker)\.ts$/.test(path)){
    add('test/test-scratch.test.ts',`contained harness coverage for ${path}`);

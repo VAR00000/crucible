@@ -64,8 +64,8 @@ const wakeLimitOptions=['min-interval-seconds','runs-per-hour','runs-per-day','m
 const wakeLimitUsage=' [--min-interval-seconds <seconds>] [--runs-per-hour <count>] [--runs-per-day <count>] [--max-run-seconds <seconds>]';
 const jsonUsage=' [--json]';
 const commands: Record<string, CommandSyntax> = {
-  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
-    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','force','yes','dry-run','json',...permissions]},
+  init: {usage: ' [directory] [--id <id>] [--check "<name>=<command line>"]... [--backend-cli <cli>] [--model <model>] [--reasoning <effort>] [--github [owner/name]] [--private | --public] [--azure-devops <organization/project[/repository]>] [--force] [--yes] [--dry-run] [--json]'+permissionUsage,
+    operands: [0,1], options: ['id','check','backend-cli','model','reasoning','github','private','public','azure-devops','force','yes','dry-run','json',...permissions]},
   intake: {usage: ' <project.json> <message.txt> [intake-id] [--delivery-branch <branch>] [--issue <id or URL>] [--json]'+permissionUsage+superagentUsage, operands: [2,3], options: ['json','retry-from','retry-report','delivery-branch','issue',...permissions]},
   conversation: {usage: ' [intake-id]'+superagentUsage, operands: [0,1]},
   delegate: {usage: ' <intake-id> <revision> [--dispatch-as-is]'+permissionUsage, operands: [2,2], options: [...permissions,'dispatch-as-is']},
@@ -92,8 +92,8 @@ const commands: Record<string, CommandSyntax> = {
   cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
   release: {usage: ' [project.json]', operands: [0,1]},
   run: {usage: ' --intake <intake-id> [--event <id> --reason <text>]'+superagentUsage, options: ['intake','event','reason'], requires: 'intake'},
-  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
-  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole Factory: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
+  pause: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole installation: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
+  resume: {usage: ' --intake <intake-id> <revision> <request-id> [outcome]\n       crucible resume [--state <directory>]...   (the whole installation: the owner, or --as <name> with owner authority for all projects)', operands: [2,3], options: ['intake'], requires: 'intake'},
   cancel: {usage: ' --intake <intake-id> [outcome]', operands: [0,1], options: ['intake'], requires: 'intake'},
   amend: {usage: ' --intake <intake-id> <revision> <request-id> <message.txt> [outcome]', operands: [3,4], options: ['intake'], requires: 'intake'},
   recheck: {usage: ' --intake <intake-id> [<outcome>] [--event <id> --reason <text>]'+superagentUsage, operands: [0,1], options: ['intake','event','reason'], requires: 'intake'},
@@ -170,7 +170,7 @@ const commands: Record<string, CommandSyntax> = {
   uninstall: {usage: ' [--install <checkout>] [--state <directory>]... [--stop-only]',
     options: ['install','state','stop-only'], installer: true},
 };
-const valueOptions = new Set(['words','state','delivery-branch','issue','request','id','check','backend-cli','model','reasoning','origin','intake','retry-from','retry-report',
+const valueOptions = new Set(['words','state','delivery-branch','issue','request','id','check','backend-cli','model','reasoning','origin','azure-devops','intake','retry-from','retry-report',
   'name','project','goal','day','events','wake','command','timeout','install','answers','channel','since',
   'until-goal','until',
   'as','confirm','remove-identity','session','url','commit','branch','patch','tool','grant','revoke','cron','at','note','reason','event','outcome','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
@@ -582,11 +582,11 @@ if(asSuperagent||watcherCommand){
       }
       if(commandName==='remote-run brief'){
         const request=remoteWriterStatus().find(item=>item.id===args[2]);
-        if(!request)throw Error('No remote writer request with that ID is in scope.');
+        if(!request)throw Error('No hosted Developer request with that ID is in scope.');
         writeFileSync(1,output().text(request.brief).replace(/\r?\n?$/,'\n'));
         process.exit(0);
       }
-      if(!existsSync(join(state,'watcher','queue.sqlite')))throw Error('No remote writer request with that ID is in scope.');
+      if(!existsSync(join(state,'watcher','queue.sqlite')))throw Error('No hosted Developer request with that ID is in scope.');
       const reports:Record<string,()=>RemoteWriterReport>={
         started:()=>({state:'started',sessionId:options.get('session')!,sessionUrl:options.get('url')}),
         finished:()=>({state:'finished',commit:options.get('commit'),
@@ -598,9 +598,9 @@ if(asSuperagent||watcherCommand){
       let patch:{sha256:string}|undefined;
       if(commandName==='remote-run finished'&&options.has('patch')){
         const request=remoteWriterStatus().find(item=>item.id===args[2]);
-        if(!request)throw Error('No remote writer request with that ID is in scope.');
+        if(!request)throw Error('No hosted Developer request with that ID is in scope.');
         if((request.runner??'claude')!=='codex')throw Error('Only a Codex request takes --patch.');
-        if(request.state!=='started'&&request.state!=='finished')throw Error(`Cannot report finished for a ${request.state} remote writer request.`);
+        if(request.state!=='started'&&request.state!=='finished')throw Error(`Cannot report finished for a ${request.state} hosted Developer request.`);
         patch=(await import('./agents/remote-writer-cli.ts')).storeRemoteWriterPatch(state,request.id,options.get('patch')!,request.state==='finished');
       }
       const queue=new WatchQueue(state,{busyMs:750});
@@ -718,7 +718,7 @@ if(startupCommand==='tray'){
     if(choice===undefined)console.log(trayInstalled(host,state)?'The tray icon is on. Turn it off with crucible tray off.':'The tray icon is off. Turn it on with crucible tray on.');
     else if(choice==='off'){turnTrayOff(host,state);console.log('The tray icon is off.');}
     else{
-      if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
+      if(!existsSync(join(state,'factory.sqlite')))throw Error('No Crucible state found at '+state);
       const {running}=turnTrayOn(host,state,distributionRoot);
       console.log((running?'The tray icon is on, now and at every sign-in.':'The tray icon is on. It appears the next time you sign in to Windows.')+
         ' Windows may put it behind the ^ arrow next to the clock: drag it onto the taskbar to keep it in sight.');
@@ -828,7 +828,7 @@ if (installation && !superagentContext && ['intake', 'submit'].includes(startupC
 }
 if(readOnly&&!existsSync(stateFile)){
   if(previewDashboard||temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
-    console.error('No Factory state found at '+state);
+    console.error('No Crucible state found at '+state);
     process.exit(1);
   }
   if(startupCommand==='status'){
@@ -1177,8 +1177,8 @@ try {
     } else if (command === 'cancel') {
       console.log(output().json(await requestTemporalControl(store,intake,address,{kind:'cancel',outcome:args[3]}),2));
     } else if (command === 'retry') {
-      const {retryFaultedTicket}=await import('./superagent/owner-ways.ts');
-      console.log(output().text(await retryFaultedTicket(state,store,intake,args[3]!,address)));
+      const {retryStoppedTicket}=await import('./superagent/owner-ways.ts');
+      console.log(output().text(await retryStoppedTicket(state,store,intake,args[3]!,address)));
     } else if (command === 'narrow') {
       console.log(output().json(await requestTemporalNarrowing(store,intake,address,args[3]!),2));
     } else if (command === 'revoke') {

@@ -350,7 +350,7 @@ test('prod scenario #905: the Factory restarts and the connected chat gets exact
     await delivery.pump();
     assert.equal(sent.length,1,sent.map(item=>item.text).join('\n---\n'));
     assert.match(sent[0].text,/^Crucible: resume for /);
-    assert.match(sent[0].text,/Factory was down 10h/);
+    assert.match(sent[0].text,/Crucible was down 10h/);
     assert.match(sent[0].text,/Update applied: 1\.2\.0 -> 1\.3\.0/);
     assert.equal(sent[0].session,'owner-chat');
     // The chat's next contact does not send a second copy for the same boot.

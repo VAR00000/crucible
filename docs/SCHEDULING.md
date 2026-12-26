@@ -112,10 +112,10 @@ A fixed 07:00 UTC reminder arrives at 08:00 in mainland Spain in winter and 09:0
 
 ### Daily health check
 
-Ask “Every day at 09:00 UTC, review Factory health and record only issues that need attention.” With the default status and note permissions, the agent can record its findings. Check the list first. Installing with `--daily-check` may already have added a 09:00 UTC health reminder.
+Ask “Every day at 09:00 UTC, review Crucible health and record only issues that need attention.” With the default status and note permissions, the agent can record its findings. Check the list first. Installing with `--daily-check` may already have added a 09:00 UTC health reminder.
 
 ```sh
-crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Factory health. Record any issues that need attention.'
+crucible schedule add daily-health --name superagent --cron '0 9 * * *' --note 'Review Crucible health. Record any issues that need attention.'
 ```
 
 ### Friday results review

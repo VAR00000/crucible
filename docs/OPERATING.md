@@ -10,7 +10,7 @@ Setup offers dashboard autostart (a scheduled task on Windows, a systemd user ti
 
 On Windows, `crucible tray on` adds an icon next to the clock: green while the dashboard runs, red when it does not. A click opens the dashboard. See [dashboard tray icon](REFERENCE.md#dashboard-tray-icon).
 
-Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](REFERENCE.md#commands) explains goal controls, dashboard sign-in and watcher registrations.
+Run `crucible --help` for the available commands and their arguments. Use `--state <directory>` with project commands to select a different state. The [command reference](REFERENCE.md#commands) explains goal controls, dashboard sign-in and listeners.
 
 State normally lives in `%LOCALAPPDATA%\crucible` (Linux: `~/.local/share/crucible`). The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](CLEANUP.md).
 
@@ -50,20 +50,20 @@ crucible update v1.5.0                  # install a named version
 
 A stable release is promoted from a published canary (or a staged revision) of the same version, with the changelog folded into one version section, after the complete test suite and CI on the exact commit pass. A version number is shared by its canaries and its stable release, so `1.5.0` canaries lead up to stable `1.5.0`.
 
-Each update first backs up the Factory database and the watcher queue. Going back to an older release restores that backup only if the database format differs, after asking you. Restoring discards database work done since the upgrade and needs all goals finished or cancelled first.
+Each update first backs up the Crucible database and the watcher queue. Going back to an older release restores that backup only if the database format differs, after asking you. Restoring discards database work done since the upgrade and needs all goals finished or cancelled first.
 
 ## Deliver follow-ups to one pull request
 
-Keep the integration branch in `target`. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](REFERENCE.md#feature-branch-delivery)
+Keep `target` as it is. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](REFERENCE.md#feature-branch-delivery)
 
-1. Add `"deliveryBranches": ["feature/*"]` to `crucible.json` on the integration branch, commit it and run `crucible setup sync`. If your superagent may start work here, approve the change: `crucible superagent permissions superagent --grant start --project <project>`.
+1. Add `"deliveryBranches": ["feature/*"]` to `crucible.json` on the target branch, commit it and run `crucible setup sync`. If your superagent may start work here, approve the change: `crucible superagent permissions superagent --grant start --project <project>`.
 2. In chat, ask: "Deliver this to feature/json: …" Say the branch again for every further request that belongs to the same pull request.
-3. When the first goal is delivered, run `git log --oneline main..feature/json`, with your own integration branch in place of `main`. The delivered commit is listed there, and `main` has not moved.
+3. When the first goal is delivered, run `git log --oneline main..feature/json`, with your own target branch in place of `main`. The delivered commit is listed there, and `main` has not moved.
 4. When all goals are delivered, ask for the pull request, or push the branch and open it yourself.
 
 ## Manual setup
 
-Use native Windows or Linux with Git (2.44 or newer on Linux), Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`.
+Use native Windows or Linux with Git (2.44 or newer on Linux), Node.js 24.12 or newer, Docker with Compose, Herdr and the signed-in agent CLIs you configure. Install the target project's own tools. For GitHub issues, install and sign in to `gh`. For Azure DevOps work items, install the Azure CLI and its `azure-devops` extension and run `az login`.
 
 Only run these commands in a new, authorized release checkout after checking for an existing installation. Follow the [manual installation steps](INSTALL.md#appendix-manual-installation) for the path, state and command checks.
 
@@ -110,7 +110,7 @@ Here is a minimal `crucible.json` for a repository targeting `main`. The Verifie
 }
 ```
 
-Save the request in `request.txt`. Describe the expected behavior and any constraints, or paste the GitHub issue URLs and say what to do with them.
+Save the request in `request.txt`. Describe the expected behavior and any constraints, or paste the URLs of GitHub issues or Azure DevOps work items and say what to do with them.
 
 ```powershell
 crucible intake crucible.json request.txt

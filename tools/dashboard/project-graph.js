@@ -17,7 +17,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   const empty = h('p',{class:'map-empty muted',hidden:true},'This project has no tickets yet.');
   const note = h('p',{class:'map-note muted',role:'status',hidden:true}), title = h('strong',{class:'map-title'});
   const button = (text, attributes, click) => h('button',{type:'button',class:'secondary',onclick:click,...attributes},text);
-  const whole = button('Whole project',{class:'secondary map-whole'},()=>{open();goHome(layout.scale.all);});
+  const whole = button('Whole project',{class:'secondary map-whole'},()=>{open();if (narrow) arrange(!far); else goHome(layout.scale.all);});
   const root = h('section',{class:'project-graph','aria-label':'Project graph'},
     h('div',{class:'map-bar'},title,counts,
       h('div',{class:'map-tools'},button('−',{class:'secondary map-zoom','aria-label':'Zoom out'},()=>zoom(1/1.3)),whole,
@@ -28,9 +28,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       h('div',{class:'map-key','aria-hidden':'true'},h('i',{class:'done'}),'done',h('i',{class:'thread'}),h('i',{class:'now'}),'now',h('i',{class:'thread later'}),h('i',{class:'next'}),'next'),
       empty,card));
 
-  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)'), low = matchMedia('(max-width: 1023px) and (max-height: 500px) and (orientation: landscape)');
   let graph, layout, project, shape, colours, font;
   let width = 0, height = 0, narrow = false, strip = 0;
+  let upright, side;             // the view before the phone was turned on its side, and the one it had there; it returns unless the owner moved the map
+  let far = false;               // an upright phone shows the whole project (Fit), in a layout of its own; else it reads at full width
   let camera, target;            // {x,y,s}: the point of the graph in the middle of the stage, and the zoom
   let back;                      // what the owner looked at before a card opened, until they move the map themselves
   let flown = 0, tapped = [0,0], aimed; // when a tap last opened a card or flew in, where it was, and where the camera was heading when a finger came down
@@ -45,11 +47,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   function open(next={}) {
     const key = chosen ?? list, inside = card.contains(document.activeElement);
     const opens = next.ticket || next.list, from = opens ? undefined : back;
-    if (opens) {back ??= target && layout && (anchor() ?? {opening:true});flown = performance.now();}
+    if (opens) {back ??= target && layout && {...anchor() ?? {opening:true},far};flown = performance.now();}
     ({ticket:chosen,list} = next);
     showCard();
     light();
-    if (chosen) show(graph.byKey.get(chosen)); else {if (from && layout) target = from.opening ? opening() : found(from);keep();}
+    if (chosen) show(graph.byKey.get(chosen)); else {if (from && layout) {if (narrow) arrange(from.far,graph.byKey.get(key)?.block);target = from.opening ? opening() : found(from);}keep();}
     // From the keyboard the card takes the focus and gives it back.
     if (next.focus) card.focus({preventScroll:true});
     else if (inside && !chosen && !list) ((target?.s<NAMED&&graph.byKey.get(key)?.block?.element)||buttonOf(key)||stage).focus({preventScroll:true});
@@ -102,7 +104,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       runs>1 ? h('details',{class:'map-attempts'},h('summary',null,attemptLabel(runs)),
         h('ol',null,attemptItems(earlier))) : null,
       related('Waits for',node.before),related('Holds up',node.after),
-      h('div',{class:'map-actions'},goal?button(node.request?'Open full request':'Open full ticket',{class:'primary','data-desk-focus':'card:open'},()=>openTicket(node)):null,
+      h('div',{class:'map-actions'},goal?button(node.request?'Open full goal':'Open full ticket',{class:'primary','data-desk-focus':'card:open'},()=>openTicket(node)):null,
         outcome.ticket?.url?external('Open in the tracker',outcome.ticket.url):null)];
   }
   function listCard({kind,name,groups}) {
@@ -136,7 +138,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       ...graph.blocks.filter(({done})=>counted({nodes:done})).map(({startX,startY})=>({x:startX,y:startY}))];
     const hidden = ({x,y}) => Math.abs(x-target.x)*target.s>mx||Math.abs(y-target.y)*target.s>my;
     if (!spots.some(hidden)) return;
-    goHome(layout.scale.all);
+    goHome(overview());
     // A project longer than the screen shows the first of them.
     const first = spots.reduce((a,b)=>b.y<a.y?b:a);
     if (hidden(first)) {target = held({...target,y:first.y});settle();}
@@ -145,7 +147,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   // ---------- the page's elements ----------
   const said = node => [node.name,node.word,node.entry.outcome.rounds&&node.active?'repair round '+node.entry.outcome.rounds:'',
     node.active&&node.stage?'step '+STAGES[node.stage]:'',node.before.length?'waits for '+node.before.map(other=>other.label).join(', '):'',
-    node.after.length?'holds up '+node.after.map(other=>other.label).join(', '):'','from the request '+node.block.name].filter(Boolean).join(', ');
+    node.after.length?'holds up '+node.after.map(other=>other.label).join(', '):'','from the goal '+node.block.name].filter(Boolean).join(', ');
   function build() {
     counts.replaceChildren(...graph.counts.map(({kind,word,count,hint})=>h('button',{type:'button',title:hint,'data-kind':kind,'data-desk-focus':'count:'+kind,
       'aria-pressed':String(only===kind),onclick:()=>filter(kind)},
@@ -157,7 +159,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
         onclick:event=>enter(block,event)},
         h('span',null,h('b',{title:block.name},block.name),block.solo?null:h('small',{class:block.done.length?'done':''},block.done.length+' of '+block.total))),
       block.start = block.done.length ? h('button',{type:'button',class:'map-start','data-list':block.key,'data-desk-focus':'start:'+block.key,
-        title:'Delivered tickets of this request','aria-label':block.done.length+' delivered of '+block.name,onclick:event=>toggleList(block.key,event)}) : undefined,
+        title:'Delivered tickets of this goal','aria-label':block.done.length+' delivered of '+block.name,onclick:event=>toggleList(block.key,event)}) : undefined,
       ...block.open.map(node=>node.element = h('button',{type:'button',class:'map-ticket '+node.kind,'data-node':node.key,'data-desk-focus':'ticket:'+node.key,
         'aria-pressed':String(chosen===node.key),'aria-label':said(node),title:said(node),onclick:event=>toggle(node,event)},
         block.solo?null:h('span',{class:'map-name'},node.name),node.says?h('span',{class:'map-state'},node.word):null)),
@@ -169,8 +171,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const key = JSON.stringify([id,next.graph.counts.map(item=>[item.kind,item.count]),next.graph.lines.map(line=>[line.key,line.nodes.map(node=>[node.key,node.name,node.word])]),
       next.graph.blocks.map(block=>[block.key,block.name,block.done.map(node=>[node.key,node.name,node.word]),block.open.map(node=>[node.key,node.name,node.kind,node.word,node.ready,node.stage,node.entry.outcome.rounds,node.before.map(other=>other.key)])])]);
     if (fresh) {
-      project = id;chosen = list = only = hot = undefined;
-      stage.setAttribute('aria-label','Graph of '+name+'. Drag to move it; pinch, Ctrl+wheel or the zoom buttons to zoom. Tab reaches every request and ticket.');
+      project = id;chosen = list = only = hot = upright = side = undefined;far = false;
+      stage.setAttribute('aria-label','Graph of '+name+'. Drag to move it; pinch, Ctrl+wheel or the zoom buttons to zoom. Tab reaches every goal and ticket.');
     }
     title.textContent = name;
     note.textContent = next.note??'';note.hidden = !next.note;
@@ -189,7 +191,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     } else for (const node of graph.nodes) node.entry = next.graph.byKey.get(node.key).entry;
     // Once the page holds the graph its size is known.
     queueMicrotask(()=>{
-      if (graph) {place(changed,fresh,hold);showCard();light();wake();}
+      if (!graph) return;
+      const turned = place(changed,fresh,hold);
+      showCard();light();
+      if (turned && !changed && chosen) show(graph.byKey.get(chosen));
+      wake();
     });
   }
 
@@ -204,13 +210,13 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const node = graph.byKey.get(chosen), away = block => Math.hypot(...[['x','width'],['y','height']]
       .map(([axis,size])=>Math.max(block[axis]-target[axis],0,target[axis]-block[axis]-block[size])));
     const block = node?.block ?? [...graph.blocks,...graph.lines].reduce((best,item)=>!best||away(item)<away(best)?item:best,undefined);
-    return block && {s:target.s,home:target.s===layout.scale.home,node:node?.block&&{key:node.key,x:target.x-node.x,y:target.y-node.y},
+    return block && {s:target.s,scale:['home','all'].find(name=>target.s===layout.scale[name]),node:node?.block&&{key:node.key,x:target.x-node.x,y:target.y-node.y},
       block:{key:block.key,x:(target.x-block.x)/block.width,y:(target.y-block.y-lead(block))/(block.height-lead(block))}};
   }
-  const opening = () => held({x:layout.width/2,y:0,s:layout.scale.home});
+  const opening = () => held({x:narrow?0:layout.width/2,y:0,s:layout.scale.home});
   /** The camera that shows what `anchor` held, wherever that stands now. A zoom the owner did not choose follows the size of the screen and of the project. */
   function found(hold) {
-    const s = hold.home ? layout.scale.home : hold.s, node = graph.byKey.get(hold.node?.key);
+    const s = hold.scale ? layout.scale[hold.scale] : hold.s, node = graph.byKey.get(hold.node?.key);
     const block = [...graph.blocks,...graph.lines].find(item=>item.key===hold.block.key);
     if (node?.block) return {s,x:node.x+hold.node.x*hold.s/s,y:node.y+hold.node.y*hold.s/s};
     if (block) return {s,x:block.x+hold.block.x*block.width,y:block.y+lead(block)+hold.block.y*(block.height-lead(block))};
@@ -220,27 +226,33 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   function place(changed, fresh, hold) {
     if (!root.isConnected || !graph) return;
     root.style.height = root.classList.contains('full') ? '' : Math.max(180,Math.floor(innerHeight-(root.getBoundingClientRect().top+scrollY)-foot()))+'px';
-    const w = stage.clientWidth, tall = stage.clientHeight;
+    const w = stage.clientWidth, tall = stage.clientHeight, ratio = Math.min(3,devicePixelRatio||1);
     if (!w || !tall) {width = 0;layout = undefined;return;} // out of sight: laid out again once it has a size
-    if (layout && !changed && !fresh && w===width && tall===height) return;
+    if (layout && !changed && !fresh && w===width && tall===height && canvas.width===Math.round(w*ratio)) return;
     if (!changed) hold = anchor();
     const started = !fresh && target;
-    width = w;height = tall;narrow = width<620;
+    const before = layout && narrow, rested = side && target && ['x','y','s'].every(axis=>side[axis]===target[axis]);
+    width = w;height = tall;narrow = width<620&&!low.matches;
+    if (before && !narrow) upright = far ? {} : {hold};
+    else if (narrow && !before && upright && rested) hold = upright.hold;
+    far &&= narrow;
     // The line that explains the colours stands over the stage's foot, on a phone beside the round buttons.
-    strip = narrow ? 62 : 28;
-    const style = getComputedStyle(root), ratio = Math.min(3,devicePixelRatio||1);
+    strip = narrow ? 62 : low.matches ? 22 : 28;
+    const style = getComputedStyle(root);
     font = style.fontFamily;
     colours = Object.fromEntries(Object.entries(COLOURS).map(([kind,name])=>[kind,style.getPropertyValue(name).trim()]));
+    stage.classList.toggle('low',low.matches);
     canvas.width = Math.round(width*ratio);canvas.height = Math.round(height*ratio);
     pen = canvas.getContext('2d');
     pen.font = '550 13px '+font;
-    layout = graphLayout(graph,{width,height:height-strip,narrow},text=>pen.measureText(text).width);
+    layout = graphLayout(graph,{width,height:height-strip,narrow,low:low.matches,whole:far},text=>pen.measureText(text).width);
     for (const node of graph.blocks.flatMap(block=>block.open)) {
       node.element.style.width = node.textWidth+'px';
       node.element.classList.toggle('beside',node.beside);
     }
     if (!started || !hold) goHome(layout.scale.home);
     else {target = found(hold);keep();}
+    side = !narrow && (before || rested) ? {...target} : undefined;
     // What the owner looks at stays where it was, without a flight across the graph, and with its names.
     camera = {...target};
     names = named = target.s>=NAMED ? 1 : 0;
@@ -248,10 +260,23 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     moved = true;
     return true;
   }
+  /** Changes between the whole project and reading size. `block`, where given, stays where it is, so that a flight can start or end there. */
+  function arrange(value, block) {
+    if (far===value) return;
+    const at = block && {s:camera.s,x:(block.x+block.width/2-camera.x)*camera.s,y:(block.y+block.height/2-camera.y)*camera.s};
+    far = value;aimed = undefined;
+    place(true,true);
+    if (at && !still()) {
+      camera = {s:at.s,x:block.x+block.width/2-at.x/at.s,y:block.y+block.height/2-at.y/at.s};
+      names = at.s>=NAMED ? 1 : 0;
+    }
+  }
   const middle = () => [width/2,(height-strip)/2];
   const still = () => calm.matches;
   const settle = () => {if (still()) camera = {...target};wake();};
-  const goHome = s => {target = held({x:layout.width/2,y:0,s});settle();};
+  /** The size that shows the most and still reads: an upright phone scrolls, everything else sees the whole. */
+  const overview = () => narrow ? layout.scale.home : layout.scale.all;
+  const goHome = s => {target = held({x:narrow?0:layout.width/2,y:0,s});settle();};
   const keep = () => {if (!target || !layout) return;target = held(target);settle();};
   /** The graph never leaves the stage, and what fits is centred. `soft` lets a finger pull a little past the edge. */
   function held({x,y,s}, soft=0) {
@@ -264,7 +289,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       return value<low ? low+(value-low)*soft : value>high ? high+(value-high)*soft : value;
     };
     // A small project stands near the top of the stage, where the eye starts; under an open card it may move up.
-    const extra = covered/s, rest = Math.max(layout.height/2,(my-margin-(narrow?22:36))/s);
+    const extra = covered/s, rest = Math.max(layout.height/2,(my-margin-(narrow?22:low.matches?0:36))/s);
     return {s,x:hold(x,layout.width,mx,layout.width/2),y:extra?clamp(y,Math.min((my-margin)/s,rest),Math.max(rest,layout.height+extra-(my-margin)/s)):hold(y,layout.height,my,rest)};
   }
   function zoom(factor, px=middle()[0], py=middle()[1], soft=0) {
@@ -279,10 +304,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   /** The least zoom to read a request's tickets at. On a small phone it is a little less, when the whole request then fits across. */
   const reading = block => {
     const wide = (width-2*layout.margin)/block.width;
-    return narrow&&wide>=.78 ? Math.min(.92,wide) : .92;
+    return narrow&&wide>=NAMED ? Math.min(.92,wide) : .92;
   };
   /** A request seen from afar flies in to the size where its tickets can be read. */
   function dive(block) {
+    arrange(false,block);
     const {margin} = layout, [mx,my] = middle();
     const top = block.y+layout.lead, tall = block.height-layout.lead;
     const s = clamp(Math.min((width-2*margin)/block.width,(height-strip-2*margin)/tall),reading(block),narrow?1.15:1.3);
@@ -296,6 +322,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   function show(node) {
     if (!node?.block || !layout) return keep();
     if (node.x===undefined) return; // the page puts the focus back before the new layout, which keeps the view itself
+    arrange(false,node.block);
     const [mx,my] = middle(), s = Math.max(target.s,reading(node.block));
     let {x,y} = target.s<NAMED ? node : target;
     const px = mx+(node.x-x)*s, py = my+(node.y-y)*s;
@@ -439,7 +466,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     if (step) {target = held({s:target.s,x:target.x+step[0]/target.s,y:target.y+step[1]/target.s});back = undefined;settle();}
     else if (event.key==='+'||event.key==='=') zoom(1.3);
     else if (event.key==='-') zoom(1/1.3);
-    else if (event.key==='0') goHome(layout.scale.all);
+    else if (event.key==='0') {if (narrow) arrange(true);goHome(layout.scale.all);}
     else return;
     event.preventDefault();
   });
@@ -450,15 +477,28 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     if (!frameId) {last = 0;frameId = requestAnimationFrame(frame);}
   }
   calm.addEventListener('change',()=>{moved = true;wake();});
+  let measured = 0, settled = 0;
   const resized = () => {
+    measured = 0;
     if (!graph) return;
     const turned = place();
     showCard();
     if (turned && chosen) show(graph.byKey.get(chosen));
     wake();
   };
-  new ResizeObserver(resized).observe(stage);
-  addEventListener('resize',resized);
+  // A turned phone reports several sizes while its header, its tabs and the browser's own bars settle. One picture's changes are measured once,
+  // and once more when they have stopped (#1234).
+  const resize = () => {
+    const next = () => {if (!measured) measured = requestAnimationFrame(resized);};
+    next();
+    clearTimeout(settled);settled = setTimeout(next,260);
+  };
+  const sizes = new ResizeObserver(resize);
+  sizes.observe(stage);
+  for (const part of document.querySelectorAll('.top')) sizes.observe(part);
+  addEventListener('resize',resize);
+  addEventListener('orientationchange',resize);
+  window.visualViewport?.addEventListener('resize',resize);
   const sheetOpen = () => document.documentElement.classList.contains('sheet-open');
   function frame(time) {
     frameId = 0;
@@ -503,6 +543,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   }
   /** A request's frame, top and height: the room its name needs from afar becomes a gap above the frame up close. */
   const frameOf = block => [block.y+layout.lead*names,block.height-layout.lead*names];
+  /** How tall a request's frame is; a low one has room for one line of its name. */
+  const tallOf = block => frameOf(block)[1];
   /** Moves the buttons with the graph. */
   function settlePositions() {
     const {s} = camera, near = names>.5;
@@ -510,7 +552,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     stage.classList.toggle('near',near);
     const bright = nodes => Math.max(...nodes.map(node=>node.bright));
     for (const block of graph.blocks) {
-      const size = clamp(s,.9,1.25), two = twoLines(block.width*s,narrow), pad = (two?narrow?11:9:14)*Math.max(s,.8), text = block.element.firstChild, [y,tall] = frameOf(block);
+      const size = clamp(s,tallOf(block)*s<76?.8:.9,1.25), two = twoLines(block.width*s,narrow)&&tallOf(block)*s>(low.matches?58:76), pad = (two?narrow?11:9:14)*Math.max(s,.8), text = block.element.firstChild, [y,tall] = frameOf(block);
       Object.assign(block.element.style,{transform:`translate(${sx(block.x)}px,${sy(y)}px)`,width:block.width*s+'px',height:tall*s+'px'});
       block.element.classList.toggle('two-lines',two);
       Object.assign(text.style,{transform:`translate(${pad}px,${9*s+(s<.8?1:0)}px) scale(${size})`,width:(block.width*s-2*pad)/size+'px',opacity:clamp(bright(block.nodes)*1.2,.3,1)});
@@ -523,10 +565,12 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     }
     for (const node of graph.blocks.flatMap(block=>block.open)) {
       // The button covers the dot and its name, so both answer a tap.
-      const x = node.beside ? node.x+node.radius+8 : node.x-node.textWidth/2, y = node.beside ? node.y-node.textHeight/2 : node.y+node.radius+8;
+      const x = node.beside ? node.x+node.radius+8 : node.x-node.textWidth/2, y = node.beside ? low.matches ? node.y+1 : node.y-node.textHeight/2 : node.y+node.radius+8;
       Object.assign(node.element.style,{transform:`translate(${sx(x)}px,${sy(y)}px) scale(${s})`,opacity:names*(node.bright<.9?node.bright*.9:1)});
     }
-    whole.classList.toggle('away',target.s>layout.scale.all*1.06);
+    // Upright, the button goes both ways and says where; on its side a phone has room for the short word only.
+    const text = narrow ? far ? 'Width' : 'Fit' : low.matches ? 'Fit' : 'Whole project';
+    if (whole.textContent!==text) {whole.textContent = text;whole.setAttribute('aria-label',text==='Width'?'Width: back to reading size':text==='Fit'?'Fit: the whole project':text);}
   }
 
   // ---------- brushes ----------
@@ -538,7 +582,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       glows.set(colour,sprite = document.createElement('canvas'));
       sprite.width = sprite.height = 128;
       const brush = sprite.getContext('2d'), fill = brush.createRadialGradient(64,64,0,64,64,64);
-      for (const [stop,strength] of [[0,1],[.2,.55],[.5,.16],[1,0]]) fill.addColorStop(stop,rgba(colour,strength));
+      for (const [stop,strength] of [[0,1],[.21,.53],[.51,.16],[1,0]]) fill.addColorStop(stop,rgba(colour,strength));
       brush.fillStyle = fill;brush.fillRect(0,0,128,128);
     }
     pen.globalAlpha = Math.min(1,alpha);pen.globalCompositeOperation = 'lighter';
@@ -548,6 +592,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   function disc(x, y, radius, colour, alpha=1) {
     pen.globalAlpha = alpha;pen.fillStyle = colour;
     pen.beginPath();pen.arc(x,y,radius,0,TURN);pen.fill();
+    pen.globalAlpha = 1;
+  }
+  function halo(x, y, radius, colour, alpha) {
+    pen.globalAlpha = alpha;pen.strokeStyle = colour;pen.lineWidth = 1;
+    pen.beginPath();pen.arc(x,y,radius,0,TURN);pen.stroke();
     pen.globalAlpha = 1;
   }
   /** Threads that leave together, swell and meet again. `curves` are screen coordinates; each keeps its own share of the colours. */
@@ -614,7 +663,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       for (const node of block.open) if (!node.depth) silk([branch(x,y,sx(node.x),sy(node.y))],colours.done,threadColour(node),
         {count:node.active?6:4,wide,seed:seedOf(node),time,alpha:node.bright,fade:[.85*alpha,node.active?.95:.7]});
       if (block.done.length) tick(x,y,startSize,alpha);
-      else {glow(x,y,startSize*2.2,colours.done,alpha*.3);disc(x,y,startSize*.55,colours.done,alpha);} // planned, nothing delivered yet
+      else {glow(x,y,startSize*2.2,colours.done,alpha*.3);halo(x,y,startSize*1.1,colours.done,alpha*.48);disc(x,y,startSize*.55,colours.done,alpha);disc(x,y,startSize*.26,'#fffbe9',alpha);} // planned, nothing delivered yet
     }
     const heads = [];
     for (const link of layout.links) {
@@ -632,7 +681,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       pen.globalAlpha = 1;
     }
     for (const node of graph.blocks.flatMap(block=>block.open)) if (inView(sx(node.x),sy(node.y))) ticket(node,time,calmed);
-    if (names<.98) for (const node of graph.blocks.flatMap(block=>block.open)) tag(node,1-names);
+    if (names<.98) for (const node of graph.blocks.flatMap(block=>block.open)) (low.matches?shortName:tag)(node,1-names);
   }
   /** The sign that a tap opens something: a line, or a request seen from afar. */
   function opens(x, y, alpha) {
@@ -645,6 +694,20 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const [x,y] = [0,1].map(axis=>v*v*v*curve[axis]+3*v*v*u*curve[axis+2]+3*v*u*u*curve[axis+4]+u*u*u*curve[axis+6]);
     const strength = Math.sin(share*Math.PI)*alpha;
     glow(x,y,10,colour,strength*.8);disc(x,y,1.5,'#fff',strength);
+  }
+  /** A phone on its side sees the whole project from afar: a short name stands beside each dot, just under its thread. The card has all of it. */
+  function shortName(node, alpha) {
+    if (node.block.solo) return; // its frame says it
+    const x = sx(node.x)+node.radius*dot+4, y = sy(node.y)+9, right = node.block.open.filter(other=>other.x>node.x&&Math.abs(sy(other.y)-sy(node.y))<16).map(other=>sx(other.x)-other.radius*dot-5);
+    const room = Math.min(sx(node.block.x+node.block.width)-8,...right)-x;
+    pen.font = '600 11px '+font;
+    let text = node.name;
+    while (text.length>1&&pen.measureText(text).width>room) text = text.slice(0,-2).trimEnd()+'…';
+    if (text.length<4) return;
+    pen.globalAlpha = alpha*node.bright;pen.textAlign = 'left';pen.textBaseline = 'middle';
+    pen.strokeStyle = colours.ink;pen.lineWidth = 3;pen.strokeText(text,x,y);
+    pen.fillStyle = node.kind==='needs' ? colours[node.kind] : colours.text;pen.fillText(text,x,y);
+    pen.globalAlpha = 1;
   }
   /** From afar only a ticket that needs the owner, or those of the chosen status, carry a tag. */
   function tag(node, alpha) {

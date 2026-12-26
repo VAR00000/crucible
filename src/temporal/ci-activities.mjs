@@ -4,13 +4,13 @@ import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
-import {githubActionsCi} from '../checks/github-actions-ci.ts';
+import {hostedCi} from '../checks/hosted-ci.ts';
 import {remoteCi} from '../checks/remote-ci.ts';
 import {publishInvocationArtifact,readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
 import {FactoryStore} from '../store.ts';
 import {recordTicketCi} from '../work/tickets.ts';
 
-const ci=remoteCi(githubActionsCi());
+const ci=remoteCi(hostedCi());
 export const recoverRemoteCiExports=ci.recoverExports;
 
 async function observe(operation){

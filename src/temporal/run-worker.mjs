@@ -13,10 +13,10 @@ import { pruneDeadLinuxRecords } from '../platform/linux-job.ts';
 import { codeIdentity } from '../dashboard-launch.ts';
 import { completeNativeLaunchEnvironment } from '../platform/native-launch-environment.ts';
 
-if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Factory worker ownership requires native Windows or Linux');
+if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Crucible worker ownership requires native Windows or Linux');
 const [state, intake, selectedAddress, selectedNamespace, mode] = process.argv.slice(2);
 if (!state || intake===undefined || (!intake && (!selectedAddress || !selectedNamespace)))
-  throw new Error('Temporal worker needs the Factory state directory and an intake or explicit runtime');
+  throw new Error('Temporal worker needs the Crucible state directory and an intake or explicit runtime');
 const address = selectedAddress ?? process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
 const namespace = selectedNamespace ?? process.env.HERDR_TEMPORAL_NAMESPACE ?? 'default';
 process.env.HERDR_TEMPORAL_ADDRESS=address;
@@ -53,9 +53,9 @@ process.once('exit',code=>log(supervised?'exit-report':'exit',{pid:process.pid,i
   uptimeMs:Math.round(process.uptime()*1000),stopRequested:!!signal||!!owner&&workerEvents(state).some(event=>
     event.event==='stop-request'&&event.pid===process.pid&&event.identity===owner.identity)}));
 try {
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   startupGate=await lockInstallationStartup();
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   controller.signal.throwIfAborted();
   const warning = windowsLongPathWarning();
   if (warning) console.warn(warning);
@@ -68,7 +68,7 @@ try {
   // The dashboard launches chat from the installation that owns the Worker.
   const previous = store.runnerOwner();
   if (previous?.temporal && previous.installation) assertWorkerOwner(state,previous);
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   releaseRunner = store.claimRunner(binding, canonicalPath(workerInstallation), {
     state:canonicalPath(state),terminal:process.env.HC_TERMINAL_ID,launchEnvironment:completeNativeLaunchEnvironment(),
   });
@@ -83,7 +83,7 @@ try {
   } catch (error) { log('check-owners-prune-failed',{pid:process.pid,detail:String(error)}); }
   try { pruneDeadLinuxRecords(); }
   catch (error) { log('linux-records-prune-failed',{pid:process.pid,detail:String(error)}); }
-  if (activationInProgress()) throw Error('Factory activation is in progress');
+  if (activationInProgress()) throw Error('Crucible activation is in progress');
   // The dashboard starts with the worker when nothing serves this state yet.
   const superviseDashboard = mode !== '--diagnostic-start';
   if (superviseDashboard && mode !== '--skip-dashboard-start')

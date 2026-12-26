@@ -1,6 +1,6 @@
 import {clock,duration,goalTitles,staleness} from './view.js';
 
-const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Factory idle',progress:'Progress',
+const labels={'needs-owner':'Owner hold',banner:'Warning','goal-ended':'Goal finished',idle:'Crucible idle',progress:'Progress',
   scheduled:'Scheduled reminder',escalation:'Escalation'};
 const reachLabels={paused:'Paused',chat:'Chat connected','chat-unreachable':'Chat unreachable',registered:'Registered',listening:'Listening',awake:'Awake',
   wakes:'Wakes automatically',stuck:'Cannot be woken',none:'Not listening'};
@@ -158,9 +158,11 @@ function saveWarnings(mount,state){
 
 // Warnings a restart or a dropped connection raises and clears within a minute: the header's connection state covers those
 // seconds, and the page shows them only once they last (the phone waits two minutes for the same ones).
-const passingReasons=new Set(['Temporal is unreachable.','The Factory worker is down.','The dashboard could not refresh Factory state.']);
+// Warnings recorded by versions that called Crucible the Factory keep that word.
+const passingReasons=new Set(['Temporal is unreachable.','The Crucible worker is down.','The dashboard could not refresh Crucible state.',
+  'The Factory worker is down.','The dashboard could not refresh Factory state.']);
 // A worker whose restarts fail is not passing: that warning shows at once (src/superagent/watch-events.ts dashboardBanner).
-const passingLine=/^(Temporal is not reachable at |No Factory worker is running for this state\. (?!Factory worker restarts are failing\.|Factory worker restart is waiting because worker\.log could not record the attempt\.))/;
+const passingLine=/^(Temporal is not reachable at |No Crucible worker is running for this state\. (?!Crucible worker restarts are failing\.|Crucible worker restart is waiting because worker\.log could not record the attempt\.))/;
 export const warningSettleMs=60_000;
 
 /**
@@ -181,7 +183,7 @@ export function readableWarning(message,view){
  * What the header says when work can't run or the page can't be trusted (#1104). A server that stops answering has the header's own
  * "Offline" for it.
  */
-const troubles=[[/^Temporal is not reachable at /,'Temporal down'],[/^No Factory worker is running for this state\. /,'Worker down']];
+const troubles=[[/^Temporal is not reachable at /,'Temporal down'],[/^No Crucible worker is running for this state\. /,'Worker down']];
 const staleState='Out of date';
 /** Names the stale-state line in the stored choices: its words move with the time of the last refresh. */
 const staleKey='stale-state';
@@ -525,7 +527,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     panelBlock,
     decisionCard,
     event?block('Selected event',[eventRow(event)],''):null,
-    h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No watcher registrations.'),block('Schedules',scheduleRows,'No schedules.')),
+    h('div',{class:'superagent-grid'},h('div',null,block('Listeners',listeners,'No listeners.'),block('Schedules',scheduleRows,'No schedules.')),
       h('div',null,eventsBlock,logBlock)),
   ].filter(Boolean));
   showReachFreshness(page,snapshot,deps.freshness);

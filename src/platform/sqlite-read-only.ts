@@ -2,8 +2,14 @@ import {lstatSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 
-/** Read an offline copy without creating sidecars or losing commits still in its WAL. */
-export function openReadOnlyDatabase(file:string,copied=false,timeout=0):DatabaseSync {
+/**
+ * Every reader waits as long as the store's writers do. After a hard stop the first connection repairs the
+ * write-ahead log and holds all others off, readers too (SQLITE_BUSY_RECOVERY, #1230).
+ */
+export const readTimeout=5_000;
+
+/** Read a live database, or an offline copy without creating sidecars or losing commits still in its WAL. */
+export function openReadOnlyDatabase(file:string,copied=false,timeout=readTimeout):DatabaseSync {
   if(!copied)return new DatabaseSync(file,{readOnly:true,timeout});
   const uri=pathToFileURL(file);
   // Immutable mode skips an existing WAL. A copied WAL needs a private, in-memory index instead.

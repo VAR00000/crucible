@@ -23,7 +23,7 @@ export const checks:RuleCheckFact[]=[
   {name:'coverage',kind:'coverage',tier:'fast',tool:'npx vitest run --coverage',coverage:{minLines:80}},
   {name:'mutation',kind:'mutation',tier:'fast',tool:'npx stryker run',mutation:{maxSurvivors:1}},
   {name:'integration',kind:'check',tier:'full',tool:'./scripts/integration.sh'},
-  {name:'GitHub Actions',kind:'remote CI',tier:'full',tool:'github-actions · ci.yml'},
+  {name:'GitHub Actions',kind:'hosted CI',tier:'full',tool:'github-actions · ci.yml'},
 ];
 
 type Status=InvariantResult['status'];
@@ -56,7 +56,7 @@ function outcome(delivery:Delivery,now:number):OutcomeView{
   delivery.rounds.forEach((round,number)=>{
     const at=new Date(end-(delivery.rounds.length-number)*3_600_000).toISOString();
     pipeline.push({name:number?`Developer · repair ${number}`:'Developer',state:'done',at});
-    const runs:CheckRunView[]=checks.filter(check=>check.kind!=='remote CI'&&(check.kind!=='mutation'||!delivery.noMutation)).map(check=>{
+    const runs:CheckRunView[]=checks.filter(check=>check.kind!=='hosted CI'&&(check.kind!=='mutation'||!delivery.noMutation)).map(check=>{
       const failed=round.fail?.includes(check.name);
       return {name:check.name,phase:'candidate',result:failed?'failed':'passed',runMs:check.tier==='full'?400_000:20_000,
         ...(check.kind==='coverage'&&!failed?{measured:{coverage:{lines:delivery.coverage??null,minimum:80,format:'lcov'}}}:{}),

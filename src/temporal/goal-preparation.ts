@@ -6,6 +6,7 @@ import { ApplicationFailure, Context } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import {azurePipelineFiles} from '../checks/ci-check.ts';
 import { insidePath, stateLocation } from '../platform/path-identity.ts';
 import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../work/assignment-result.ts';
 import { backendAgentCommand } from '../agents/backend-command.ts';
@@ -19,7 +20,7 @@ import { ownerRequest } from '../work/owner-request.ts';
 import type { Invocation } from '../agents/herdr.ts';
 import { publishInvocationArtifact, readScopedInvocationArtifact, retainInvocationInput } from '../contracts/invocation-input.ts';
 import { isGoalRoleInvocationIds, isNativeSessionUuid, type GoalRoleInvocationIds } from '../agents/native-model.ts';
-import { assertTemporalIssueSources, captureDispatchedGithubIssue, dispatchedIssueLocation, githubIssueBudget, readDispatchedGithubIssue, type RetainedIssue, type IssueReviewSource } from '../project/issues.ts';
+import { assertTemporalIssueSources, captureDispatchedIssue, dispatchedIssueLocation, issueBudget, readDispatchedIssue, type RetainedIssue, type IssueReviewSource } from '../project/issues.ts';
 import { roleInvocationPolicy } from '../guard/role-invocation-policy.ts';
 import { roleResult } from '../checks/role-result.ts';
 import { namesCandidate } from '../checks/source-verdict.ts';
@@ -56,6 +57,7 @@ import {temporalWorkerAddress} from './worker-connection.mjs';
 import type { GoalManifest, GoalOutcome, invocationProof } from './workflows.ts';
 import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
+import {cloudTickets} from './dispatch-slots.mjs';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
 import {bootstrapChecks} from './policy.mjs';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
@@ -390,7 +392,8 @@ export async function goalSlotYielded():Promise<void>{
 
 /**
  * The machine decides how many tickets run at once (parallelism "auto" by default); a queued ticket says so on the dashboard.
- * A ticket waiting for the owner runs nothing, so it counts neither against the machine nor against an explicit concurrency.
+ * A ticket waiting for the owner or for its cloud Developer runs nothing here, so it counts neither against the machine nor against
+ * an explicit concurrency. `remoteWriters.maxConcurrent` bounds the cloud ones, which count again when their checks start here.
  */
 export async function admitGoalSlot(project:Project,route:GoalInput['route']|undefined,owner:string,waiter?:Pick<SourceSlotWaiter,'attempt'|'signal'>,
   sample?:()=>MachineSample):Promise<boolean>{
@@ -406,7 +409,7 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
     throw ApplicationFailure.nonRetryable('Goal closed during admission');
   }
   return acquireSourceSlot(project,route,owner,async(granted,queued)=>{
-    const held=await heldTickets(client,granted.filter(slot=>slot.address===address&&slot.namespace===namespace));
+    const held=await heldTickets(client,project.repo,granted.filter(slot=>slot.address===address&&slot.namespace===namespace));
     const active=granted.length-held;
     const {limit}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
       route?.state?{state:stateLocation(route.state),project:project.id}:undefined,sample?.());
@@ -417,14 +420,16 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
   }});
 }
 
-/** How many granted slots belong to outcomes that wait in their workflow for the owner; an unreadable one counts as running. */
-async function heldTickets(client:Context['client'],granted:SourceSlot[]):Promise<number>{
+/** How many granted slots belong to outcomes that wait for the owner or a cloud Developer; an unreadable one counts as running. */
+async function heldTickets(client:Context['client'],repo:string,granted:SourceSlot[]):Promise<number>{
+  const cloud=await cloudTickets(repo).catch(()=>new Set<string>());
   const held=await Promise.all(granted.map(async ({owner,workflowId,runId})=>{
     const prefix=`${workflowId}/${runId}/`;
     if(!owner.startsWith(prefix))return false;
-    const outcomeKey=owner.slice(prefix.length);
+    const ticket=`${workflowId}/outcome/${owner.slice(prefix.length)}`;
+    if(cloud.has(ticket))return true;
     try{
-      const report=await client.withDeadline(Date.now()+5_000,()=>client.workflow.getHandle(`${workflowId}/outcome/${outcomeKey}`).query<{needs?:unknown}>('workflowReports'));
+      const report=await client.withDeadline(Date.now()+5_000,()=>client.workflow.getHandle(ticket).query<{needs?:unknown}>('workflowReports'));
       return !!report?.needs;
     }catch{return false;}
   }));
@@ -488,14 +493,16 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   try {
     const tracked=store.tickets(goal.intake.id).find(item=>item.outcome===outcome.key&&item.ticket)?.ticket;
     const ticket={intake:goal.intake.id,key:outcome.key};
+    const pipelines=azurePipelineFiles(project.checks);
     if(project.remoteWriters?.enabled&&owner.mvpGit)
       owner.remoteWriter={project:project.id,goal:ticket.intake,
         ticket:tracked&&boundTicketIdentity(tracked)||JSON.stringify([project.id,ticket.intake,ticket.key]),
         ticketLabel:tracked?.id??ticket.key,maxConcurrent:project.remoteWriters.maxConcurrent??4,
-        protectedPaths:project.remoteWriterProtectedPaths,tracker:projectTracker(project),
+        protectedPaths:pipelines.length?[...project.remoteWriterProtectedPaths??[],...pipelines]:project.remoteWriterProtectedPaths,tracker:projectTracker(project),
         checks:remoteWriterChecks(requiredProjectChecks(project,false),project.repo,owner.cwd),
         // Codex cloud and Copilot need the owner's own setup there, so the project names them; Claude cloud stays the default.
-        ...remoteWriterRunnerFields(project.remoteWriters.runner,project.remoteWriters.codexEnvironment)};
+        ...remoteWriterRunnerFields(project.remoteWriters.runner,project.remoteWriters.codexEnvironment),
+        ...(project.remoteWriters.repository?{repository:project.remoteWriters.repository}:{})};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket, livePatches: livePatchIds,
       ...(initialLedgerView?{initialLedgerView}:{}),
@@ -618,7 +625,7 @@ async function goalTicketSources(goal: GoalInput, keys:ReadonlySet<string>, mode
   }
   finally { store.close(); }
   const tracker = openTracker({type: 'github'}, goal.project.repo)!;
-  const budget=githubIssueBudget();
+  const budget=issueBudget();
   const captures = new Map<string, RetainedIssue>();
   const capture = async (url:string) => {
     const key=url.toLowerCase();
@@ -626,21 +633,25 @@ async function goalTicketSources(goal: GoalInput, keys:ReadonlySet<string>, mode
     if (!captured) {
       const {invocation:inputId,directory:inputDirectory}=dispatchedIssueLocation(goal.directory,url);
       captured = mode==='dispatch'
-        ? await captureDispatchedGithubIssue(url,inputId,inputDirectory,projects,budget)
-        : readDispatchedGithubIssue(url,inputId,inputDirectory,budget);
+        ? await captureDispatchedIssue(url,inputId,inputDirectory,projects,budget)
+        : readDispatchedIssue(url,inputId,inputDirectory,budget);
       captures.set(key, captured);
     }
     return captured;
   };
   const entries = tickets.flatMap(({outcome, ticket}) => {
-    if (!keys.has(outcome) || ticket?.tracker !== 'github') return [];
+    if (!keys.has(outcome) || !ticket) return [];
+    if (ticket.tracker === 'azure-devops') {
+      if (!boundTicketIdentity(ticket)) throw ApplicationFailure.nonRetryable('Invalid bound Azure DevOps work item for ' + outcome);
+      return [{outcome, url:ticket.url}];
+    }
     const ref = validatedTicketRef(tracker, ticket);
     if (!ref) throw ApplicationFailure.nonRetryable('Invalid bound GitHub ticket for ' + outcome);
     return [{outcome, url:ref.url}];
   });
   const parentRef = goal.intake.brief?.ticket?.ref;
   const configured = parentRef ? openTracker(projectTracker(goal.project), goal.project.repo) : undefined;
-  const parent = parentRef && configured?.config.type==='github' ? configured.parseRef(parentRef) : undefined;
+  const parent = parentRef ? configured?.parseRef(parentRef) : undefined;
   const outcomes=new Map<string,RetainedIssue>();
   for(const {outcome,url} of entries)outcomes.set(outcome,await capture(url));
   const parentTicketSource=parent ? await capture(parent.url) : undefined;

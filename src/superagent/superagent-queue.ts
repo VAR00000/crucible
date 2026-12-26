@@ -477,7 +477,7 @@ export class SuperagentQueue {
     this.refreshOffers(input.name,now+input.pickupMs);
     if(input.dailyCheck){
       const cron='0 9 * * *',name=input.name.slice(0,67)+' health check';
-      this.insertSchedule({name,registration:input.name,cron,note:'Review Factory health.'},nextCronTime(cron,now),'owner',now);
+      this.insertSchedule({name,registration:input.name,cron,note:'Review Crucible health.'},nextCronTime(cron,now),'owner',now);
     }
     this.append({superagent:'owner',action:'install superagent',reason:input.name,result:'ok'},now);
     return this.get(input.name,now);
@@ -1038,7 +1038,7 @@ export class SuperagentQueue {
    */
   private autoSettle(seq:number,event:WatchEvent,now:number){
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_work(seq) VALUES (?)').run(seq);
-    const decision=`auto: delivered${event.commit?`, commit ${event.commit}`:', as the Factory observed'}`;
+    const decision=`auto: delivered${event.commit?`, commit ${event.commit}`:', as Crucible observed'}`;
     const resolution:EventResolution={actor:'auto',at:iso(now),decision};
     this.db.prepare('UPDATE watch_superagent_work SET handled=?,resolution=?,claim_name=NULL,claim_run=NULL,lease_until=NULL WHERE seq=? AND handled IS NULL')
       .run(now,this.output.json(resolution),seq);

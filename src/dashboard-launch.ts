@@ -161,7 +161,7 @@ export async function watchDashboard(state:string,signal:AbortSignal) {
     try {await delay(60_000,undefined,{signal,ref:false});}
     catch (error) {if (signal.aborted) return;throw error;}
     try {await checkDashboard(state,{signal});}
-    catch (error) {console.warn('Factory dashboard supervision failed',error);}
+    catch (error) {console.warn('Crucible dashboard supervision failed',error);}
   }
 }
 
@@ -189,7 +189,7 @@ export interface DashboardPreviewReady {port:number;instance:string;link:string}
 
 /** A preview binds a fresh port and reports readiness over its own child process channel. */
 export async function startDashboardPreview(state:string,origin?:string) {
-  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
+  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Crucible state found at '+state);
   const args=[...dashboardNodeOptions,'--no-warnings',entry,'--state',state,'--port','0',...(origin?['--origin',origin]:[])];
   const child=spawn(process.execPath,args,{cwd:factoryRoot,env:{...process.env,HF_DASHBOARD_PREVIEW:'1'},
     detached:true,stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
@@ -267,8 +267,8 @@ export async function ensureServingDashboard(state:string, temporal:TemporalSett
   if(healthy)return healthy;
   if(system.env.HERDR_FACTORY_DASHBOARD==='off')
     return {status:'waiting',state,reason:'disabled',message:'Dashboard startup is disabled by HERDR_FACTORY_DASHBOARD.'};
-  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Factory state found at '+state);
-  const waiting={status:'waiting',state,reason:'activation',message:'Dashboard startup is waiting for Factory startup or activation.'} as const;
+  if(!existsSync(join(state,'factory.sqlite')))throw Error('No Crucible state found at '+state);
+  const waiting={status:'waiting',state,reason:'activation',message:'Dashboard startup is waiting for Crucible startup or activation.'} as const;
   if(activationInProgress(root))return waiting;
   // After a reboot Temporal can come up minutes after this task: retry with a bounded backoff instead of exiting at once.
   // When the retries run out, the task's next 5-minute run starts over, so autostart keeps trying until Temporal is up.
@@ -321,15 +321,15 @@ export async function ensureDashboard(state:string,{force=false,expectedPort,res
     if(dashboardPreview())return force?startDashboardPreview(state):unavailable('Dashboard startup is disabled in preview mode.');
     if (!force && (process.env.HERDR_FACTORY_DASHBOARD==='off' || process.env.NODE_TEST_CONTEXT))
       return unavailable('Dashboard startup is disabled.');
-    if (!force && activationInProgress()) return unavailable('Dashboard startup is waiting for Factory activation.');
-    if (!existsSync(join(state,'factory.sqlite'))) return unavailable('The Factory state database is missing.');
+    if (!force && activationInProgress()) return unavailable('Dashboard startup is waiting for Crucible activation.');
+    if (!existsSync(join(state,'factory.sqlite'))) return unavailable('The Crucible state database is missing.');
     expectedPort ??= configuredDashboardPort(state,process.env);
     // A state in the temporary directory belongs to a test or a throwaway run; it only gets a dashboard on request.
     if (!force && !startOnly && key(state).startsWith(key(tmpdir())+sep)) return;
     const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
     try {
       const owner=store.runnerOwner();
-      if(owner?.temporal && owner.installation && !ownsWorker(state,owner)) throw Error('This Factory state is owned by another checkout');
+      if(owner?.temporal && owner.installation && !ownsWorker(state,owner)) throw Error('This Crucible state is owned by another checkout');
     } catch(error) {
       // A newly created SQLite file may predate the first worker claim and schema initialization.
       if(!(error instanceof Error) || error.message!=='no such table: runner_lock') throw error;
@@ -442,7 +442,7 @@ export function recordDashboard(directory:string,port:number,identity:string,ins
 export async function announceDashboard(state:string):Promise<void> {
   const result = await ensureDashboard(state);
   // Only the explicit crucible dashboard command shows the owner link; automatic starts (and the logs they write to) get the address.
-  if (result?.started) console.error(`Factory dashboard: ${result.url} (to act on it, open the link crucible dashboard prints)`);
+  if (result?.started) console.error(`Crucible dashboard: ${result.url} (to act on it, open the link crucible dashboard prints)`);
 }
 
 /** The instance id of the dashboard serving this state, or undefined when no record names one. */

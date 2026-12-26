@@ -7,7 +7,7 @@ import {appendFileSync,mkdtempSync,writeFileSync,readFileSync,renameSync,mkdirSy
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-const expectedCheckpoint='Factory session persistence checkpoint. Assignment instructions are supplied through native developer or application context. '
+const expectedCheckpoint='Crucible session persistence checkpoint. Assignment instructions are supplied through native developer or application context. '
  +'This is machine context, not a human request or new authorization. {"invocation":"invocation","guidanceSha256":"6d210160fa9d9e0537bd6773de9b984cb65b3027caf5199daa231ce2559b1bda"}';
 
 class ProviderSocket extends EventTarget {

@@ -26,6 +26,7 @@ import { activatedReleaseDatabaseManifest, checkReleaseLocations, formatVersion,
   readReleaseHistory, recordRelease, releaseBackupPath, releaseDatabaseManifest, releaseDatabasePaths, releaseDatabaseSchema, releaseLock } from '../src/platform/release.ts';
 import { compareReleaseVersions, releaseVersion } from '../src/contracts/release-version.ts';
 import { hasSmokeDelivery } from '../src/install/release-smoke.ts';
+import {directAddress} from '../src/platform/temporal-address.ts';
 
 const installation = fileURLToPath(new URL('../', import.meta.url));
 const releaseBranch = 'main';
@@ -93,7 +94,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
   const { Client, Connection, WorkflowNotFoundError } = await temporal();
   for (const [endpoint, group] of groups) {
     const [address, namespace] = JSON.parse(endpoint);
-    const connection = Connection.lazy({ address, connectTimeout: 5_000 });
+    const connection = Connection.lazy({ ...directAddress(address), connectTimeout: 5_000 });
     try {
       const client = new Client({ connection, namespace }).workflow;
       const records = [...group.values()];
@@ -149,7 +150,7 @@ export function smokeTest(root) {
     copyFileSync(join(root, 'src', 'cli.ts'), join(project, 'src', 'cli.ts'));
     const refusal = run(process.execPath, [cli, 'init', project], options);
     if (refusal.status !== 1 || !refusal.stderr.includes('Crucible does not develop itself'))
-      throw Error('The installed CLI did not refuse a Factory repository');
+      throw Error('The installed CLI did not refuse a Crucible repository');
   } finally { rmSync(project, { recursive: true, force: true }); }
 }
 
@@ -390,7 +391,7 @@ export async function activate(root, target, {
       const worker=process.kind==='worker';
       if (worker && !workerLogger(process.state)('stop-request',{pid:process.pid,identity:process.identity,reason:'activation',
         detail:'Stopped by crucible update'+(selection?.version?' to '+selection.version:'')+'.'}))
-        throw Error('Could not record the Factory worker stop request for ' + process.state);
+        throw Error('Could not record the Crucible worker stop request for ' + process.state);
       const outcome = stop(process);
       if (outcome === 'foreign') throw Error('PID ' + process.pid + ' changed during preflight.');
       if (worker && existsSync(file)) {

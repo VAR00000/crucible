@@ -2,6 +2,7 @@ import {spawnSync} from 'node:child_process';
 import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {FactoryStore} from '../store.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 /**
  * Update with goals in flight (#870). A release can take over running goals when every open workflow's history
@@ -30,7 +31,7 @@ export async function temporalReader():Promise<TemporalReader> {
   const connections=new Map<string,ReturnType<typeof Connection.lazy>>();
   const client=(address='127.0.0.1:7233',namespace='default')=>{
     let connection=connections.get(address);
-    if(!connection)connections.set(address,connection=Connection.lazy({address,connectTimeout:5_000}));
+    if(!connection)connections.set(address,connection=Connection.lazy({...directAddress(address),connectTimeout:5_000}));
     return new Client({connection,namespace}).workflow;
   };
   return {

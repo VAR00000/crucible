@@ -45,6 +45,8 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,s
         if(admitted)database.prepare('INSERT INTO dispatch_slots(owner,kind,ticket,at) VALUES (?,?,?,?)').run(owner,kind,ticket,Date.now());
         database.exec('COMMIT');
         if(admitted&&state)recordSlotWait(state,ticket,undefined);
+        // The ticket now leaves this machine free, so another one can start.
+        if(admitted)notifySlotChange();
         return {admitted};
       }
       sample??=sampleMachine();
@@ -61,6 +63,13 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,s
       return decision;
     }catch(error){if(database.isTransaction)database.exec('ROLLBACK');throw error;}
   }finally{database.close();}
+}
+
+/** Tickets that only wait for a cloud Developer: nothing of theirs runs on this machine (#1250). */
+export async function cloudTickets(repo){
+  const database=await dispatchDatabase(repo);
+  try{return new Set(database.prepare("SELECT ticket FROM dispatch_slots GROUP BY ticket HAVING MIN(kind='remote')=1").all().map(row=>row.ticket));}
+  finally{database.close();}
 }
 
 export async function dispatchKind(repo,owner){

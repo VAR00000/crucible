@@ -16,7 +16,7 @@ import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normaliz
 import {ProviderUsage} from '../src/agents/provider-usage.ts';
 import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {parseBackendLayer} from '../src/agents/backend-config.ts';
-import {costBindingFile,costInvocationId,invocationCost,invocationSpendReport,planningBudgetLine,workerUsage} from '../src/runtime/invocation-cost.ts';
+import {costBindingFile,costInvocationId,invocationCost,recordHostedDeveloper,invocationSpendReport,planningBudgetLine,workerUsage} from '../src/runtime/invocation-cost.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
 import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
@@ -50,7 +50,27 @@ test('unlimited invocation admission and worker dispatch leave SQLite alone and 
  const admission=invocationCost(store,{workflowId,runId:'fixture'},invocation,'claude');
  assert.equal(admission?.admitted,true);
  assert.deepEqual(sql.mock.calls,[]);
+ // The workflow says why a run started. A run built from a retry later is a new one.
+ const purposeOf=(run:Partial<Invocation>)=>{
+  const {recovery,pass}=invocationCost(store,{workflowId,runId:'fixture'},{...invocation,...run},'claude')!.binding.scope!;
+  return {recovery,pass};
+ };
+ assert.deepEqual(purposeOf({purpose:{run:invocation.id,recovery:true,pass:2}}),{recovery:true,pass:2});
+ assert.deepEqual(purposeOf({purpose:{run:'an earlier run',recovery:true}}),{recovery:undefined,pass:undefined});
  writeFileSync(costBindingFile(invocation),JSON.stringify(admission!.binding));
+ // A hosted Developer has the same binding, but nobody reports its tokens: its run shows as unknown, not as nothing (#1251).
+ const cloud={...invocation,id:randomUUID(),directory:join(state,'cloud')};
+ mkdirSync(cloud.directory);
+ const hosted=invocationCost(store,{workflowId,runId:'fixture'},cloud,'codex')!;
+ writeFileSync(costBindingFile(cloud),JSON.stringify(hosted.binding));
+ recordHostedDeveloper(cloud,'codex');
+ const ledger=new CostLedger(costLedgerFile(state));
+ try{
+  const rows=ledger.usagePage(hosted.binding.scope!.state,{}).rows;
+  assert.deepEqual(rows.map(row=>[row.role,row.provider,row.model,row.usageStatus,row.tokens,row.running]),[['developer','codex','Codex cloud','unknown',null,false]]);
+ }finally{ledger.close();}
+ rmSync(costLedgerFile(state));
+ sql.mock.resetCalls();
  const meter=workerUsage(invocation)!;
  const spawn=childProcess.spawn;
  const dispatch=t.mock.method(childProcess,'spawn',(...args:Parameters<typeof spawn>)=>{
@@ -422,6 +442,7 @@ test('worker readmission waits for the owner and keeps spending on the same invo
  const waiting=cost.followUp(lifetime.signal);
  assert.ok(waiting,'the second provider turn is held at 100%');
  assert.equal(ledger.holds(state,'goal').length,1);
+ assert.equal(ledger.usagePage(state,undefined).rows[0]?.running,false,'the wait is not agent time');
  writeFileSync(projectFile,JSON.stringify({costBudgets:policy(30)}));
  assert.equal(ledger.holds(state,'goal')[0]?.recheck,0);
  ledger.recheckHolds(state,'goal');
@@ -460,6 +481,10 @@ test('worker follow-ups split usage at UTC midnight and enforce the new daily li
  t.mock.restoreAll();
  t.mock.method(Date.prototype,'toISOString',()=> '2026-12-09T00:00:01.000Z');
  assert.equal(cost.followUp(),undefined);
+ cost.pause();
+ assert.ok(ledger.usagePage(state,undefined).rows.at(-1)?.finishedAt,'a provider wait is not agent time');
+ assert.equal(cost.followUp(),undefined);
+ assert.equal(ledger.usagePage(state,undefined).rows.at(-1)?.finishedAt,undefined,'the next turn is');
  cost.usage.beginCodex();
  cost.usage.bindCodex('fixture','second');
  report('second',15,5);
@@ -472,6 +497,10 @@ test('worker follow-ups split usage at UTC midnight and enforce the new daily li
  controller.abort();
  await assert.rejects(waiting,{name:'AbortError'});
  cost.finish();
+ writeFileSync(projectFile,'{}');
+ cost.pause();
+ assert.equal(cost.followUp(),undefined);
+ assert.equal(ledger.usagePage(state,undefined).rows.at(-1)?.finishedAt,undefined,'also without a limit');
 });
 
 test('a run that ends without reported usage counts as usage unknown, apart from runs still in flight (#795)',t=>{
@@ -514,7 +543,7 @@ test('a run that ends without reported usage counts as usage unknown, apart from
  assert.equal(held.admitted,false);
  assert.match(held.reason!,/5 invocations finished with usage unknown/);
  assert.doesNotMatch(held.reason!,/unknown usage across/,'runs without any usage are counted once');
- // A stopped worker, a remote writer or a run split at UTC midnight ends every row of its invocation.
+ // A stopped worker, a hosted Developer or a run split at UTC midnight ends every row of its invocation.
  const next='2026-12-09T01:00:00Z';
  const other={...scope,goal:'other-goal'};
  assert.equal(ledger.admit('stopped',other,'claude',{},at).admitted,true);

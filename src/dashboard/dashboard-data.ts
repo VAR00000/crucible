@@ -11,6 +11,7 @@ import {readParallelism,readSlotWait} from '../runtime/machine-probe.ts';
 import {execFile} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {GitDelivery} from '../project/git.ts';
+import {remoteIdentity} from '../project/publication-readback.ts';
 import {deliveryMatch} from '../project/delivery-match.ts';
 import {affectedChecksForCandidate} from '../project/startup.ts';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
@@ -31,6 +32,7 @@ import {RepositoryOwnership} from '../state/repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
 import {boundTicketIdentity} from '../project/tracker.ts';
+import {azureWorkItem} from '../contracts/ticket-binding.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {ticketDecisions,ticketLedgerName} from '../work/ticket-verdict.ts';
 import {rounds} from '../work/ticket-status.ts';
@@ -51,7 +53,7 @@ import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 import {classifyCaseFindings,verdictFindings} from '../checks/findings-ledger.ts';
 import {briefCaseList,closedCaseBlock,verificationCaseList} from '../checks/closed-cases.ts';
-import {dispatchedIssueLocation,githubIssueBudget,readDispatchedGithubIssue,validateSourceArtifact} from '../project/issues.ts';
+import {dispatchedIssueLocation,issueBudget,readDispatchedIssue,validateSourceArtifact} from '../project/issues.ts';
 import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from '../work/loop-controller.ts';
 import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from '../checks/invariant-verdict.ts';
 import {measureFindings} from '../checks/measure-verdict.ts';
@@ -69,6 +71,7 @@ import {reconcileTemporalPlanningTurn} from '../work/temporal-delegation.ts';
 import {distributionRoot} from '../platform/installation-profile.ts';
 import {runStartedAt} from '../work/temporal-rpc.ts';
 import {deliveryStartProblem,deliveryState} from '../project/delivery-start.ts';
+import {directAddress} from '../platform/temporal-address.ts';
 
 export {runStartedAt};
 
@@ -145,6 +148,12 @@ export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined
     ...(binding.settlement?.closed?{closed:true}:{})};
 }
 
+/** How people name the ticket at an address: #12 on GitHub, AB#12 in Azure DevOps. */
+export function ticketAddressLabel(url=''):string|undefined {
+  const issue=/\/issues\/(\d+)$/.exec(url)?.[1],item=issue?undefined:azureWorkItem(url)?.id;
+  return issue?'#'+issue:item&&'AB#'+item;
+}
+
 /** The item a request named, shown as a link until a ticket binding carries it (a project with no tracker keeps it as a link only). */
 export function requestedIssueLink(issue:Intake['requestedIssue'],bindings:TicketBinding[]):TicketLink|undefined {
   if (!issue||bindings.some(({ticket})=>ticket&&(ticket.url===issue.url||issue.id!==undefined&&ticket.tracker===issue.tracker&&ticket.id===issue.id))) return;
@@ -182,7 +191,7 @@ function currentCiReceipts(retained:RetainedCiEvent[],events:TimedEvent[],attemp
   const oldRuns=new Set(prior.filter(event=>event.ci).map(event=>event.directory));
   const cutoff=attempt[0]?.stage==='Submitted'||attempt[0]?.stage==='Working' ? attempt[0].at??lastHold?.at : lastHold?.at;
   const firstObservation=observed[0]?.at;
-  // The Runner finishes local checks before launching remote CI. A window that
+  // The Runner finishes local checks before launching hosted CI. A window that
   // starts with local checks can outlive the Re-check submission and owner hold.
   const beforeCi=observed.length?attempt.slice(0,attempt.indexOf(observed[0]!)):attempt;
   const localBoundary=beforeCi.filter(event=>event.check).flatMap(event=>[event.at,event.check?.startedAt])
@@ -334,7 +343,7 @@ function retainedReviewInput(native:string,directory:string){
 function capturedTicketCases(native:string,revision:number,url:string){
   const {directory,invocation}=dispatchedIssueLocation(join(native,'temporal-'+revision),url);
   if(!contained(native,directory,'issue.json')||!contained(native,directory,'dispatch.sha256'))return;
-  const source=readDispatchedGithubIssue(url,invocation,directory,githubIssueBudget());
+  const source=readDispatchedIssue(url,invocation,directory,issueBudget());
   if(source.status!=='read')return;
   try{
     const {body}=JSON.parse(validateSourceArtifact(source)!.toString('utf8'));
@@ -483,7 +492,7 @@ function ciRunProgress(native:string,event:NonNullable<Report['progress']>[numbe
   if(typeof progress.lockWait==='string'&&
     /^waiting for the export lock \(held by (?:(?:AB)?#\d+|a local ticket|CI branch cleanup), since [\d:T.Z-]+\)$/.test(progress.lockWait))return progress;
   if((typeof progress.github?.status==='string'||['queued','running','unavailable'].some(state=>state===progress.state))&&
-    typeof progress.url==='string'&&/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/[1-9]\d*$/.test(progress.url))return progress;
+    typeof progress.url==='string'&&/^https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/|dev\.azure\.com\/[\w-]+\/[\w.~()%-]+\/_build\/results\?buildId=)[1-9]\d*$/.test(progress.url))return progress;
 }
 
 type UsageReceipt = Pick<TimedEvent,'codebaseMemoryUsage'|'codebaseMemoryRole'>;
@@ -699,6 +708,7 @@ export class DashboardData {
     return [...list];
   }
   readonly pushed = new Map<string,boolean>();
+  private readonly azureRepositories = new Map<string,Promise<string|undefined>>();
   readonly reading = new Set<string>();
   private readonly workerRecoveryProblems = new Map<string,string>();
   health:Sample<{runs:Set<string>;unavailableBindings?:Set<string>}> = {};
@@ -926,7 +936,7 @@ export class DashboardData {
       for (const turn of turns) groups.get(this.bindingKey(turn))?.turns.push(turn);
       await Promise.all([...groups].map(async ([key,{binding,turns:pending}])=>{
         try {
-          const connection = Connection.lazy({address:binding.address??this.runtime.address,connectTimeout:2500});
+          const connection = Connection.lazy({...directAddress(binding.address??this.runtime.address),connectTimeout:2500});
           const listed:string[] = [];
           try {
             const workflow = new Client({connection,namespace:binding.namespace}).workflow;
@@ -959,8 +969,19 @@ export class DashboardData {
     }
   }
 
+  /** A work item belongs to a project, not to a repository, so the origin tells where an Azure DevOps commit is. */
+  private azureRepository(repo:string):Promise<string|undefined> {
+    let address=this.azureRepositories.get(repo);
+    if(!address)this.azureRepositories.set(repo,address=run(installedGit(repo),['-C',repo,'remote','get-url','origin'],
+      {env:projectGitEnvironment(),windowsHide:true,timeout:5000}).then(({stdout})=>{
+      const origin=remoteIdentity(stdout.trim());
+      return origin.provider==='azure'?`https://dev.azure.com/${encodeURIComponent(origin.organization)}/${encodeURIComponent(origin.project)}/_git/${encodeURIComponent(origin.repository)}`:undefined;
+    }).catch(()=>undefined));
+    return address;
+  }
+
   async commitLink(repo:string,sha:string,ticket?:TicketLink):Promise<{sha:string;url?:string}> {
-    const base = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/issues\/\d+$/.exec(ticket?.url??'')?.[1];
+    const base = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/issues\/\d+$/.exec(ticket?.url??'')?.[1]??await this.azureRepository(repo);
     const short = {sha:sha.slice(0,10)};
     if (!base) return short;
     if (!this.pushed.has(sha)) {
@@ -1238,7 +1259,7 @@ export class DashboardData {
     const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
     const title = (admission?.runId ? single?.title : undefined)
-      ?? shortTitle(withoutCaseBlocks(intake.brief?.outcome??'').trim() || firstUser || 'Factory goal',Infinity);
+      ?? shortTitle(withoutCaseBlocks(intake.brief?.outcome??'').trim() || firstUser || 'Crucible goal',Infinity);
     const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
     const children = report?.progress ?? [];
@@ -1379,12 +1400,13 @@ export class DashboardData {
       const firstDecision=decided?.[0]?.at;
       const caseReview=events.find(event=>['Verifying','Verified','Rejected'].includes(event.stage)&&
         (!firstDecision||event.at&&event.at<firstDecision));
-      const capturedCases=briefCases===undefined&&admission&&binding?.ticket?.tracker==='github'
+      const capturedCases=briefCases===undefined&&admission&&binding?.ticket
         ?capturedTicketCases(native,admission.revision,binding.ticket.url):undefined;
       const originalCases=briefCases===undefined?capturedCases:briefCases;
       const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
       const dispatchedAt=runStartedAt(child?.runId);
-      return {key,acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
+      const plannedSize=intake.plan?.find(entry=>entry.key===key)?.size??(!intake.plan&&key==='outcome'?intake.brief?.size:undefined);
+      return {key,...(plannedSize?{plannedSize}:{}),acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
         ...(dispatchedAt?{dispatchedAt}:{}),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
@@ -1484,7 +1506,7 @@ export class DashboardData {
       ...(route?{route}:{}),...(round=>round?{ownerRound:round}:{})(ownerRound(intake)),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
       // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
-      ...((ref=>{const id = ref && /\/issues\/(\d+)$/.exec(ref)?.[1];return id && plan.length>1 ? {parent:{label:'#'+id,url:ref!,title:intake.brief?.ticket?.title??''}} : {};})(intake.brief?.ticket?.ref)),
+      ...((label=>label&&plan.length>1?{parent:{label,url:intake.brief!.ticket!.ref!,title:intake.brief!.ticket!.title??''}}:{})(ticketAddressLabel(intake.brief?.ticket?.ref))),
       ...(review&&(!legacyAggregate||review.pass===false||review.unavailable)?{aggregateReview:review}:{}),
       outcomes};
   }

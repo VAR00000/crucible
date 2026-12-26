@@ -90,7 +90,7 @@ test('prod scenario: setup status reads named invariant files with intro prose a
     writeFileSync(join(rules,'ledger.md'),'# Area invariants\n\nDetail.\n\n### LEDGER-010\nAppend only.\n');
     s.git('add','docs');s.git('commit','-m','Mistype a heading');
     const bad=await status();
-    assert.match(bad,/could not be read.*docs\/invariants\/ledger\.md line 5: \\"### LEDGER-010\\" is not a rule heading/,bad);
+    assert.match(bad,/could not be read.*docs\/invariants\/ledger\.md line 5: \\"### LEDGER-010\\" is not an invariant heading/,bad);
     assert.doesNotMatch(bad,/needs ## AREA-001 headings/);
   });
 });

@@ -12,7 +12,8 @@ const pythonFile='test/test_preserved_tests.py';
 const isUnit=(file:string)=>file.startsWith('test/')&&!file.startsWith('test/temporal/');
 export const isTemporalScenario=(file:string)=>/^test\/temporal\/[^/]+\.test\.mjs$/.test(file);
 interface SuiteShard {index:number;count:number}
-export const shardTimingFile='test/ci-test-durations.json';
+/** Per-file seconds from hosted CI. The platforms differ too much to share one table. */
+export const shardTimingFiles={win32:'test/ci-test-durations.json',linux:'test/ci-test-durations-linux.json'};
 
 export function suiteFiles(root:string,fast=false):string[]{
  const list=(directory:string,pattern:RegExp)=>readdirSync(join(root,directory)).filter(name=>pattern.test(name)).sort().map(name=>`${directory}/${name}`);
@@ -28,34 +29,42 @@ export function parseSuiteShard(value:string):SuiteShard{
  return {index,count};
 }
 
-export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Record<string,number>):string[]{
- if(!files.length)return [];
- const recorded=Object.values(previous).filter(seconds=>Number.isFinite(seconds)&&seconds>=0).sort((a,b)=>a-b);
- const fallback=recorded[Math.floor(recorded.length/2)]??1;
- const weighted=files.toSorted().map(file=>{
-  const measured=previous[file];
-  const seconds=measured!==undefined&&Number.isFinite(measured)&&measured>=0?Math.max(1,measured):
-   file.startsWith('test/')?defaultFileSeconds(file):fallback;
-  // Serial files occupy the whole runner. The heavy Temporal files also run one at a time.
-  return {file,seconds,weight:seconds*(SERIAL_FILES.has(file)||highSubprocessLoad(file)||file===pythonFile?4:
-   file.startsWith('test/temporal/')?4/3:1)};
- });
- // At most half of the shards hold a single file, so a system with few shards still spreads the rest.
- const dedicated=weighted.filter(({seconds})=>seconds>=180).sort((a,b)=>b.seconds-a.seconds).slice(0,Math.floor(count/2));
- if(index<=dedicated.length)return [dedicated[index-1]!.file];
- const shared=weighted.filter(file=>!dedicated.includes(file)).sort((a,b)=>b.weight-a.weight);
- // Stable ties keep the name order and favor the lowest shard index.
- const shards=Array.from({length:Math.min(count-dedicated.length,shared.length)},()=>({files:[] as string[],weight:0}));
- for(const {file,weight} of shared){
-  const lightest=shards.reduce((best,shard)=>shard.weight<best.weight?shard:best);
-  lightest.files.push(file);
-  lightest.weight+=weight;
+const runsAlone=(file:string)=>SERIAL_FILES.has(file)||file===pythonFile;
+
+/** Estimated seconds a shard takes: its serial files one by one, after four slots shared by the others, of which Temporal files get three. */
+export function shardSeconds(files:string[],seconds:(file:string)=>number):number{
+ let alone=0,slots=0,longest=0;
+ for(const file of files){
+  const time=seconds(file);
+  if(runsAlone(file)){alone+=time;continue;}
+  // The heavy Temporal files also run one at a time.
+  slots+=time*(highSubprocessLoad(file)?4:file.startsWith('test/temporal/')?4/3:1);
+  longest=Math.max(longest,time);
  }
- return shards[index-1-dedicated.length]?.files??[];
+ return alone+Math.max(slots/4,longest);
 }
 
-export function readShardTimings(root:string):Record<string,number>{
- return JSON.parse(readFileSync(join(root,shardTimingFile),'utf8'));
+export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Record<string,number>):string[]{
+ const recorded=Object.values(previous).filter(seconds=>Number.isFinite(seconds)&&seconds>=0).sort((a,b)=>a-b);
+ const fallback=recorded[Math.floor(recorded.length/2)]??1;
+ const seconds=(file:string)=>{
+  const measured=previous[file];
+  return measured!==undefined&&Number.isFinite(measured)&&measured>=0?Math.max(1,measured):
+   file.startsWith('test/')?defaultFileSeconds(file):fallback;
+ };
+ const alone=(file:string)=>shardSeconds([file],seconds);
+ const shards=Array.from({length:count},()=>[] as string[]);
+ // Longest first, each onto the shard that then ends earliest. Stable ties keep the name order and favor the lowest shard index.
+ for(const file of files.toSorted().sort((a,b)=>alone(b)-alone(a))){
+  const ends=shards.map(shard=>shardSeconds([...shard,file],seconds)+shardSeconds(shard,seconds)/1e3+shard.length/1e6);
+  shards[ends.indexOf(Math.min(...ends))]!.push(file);
+ }
+ return shards[index-1]!;
+}
+
+export function readShardTimings(root:string,platform:NodeJS.Platform=process.platform):Record<string,number>{
+ const file=join(root,shardTimingFiles[platform==='linux'?'linux':'win32']);
+ return existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{};
 }
 
 /**
@@ -76,7 +85,11 @@ const privateDevServerFiles=[
 export const SERIAL_FILES=new Set(['test/herdr.test.ts','test/verification-slot.test.ts','test/test-scratch.test.ts',
  'test/superagent-waking.test.ts','test/worker-supervision.test.ts','test/temporal/activation-goals.test.mjs',
  'test/temporal/deploy/persistence.test.mjs','test/temporal/deploy/persistence-recreation.test.mjs',
- 'test/temporal/deploy/persistence-restart.test.mjs','test/temporal/ticket-integration.test.mjs',...privateDevServerFiles]);
+ 'test/temporal/deploy/persistence-restart.test.mjs','test/temporal/ticket-integration.test.mjs',
+ // It takes 4 minutes alone on Windows, and its three-day test reached its own 10 minute limit beside other heavy files.
+ 'test/temporal/day-in-the-life.test.mjs',
+ // It holds the update marker of this checkout, which refuses every start of a goal.
+ 'test/temporal/prod-scenarios-13.test.mjs',...privateDevServerFiles]);
 const privateDevServers=new Set(privateDevServerFiles);
 const highSubprocessLoad=(file:string)=>file==='test/temporal/deploy/persistence-restart.test.mjs'||
  file==='test/temporal/parallel-source-competing-dependencies.test.mjs'||

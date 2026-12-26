@@ -19,6 +19,7 @@ import {loadProject, requiredProjectChecks} from '../src/project/project.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {ciEvidenceText,remoteCi,type CiProvider,type CiRunQuery} from '../src/checks/remote-ci.ts';
 import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
+import {hostedCi} from '../src/checks/hosted-ci.ts';
 import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../src/checks/ci-check.ts';
 import {FactoryStore} from '../src/store.ts';
 import {openTickets,recordTicketCi} from '../src/work/tickets.ts';
@@ -99,6 +100,8 @@ for(const mode of ['retry passes','retry fails','retry interrupted','retry deadl
     });
     assert.deepEqual(receipts,[receipt]);
     const evidence=ciEvidenceText(receipt);
+    // A resumed repair compares this text with what an earlier release retained, so its words stay.
+    assert.match(evidence,/^(?:Automatic retry of remote|Remote) CI check /m);
     if(mode==='test fails'||mode==='local action fails'){
       assert.equal(calls.length,1);
       assert.equal(receipt.status,'failed');
@@ -152,7 +155,8 @@ test('an export CI check requires a complete, safe destination and author',()=>{
 });
 
 async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='ready',factory=false,
-  edit?: (repo:string)=>void,baseManifest=true,baseAllowlist?:string,editBase?: (repo:string)=>void){
+  edit?: (repo:string)=>void,baseManifest=true,baseAllowlist?:string,editBase?: (repo:string)=>void,
+  check:CiCheck=exportCheck){
   const root=mkdtempSync(join(tmpdir(),'hf-ci-export-'));
   const shutdown:(()=>Promise<void>)[]=[];
   t.after(async()=>{for(const stop of shutdown)await stop();rmSync(root,{recursive:true,force:true});});
@@ -193,16 +197,17 @@ async function exportFixture(t:TestContext,outcome:'passed'|'failed',contents='r
   await source('commit','-m','fixture-denied-phrase');
   const candidate=await source('rev-parse','HEAD'),state=join(stateDir,'factory.sqlite');
   new FactoryStore(state).close();
-  const request:CiRequest={check:exportCheck,repo,target:'main',cwd:repo,candidate,base,state,directory:join(root,'evidence'),
+  const request:CiRequest={check,repo,target:'main',cwd:repo,candidate,base,state,directory:join(root,'evidence'),
     policyHash:'policy',identity:'00000000-0000-4000-8000-000000000001'};
   const ref=`refs/heads/${ciBranch(request.check,request.identity)}`,signal=new AbortController().signal;
   const queries:string[]=[];
-  const provider={repository:githubActionsCi().repository,inspect:async (query:CiRunQuery):Promise<CiInspection>=>{
+  const provider={repository:hostedCi().repository,inspect:async (query:CiRunQuery):Promise<CiInspection>=>{
     queries.push(query.candidate);
     return {status:outcome,conclusion:outcome==='passed'?'success':'failure',run:{id:1,attempt:1,url:'https://example.invalid'}};
   }};
   const createDriver=(inspect:CiProvider['inspect']=provider.inspect)=>remoteCi({...provider,inspect},{
-    exportUrl:(url:string)=>{assert.equal(url,'https://github.com/'+exportSettings.repository+'.git');return bare;},denylist,
+    exportUrl:(url:string)=>{assert.equal(url,check.provider==='azure-pipelines'?'https://dev.azure.com/fixture/public/_git/copy':
+      'https://github.com/'+exportSettings.repository+'.git');return bare;},denylist,
   });
   const driver=createDriver();
   return {request,driver,createDriver,bare,denylist,publicGit,source,publicBase,ref,queries,signal,stateDir,shutdown};
@@ -701,6 +706,44 @@ test('candidate additions, changes and deletions under .github are dropped from 
 
 });
 
+test('an Azure Pipelines export goes to its Azure repository with the reviewed pipeline files',async t=>{
+  const check:CiCheck={...ci,provider:'azure-pipelines',workflow:'build/pipeline.yml',remote:undefined,
+    export:{...exportSettings,repository:'fixture/public/copy'}};
+  const {createDriver,request,publicGit,signal,ref}=await exportFixture(t,'passed','ready',false,repo=>{
+    writeFileSync(join(repo,'build','pipeline.yml'),'candidate pipeline');
+    writeFileSync(join(repo,'build','steps','test.yml'),'steps: []');
+    writeFileSync(join(repo,'azure-pipelines-extra.yml'),'candidate addition');
+    rmSync(join(repo,'.azuredevops'),{recursive:true});
+  },true,undefined,repo=>{
+    for(const folder of ['build','.azuredevops'])mkdirSync(join(repo,folder));
+    mkdirSync(join(repo,'build','steps'));
+    writeFileSync(join(repo,'build','pipeline.yml'),'steps:\n  - template: steps/test.yml # shared\n  - template: other.yml@elsewhere\n');
+    writeFileSync(join(repo,'build','steps','test.yml'),"extends:\n  template: '/build/base.yml'\n");
+    writeFileSync(join(repo,'build','base.yml'),'trusted base');
+    writeFileSync(join(repo,'.azuredevops','steps.yml'),'trusted template');
+  },check);
+  const driver=createDriver(async()=>{
+    assert.equal(await publicGit('ls-tree','-r','--name-only',ref),'.azuredevops/steps.yml\nbuild/base.yml\nbuild/pipeline.yml\nbuild/steps/test.yml\npublic.txt');
+    assert.match(await publicGit('show',ref+':build/pipeline.yml'),/template: steps/);
+    assert.match(await publicGit('show',ref+':build/steps/test.yml'),/extends/,'a template comes from the reviewed base like the file that names it');
+    return {status:'passed',conclusion:'success',run:{id:1,attempt:1,url:'https://example.invalid'}};
+  });
+  const result=await driver.runExport(request,Date.now()+60_000,signal);
+  assert.equal(result.status,'passed',result.reason??'');
+  assert.match(result.reason??'',/Candidate pipeline file changes were dropped/);
+});
+
+test('an Azure export stops when the reviewed pipeline takes in a template nobody can name beforehand',async t=>{
+  const check:CiCheck={...ci,provider:'azure-pipelines',workflow:'azure-pipelines.yml',remote:undefined,
+    export:{...exportSettings,repository:'fixture/public/copy'}};
+  const {createDriver,request,signal}=await exportFixture(t,'passed','ready',false,()=>{},true,undefined,repo=>{
+    writeFileSync(join(repo,'azure-pipelines.yml'),'steps:\n  - template: ${{ parameters.steps }}\n');
+  },check);
+  const result=await createDriver(async()=>{throw Error('nothing may be published');}).runExport(request,Date.now()+60_000,signal);
+  assert.equal(result.status,'unavailable');
+  assert.match(result.reason??'',/cannot tell which template azure-pipelines\.yml takes in/);
+});
+
 for(const outcome of ['passed','failed'] as const){
   test(`export CI publishes the scanned commit and cleans up after a ${outcome} run`,async t=>{
     const {createDriver,request,source,publicGit,publicBase,ref,queries,signal,stateDir}=await exportFixture(t,outcome);
@@ -862,7 +905,7 @@ test('a source verdict can defer observed green-run acceptance to the planned CI
   assert.match(input,/Base the source verdict on the candidate and the check plan/);
 });
 
-test('a live 1.4.0 worker cannot admit a goal with remote CI',async t=>{
+test('a live 1.4.0 worker cannot admit a goal with hosted CI',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-ci-admission-')),repo=join(root,'repo'),state=join(root,'factory.sqlite');
   mkdirSync(repo);
   const git=new GitDelivery();
@@ -889,7 +932,7 @@ test('a live 1.4.0 worker cannot admit a goal with remote CI',async t=>{
   const client={connection:{options:{address}},options:{namespace},
     start:async()=>{starts++;throw Error('fixture start');}} as unknown as WorkflowClient;
   const start=()=>startRoutedGoal(client,store,intake.id,ready.revision,queue,join(root,'goal'));
-  await assert.rejects(start,/remote CI.*worker protocol/i);
+  await assert.rejects(start,/hosted CI.*worker protocol/i);
   assert.equal(starts,0);
   assert.equal(store.intake(intake.id).temporalAdmission,undefined);
   replace(current.protocol);

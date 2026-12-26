@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {setupTracker,setupTrackerAnswer} from '../src/project/tracker.ts';
 import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -81,6 +82,21 @@ test('the interview records where each answer came from and resumes a stopped se
   assert.match(summary.join('\n'), /^Q13 .* · stopped setup$/m);
   assert.match(summary.join('\n'), /^Q16 .* all · answers file$/m);
   assert.match(summary.at(-1)!, /^Defaults applied without an answer: Q1, Q2, Q3, Q5, Q6, Q7, Q8, Q9, Q11, Q14, Q15\./);
+
+  // Question 11 takes a GitHub repository or an Azure DevOps project, in the form the saved tracker returns.
+  const tracker = async (Q11: unknown) => (await collectAnswers(questions, {Q4: {cli: 'claude', model: 'haiku', reasoning: 'low'}, Q11}, {
+    roots: [join(tmpdir(), 'checkout'), join(tmpdir(), 'state')], separate: false, print: () => {},
+  })).Q11;
+  assert.equal(await tracker('local'), null);
+  assert.equal(await tracker('acme/widgets'), 'acme/widgets');
+  for (const address of ['https://dev.azure.com/acme/My%20shop', 'https://acme.visualstudio.com/DefaultCollection/My shop/', 'https://dev.azure.com/acme/My%20shop/_git/web'])
+    assert.equal(await tracker(address), 'https://dev.azure.com/acme/My%20shop');
+  // A saved address of the old form is offered as the one setup keeps, so accepting it changes nothing else.
+  assert.equal(setupTrackerAnswer({type: 'azure-devops', organization: 'https://acme.visualstudio.com', project: 'Shop'}), 'https://dev.azure.com/acme/Shop');
+  assert.equal(setupTrackerAnswer({type: 'azure-devops', organization: 'https://tfs.example.test/main', project: 'Shop'}), null);
+  assert.deepEqual(setupTracker('https://dev.azure.com/acme/My%20shop'), {type: 'azure-devops', organization: 'https://dev.azure.com/acme', project: 'My shop'});
+  for (const wrong of ['https://dev.azure.com/acme', 'https://example.test/acme/shop', 'acme'])
+    await assert.rejects(tracker(wrong));
 
   // Owner authority is only asked with a superagent.
   const none = await collectAnswers(questions, {Q4: {cli: 'claude', model: 'haiku', reasoning: 'low'}, Q14: false, Q16: 'all'}, {

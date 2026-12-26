@@ -169,7 +169,7 @@ test('an unreachable environment is recognised through the capture, so it waits'
 test('whoever opens a pull request is told how to add the screenshots, and never by committing them',()=>{
   const read=(path:string)=>readFileSync(resolve(import.meta.dirname,'..',path),'utf8');
   const section=read('skills/superagent/crucible-superagent/references/pr-screenshots.md');
-  assert.match(section,/public one anyone can, so add screenshots there only when the human asked/);
+  assert.match(section,/public one anyone can, so add screenshots there only when the owner asked/);
   assert.match(section,/never commit the images/);
   for(const route of ['gh pr edit <number> --attach','/pullRequests/<id>/attachments/'])assert.ok(section.includes(route),route);
   const commands=read('skills/superagent/crucible-superagent/references/commands.md');

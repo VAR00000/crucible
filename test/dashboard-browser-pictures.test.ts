@@ -14,6 +14,7 @@ import {windowLog} from '../src/superagent/superagent-log-page.ts';
 import type {SuperagentAction,SuperagentRegistration} from '../src/superagent/superagent-queue.ts';
 import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
 import {superagentReach} from '../src/superagent/superagent-reach.ts';
+import {usageState} from './usage-fixture.ts';
 import {browser,detail,now,open,root,skip,states,tab} from './dashboard-browser-fixture.ts';
 
 const take=process.env.HF_README_PICTURES==='1',images=join(root,'docs','images'),wordsFile=join(images,'dashboard-words.json');
@@ -34,13 +35,13 @@ function withSuperagents(state:DashboardView):DashboardView {
         waking:{limits:{minIntervalMs:60_000,runsPerHour:6,runsPerDay:24,maxRunMs:900_000},session:'5b1e6c1e-6a52-4c0e-9f0b-2f6f5d1c7a10',pausedReason:null,cooldownUntil:null}}},
   ] as Omit<SuperagentRegistration,'reach'>[]).map(entry=>({...entry,reach:superagentReach(entry)}));
   const log:SuperagentAction[]=[
-    {id:3,time:at(26),superagent:'superagent',event:'k3f9',action:'answer',decision:'Use the proposed rule.',reason:'The project already keeps totals in cents.',result:'handled',authority:'owner'},
+    {id:3,time:at(26),superagent:'superagent',event:'k3f9',action:'answer',decision:'Use the proposed ruling.',reason:'The project already keeps totals in cents.',result:'handled',authority:'owner'},
     {id:2,time:at(95),superagent:'superagent',event:null,action:'intake',decision:null,reason:'The owner asked for it in the chat.',result:'handled',authority:'owner'},
     {id:1,time:at(188),superagent:'rust-bot',event:'h7c2',action:'complete',decision:null,reason:'Checked the delivered change.',result:'handled'},
   ];
   const event=(id:string,kind:'needs-owner'|'goal-ended',project:string,minutes:number,reason:string)=>({id,time:at(minutes),kind,project,goal:null,ticket:null,reason});
   const snapshot=windowLog({detectorHeartbeat:at(0),reachCheckedAt:at(0),registrations,
-    schedules:[{name:'daily-health',registration:'superagent',cron:'0 9 * * *',note:'Review Factory health.',paused:false,nextRun:at(-1_260),lastRun:at(180)}],
+    schedules:[{name:'daily-health',registration:'superagent',cron:'0 9 * * *',note:'Review Crucible health.',paused:false,nextRun:at(-1_260),lastRun:at(180)}],
     events:[
       {event:event('p5d1','needs-owner','fixture-toolkit',3,'The Orchestrator asks a planning question.'),status:'claimed' as const,claim:{name:'superagent',since:at(2),until:at(-2)},registrations:['superagent']},
       {event:event('k3f9','needs-owner','fixture-toolkit',31,'A ticket needs an owner decision.'),status:'handled' as const,registrations:['superagent']},
@@ -57,6 +58,7 @@ const pictures:Record<string,Picture>={
   'dashboard-needs-you':{state:'proposed-rule',show:page=>tab(page,'Needs you')},
   'dashboard-ticket':{state:'check-repair',show:page=>detail(page,'Budget column keeps integer cents','History')},
   'dashboard-projects':{state:'split-graph',show:async page=>{await tab(page,'Projects');await page.locator('.map-ticket').first().waitFor();}},
+  'dashboard-usage':{state:'busy',height:1_250,show:async page=>{await page.goto(new URL('/usage',page.url()).href);await page.locator('.ur-cards').waitFor();await page.locator('#boot').waitFor({state:'hidden'});}},
   'dashboard-superagent':{state:'busy',show:async page=>{await page.goto(new URL('/superagent',page.url()).href);await page.locator('#superagent-panel-title').waitFor();await page.locator('#boot').waitFor({state:'hidden'});}},
   'dashboard-phone':{state:'busy',mobile:true,show:page=>tab(page,'Now')},
 };
@@ -75,7 +77,7 @@ const recorded:Record<string,string[]>=JSON.parse(readFileSync(wordsFile,'utf8')
 for(const [name,{state,mobile,height,show}] of Object.entries(pictures))test(`README picture ${name}.png shows today's dashboard`,async t=>{
   if(skip())return t.skip(skip() as string);
   const page=await open(state,{...(mobile?{width:390,height:844,mobile,deviceScaleFactor:2}:{width:1440,height:height??900}),dark:true,
-    snapshot:withSuperagents(states[state]!)});
+    snapshot:name==='dashboard-usage'?usageState(states[state]!,now):withSuperagents(states[state]!)});
   try{
     await show(page);
     const seen=await words(page);

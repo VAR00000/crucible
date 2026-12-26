@@ -136,6 +136,17 @@ export function exceedsWindowsComponentLimit(directory: string): boolean {
   return resolve(directory).slice(3).split(sep).some(part => part.replace(/[ .]+$/, '').length > 255);
 }
 
+/**
+ * Whether a retained manifest is of exactly this launch. The purpose only labels the run in the usage report:
+ * a worker that started before an update recorded none, and is the same worker.
+ */
+export function sameLaunch(manifest:string,invocation:Invocation):boolean{
+  const text=JSON.stringify(invocation);
+  if(manifest===text)return true;
+  try{return JSON.stringify({...JSON.parse(manifest),purpose:undefined})===JSON.stringify({...JSON.parse(text),purpose:undefined});}
+  catch{return false;}
+}
+
 export class HerdrAdapter {
   private readonly nextTargetRead = new Map<string, number>();
   private readonly executable: string;
@@ -198,7 +209,7 @@ export class HerdrAdapter {
       throw Error('Invocation startup was cancelled');
     }
     const manifest = join(invocation.directory, 'invocation.json');
-    if (existsSync(manifest) && readFileSync(manifest, 'utf8') !== JSON.stringify(invocation)) throw new Error('Invocation manifest mismatch');
+    if (existsSync(manifest) && !sameLaunch(readFileSync(manifest, 'utf8'), invocation)) throw new Error('Invocation manifest mismatch');
     const existing = await this.find(invocation);
     if (existing) {
       if(this.requiresWorkerContainment(existing))await this.waitForWorkerContainment(existing);
@@ -212,7 +223,7 @@ export class HerdrAdapter {
         onRetained?.();
         return retained;
       }
-    } else if(!publishInvocationArtifact(manifest,JSON.stringify(invocation))&&readFileSync(manifest,'utf8')!==JSON.stringify(invocation))
+    } else if(!publishInvocationArtifact(manifest,JSON.stringify(invocation))&&!sameLaunch(readFileSync(manifest,'utf8'),invocation))
       throw Error('Invocation manifest mismatch');
     const ownershipPath=join(invocation.directory,'containment-required.json');
     if(!existsSync(ownershipPath))publishInvocationArtifact(ownershipPath,JSON.stringify({id:invocation.id,version:2}));
@@ -423,7 +434,7 @@ export class HerdrAdapter {
     try {
       const manifest = JSON.parse(readFileSync(join(handle.directory, 'invocation.json'), 'utf8')) as Invocation;
       if (manifest.id !== handle.id || manifest.directory !== handle.directory ||
-          ('executable' in invocation && !isDeepStrictEqual(manifest, JSON.parse(JSON.stringify(invocation)))) ||
+          ('executable' in invocation && !isDeepStrictEqual({...manifest,purpose:undefined}, {...JSON.parse(JSON.stringify(invocation)),purpose:undefined})) ||
           !this.requiresWorkerContainment(handle)) {
         return 'UNAVAILABLE';
       }

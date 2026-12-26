@@ -5,7 +5,8 @@ import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {stripTags,existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/project/tracker.ts';
+import {stripTags} from '../src/project/work-item-text.ts';
+import {existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/project/tracker.ts';
 import {loadProject} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -50,7 +51,7 @@ test('GitHub tickets are created, commented, closed and read through gh with bod
   const root=mkdtempSync(join(tmpdir(),'hf-tracker-gh-')),{env,calls}=fakeTrackerTools(root);
   const tracker=openTracker({type:'github',repo:'acme/widgets'},root,env)!;
   const created=await tracker.create({title:'Month totals split by year',body:'Line one\nLine "two" & 100%'});
-  assert.deepEqual(created,{ok:true,value:{tracker:'github',id:'41',url:'https://github.com/acme/widgets/issues/41'}});
+  assert.deepEqual(created,{ok:true,value:{tracker:'github',id:'41',url:'https://github.com/acme/widgets/issues/41',body:'Line one\nLine "two" & 100%'}});
   assert.deepEqual(calls()[0]!.args,['issue','create','--repo','acme/widgets','--title','Month totals split by year','--body-file','-']);
   assert.equal(calls()[0]!.stdin,'Line one\nLine "two" & 100%','Multi-line text travels on stdin, never through cmd.exe arguments');
   const ref=(created as {value:any}).value;
@@ -79,7 +80,9 @@ test('GitHub looks up a marker in the repository issue list by creation time',as
   const recent=openTracker(config,root,{...env,FAKE_TRACKER_CREATED_AT:sameSecond.toISOString()})!;
   const created=await recent.create({title:'New issue',body:`Details\r\n\r\n${marker}`});
   assert.ok(created.ok);
-  assert.deepEqual(await tracker.findByBodyMarker(marker,cutoff.toISOString()),created);
+  const {body,...ticket}=created.value;
+  assert.equal(body,`Details\r\n\r\n${marker}`);
+  assert.deepEqual(await tracker.findByBodyMarker(marker,cutoff.toISOString()),{ok:true,value:ticket});
 
   const lists=calls().filter(call=>call.args.includes('repos/acme/widgets/issues'));
   assert.equal(lists.length,2);
@@ -95,7 +98,7 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const config={type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop',areaPath:'Shop\\Web'};
   const tracker=openTracker(config,root,env)!;
   const created=await tracker.create({title:'Month totals',body:'Line one\nLine <two> & 100%'});
-  assert.deepEqual(created,{ok:true,value:{tracker:'azure-devops',id:'7',url:'https://dev.azure.com/acme/Shop/_workitems/edit/7'}});
+  assert.deepEqual(created,{ok:true,value:{tracker:'azure-devops',id:'7',url:'https://dev.azure.com/acme/Shop/_workitems/edit/7',body:'Line one\nLine <two> & 100%'}});
   const creates=calls();
   assert.deepEqual(creates.map(call=>call.action),['workItemTypes','create'],'the project process is read once, then the item is created');
   const create=creates[1]!.args,fields=creates[1]!.fields!;
@@ -104,16 +107,16 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   assert.equal(option(create,'--org'),'https://dev.azure.com/acme');assert.ok(create.includes('project=Shop'));
   assert.equal(fields['System.AreaPath'],'Shop\\Web');
   assert.equal(fields['System.Title'],'Month totals');
-  assert.equal(fields['System.Description'],'Line one<br>Line &lt;two&gt; &amp; 100&#37;','Text is HTML without newlines');
+  assert.equal(fields['System.Description'],'<p>Line one<br>Line &lt;two&gt; &amp; 100%</p>','Text is HTML');
   assert.ok(create.every(arg=>arg.length<200),'No field text travels on the command line');
   const ref=(created as {value:any}).value;
   assert.deepEqual(await tracker.comment(ref,'Blocked: check failed'),{ok:true,value:undefined});
   assert.deepEqual(calls().slice(2).map(call=>call.action),['show','update']);
-  assert.ok(calls().at(-1)!.args.includes('id=7'));assert.equal(calls().at(-1)!.fields!['System.History'],'Blocked: check failed');
+  assert.equal(calls().at(-1)!.id,'7');assert.equal(calls().at(-1)!.fields!['System.History'],'<p>Blocked: check failed</p>');
   assert.deepEqual(await tracker.close(ref,'Delivered in abc123'),{ok:true,value:undefined});
   assert.deepEqual(calls().slice(4).map(call=>call.action),['show','update']);
   assert.equal(calls().at(-1)!.fields!['System.State'],'Done','Basic process Issue items close as Done by default');
-  assert.equal(calls().at(-1)!.fields!['System.History'],'Delivered in abc123');
+  assert.equal(calls().at(-1)!.fields!['System.History'],'<p>Delivered in abc123</p>');
   const read=await tracker.read(ref);assert.equal(read.ok&&read.value.title,'Fake');
   assert.deepEqual(tracker.parseRef('https://dev.azure.com/acme/Shop/_workitems/edit/3'),{tracker:'azure-devops',id:'3',url:'https://dev.azure.com/acme/Shop/_workitems/edit/3'});
   assert.deepEqual(tracker.parseRef('AB#15'),{tracker:'azure-devops',id:'15',url:'https://dev.azure.com/acme/Shop/_workitems/edit/15'});
@@ -121,7 +124,7 @@ test('Azure DevOps work items are created, commented and resolved through az boa
   const closing=openTracker({...config,closedState:'Closed',workItemType:'Task'},root,{...env,FAKE_AZ_STATE_FAIL:'1'})!;
   const refused=await closing.close(ref,'Delivered in abc123');
   assert.equal(refused.ok,false);assert.match(!refused.ok?refused.reason:'',/Commented, but could not set state 'Closed'/);
-  assert.equal(calls().at(-1)!.fields!['System.History'],'Delivered in abc123','A refused state change still leaves the delivery comment');
+  assert.equal(calls().at(-1)!.fields!['System.History'],'<p>Delivered in abc123</p>','A refused state change still leaves the delivery comment');
   const beforeRetry=calls().length;
   assert.equal((await closing.close(ref,undefined)).ok,false);
   assert.deepEqual(calls().slice(beforeRetry).map(call=>call.action),['show','update']);

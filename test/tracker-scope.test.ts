@@ -191,11 +191,11 @@ test('bind-time inference reads the linked work items in batches, takes a linked
   // Feature 10 is linked itself, with work under it: the Feature is the parent.
   assert.deepEqual(await inferAzureScope(base,repo,env,{progress:line=>progress.push(line)}),{ok:true,value:{kind:'parent',value:'10',inferred:true}});
   assert.equal(calls().some(call=>call.action==='show'),false,'no work item is read one at a time');
-  const lookups=calls().filter(call=>call.action==='list');
+  const lookups=calls().filter(call=>call.action==='workItemsBatch');
   assert.ok(lookups.length<=3,`${lookups.length} lookups`);
-  const query=lookups[0]!.args.slice(lookups[0]!.args.indexOf('--query-parameters')+1);
-  assert.ok(query.includes('ids=10,11,13'),query.join(' '));
-  assert.ok(query.some(arg=>/^fields=.*System\.Parent/.test(arg)));
+  const query=lookups[0]!.patch as unknown as {ids:number[];fields:string[]};
+  assert.deepEqual(query.ids,[10,11,13]);
+  assert.ok(query.fields.includes('System.Parent'));
   assert.ok(progress.length>0,'init shows progress');
 
   const started=Date.now();

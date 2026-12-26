@@ -17,9 +17,11 @@ if (offenders.length) {
   const base = /^[a-f0-9]{40}$/i.test(before ?? '') && !/^0+$/.test(before) ? before : 'HEAD^1';
   const changed = new Set(git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD', '--').split('\0'));
   const blocked = offenders.filter(([file]) => {
-    const stem = file.split('/').at(-1).replace(/\.test\.[^.]+$/, '');
+    // A continuation file, such as dashboard-2.test.ts, covers the sources of the first one.
+    const first = file.replace(/-\d+(?=\.test\.)/, '');
+    const stem = first.split('/').at(-1).replace(/\.test\.[^.]+$/, '');
     // Without a listed source, the file of the same name in src/ or one module folder below it.
-    const sources = ledger.sources[file] ??
+    const sources = ledger.sources[file] ?? ledger.sources[first] ??
       [...changed].filter(path => /^src\/(?:[^/]+\/)?[^/]+\.(?:ts|mjs)$/.test(path) && path.replace(/^.*\/|\.[^.]+$/g, '') === stem);
     return ![file, ...sources].some(path => changed.has(path));
   });

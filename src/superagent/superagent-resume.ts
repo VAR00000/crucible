@@ -78,7 +78,7 @@ export function renderResume(digest:ResumeDigest):string {
   const tail=`Full detail: ${command}`;
   const lines=[`Crucible: resume for ${digest.name}, away since ${digest.since}.`];
   const down=digest.factory.downtime.reduce((sum,item)=>sum+Date.parse(item.to)-Date.parse(item.from),0);
-  const factory=[...digest.factory.downtime.length?[`Factory was down ${duration(down)} (${[...new Set(digest.factory.downtime.map(item=>item.reason))].join(', ')}); deadlines did not run`]:[],
+  const factory=[...digest.factory.downtime.length?[`Crucible was down ${duration(down)} (${[...new Set(digest.factory.downtime.map(item=>item.reason))].join(', ')}); deadlines did not run`]:[],
     ...digest.factory.workerExits.length?[`worker exits: ${digest.factory.workerExits.slice(-2).map(item=>`${item.at} ${item.reason}`).join('; ')}`]:[]];
   if(factory.length)lines.push(factory.join('. ')+'.');
   if(digest.updates?.length){

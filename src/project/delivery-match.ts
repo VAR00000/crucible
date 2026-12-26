@@ -16,7 +16,7 @@ export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0]
   const {repo}=project;
   const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if(!commitId.test(candidate))return 'missing';
-  // A feature delivery counts on its branch or, once merged and possibly deleted, on its integration branch.
+  // A feature delivery counts on its branch or, once merged and possibly deleted, on its target branch.
   // These are plain ref reads: admission checks guard delivery, not later confirmation.
   // Otherwise on the project's target, the project repository's main, or (for Crucible's own clone) the installation's main.
   const targets=project.delivery?[{repo,target:project.target},{repo,target:project.delivery.integration}]

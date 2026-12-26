@@ -6,8 +6,8 @@ import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 import {setImmediate as nextTurn,setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery} from '../project/git.ts';
-import {ciBranch,parseCiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiRequest,type CiRun} from './ci-check.ts';
-import {buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
+import {ciBranch,keptCiBranch,parseCiCheck,slowCiReason,type CiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiRequest,type CiRun} from './ci-check.ts';
+import {CiExportSetupError,buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
 import {ciExportLockWait,withCiExportLock,type ExportLock} from './ci-export-lock.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
@@ -23,7 +23,8 @@ export interface CiRunQuery {
 }
 
 export interface CiProvider {
-  repository(pushUrl:string):string|undefined;
+  /** The repository a push URL names, for the configured service when one is given. */
+  repository(pushUrl:string,service?:CiCheck['provider']):string|undefined;
   inspect(query:CiRunQuery,run:CiRun|undefined,signal:AbortSignal):Promise<CiInspection>;
 }
 
@@ -43,6 +44,12 @@ function checkedBranch(request:CiRequest) {
   return branch;
 }
 
+function exportDestination(repository:string):CiDestination {
+  const parts=repository.split('/');
+  return {repository,url:parts.length===3?`https://dev.azure.com/${parts[0]}/${parts[1]}/_git/${parts[2]}`:
+    'https://github.com/'+repository+'.git'};
+}
+
 export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>string;denylist?:string}={}) {
   function assertEligible(request:CiRequest) {
     assertNotFactoryRepository(request.repo,undefined,false,request.state&&dirname(request.state),!!request.check.export);
@@ -60,12 +67,12 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       await command(request.repo,'check-ref-format',`refs/heads/${branch}`);
       if (request.check.export) {
         const {repository}=request.check.export;
-        return request.state?{url:'https://github.com/'+repository+'.git',repository}:
+        return request.state?exportDestination(repository):
           {reason:'Public CI export requires the install state database.'};
       }
       const urls=(await command(request.repo,'remote','get-url','--push','--all','--',request.check.remote)).split(/\r?\n/);
       const url=urls[0]!;
-      const repository=urls.length===1&&provider.repository(url);
+      const repository=urls.length===1&&provider.repository(url,request.check.provider);
       return repository?{url,repository}:{reason:'The configured CI remote must have exactly one push URL supported by its provider.'};
     } catch {
       signal?.throwIfAborted();
@@ -114,8 +121,6 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       ...updates.map(({ref,candidate})=>`${candidate??''}:${ref}`),
     ],true)};
   }
-
-  const exportDestination=(repository:string)=>({repository,url:'https://github.com/'+repository+'.git'});
 
   async function sweep(repo:string,{repository,branchPrefix}:CiExportScope,signal:AbortSignal,fix:boolean,scratch:string,
     assertHeld:ExportLock['assertHeld']):Promise<string[]> {
@@ -187,7 +192,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     return (await inspectExports(store,true,signal,process.env,true)).join(' ')||undefined;
   }
 
-  async function waitForExport(query:CiRunQuery,signal:AbortSignal,observeRun?:ObserveExportRun):Promise<CiExportResult> {
+  async function waitForExport(query:CiRunQuery,signal:AbortSignal,slowRun:string,observeRun?:ObserveExportRun):Promise<CiExportResult> {
     let run:CiRun|undefined;
     const jobs=new Map<number|string,CiJobEvidence>();
     let observation:CiInspection={status:'unavailable',reason:'The CI service did not respond.'};
@@ -229,7 +234,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     if(observation.status==='pending'&&observation.queued)
       return {status:'unavailable',conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.',...evidence};
     if(observation.status==='pending'&&run)
-      return {status:'failed',conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.',...evidence};
+      return {status:jobs.size?'failed':'unavailable',conclusion:'timed_out',reason:slowRun,...evidence};
     return {status:'unavailable',conclusion:'unavailable',reason,...evidence};
   }
 
@@ -261,7 +266,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
         const git=ciGit(request.repo,publishSignal);
         return inCiExportScratch(request,git,publishSignal,async scratch=>{
           let result:CiExportResult;
-          let githubChangesDropped=false;
+          let pipelineChangesDropped:string|undefined;
           let cleanup:string|undefined;
           try{
             const ref='refs/heads/'+checkedBranch(request);
@@ -273,7 +278,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
               const exported=await scanCiExport(request,publication,ref,scratch,git,publishSignal,fixtures.denylist);
               if('status' in exported)result=exported;
               else{
-                githubChangesDropped=exported.githubChangesDropped;
+                pipelineChangesDropped=exported.pipelineChangesDropped;
                 const sweepStore=new FactoryStore(state);
                 try{
                   const retired=sweepStore.ciExportScopes().filter(saved=>onDestination(saved)&&saved.branchPrefix!==branchPrefix);
@@ -297,23 +302,23 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
                   branch:checkedBranch(request),candidate,readWorkflow:async (path,signal)=>{
                     const contents=await ciGit(request.repo,signal)(scratch,['cat-file','blob',`${candidate}:${path}`]);
                     return contents.toString('utf8');
-                  }},attemptSignal,observeRun);
+                  }},attemptSignal,slowCiReason(request.check),observeRun);
               }
             }
-          }catch{
-            result=unavailable('Could not scan or publish the candidate for public CI.');
+          }catch(error){
+            result=unavailable(error instanceof CiExportSetupError?error.message:'Could not scan or publish the candidate for public CI.');
           }finally{
             // This bounded cleanup holds the lease even when the check is cancelled.
             try{
               finishAttempt();
               const branches=await sweep(request.repo,scope,AbortSignal.timeout(30_000),true,scratch,assertHeld);
-              if(branches.length)cleanup='Temporary CI branches awaiting removal: '+branches.join(', ')+'.';
+              if(branches.length)cleanup=result!.status==='passed'?keptCiBranch(branches.join(', ')):'Temporary CI branches awaiting removal: '+branches.join(', ')+'.';
             }catch{cleanup='Could not confirm removal of the temporary CI branches.';}
           }
           signal.throwIfAborted();
-          const reason=[result.reason,githubChangesDropped?'Candidate .github/ changes were dropped.':undefined,cleanup]
+          const reason=[result.reason,pipelineChangesDropped,cleanup]
             .filter(Boolean).join(' ');
-          return {...result,...(reason?{reason}:{}),...(cleanup&&result.status==='passed'?{status:'unavailable' as const}:{})};
+          return {...result,...(reason?{reason}:{})};
         });
       },true,holder=>observeWait?.(ciExportLockWait(holder)),{
         attempt:request.identity,ticket:request.ticket??'a local ticket',lifetimeMs:Math.ceil(remaining+300_000-(performance.now()-started)),

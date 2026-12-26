@@ -1,6 +1,7 @@
 import {CancellationScope,condition,isCancellation,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
-import {ciBranch,DEFAULT_CI_TIMEOUT_MS,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
+import {ciBranch,DEFAULT_CI_TIMEOUT_MS,keptCiBranch,slowCiReason,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
+import type {Review} from './invocation-types.ts';
 import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
@@ -47,8 +48,9 @@ export async function retainRemoteCheck(receipt:CiReceipt,verifierDirectory:stri
 }
 
 export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,ticket:CiTicket|undefined,ownerTimeoutMs:number,
-  onWait:(reason:string,run?:CiRun,attempt?:Pick<CiRequest,'identity'|'directory'>)=>void,boundary?:()=>Promise<void>):Promise<CiReceipt> {
+  onWait:(reason:string,run?:CiRun,attempt?:Pick<CiRequest,'identity'|'directory'>)=>void,boundary?:()=>Promise<void>,decided?:Pick<Review,'livePatches'>):Promise<CiReceipt> {
   const {check,candidate,base,policyHash,directory,identity}=request;
+  const outcomes=!!decided?.livePatches?.includes('hosted-ci-outcomes');
   const started=Date.now(),startedAt=new Date(started).toISOString();
   const waitMs=check.timeoutMs??DEFAULT_CI_TIMEOUT_MS,ownerDeadline=started+ownerTimeoutMs;
   let deadline=Math.min(started+waitMs,ownerDeadline);
@@ -140,14 +142,16 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
   const deadlineResult=queued
     ?{status:'unavailable' as const,conclusion:'queued',reason:'The configured pipeline was still waiting for a runner at the CI wait deadline.'}
     :observation.status==='pending'&&run
-    ?{status:'failed' as const,conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.'}
+    ?outcomes?{status:'unavailable' as const,conclusion:'timed_out',reason:slowCiReason(check)}
+      :{status:'failed' as const,conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.'}
     :{status:'unavailable' as const,conclusion:'unavailable',reason:observation.status==='unavailable'?observation.reason:
       'No matching push run appeared before the wait deadline. Check the workflow trigger for the configured branch prefix.'};
   const result=observation.status==='passed'||observation.status==='failed'?observation:
     {...deadlineResult,...(observation.status==='unavailable'&&observation.jobs?{jobs:observation.jobs}:{})};
-  const reason=[result.reason,cleanup].filter(Boolean).join(' ');
+  const kept=outcomes&&!!cleanup&&result.status==='passed';
+  const reason=[result.reason,kept?keptCiBranch(branch):cleanup].filter(Boolean).join(' ');
   const receipt:CiReceipt={check,candidate,base,policyHash,directory,identity,branch,conclusion:result.conclusion,
-    status:cleanup&&result.status==='passed'?'unavailable':result.status,...(reason?{reason}:{}),...(run?{run}:{}),
+    status:cleanup&&!kept&&result.status==='passed'?'unavailable':result.status,...(reason?{reason}:{}),...(run?{run}:{}),
     ...('jobs' in result&&result.jobs?{jobs:result.jobs}:{}),startedAt,completedAt:new Date().toISOString()};
   return retainRemoteCheck(receipt,verifierDirectory,ticket);
 }

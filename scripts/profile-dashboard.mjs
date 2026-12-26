@@ -200,7 +200,7 @@ try {
   while (!port) {
     const [chunk] = await once(child.stdout,'data',{signal:startup});
     stdout += String(chunk);
-    port = /Factory dashboard http:\/\/127\.0\.0\.1:(\d+) for /.exec(stdout)?.[1];
+    port = /(?:Crucible|Factory) dashboard http:\/\/127\.0\.0\.1:(\d+) for /.exec(stdout)?.[1];
   }
   let polls = 0;
   const client = mode==='client' ? (async()=>{

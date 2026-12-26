@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {reportOutput} from '../platform/report-output.ts';
 import {processIdentity} from '../platform/process-identity.ts';
-import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
+import {openReadOnlyDatabase,readTimeout} from '../platform/sqlite-read-only.ts';
 import {FactoryStore} from '../store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
@@ -56,6 +56,10 @@ export type WatchResult={failure?:string;durationMs?:number;exitCode?:number|nul
 
 const detectorWindow=15_000,readLeaseMs=30_000,maxHookAttempts=5;
 const workerBannerReasons=new Set([
+  'The Crucible worker is down.',
+  'The Crucible worker cannot restart.',
+  'The Crucible worker is not running.',
+  // Warnings recorded by versions that called Crucible the Factory.
   'The Factory worker is down.',
   'The Factory worker cannot restart.',
   'The Factory worker is not running.',
@@ -69,7 +73,7 @@ const detectorFresh=(at:unknown,now=Date.now())=>{
 export function inspectWatchQueue(state:string):{names:string[];detector:boolean}{
   const file=join(state,'watcher','queue.sqlite');
   if(!existsSync(file))return {names:[],detector:false};
-  const db=new DatabaseSync(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),{readOnly:true});
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'));
   try{
     const names=db.prepare('SELECT name FROM watch_registrations ORDER BY name').all().map(row=>String(row.name));
     const report=db.prepare("SELECT value FROM watch_meta WHERE key='detector'").get();
@@ -79,7 +83,7 @@ export function inspectWatchQueue(state:string):{names:string[];detector:boolean
 
 export function inspectWatchSuperagents(state:string,now=Date.now()){
   if(!existsSync(join(state,'watcher','queue.sqlite')))return {superagents:[],reach:new Map<string,SuperagentReach>(),missed:new Map<string,string[]>(),active:false};
-  const db=new DatabaseSync(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'),{readOnly:true});
+  const db=openReadOnlyDatabase(join(checkWatchQueueLocation(state),'watcher','queue.sqlite'));
   try {
     const row=db.prepare('SELECT document FROM watch_checkpoint WHERE id=1').get();
     const active:unknown=row?JSON.parse(String(row.document)).active:undefined;
@@ -591,7 +595,7 @@ export function copyLegacyWatchQueue(source:string,target:string) {
     if(!file)return {removed:[],skipped:0};
     if(!file.isFile()||file.nlink!==1)throw Error(`The legacy watcher queue at '${source}' is no longer a private file.`);
 
-    const legacy=new DatabaseSync(source,{readOnly:true,readBigInts:true});
+    const legacy=new DatabaseSync(source,{readOnly:true,readBigInts:true,timeout:readTimeout});
     try {
       legacy.enableDefensive?.(true);
       legacy.exec('PRAGMA trusted_schema=OFF; BEGIN;');
@@ -679,7 +683,7 @@ export class WatchQueue {
   reportDetector(now=Date.now()) {
     this.change(()=>{
       const previous=Number(this.meta('detector')??NaN);
-      if(Number.isFinite(previous)&&now-previous>factoryDownAfterMs)this.superagents.recordDowntime(previous,now,'Factory stopped');
+      if(Number.isFinite(previous)&&now-previous>factoryDownAfterMs)this.superagents.recordDowntime(previous,now,'Crucible stopped');
       this.setMeta('detector',now);
       this.superagents.syncPause(now);
     });
@@ -1762,15 +1766,15 @@ export class WatchQueue {
   requestRemoteWriter(input:RemoteWriterInput,now=Date.now()):RemoteWriterRequest {
     return this.change(()=>{
       const {ticket,attempt,project,goal,superagent,runBranch,repositoryUrl,brief}=input;
-      if(input.runner!==undefined&&!remoteWriterRunners.includes(input.runner))throw Error('Unknown remote writer runner.');
+      if(input.runner!==undefined&&!remoteWriterRunners.includes(input.runner))throw Error('Unknown hosted Developer runner.');
       if(!Number.isSafeInteger(attempt)||attempt<1||[ticket,project,goal,runBranch,repositoryUrl,brief].some(value=>!value.trim()))
-        throw Error('Provide the remote writer ticket, positive attempt, project, goal, run branch, repository URL and brief.');
+        throw Error('Provide the hosted Developer ticket, positive attempt, project, goal, run branch, repository URL and brief.');
       const previous=this.db.prepare('SELECT document FROM remote_writer_requests WHERE ticket=? AND attempt=?').get(ticket,attempt);
       if(previous)return JSON.parse(String(previous.document));
       const row=this.row(superagent);
       const registration=row?JSON.parse(row.document) as Registration:undefined;
       if(!registration||!this.chatConnection(superagent)||registration.project&&registration.project!==project||
-        registration.goal&&registration.goal!==goal)throw Error('Select a connected superagent chat in scope for the remote writer request.');
+        registration.goal&&registration.goal!==goal)throw Error('Select a connected superagent chat in scope for the hosted Developer request.');
       const request:RemoteWriterRequest={...input,id:randomUUID(),state:'requested',createdAt:new Date(now).toISOString()};
       this.db.prepare('INSERT INTO remote_writer_requests(id,project,ticket,attempt,document) VALUES (?,?,?,?,?)')
         .run(request.id,project,ticket,attempt,JSON.stringify(request));
@@ -1802,15 +1806,15 @@ export class WatchQueue {
     cancellation?:'pending'|'expired'):RemoteWriterRequest {
     return this.change(()=>{
       if(report.state==='cancelled'){
-        if(actor)throw Error('Only the owner or worker can cancel a remote writer request.');
+        if(actor)throw Error('Only the owner or worker can cancel a hosted Developer request.');
       }else{
-        if(!actor)throw Error('Report remote writer requests as the connected superagent.');
+        if(!actor)throw Error('Report hosted Developer requests as the connected superagent.');
         this.superagents.assertActor(actor);
-        this.superagents.require(actor.name,'watch','report remote writer request');
+        this.superagents.require(actor.name,'watch','report hosted Developer request');
       }
       const row=this.db.prepare('SELECT document FROM remote_writer_requests WHERE id=?').get(id);
       const request:RemoteWriterRequest|undefined=row?JSON.parse(String(row.document)):undefined;
-      if(!request||actor&&request.superagent!==actor.name)throw Error('No remote writer request with that ID is in scope.');
+      if(!request||actor&&request.superagent!==actor.name)throw Error('No hosted Developer request with that ID is in scope.');
       const expired=cancellation==='expired';
       if(cancellation&&report.state==='cancelled'&&request.state!=='requested'&&request.state!=='started'&&
         !(expired&&request.state==='finished'))return request;
@@ -1820,7 +1824,7 @@ export class WatchQueue {
         if(next.state==='cancelled'){
           const {project,goal,ticket,superagent,sessionId}=next;
           this.emit({key:id+'/cancelled',recipient:superagent,event:{kind:'remote-writer-cancelled',project,goal,ticket,
-            reason:'The remote writer request was cancelled.',relatedEvent:id,remoteWriterSession:sessionId}},next.cancelledAt!);
+            reason:'The hosted Developer request was cancelled.',relatedEvent:id,remoteWriterSession:sessionId}},next.cancelledAt!);
         }
       }
       return next;

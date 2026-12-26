@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {createInterface} from 'node:readline';
-import {backup, DatabaseSync} from 'node:sqlite';
+import {backup} from 'node:sqlite';
 import {isDeepStrictEqual, parseArgs} from 'node:util';
 import {projectContractStatus} from '../checks/contract-cli.ts';
 import {projectSteeringNotice} from '../checks/architecture.ts';
@@ -26,6 +26,7 @@ import {activationNeedsRecovery, checkUpdateCommandLinks, commandLinksMatch, cre
   temporalPasswordFile, type CarryOver, type Goal, type Health, type InstallerSystem} from './installer-system.ts';
 import {parsePermissions} from '../guard/permissions.ts';
 import {parseHoldSettings} from '../contracts/owner-hold.ts';
+import {parseUsageReport} from '../checks/usage-report.ts';
 import {codebaseMemoryLimitsText,parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from '../memory/codebase-memory-limits.ts';
 import {parseParallelism,parseTriageSettings} from '../project/project.ts';
 import {projectCheckWarnings} from '../checks/project-check-warnings.ts';
@@ -37,7 +38,7 @@ import {quotedArgument} from '../platform/shell-quote.ts';
 import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore} from '../store.ts';
 import {ciBranch} from '../checks/ci-check.ts';
-import {parseTrackerConfig} from '../project/tracker.ts';
+import {parseTrackerConfig,setupTracker,setupTrackerAnswer} from '../project/tracker.ts';
 import {windowsLongPathWarning} from '../platform/windows-long-paths.ts';
 import {offerHerdrCore,offerTemporalCli,windowsAdmin} from './windows-admin.ts';
 import {commandFile, commandFolder, linuxCommandPrefix, moduleFolder, onPath} from '../platform/command-links.ts';
@@ -56,6 +57,7 @@ import {chatCliAncestors} from '../platform/windows-job.ts';
 import {recordAppliedUpdate} from '../platform/update-applied.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from '../superagent/superagent-install.ts';
 import {nativeOwnerTokens,reportOutput} from '../platform/report-output.ts';
+import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
 import {superagentDefaults} from '../superagent/superagent-queue.ts';
 import {lastWorkerExit,readWorkerLog} from '../runtime/worker-log.ts';
 import {nativeLaunchMismatch} from '../platform/native-launch-environment.ts';
@@ -81,7 +83,7 @@ const help = [
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
   '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--verbose] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
-  '       crucible pause [--timeout <seconds>] [--state <directory>]...   (whole Factory; goals keep their work)',
+  '       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole installation; goals keep their work)',
   '       crucible resume [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
@@ -262,6 +264,17 @@ function windowsRows(system: InstallerSystem, profile: Installation, nodeRow: Ro
   ];
 }
 
+function azureRows(system: InstallerSystem, tracker: {organization: string; project: string}): Row[] {
+  const cli = probe('Azure CLI', () => system.run('az', ['version']).ok, 'Installed.', 'Install Azure CLI (https://aka.ms/azure-cli) and reopen the terminal.');
+  const extension = probe('Azure DevOps extension', () => cli.ok && system.run('az', ['extension', 'show', '--name', 'azure-devops']).ok,
+    'Installed.', 'Run az extension add --name azure-devops.');
+  // One read of the project proves the sign-in, the organization and the project's name together.
+  return [cli, extension, probe('Azure DevOps sign-in', () => extension.ok &&
+    system.run('az', ['devops', 'project', 'show', '--project', tracker.project, '--org', tracker.organization, '--output', 'json']).ok,
+  `Signed in to ${tracker.organization}.`, `Run az login, or az devops login --org ${tracker.organization}, and check that the project ${tracker.project} exists. ` +
+    'If AZURE_DEVOPS_EXT_PAT is set, az uses that token instead: it needs Project and Team (read) and must not have expired.')];
+}
+
 /** Crucible needs git --no-lazy-fetch (Git 2.44), newer than what Ubuntu 24.04 ships. */
 function linuxGitRow(system: InstallerSystem): Row {
   try {
@@ -291,11 +304,13 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
     'Install Herdr Core and reopen the terminal. Set HERDR_CORE_PATH if installed elsewhere.');
   const running=probe('Herdr connection',()=>hc.ok&&system.run('hc',['ls','--json']).ok,'Running.',
     system.platform==='win32'?'Start Herdr and confirm hc ls --json works.':'Confirm that herdr-core ls --json works.');
-  const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',!!profile.answers.Q11);
+  const tracker=setupTracker(profile.answers.Q11),github=tracker.type==='github',azure=tracker.type==='azure-devops';
+  const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',github);
   const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
-    'Signed in.','Run gh auth login --hostname github.com.',!!profile.answers.Q11);
+    'Signed in.','Run gh auth login --hostname github.com.',github);
+  const boards=azure?azureRows(system,tracker):[];
   return windowsAdmin(system, [...base,
-    docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,
+    docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,...boards,
   ]);
 }
 
@@ -339,7 +354,7 @@ async function portRows(system: InstallerSystem, profile: Installation, installe
 
 function projectDefaults(answers: InstallAnswers): ProjectDefaults {
   return {parallelism: answers.Q7, review: {firstPassVerifiers: answers.Q8}, codebaseMemory: answers.Q10,
-    tracker: answers.Q11 ? {type: 'github', repo: answers.Q11} : {type: 'none'}};
+    tracker: setupTracker(answers.Q11)};
 }
 
 function savedConfig(profile: Installation): Record<string, unknown> {
@@ -362,7 +377,7 @@ function applyCurrent(config: Record<string, unknown>, saved: InstallAnswers): I
     Q7: defaults?.parallelism ?? saved.Q7, Q8: defaults?.review?.firstPassVerifiers ?? saved.Q8,
     Q9: {...saved.Q9, origin: access.origins[0], logins: access.tailscaleUsers, access: access.origins.length ?
       access.tailscaleUsers.length ? 'login' : 'link' : 'local'},
-    Q10: defaults?.codebaseMemory ?? saved.Q10, Q11: defaults?.tracker?.type === 'github' ? defaults.tracker.repo ?? null : null};
+    Q10: defaults?.codebaseMemory ?? saved.Q10, Q11: setupTrackerAnswer(defaults?.tracker)};
   } catch { throw Error(`The global configuration is invalid. Repair ${saved.Q2} settings before running setup.`); }
 }
 
@@ -371,13 +386,16 @@ function configuration(previous: Record<string, unknown>, answers: InstallAnswer
   // Keep additional origins and logins when the owner accepts the displayed existing defaults.
   const sameAccess = answers.Q9.origin === previousAccess.origins[0] &&
     isDeepStrictEqual(answers.Q9.logins ?? [], previousAccess.tailscaleUsers);
+  // Keep the queue scope and other tracker settings when the owner accepts the displayed tracker.
+  const previousTracker = (previous.projectDefaults as ProjectDefaults | undefined)?.tracker;
+  const keepTracker = previousTracker && (answers.Q11 || previousTracker.type === 'azure-devops') && setupTrackerAnswer(previousTracker) === (answers.Q11 || null);
   // Setup no longer asks for rulingReview (#970); an existing binding stays so start grants approved before keep their hash.
   const rulingReview = (previous.roles as Record<string, unknown> | undefined)?.rulingReview;
   return {...previous, version: 1, default: answers.Q4, roles: {...answers.Q5, ...(rulingReview ? {rulingReview} : {})},
     permissions: {...previous.permissions as object | undefined, yolo: answers.Q6},
     dashboard: sameAccess && previous.dashboard ? previous.dashboard :
       {origins: answers.Q9.origin ? [answers.Q9.origin] : [], tailscaleUsers: answers.Q9.logins ?? []},
-    projectDefaults: projectDefaults(answers)};
+    projectDefaults: {...projectDefaults(answers), ...(keepTracker ? {tracker: previousTracker} : {})}};
 }
 
 function writeJson(file: string, value: unknown, create = false): void {
@@ -696,6 +714,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     if (config.triage !== undefined) parseTriageSettings(config.triage);
     if (config.holds !== undefined) parseHoldSettings(config.holds);
     if (config.codebaseMemoryLimits !== undefined) parseCodebaseMemoryLimits(config.codebaseMemoryLimits);
+    if (config.usageReport !== undefined) parseUsageReport(config.usageReport);
     const defaults = config.projectDefaults as ProjectDefaults | undefined;
     if (defaults) {
       parseParallelism(defaults.parallelism);
@@ -797,17 +816,18 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
       try{
         for(const {request,destination} of store.pendingCiBranches()){
           if(request.check.export)continue;
-          rows.push({...row('Remote CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
+          rows.push({...row('Hosted CI cleanup',false,`Temporary branch ${ciBranch(request.check,request.identity)} on ${destination.repository} `+
             `(saved Git remote ${request.check.remote}) `+
-            'is awaiting removal. The repository owner can remove it.',false),warning:true});
+            'is awaiting removal. The repository owner can remove it. The account Crucible pushes with needs the right to delete such branches: '+
+            (request.check.provider==='azure-pipelines'?'in Azure Repos it is "Force push (rewrite history, delete branches)".':'a GitHub ruleset or branch protection can refuse it.'),false),warning:true});
         }
         if(!opts.offline)for(const note of await system.inspectCiExports(
           store,!!opts.fix,AbortSignal.timeout(60_000),env,false,{preserveEnded:true})){
-          rows.push({...row('Remote CI cleanup',false,note,false),warning:true});
+          rows.push({...row('Hosted CI cleanup',false,note,false),warning:true});
         }
       }finally{store.close();}
     }catch(error){
-      rows.push({...row('Remote CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});
+      rows.push({...row('Hosted CI cleanup',false,`Could not inspect pending removals in ${state}. ${(error as Error).message}`,false),warning:true});
     }
   }
   try{
@@ -985,9 +1005,9 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     version,'0.0.0',true).sections.flatMap(section=>section.actions.map(action=>action.check))),undefined);
   const watchers=await check('Watchers',()=>inspectWatchQueue(profile.state),undefined,false);
   const names=watchers?.names;
-  if(names)rows.push(row('Watchers',true,`${names.length} registration(s)${names.length?' · '+names.join(', '):''}`,false));
+  if(names)rows.push(row('Watchers',true,`${names.length} listener(s)${names.length?' · '+names.join(', '):''}`,false));
   if (checks?.has('watcher-registration'))
-    rows.push({...row('Watcher registration',!!names?.length,names?.length ? 'Done. A watcher is registered.' :
+    rows.push({...row('Listener',!!names?.length,names?.length ? 'Done. A listener is registered.' :
       names ? 'Not done. Use crucible watch register if you want wake-ups.' : 'The watcher queue could not be checked.',false),
       check:'watcher-registration'});
   const detector=serving&&watchers?.detector===true;
@@ -1071,7 +1091,7 @@ async function refreshUpdatedInstallation(system: InstallerSystem, profile: Inst
   registerInstallation(system.env.LOCALAPPDATA!, refreshed.root);
   const autostart = refreshed.answers.Q15 !== false && (refreshed.answers.Q15 || refreshed.dashboardTask);
   const unavailable = autostart ? sessionUnavailable(system) : undefined;
-  if (readFactoryPause(refreshed.state)) system.print('The Factory is paused; autostart stays disabled until crucible resume.');
+  if (readFactoryPause(refreshed.state)) system.print('Crucible is paused; autostart stays disabled until crucible resume.');
   else if (unavailable) system.print(unavailable);
   else if (autostart)
     for (const state of autostartStates(refreshed, states)) {
@@ -1263,7 +1283,7 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
       for (const source of sources) {
         const destination = releaseBackupPath(source, stamp);
         mkdirSync(dirname(destination), {recursive: true});
-        const database = new DatabaseSync(source, {readOnly: true});
+        const database = openReadOnlyDatabase(source);
         try {
           writeFileSync(destination, '', {flag: 'wx'});
           backups.push(destination);
@@ -1385,13 +1405,13 @@ export function refuseFactoryControlFromChat(system: InstallerSystem, profile: I
     // The command acts on every named and known state, so the identity needs owner authority for all projects in each of them.
     const name = system.delegatedOwner;
     const missing = [...new Set([profile.state, ...states])].filter(state => !ownsEveryProject(state, name));
-    if (missing.length) throw Error(`${command} acts on every Factory state of this installation, and ${name} holds no owner authority for all projects in ${missing.join(', ')}. `+
+    if (missing.length) throw Error(`${command} acts on every Crucible state of this installation, and ${name} holds no owner authority for all projects in ${missing.join(', ')}. `+
       'Ask the owner to run it, or to grant that owner authority in each of those states.');
     return;
   }
   // A chat connected to any named state is refused, not only one connected to the default state (#60).
   if ([profile.state, ...states].some(state => setupFromConnectedChat(system, state)))
-    throw Error(`${command} stops the whole Factory and is owner-only. A connected superagent chat runs it with --as <name> under owner authority for all projects; otherwise ask the owner to run it from a terminal outside the chat.`);
+    throw Error(`${command} stops the whole installation and is owner-only. A connected superagent chat runs it with --as <name> under owner authority for all projects; otherwise ask the owner to run it from a terminal outside the chat.`);
 }
 
 function ownsEveryProject(state: string, name: string): boolean {
@@ -1435,7 +1455,7 @@ async function uninstall(system: InstallerSystem, profile: Installation, opts: O
     system.print(profile.temporalStarted
       ? 'Temporal kept running. The server cannot verify all task-queue pollers, so exclusive use cannot be established.'
       : 'Temporal kept running. This installation has no record of starting the server.');
-    system.print('Finished the requested shutdown. Nothing was cancelled or removed; crucible resume starts the Factory again.');
+    system.print('Finished the requested shutdown. Nothing was cancelled or removed; crucible resume starts Crucible again.');
     return 0;
   }
   await refuseActive(system, profile, states);

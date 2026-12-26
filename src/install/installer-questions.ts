@@ -6,7 +6,7 @@ import {BACKEND_ROLES, CLI_BACKENDS, parseBackendLayer, resolveBackendConfigurat
 import {parseDashboardConfig} from '../platform/dashboard-auth.ts';
 import {distributionRoot, type DashboardSettings, type InstallAnswers, type TemporalSettings} from '../platform/installation-profile.ts';
 import {parseParallelism} from '../project/project.ts';
-import {parseTrackerConfig} from '../project/tracker.ts';
+import {setupTracker,setupTrackerAnswer} from '../project/tracker.ts';
 
 type QuestionId = keyof InstallAnswers;
 const questionIds: QuestionId[] = ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6', 'Q7', 'Q8', 'Q9', 'Q10', 'Q11', 'Q13', 'Q14', 'Q15', 'Q16'];
@@ -284,9 +284,9 @@ export async function collectAnswers(questions: Question[], supplied: Partial<Re
       case 'Q10': result.Q10 = await pick(q, saved ?? q.default, flag, undefined, undefined, kept); break;
       case 'Q11': result.Q11 = await pick(q, saved ?? q.default, value => {
         if (value === 'local' || value === null) return null;
-        const tracker = parseTrackerConfig({type: 'github', repo: value});
-        if (tracker.type !== 'github' || !tracker.repo) throw Error('Enter local or a GitHub repository as owner/name.');
-        return tracker.repo;
+        const answer = typeof value === 'string' ? setupTrackerAnswer(setupTracker(value.trim())) : null;
+        if (!answer) throw Error('Enter local, a GitHub repository as owner/name, or an Azure DevOps project as https://dev.azure.com/<organization>/<project>.');
+        return answer;
       }, undefined, undefined, kept); break;
       case 'Q13': {
         const {fallback, origin} = resumed('Q13');

@@ -172,7 +172,7 @@ test(name,{skip:herdrCoreTestSkip(name),timeout:170_000},async t=>{
         return /restarts are failing/.test(lines)&&lines;
       },'The dashboard never reported exhausted restarts');
       assert.match(banner,/3 attempts.*code 17/);
-      assert.match(banner,/Last Factory worker exit/);
+      assert.match(banner,/Last Crucible worker exit/);
       const events=workerEvents(state);
       assert.equal(events.filter(event=>event.event==='restart').length,3);
       const earlyExits=events.filter(event=>event.event==='exit'&&event.code===17);

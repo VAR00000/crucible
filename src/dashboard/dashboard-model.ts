@@ -77,6 +77,7 @@ export interface RepairKinds {verifier:number; check:number; merge:number; submi
 export interface Tail {role:string; text:string; at?:string; /** The raw shell command `text` describes, shown behind a details toggle. */ command?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
+  plannedSize?:import('../store.ts').TicketSize;
   /** The ticket workflow's own status of a running ticket (#972). */
   status?:import('../work/ticket-status.ts').TicketStatus;
   mutation?:'not configured';
@@ -251,6 +252,7 @@ export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks
   evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string;
   rejectionClasses?:string[]}
 export interface OutcomeView {
+  plannedSize?:import('../store.ts').TicketSize;
   mutation?:'not configured';
   coverage?:'not configured';
   caseList?:ClosedCase[];
@@ -543,9 +545,9 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
         ? `Architecture invariant ${item.index} ("${given.get(item.index)}") is ${item.status}.${item.evidence?' Evidence: '+item.evidence:''}`
         : `Architecture invariant ${item.index} ${item.status}${item.evidence?': '+item.evidence:''}`),...verdictFindings(raw.findings)]},false,supplied)!;
     return {...view,...(outOfScope.length?{outOfScope}:{}),followUps:[...view.followUps,...notes.map(note=>'Note: '+note)],summary:broken.length
-      ? `Rejected by the Factory: architecture invariant ${broken.map(item=>item.index).join(', ')} ${broken.every(item=>item.status==='changed')?'changed without a recorded decision change':'violated'}`
-      : weakened.length ? 'Rejected by the Factory: the candidate weakens what it is judged by'
-      : 'Rejected by the Factory: the verdict did not account for every architecture invariant'};
+      ? `Rejected by Crucible: architecture invariant ${broken.map(item=>item.index).join(', ')} ${broken.every(item=>item.status==='changed')?'changed without a recorded decision change':'violated'}`
+      : weakened.length ? 'Rejected by Crucible: the candidate weakens what it is judged by'
+      : 'Rejected by Crucible: the verdict did not account for every architecture invariant'};
   }
   // A cited rule reads by number and short title; its full text is shown once, beside the reviews.
   const findings = [...raw.pass?[]:measureFindings(raw),...verdictFindings(raw.findings)].map(readableFinding), evidence = strings(raw.evidence);
@@ -670,8 +672,11 @@ export function currentEvidence(events:TimedEvent[]):TimedEvent[] {
   return events.slice(start);
 }
 
-function githubCiLabel(status:string,conclusion?:string):string {
-  if (status==='queued'||status==='waiting') return 'Queued on GitHub';
+/** Azure Pipelines runs report their state in GitHub's words too, so only the address tells the services apart. */
+const queuedLabel=(url?:string)=>'Queued on '+(url?.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub');
+
+function ciLabel(status:string,conclusion?:string,url?:string):string {
+  if (status==='queued'||status==='waiting') return queuedLabel(url);
   if (status==='in_progress') return 'CI running';
   if (status!=='completed'||!conclusion) return status;
   if (conclusion==='success') return 'passed';
@@ -679,9 +684,14 @@ function githubCiLabel(status:string,conclusion?:string):string {
   return conclusion;
 }
 
+/** Crucible stopped waiting while the run went on, so the service's last word is still "running" (#1242). */
+const slowCi=(event:TimedEvent)=>event.stage!=='Waiting for CI'&&event.ci?.conclusion==='timed_out'&&
+  (event.github?event.github.status!=='completed':event.stage==='CI unavailable');
+const slowCiLabel='took longer than allowed';
+
 function ciRunLink(event:TimedEvent) {
-  return {url:event.ci!.url!,note:event.github?githubCiLabel(event.github.status,event.github.conclusion):
-    event.ci!.conclusion?githubCiLabel('completed',event.ci!.conclusion):event.stage};
+  return {url:event.ci!.url!,note:slowCi(event)?slowCiLabel:event.github?ciLabel(event.github.status,event.github.conclusion,event.ci!.url):
+    event.ci!.conclusion?ciLabel('completed',event.ci!.conclusion):event.stage};
 }
 
 function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepView[] {
@@ -719,7 +729,7 @@ function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepV
     const github=last.github;
     const ciPassed=last.stage==='CI passed'?{ciPassed:true as const}:{};
     if(github){
-      const note=githubCiLabel(github.status,github.conclusion);
+      const note=slowCi(last)?slowCiLabel:ciLabel(github.status,github.conclusion,last.ci?.url);
       const completed=github.status==='completed';
       const state=completed&&note==='failed'?'failed':pending&&!completed&&running?'current':'done';
       const started=github.startedAt&&Number.isFinite(Date.parse(github.startedAt))?github.startedAt:undefined;
@@ -732,8 +742,8 @@ function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepV
     const unavailable=last.stage==='CI unavailable'||pending&&(!running||last.detail==='The configured pipeline completed without a usable result.');
     const conclusion=last.ci?.conclusion;
     return {...step,...ciPassed,state:pending&&!unavailable?'current':last.stage==='CI failed'?'failed':'done',at:queued?last.at:active?.at??first.at,end:pending?undefined:last.at,
-      note:pending?(unavailable?'Result unavailable':lockWait??(queued?'Queued on GitHub':active?'CI running':'starting')):
-        [conclusion&&githubCiLabel('completed',conclusion),last.detail].filter(Boolean).join(' · ')||last.stage,
+      note:pending?(unavailable?'Result unavailable':lockWait??(queued?queuedLabel(last.ci?.url):active?'CI running':'starting')):
+        [slowCi(last)?slowCiLabel:conclusion&&ciLabel('completed',conclusion),last.detail].filter(Boolean).join(' · ')||last.stage,
       runUrl:url,...(unavailable?{neutral:true}:{})};
   });
 }
@@ -924,7 +934,7 @@ const finalReviewWait = (wait:TimedEvent) => 'Final review '+providerWaitStep(wa
 const INTEGRATION_WAITS = {collecting:'Waiting for overlapping tickets',withdrawing:'Leaving joint integration'};
 /** Waits that Crucible ends by itself, so they never ask for the owner. */
 const endsByItself = (step:string) => step==='Waiting for CI' || step===SLOT_WAIT_STEP || providerWait.test(step) || Object.values(INTEGRATION_WAITS).includes(step);
-const resumesByItself = 'Nothing to do; Factory resumes it automatically.';
+const resumesByItself = 'Nothing to do; Crucible resumes it automatically.';
 
 /** One row per review: the attempt that led to it, the verdict, and what differs (the evidence) first. */
 function reviewRounds(steps:StepView[]):ReviewRound[] {
@@ -1071,7 +1081,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const replacement=facts.receipt?.replacement??(check?.outcome==='superseded'?check.replacement?.url:undefined);
   const caseList=effectiveCaseList(facts.caseList===undefined?briefCaseList(facts):facts.caseList,
     facts.decided?.filter(item=>item.status==='active').map(item=>item.text)??[]);
-  const base = {key:facts.key,title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
+  const base = {key:facts.key,...(facts.plannedSize?{plannedSize:facts.plannedSize}:{}),title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
     ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),
@@ -1106,6 +1116,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if(scope)pipeline.unshift(scope);
   const closeFailure=facts.trackerCloseFailure;
   const closeLabel=closeFailure?.satisfied?'Satisfied, tracker close failed':'Tracker close failed';
+  // The tracker's own words stay as they are.
+  const closeFailed=closeFailure&&`${closeLabel}. ${closeFailure.reason.replace(/\.$/,'')}. Crucible keeps trying.`;
   if(closeFailure)pipeline.push({name:closeLabel,state:'failed',at:closeFailure.at,note:closeFailure.reason});
   for (const step of related) {
     const before = pipeline.findIndex(other=>other.state==='todo'||!!(step.at&&other.at&&other.at>step.at));
@@ -1171,7 +1183,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       next:asked.answered?`Your ${asked.answered==='accept'?'approval':'decline'} was sent; the worker applies it within seconds.`:
         (asked.truncated?'The request is too long to show here in full: answer it in the worker terminal, or decline it in your superagent chat':
          asked.declineOnly?'Decline it in your superagent chat, or answer it in the worker terminal':'Approve or decline it in your superagent chat')+
-        (until?`; unanswered, the Factory declines it at ${until} and tells the worker why.`:'.')};
+        (until?`; unanswered, Crucible declines it at ${until} and tells the worker why.`:'.')};
   };
   const decisionWait = (needs:NonNullable<OutcomeFacts['needs']>):OutcomeView => {
     const ci=needs.kind==='recheck'?all.at(-1)?.findLast(event=>event.ci):undefined;
@@ -1201,12 +1213,12 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     headline:`Superseded by ${replacement??'a linked ticket'}.`};
   if(unverified)return {...base,state:unverifiedDelivered?'delivered':'stopped',
     step:'Delivered (not verified)',since:latest(...facts.events.map(event=>event.at)),pipeline,
-    headline:closeFailure?`Delivered (not verified). ${closeLabel}. ${closeFailure.reason}`:'Delivered (not verified).',
+    headline:closeFailed?`Delivered (not verified). ${closeFailed}`:'Delivered (not verified).',
     ...(narrowed?{narrowed}:{})};
   if (confirmed) {
     const at = latest(...facts.events.map(event=>event.at));
     const deliveredAt=facts.deliveredAt??at??goal.closedAt;
-    if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,deliveredAt,pipeline,headline:`${closeLabel}. ${closeFailure.reason}`};
+    if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,deliveredAt,pipeline,headline:closeFailed};
     const headline = (facts.deliveryMatch==='patch'?'Delivered (landed by hand)':facts.deliveryMatch==='squash'?'Delivered to '+goal.target+' (squash-merged)':verifiedTarget?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
       +(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
     return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(narrowed?{narrowed}:{})};
@@ -1236,7 +1248,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const stated = Number(/Stopped after (\d+) repair rounds/.exec((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''))?.[1]??0);
     const capped = repairCount && /Stopped after \d+ repair rounds/.test((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''));
     const headline = sameRule
-      ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the Verifier rejected '+(rejections.length===reviews.length?'all ':'')+rejections.length+' reviews for the same rule, '+repeated!.rule.replace(/^(Invariant \d+): (.*)$/,'$1 ($2)')+'.'+lastFinding
+      ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the Verifier rejected '+(rejections.length===reviews.length?'all ':'')+rejections.length+' reviews for the same invariant, '+repeated!.rule.replace(/^(Invariant \d+): (.*)$/,'$1 ($2)')+'.'+lastFinding
       : repairCount && last && !last.pass ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the last review rejected it: '+clip(last.summary,200)+(last.summary===last.evidence?'':lastFinding)
       : 'Blocked: '+clip(readableText(reason),240);
     const cause = [capped?'repair cap':undefined,repeated?.rule.replace(/:.*/,'')].filter(Boolean).join(', ') || clip(readableText(reason),60);
@@ -1260,7 +1272,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (facts.prompt) {
     hold();
     return {...base,state:'waiting',step:`${facts.prompt.role} waiting at a terminal prompt`,terminalPrompt:true,since:facts.prompt.at,pipeline,tail:facts.tail,
-      reason:`The ${facts.prompt.role.toLowerCase()} terminal shows a ${facts.prompt.kind} prompt that the Factory cannot answer.`,
+      reason:`The ${facts.prompt.role.toLowerCase()} terminal shows a ${facts.prompt.kind} prompt that Crucible cannot answer.`,
       next:'Open the worker terminal and answer it there.'};
   }
   const limit = facts.receipt?.waiting;
@@ -1295,7 +1307,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const review = reachedFinalReview(facts,goal) ? phaseAfterChecks(afterChecks(facts,goal,pipeline)) : undefined;
     if (review) return review;
     const progress = last===holdEvent ? {step:'Waiting to resume',since:answer?.at??holdEvent.at} : now;
-    return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Factory resumes it automatically.',tail:facts.tail};
+    return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Crucible resumes it automatically.',tail:facts.tail};
   }
   const activeCi=ciSteps.find(step=>step.state==='current');
   if (activeCi) return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:last?.ci?last.detail:undefined};
@@ -1309,7 +1321,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     reason:facts.slotWait.reason.charAt(0).toUpperCase()+facts.slotWait.reason.slice(1),next:'Nothing to do; it starts when a place is free.'};
   if (facts.activityWait) return {...base,state:'running',step:now.step+' · waiting for the Temporal worker',since:facts.activityWait,pipeline,tail:facts.tail};
   if (last?.stage==='Waiting') return {...base,state:'waiting',...now,pipeline,reason:last.detail,
-    next:'Factory retries when the prerequisite changes.',tail:facts.tail};
+    next:'Crucible retries when the prerequisite changes.',tail:facts.tail};
   const after = afterChecks(facts,goal,pipeline), phase = phaseAfterChecks(after);
   if (phase) return phase;
   return {...base,state:'running',...now,pipeline,...(after?{checked:true as const}:{}),tail:facts.tail};
@@ -1804,10 +1816,10 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const dismissal:Suggestion|false = dismiss && {label:'Dismiss',action:'dismiss',rare:true,
       why:stopped?'Keeps the ticket open and stops showing it here.':'Stops showing this goal under Needs you.'};
     const suggestions = repeated
-      ? [{label:'Re-plan',action:'compose' as const,primary:true as const,why:`The same rule failed ${repeated.times} times; amend or split the ticket instead of another run.`,
+      ? [{label:'Re-plan',action:'compose' as const,primary:true as const,why:`The same invariant failed ${repeated.times} times; amend or split the ticket instead of another run.`,
           text:`${story} The Verifier rejected it ${repeated.times} times for ${repeated.rule}. Re-plan it: add a design step, or narrow or split the ticket.`},
         ask(story),retry&&{label:'Run again unchanged',action:'retry' as const,rare:true as const,outcome:stopped?.key,
-          why:`Runs ${retryLabel} again unchanged. The same rule failed ${repeated.times} times in a row.${next}`},dismissal]
+          why:`Runs ${retryLabel} again unchanged. The same invariant failed ${repeated.times} times in a row.${next}`},dismissal]
       : [retry?{label:'Run again',action:'retry' as const,primary:true as const,outcome:stopped?.key,why:`Starts a new request for ${retryLabel}.${next}`}:undefined,
         retry?ask(story):{...ask(story),primary:true as const},dismissal];
     return {kind:rounds||repeated?'blocked-after-repairs':'blocked',...(stopped?{ticket:label(stopped),outcome:stopped.key}:{}),
@@ -1855,7 +1867,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   if (worker==='down' && (activity||workerRecovery)) {
     const advice=workerRecovery??`To start it, run crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}".`;
     const explanation=lastWorkerExit && !advice.includes(lastWorkerExit) ? ' '+lastWorkerExit : '';
-    banners.push('No Factory worker is running for this state. '+advice+explanation);
+    banners.push('No Crucible worker is running for this state. '+advice+explanation);
   }
   if (context.health.workerLogWarning) banners.push(context.health.workerLogWarning);
   const newest = (a:GoalView,b:GoalView) => (Date.parse(b.endedAt??b.since??b.startedAt??'')||0)-(Date.parse(a.endedAt??a.since??a.startedAt??'')||0);

@@ -13,6 +13,7 @@ test('changed stdin is a non-retryable retained invocation mismatch', () => {
 });
 
 test('a changed working directory is a non-retryable retained invocation mismatch', () => {
+  assertRetainedContributionInvocation(retained, {...retained, purpose:{run:retained.id,recovery:true}});
   assert.throws(() => assertRetainedContributionInvocation(retained, {...retained, cwd:'other-worktree'}), {
     type:'RetainedInvocationMismatch', nonRetryable:true, message:/identity does not match/,
   });

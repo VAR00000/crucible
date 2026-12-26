@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {parse} from 'yaml';
 
 type Job = {
-  name?: string; if: string; needs?: string[]; 'runs-on': string;
+  name?: string; if: string; outputs?: Record<string, string>; needs?: string[]; 'runs-on': string;
   steps: {run?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>}[];
 };
 const workflow = parse(readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8')) as {
@@ -55,6 +55,18 @@ test('ci runs after all required jobs and fails for every non-success result', {
   results.reuse = {result: 'success', outputs: {run: '730'}};
   const reused = run();
   assert.equal(reused.status, 0, reused.stderr);
+  // Only some jobs keep the result of an earlier run. The CI export runs the base's workflow, which may not do that yet.
+  if (workflow.jobs.reuse.outputs?.kept) {
+    results.reuse = {result: 'success', outputs: {from: '730', suite: '[2]', linux: '[1]', kept: '["upgrade","linux-install"]'}};
+    assert.equal(run().status, 1, 'jobs that are not kept must run');
+    for (const job of ['check', 'suite', 'linux']) results[job] = {result: 'success'};
+    const partial = run();
+    assert.equal(partial.status, 0, partial.stderr);
+    results.reuse.outputs!.kept = '["linux-install"]';
+    assert.equal(run().status, 1, 'the upgrade job was not kept');
+    for (const job of ['check', 'suite', 'linux']) results[job] = {result: 'skipped'};
+    results.reuse = {result: 'success', outputs: {run: '730'}};
+  }
   results.suite = {result: 'failure'};
   assert.equal(run().status, 1, 'a failed job is never covered by an earlier pass');
   results.suite = {result: 'skipped'};

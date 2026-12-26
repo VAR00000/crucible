@@ -242,7 +242,7 @@ test('setup status explains an occupied dashboard port without linking to the ot
   assert.match(JSON.parse(disabled.stdout).dashboard.reason,/startup is disabled/i);
 });
 
-test('setup status requires a connected chat and a confirmed private origin for remote writers',async t=>{
+test('setup status requires a connected chat and a confirmed private origin for hosted Developers',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-setup-remote-')),state=join(root,'state'),repo=join(root,'repo');
   let queue:WatchQueue|undefined;
   t.after(()=>{queue?.close();rmSync(root,{recursive:true,force:true});});
@@ -336,7 +336,7 @@ test('setup status requires a connected chat and a confirmed private origin for 
   queue.connectSuperagentChat(actor,'fixture-chat',Date.now());
   assert.equal((await asking('session-b')).superagent.chat.status,'done','a chat connected without its ID cannot be ruled out');
   assert.equal((await read()).available,false);
-  assert.match((await read()).reason,/origin push URL/i);
+  assert.match((await read()).reason,/not on GitHub/);
   git('remote','set-url','--push','origin','https://github.com/acme/widgets.git');
   for(const visibility of ['public','internal','unknown','private']){
     process.env.FAKE_GH_VISIBILITY=visibility;
@@ -345,6 +345,21 @@ test('setup status requires a connected chat and a confirmed private origin for 
     assert.match(result.reason,new RegExp(visibility,'i'));
   }
   assert.deepEqual(calls().at(-1)?.args,['api','repos/acme/widgets','--hostname','github.com','--method','GET']);
+  // Azure Repos and Azure Boards (#933): the work goes through a private GitHub repository that the project names.
+  const settings=JSON.parse(readFileSync(file,'utf8'));
+  git('remote','set-url','--push','origin','https://dev.azure.com/acme/shop/_git/web');
+  writeFileSync(file,JSON.stringify({...settings,tracker:{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'shop'}}));
+  assert.equal((await read()).available,false);
+  assert.match((await read()).reason,/remoteWriters\.repository/);
+  writeFileSync(file,JSON.stringify({...settings,tracker:{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'shop'},
+    remoteWriters:{enabled:true,repository:'acme/widgets'}}));
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-am','Name the exchange repository');
+  assert.match((await read()).reason,/through the private repository acme\/widgets/);
+  writeFileSync(file,JSON.stringify({...settings,remoteWriters:{enabled:true,repository:'https://dev.azure.com/acme/shop/_git/web'}}));
+  assert.throws(()=>loadProject(file),/repository on GitHub/);
+  writeFileSync(file,JSON.stringify(settings));
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-am','Go back to origin');
+  git('remote','set-url','--push','origin','https://github.com/acme/widgets.git');
   const request=queue.requestRemoteWriter({project:'remote-fixture',goal,ticket:'fixture/1',attempt:1,
     superagent:actor.name,runBranch:'crucible/run/1-1',repositoryUrl:'https://example.test/repo',brief:'Write the ticket'});
   const claim=queue.reserveChatSend(actor.name,Date.now(),15_000)!;

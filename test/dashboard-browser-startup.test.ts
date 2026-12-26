@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import type {Page} from 'playwright-core';
 import {join} from 'node:path';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {base,browser,fixture,held,now,offersInChat,open,overflow,resizeDashboard,root,shot,shots,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
@@ -41,7 +42,7 @@ test('on the first loaded mobile portrait frame, navigation clears the header an
   } finally {await page.close();}
 });
 
-test('a dropped dashboard connection shows the startup animation until a fresh snapshot renders',async t=>{
+test('a dropped dashboard connection loads quietly, without the opening, until a fresh snapshot renders',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle',{width:390,height:844,mobile:true});
   try {
@@ -50,9 +51,9 @@ test('a dropped dashboard connection shows the startup animation until a fresh s
     const boot = page.locator('#boot');
     await boot.waitFor({timeout:6000});
     assert.equal(await boot.locator('#boot-status').innerText(),'Loading…');
-    assert.equal(await boot.locator('.boot-art').isVisible(),true);
+    assert.equal(await page.locator('#opening').count(),0,'the opening belongs to a cold start');
     assert.equal(await page.evaluate(()=>document.elementFromPoint(20,innerHeight-10)?.closest('.desk-rail')!==null),true,'the navigation stays in reach');
-    // Clear while it refreshes and while it fades: the header and the navigation never go dark. elementFromPoint above skips a layer without taps.
+    // Clear while it refreshes: the header and the navigation never go dark. elementFromPoint above skips a layer without taps.
     const clear = await page.evaluateHandle(()=>{
       const layer = document.getElementById('boot')!, seen = [getComputedStyle(layer).backgroundColor];
       new MutationObserver(()=>seen.push(getComputedStyle(layer).backgroundColor)).observe(document.documentElement,{attributes:true,attributeFilter:['class']});
@@ -74,7 +75,7 @@ test('a dropped dashboard connection shows the startup animation until a fresh s
   } finally {await page.close();}
 });
 
-test('the shared dark shell and loading mark paint before data in both system themes',async t=>{
+test('the shared dark shell and the opening paint before data in both system themes',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const dark of [false,true]) {
     use('busy');
@@ -82,38 +83,42 @@ test('the shared dark shell and loading mark paint before data in both system th
     try {
       const release = await held(page);
       await signIn(page);
-      await page.locator('#boot .boot-mark').waitFor();
+      await page.locator('#opening').waitFor();
       assert.ok(await page.evaluate(()=>document.documentElement.classList.contains('booting')));
       assert.equal(await page.locator('header .brand img').isVisible(),true);
       assert.equal(await page.getByRole('navigation',{name:'Pages'}).getByRole('link',{name:'Superagent'}).isVisible(),true);
       assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).backgroundColor),'rgb(16, 17, 23)');
       assert.equal(await page.locator('meta[name=theme-color]').getAttribute('content'),'#101117');
       const covered = await page.evaluate(()=>[[20,20],[195,800],[380,400]].map(([x,y])=>document.elementFromPoint(x!,y!)?.id));
-      assert.deepEqual(covered,['boot','boot','boot'],'the loading screen covers the page until its first data');
+      assert.deepEqual(covered,['opening','opening','opening'],'the opening covers the page until its first data');
       const header = page.locator('.brand');
       const before = await header.boundingBox();
       release();
       await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
-      assert.notEqual(await page.evaluate(()=>document.elementFromPoint(20,20)?.id),'boot','a tap reaches the page while the loading screen fades');
-      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.notEqual(await page.evaluate(()=>document.elementFromPoint(20,20)?.id),'opening','a tap reaches the page while the opening fades');
+      await page.locator('#opening').waitFor({state:'detached'});
       assert.equal(await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button').count(),5);
       assert.deepEqual(await header.boundingBox(),before,'the brand does not shift');
     } finally {await page.close();}
   }
 });
 
-test('page and section titles are set in the served serif, and with reduced motion the loading screen stands still',async t=>{
+test('page and section titles are set in the served serif, and with reduced motion the opening stands still',async t=>{
   if (skip()) return t.skip(skip() as string);
   use('busy');
   const context = await browser!.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'}), page = await context.newPage();
   try {
     const release = await held(page);
     await signIn(page);
-    await page.locator('#boot .boot-art').waitFor();
-    assert.equal(await page.evaluate(()=>document.getAnimations().filter(item=>(item.effect as KeyframeEffect).target?.closest('#boot')).length),0);
+    await page.locator('#opening').waitFor();
+    const drawn = () => page.locator('.opening-silk').evaluate(node=>(node as HTMLCanvasElement).toDataURL()), first = await drawn();
+    assert.equal(await page.locator('#opening p').evaluate(node=>getComputedStyle(node).opacity),'1','the word is there at once');
+    await page.waitForTimeout(200);
+    assert.ok(await drawn()===first,'one picture');
+    assert.equal(await page.evaluate(()=>document.getAnimations().filter(item=>(item.effect as KeyframeEffect).target?.closest('#opening')).length),0);
     release();
     await page.locator('#desktop h1').waitFor();
-    assert.equal(await page.locator('#boot').isVisible(),false,'and it goes at once');
+    assert.equal(await page.locator('#opening:visible').count(),0,'and it goes at once');
     const titles = await page.locator('#desktop :is(h1,.now-board h2)').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fontFamily));
     assert.ok(titles.length>3 && titles.every(family=>family.startsWith('"Source Serif 4"')),titles.join('\n'));
     assert.doesNotMatch(await page.locator('#desktop .desk-rail h2').evaluate(node=>getComputedStyle(node).fontFamily),/Source Serif/,'the small label of the project list is no title');
@@ -135,9 +140,13 @@ test('a slow first load says Still connecting; a failed one says Offline and ret
     await page.clock.install({time:now});
     const release = await held(page);
     await signIn(page);
-    await page.locator('#boot .boot-mark').waitFor();
+    await page.locator('#opening').waitFor();
     await page.clock.fastForward(4500);
     await page.waitForFunction(()=>document.getElementById('boot-status')!.textContent==='Still connecting…');
+    assert.equal(await page.locator('#opening').isVisible(),true,'the opening says nothing about it');
+    await page.locator('#opening').click();
+    await page.locator('#boot-status').waitFor();
+    await shot(page,'shell-connecting');
     await page.unroute('**/api/dashboard');
     release();
     await page.close();
@@ -177,7 +186,7 @@ test('a browser signed out last time shows no skeleton on the way to the sign-in
     // The next open knows: only the loading mark until the answer, then the sign-in page.
     const release = await held(page);
     await page.reload();
-    await page.locator('#boot .boot-mark').waitFor();
+    await page.locator('#boot').waitFor();
     assert.equal(await page.locator('.skeleton-row:visible').count(),0,'no skeleton that turns into the sign-in page');
     release();
     await page.locator('#signedout').waitFor();
@@ -185,7 +194,7 @@ test('a browser signed out last time shows no skeleton on the way to the sign-in
   } finally {await page.close();}
 });
 
-test('reopening the pinned app shows the startup animation and refreshes at once',async t=>{
+test('reopening the pinned app refreshes at once, without the opening',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('running',{width:390,height:844});
   try {
@@ -219,21 +228,27 @@ test('the pinned web app starts on the Crucible launch image and its colours mat
     // Fetched by the page itself: its owner origin is a *.localhost name only the browser resolves.
     const fetched = await page.evaluate(hrefs=>Promise.all(hrefs.map(href=>fetch(href).then(response=>[response.status,response.headers.get('content-type')]))),images.map(item=>item.href));
     assert.ok(fetched.every(([status,type])=>status===200&&type==='image/png'),JSON.stringify(fetched));
-    // The logo stays where it is when the page takes over from the launch image.
-    const drawn = await page.evaluate(async()=>{
-      const image = new Image();image.src = '/splash/splash-1170x2532-dark.png';await image.decode();
-      const canvas = document.createElement('canvas');canvas.width = image.width;canvas.height = image.height;
-      const pen = canvas.getContext('2d')!;pen.drawImage(image,0,0);
-      const {data} = pen.getImageData(0,0,canvas.width,canvas.height), rows:number[] = [], columns:number[] = [];
-      for (let at = 0;at<data.length;at += 4) if (Math.abs(data[at]!-data[0]!)>40) {rows.push(Math.floor(at/4/canvas.width));columns.push(at/4%canvas.width);}
-      document.documentElement.classList.add('booting');
-      const mark = document.querySelector('.boot-mark')!.getBoundingClientRect();
-      document.documentElement.classList.remove('booting');
-      const least = (values:number[]) => values.reduce((low,value)=>Math.min(low,value)), most = (values:number[]) => values.reduce((high,value)=>Math.max(high,value));
-      return {image:{left:least(columns)/3,right:most(columns)/3,top:least(rows)/3,bottom:most(rows)/3},mark:{left:mark.left,right:mark.right,top:mark.top,bottom:mark.bottom}};
-    });
-    assert.ok(drawn.image.left>=drawn.mark.left-1&&drawn.image.right<=drawn.mark.right+1&&drawn.image.top>=drawn.mark.top-1&&drawn.image.bottom<=drawn.mark.bottom+1
-      &&drawn.image.right-drawn.image.left>drawn.mark.right-drawn.mark.left-14,JSON.stringify(drawn));
+    // The crucible stays where it is when the page takes over from the launch image: its bright rim, against that of the opening.
+    const cold = await browser!.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,reducedMotion:'reduce'});
+    try {
+      const start = await cold.newPage(), release = await held(start);
+      await signIn(start);
+      await start.locator('#opening').waitFor();
+      const rims = await start.evaluate(async()=>{
+        const rim = (source:CanvasImageSource,width:number,height:number) => {
+          const canvas = document.createElement('canvas');canvas.width = 390;canvas.height = 844;
+          const pen = canvas.getContext('2d')!;pen.drawImage(source,0,0,width,height,0,0,390,844);
+          const at = Math.round(844*.46), {data} = pen.getImageData(0,at,390,1), bright:number[] = [];
+          for (let x = 0;x<390;x++) if (data[x*4]!>225&&data[x*4+1]!>190&&data[x*4+3]!>225) bright.push(x);
+          return [bright[0],bright.at(-1)];
+        };
+        const image = new Image();image.src = '/splash/splash-1170x2532-dark.png';await image.decode();
+        const silk = document.querySelector<HTMLCanvasElement>('.opening-silk')!;
+        return [rim(image,image.width,image.height),rim(silk,silk.width,silk.height)];
+      });
+      release();
+      assert.ok(rims[0]!.every((x,index)=>Math.abs(x!-rims[1]![index]!)<=1)&&rims[0]![1]!-rims[0]![0]!>30,JSON.stringify(rims));
+    } finally {await cold.close();}
     const manifest = await page.evaluate(()=>fetch('/manifest.webmanifest').then(response=>response.json()));
     const theme = await page.locator('meta[name=theme-color]').getAttribute('content');
     assert.deepEqual([manifest.background_color,manifest.theme_color],[theme,theme]);
@@ -271,7 +286,7 @@ test('between checks and merge a ticket says what happens: the final review of t
     assert.deepEqual(await card.locator('.check-results li').allInnerTexts(),[
       'fast (clean checkout) · passed in 1 min 12 s','full (integration, clean checkout) · passed in 2 min 42 s',
     ]);
-    await page.locator('#sheet-body').getByRole('button',{name:'Open the whole request'}).click();
+    await page.locator('#sheet-body').getByRole('button',{name:'Open the whole goal'}).click();
     await page.keyboard.press('Escape');
     await shot(page,'final-review-phone');
   } finally {await page.close();}
@@ -282,7 +297,7 @@ test('a live ticket keeps the split request reachable from Now',async t=>{
   const page = await open('multi',{width:390,height:844});
   try {
     await page.locator('#now-running .desk-ticket',{hasText:'Monthly budgets per category'}).click();
-    await page.getByRole('button',{name:'Open the whole request'}).click();
+    await page.getByRole('button',{name:'Open the whole goal'}).click();
     assert.match(await page.locator('.desk-request-progress').innerText(),/1 of 3 delivered/);
   } finally {await page.close();}
 });
@@ -483,4 +498,155 @@ test('at phone width the Orchestrator\'s question lists its answers, a decision 
     await page.locator('#sheet').waitFor({state:'hidden'});
     await shot(page,'sheet-pulled-closed');
   } finally {await page.close();}
+});
+
+/** A page that opens the dashboard for the first time, with its first snapshot held back until `release`. */
+async function coldStart(options:{width?:number;height?:number;path?:string}={}) {
+  use('busy');
+  const page = await browser!.newPage({viewport:{width:options.width??1440,height:options.height??900}}), errors:string[] = [];
+  page.setDefaultTimeout(8_000);
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',message=>{if (message.type()==='error') errors.push(message.text());});
+  // Counts the pictures the page asks for, so that a loop left behind shows.
+  await page.addInitScript(()=>{
+    const ask = window.requestAnimationFrame.bind(window), seen = window as unknown as {asked:number};
+    seen.asked = 0;
+    window.requestAnimationFrame = callback=>{if (/opening\.js/.test(Error().stack??'')) seen.asked++;return ask(callback);};
+  });
+  const release = await held(page);
+  await signIn(page);
+  await page.locator('#opening').waitFor();
+  return {page,release,errors};
+}
+const openingFrames = (page:Page) => page.evaluate(()=>(window as unknown as {asked:number}).asked);
+
+test('a slow cold start shows the opening alone: threads that move, the word, no other text; it survives a turned phone and leaves nothing behind (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const [width,height] of [[1440,900],[390,844]] as const) {
+    const {page,release,errors} = await coldStart({width,height});
+    try {
+      const drawn = () => page.locator('.opening-silk').evaluate(node=>(node as HTMLCanvasElement).toDataURL()), first = await drawn();
+      await page.waitForTimeout(300);
+      assert.ok(await drawn()!==first,'the threads move');
+      assert.equal((await page.locator('#opening').innerText()).trim(),'Crucible');
+      assert.equal(await page.locator('#opening').getAttribute('aria-hidden'),'true');
+      assert.equal(await page.locator('#boot-status').textContent(),'Loading…','screen readers hear that it loads');
+      await page.setViewportSize({width:height,height:width});
+      await page.waitForFunction(([wide,high])=>{const node = document.querySelector<HTMLCanvasElement>('.opening-silk')!;return node.width===wide&&node.height===high;},[height,width] as const);
+      assert.equal(await overflow(page),0);
+      await page.setViewportSize({width,height});
+      release();
+      // The page answers taps as soon as it has its data, while the opening still fades over it.
+      await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
+      assert.notEqual(await page.evaluate(()=>document.elementFromPoint(200,200)?.id),'opening');
+      await page.locator('#opening').waitFor({state:'detached'});
+      const after = await openingFrames(page);
+      assert.ok(after>0);
+      await page.waitForTimeout(200);
+      assert.equal(await openingFrames(page),after,'no picture is drawn after it is gone');
+      assert.ok(await page.locator('[data-desk-row]').count()>0);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  }
+});
+
+test('a tap or Escape ends the opening before the data is there, and the page still arrives (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const end of ['tap','Escape']) {
+    const {page,release,errors} = await coldStart();
+    try {
+      if (end==='tap') await page.mouse.click(300,300); else await page.keyboard.press('Escape');
+      await page.locator('#opening').waitFor({state:'detached'});
+      assert.equal(await page.locator('#boot-status').isVisible(),true,'it says that it still loads');
+      release();
+      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.ok(await page.locator('[data-desk-row]').count()>0);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  }
+});
+
+test('a browser that gives no canvas still signs in and shows every row (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('busy');
+  const page = await browser!.newPage({viewport:{width:1440,height:900}}), errors:string[] = [];
+  page.on('pageerror',error=>errors.push(error.message));
+  try {
+    await page.addInitScript(()=>{HTMLCanvasElement.prototype.getContext = () => null;});
+    await signIn(page);
+    await page.locator('#boot').waitFor({state:'hidden'});
+    assert.equal(await page.locator('#opening').count(),0);
+    assert.ok(await page.locator('#now-delivered [data-desk-row], #now-running [data-desk-row]').count()>1);
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
+test('the header keeps one row and the titles one size on every page of a phone (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:390,height:844,mobile:true});
+  try {
+    const seen:unknown[] = [];
+    for (const path of ['/','/superagent','/whats-new']) {
+      await page.goto(base+path);
+      await page.locator('#boot').waitFor({state:'hidden'});
+      const title = page.locator(':is(#desktop h1,#superagent-title,#whats-new-title):visible');
+      await title.waitFor();
+      seen.push([await page.locator('.top').evaluate(node=>node.getBoundingClientRect().height),await title.evaluate(node=>getComputedStyle(node).fontSize)]);
+    }
+    assert.deepEqual(seen,[[59,'31px'],[59,'31px'],[59,'31px']]);
+  } finally {await page.close();}
+});
+
+test('the opening plays once in a browser tab: a reload, another page, a refresh and a return load without it (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const {page,release} = await coldStart();
+  try {
+    release();
+    await page.locator('#opening').waitFor({state:'detached'});
+    await page.unroute('**/api/dashboard');
+    await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+    assert.equal(await page.locator('#opening').count(),0);
+    for (const path of ['/','/projects','/usage']) {
+      await page.goto(base+path);
+      assert.equal(await page.locator('#opening:visible').count(),0,path);
+      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.equal(await openingFrames(page),0,path);
+    }
+  } finally {await page.close();}
+});
+
+test('a failed start replaces the opening by the offline page, and a link to a ticket opens that ticket behind it (#1234)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('busy');
+  const failing = await browser!.newPage({viewport:{width:390,height:844}});
+  try {
+    await failing.clock.install({time:now});
+    await failing.route('**/api/dashboard',route=>route.abort());
+    await signIn(failing);
+    await failing.locator('#opening').waitFor();
+    await failing.clock.runFor(18_000);
+    await failing.getByRole('button',{name:'Retry'}).waitFor();
+    assert.equal(await failing.locator('#opening').count(),0);
+    await failing.unroute('**/api/dashboard');
+    await failing.getByRole('button',{name:'Retry'}).click();
+    await failing.locator('#boot').waitFor({state:'hidden'});
+    assert.equal(await failing.locator('#opening').count(),0,'and it does not start again');
+  } finally {await failing.close();}
+  const known = await open('busy');
+  let link:string;
+  try {
+    await known.locator('[data-desk-row] .desk-ticket').first().click();
+    await known.locator('#sheet:not([hidden])').waitFor();
+    link = known.url();
+  } finally {await known.close();}
+  const context = await browser!.newContext({viewport:{width:1440,height:900}});
+  try {
+    const first = await context.newPage();
+    await signIn(first);
+    const page = await context.newPage();
+    await page.goto(link);
+    await page.locator('#sheet:not([hidden])').waitFor();
+    await page.locator('#opening').waitFor({state:'detached'});
+    assert.equal(page.url(),link);
+  } finally {await context.close();}
 });

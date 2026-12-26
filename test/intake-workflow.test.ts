@@ -234,7 +234,7 @@ test('the planning turn states its start condition first and once, and stays unr
     }
     assert.doesNotMatch(controlled,/Waiting for owned commands|Stop That Shit|Defect reports|Factory quality and evidence|brief\.effect|coordination/);
     assert.match(controlled,/`inputs:\[\{input,accepted,otherwise\}\]` only when a ticket parses or validates external input/);
-    assert.match(controlled,/Delivery, merge and closing belong to the factory, never to acceptance/);
+    assert.match(controlled,/Delivery, merge and closing belong to Crucible, never to acceptance/);
     assert.match(controlled,/Never drop a requested feature, supported failure case, required test/);
     assert.match(controlled,/keep the invariant and adjust the request, or change the decision[\s\S]*a bare proceed on a scope line does not/);
     assert.match(controlled,/include reconciling `ARCHITECTURE\.md` and the affected ADR in acceptance/);

@@ -34,8 +34,8 @@ test('the Orchestrator roles and the Verifier profile receive the captured plann
   assert.match(developerContract,/only for an acceptance criterion, a supported behaviour, an observed defect or a material security, data-loss or correctness risk/);
   assert.match(developerContract,/Inspect an existing protection before removing it/);
   // #768: a Developer does not decide how unnamed inputs behave; it reports them (an unrequested BOM rejection reached main).
-  assert.match(developerContract,/When a recorded rule decides an input it does not name[^.]*follow the rule and add one FOLLOW-UP line/);
-  assert.match(developerContract,/input no acceptance, brief or recorded rule covers, keep its current behaviour[^.]*FOLLOW-UP line instead of a new rejection or acceptance rule/);
+  assert.match(developerContract,/When a recorded invariant decides an input it does not name[^.]*follow the invariant and add one FOLLOW-UP line/);
+  assert.match(developerContract,/input no acceptance, brief or recorded invariant covers, keep its current behaviour[^.]*FOLLOW-UP line instead of a new rejection or acceptance rule/);
   assert.match(policy,/any.*Matt Pocock.*planning/i);
   assert.match(policy,/before.*(?:publish|delegate|submit)/i);
   assert.match(policy,/same.*(?:context|agent)/i);
@@ -55,7 +55,7 @@ test('planning keeps acceptance light and diagnoses repeated rejections before d
   ])assert.match(planning,rule);
   // Repeated rejections are the review loop's business: both Orchestrator paths receive its one description and no second procedure.
   const running=readFileSync(resolve('prompts/roles/engineering-intake.md'),'utf8');
-  assert.match(running,/rejects only for a failed acceptance criterion, a regression, an ordinary-use defect, a broken recorded rule or a missed requirement in the owner's own messages/);
+  assert.match(running,/rejects only for a failed acceptance criterion, a regression, an ordinary-use defect, a broken recorded invariant or a missed requirement in the owner's own messages/);
   assert.match(running,/repair, then focused repair[^\n]*one triage turn per ticket version[^\n]*a ruling, a narrowed ticket or a split[^\n]*waits for the owner[^\n]*two attempts before the next hold/);
   assert.match(running,/environmental reason is re-checked once automatically\. A second failure waits for the owner's Re-check/);
   assert.match(running,/The answer, a scope change and a Re-check are the owner's decisions, never yours/);
@@ -141,9 +141,9 @@ test('ordering and delivery are plan order and factory work, never acceptance cr
   for(const criterion of ['Deliver to main before starting another ticket.','Merged into main before other tickets start',
     'Nothing else may start before #18 is delivered','Close the ticket when done','Merge the PR once checks pass','Integrate into the target branch','Publish the change to main'])
     assert.throws(()=>validateIntakeReply(settled(['The report lists every fund',criterion]),false),
-      (error:Error)=>error.message.includes(criterion)&&/only the factory does[\s\S]*dependency or plan order/.test(error.message),criterion);
+      (error:Error)=>error.message.includes(criterion)&&/only Crucible does[\s\S]*dependency or plan order/.test(error.message),criterion);
   const plan=[{key:'a',outcome:'Report',acceptance:['Deliver to main before starting another ticket'],covers:[0],dependencies:[]}];
-  assert.throws(()=>validateIntakeReply({...settled(['The report lists every fund']),plan},false),/only the factory does/);
+  assert.throws(()=>validateIntakeReply({...settled(['The report lists every fund']),plan},false),/only Crucible does/);
   for(const criterion of ['The CLI merges duplicate rows before writing','Closing the dialog keeps the draft','Deliveries are listed by date',
     'Publish a report to the target directory','Flush the journal before starting another work item','Merge two datasets',
     'The client closes the issue dialog when Escape is pressed','Nothing else starts until the journal is flushed',

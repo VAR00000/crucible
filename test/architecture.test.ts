@@ -68,7 +68,7 @@ test('architecture drafts a one-page entry point and reviews the design before s
   const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   for(const rule of [
     /Before showing the draft[\s\S]*check it once/,
-    /authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, rules used but unstated, and measured versus assumed/,
+    /authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, invariants used but unstated, and measured versus assumed/,
     /one-page entry point[^\r\n]*agreed word budget/,
     /real caller and one breaking example/,
     /name the check and its tier[^\r\n]*why review alone[^\r\n]*what remains for review/,
@@ -136,8 +136,8 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
         assert.match(prompt,/Runner owns command execution for required checks/i);
         assert.match(prompt,/separately authorized focused probes through the supplied `checkScheduler`\. If busy, wait and retry\./i);
         assert.match(prompt,/Report environment or pipeline problems[^\r\n]*busy ports[^\r\n]*outside `findings`/i);
-        assert.match(prompt,/The Runner enforces violations\. A changed rule needs `changesDecision` or an owner amendment naming it, plus an updated record/);
-        assert.match(prompt,/Cite the invariant number and short title, using `existing-contract` for a structured blocker/);
+        assert.match(prompt,/The Runner enforces violations\. A changed invariant needs `changesDecision` or an owner amendment naming it, plus an updated record/);
+        assert.match(prompt,/Cite its number and short title, using `existing-contract` for a structured blocker/);
       }
     }
     assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);
@@ -383,13 +383,13 @@ test('the architecture skill asks for as few reviewed rules as needed and docume
   const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   assert.doesNotMatch(skill,/5 to 10/);
   for(const rule of [/keep the reviewed list as short as the project needs/,/Prefer an automated check to a review obligation/,
-    /`review: none \(check-backed\)`[^\r\n]*check-backed rules don't count toward the reviewed list/,
-    /`scope: <directory\/>, <file>`[^\r\n]*a rule without `scope:` applies to every ticket/,/a scope too narrow lets a ticket skip the rule/])
+    /`review: none \(check-backed\)`[^\r\n]*check-backed invariants don't count toward the reviewed list/,
+    /`scope: <directory\/>, <file>`[^\r\n]*an invariant without `scope:` applies to every ticket/,/a scope too narrow lets a ticket skip the invariant/])
     assert.match(skill,rule);
   // Every role and skill that applies invariants knows scoped ones.
   assert.match(readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8'),/invariant with a `scope` binds it wherever the change touches a path in that scope/);
   assert.match(readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8'),/An invariant with a `scope:` line applies when the change touches a path in its scope/);
-  assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each rule that governs only some paths/);
+  assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each invariant that governs only some paths/);
   const reference=readFileSync(resolve('docs/REFERENCE.md'),'utf8');
   assert.match(reference,/### Architecture invariants[\s\S]*An invariant without `scope:` is global/);
 });
@@ -460,14 +460,14 @@ test('named rule files accept intro prose and name the real cause of an error (p
   assert.equal(loaded.moduleError,undefined);
   assert.deepEqual(loaded.invariants!.map(item=>item.id),['LEDGER-010','LEDGER-011']);
   writeFileSync(join(dir,'ledger.md'),'# Area invariants\n\nIntro.\n\n### LEDGER-010\nAppend only.\n');
-  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 5: "### LEDGER-010" is not a rule heading; write it as "## LEDGER-010"/);
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 5: "### LEDGER-010" is not an invariant heading; write it as "## LEDGER-010"/);
   // A mistyped heading after the first rule does not fold its rule silently into the one above; fenced examples stay allowed.
   writeFileSync(join(dir,'ledger.md'),'# Area\n\n## LEDGER-010\nAppend only.\n```md\n### LEDGER-099\n```\n\n##LEDGER-011\nNo edits.\n');
-  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 9: "##LEDGER-011" is not a rule heading; write it as "## LEDGER-011"/);
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 9: "##LEDGER-011" is not an invariant heading; write it as "## LEDGER-011"/);
   writeFileSync(join(dir,'ledger.md'),'# Area\n\n## LEDGER-010\nAppend only.\n\n# LEDGER-011\nNo edits.\n');
-  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 6: "# LEDGER-011" is not a rule heading/);
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 6: "# LEDGER-011" is not an invariant heading/);
   writeFileSync(join(dir,'ledger.md'),'# Area invariants\n\nOnly prose.\n');
-  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md has no rule headings/);
+  assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md has no invariant headings/);
   writeFileSync(join(dir,'ledger.md'),'# Area\n\n## Overview\nText.\n');
   assert.match(recordedArchitecture(root)!.moduleError!,/ledger\.md line 3: "## Overview" must be an uppercase ID/);
 });
@@ -564,7 +564,7 @@ test('an outcome can change a named rule by its ID',async()=>{
   const {validChangesDecision}=await import('../src/work/planning.ts');
   const {namedInvariantIndex}=await import('../src/checks/architecture.ts');
   assert.deepEqual(validChangesDecision(['LEDGER-001',2,'LEDGER-001']),[namedInvariantIndex('LEDGER-001'),2]);
-  assert.throws(()=>validChangesDecision(['ledger one']),/IDs of named rules/);
+  assert.throws(()=>validChangesDecision(['ledger one']),/IDs of named invariants/);
 });
 
 test('committed invariant modules preserve source, scope, excerpts and verdict obligations',async t=>{

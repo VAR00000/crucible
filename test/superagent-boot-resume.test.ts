@@ -47,7 +47,7 @@ for(const tool of ['claude','codex','copilot'] as const){
     await delivery.pump();
     assert.equal(sent.length,1,sent.map(item=>item.text).join('\n---\n'));
     assert.match(sent[0]!.text,/^Crucible: resume for lookout/);
-    assert.match(sent[0]!.text,/Factory was down/);
+    assert.match(sent[0]!.text,/Crucible was down/);
     assert.equal(sent[0]!.session,'chat');
     // The chat's next contact finds nothing left to send for this boot.
     queue.superagents.heartbeat({name:'lookout'},later+60_000);
@@ -135,7 +135,7 @@ test('the digest says which update was applied and that the dashboard sign-in ex
 test('boot resume measures the absence from what the chat already read, and skips a chat that read the digest after the downtime (#905)',t=>{
   const covered=boot(t,'claude');
   const later=start+10*hour;
-  // The chat read a digest with `superagent resume --as` while the Factory was down: the boot digest starts there.
+  // The chat read a digest with `superagent resume --as` while Crucible was down: the boot digest starts there.
   covered.queue.superagents.clearResumePending('lookout',start+4*hour);
   covered.queue.reportDetector(later);
   assert.deepEqual(covered.queue.bootResume('instance-1',later),['lookout']);

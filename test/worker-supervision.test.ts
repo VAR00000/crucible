@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {tmpdir,uptime} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -190,6 +190,25 @@ for(const reason of ['requested stop','activation'])test(`a paused goal does not
   } finally {store.close();}
 });
 
+test('a worker that a normal shutdown ended restarts after the computer starts again (#1231)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-worker-shutdown-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try {
+    const release=store.claimRunner({address:'127.0.0.1:1',namespace:'default',taskQueue:'fixture',identity:'test'},
+      canonicalPath(workerInstallation),{state});
+    const {pid,identity}=store.runnerOwner()!;
+    release();
+    const stop=(at:number)=>writeFileSync(join(state,'worker.log'),JSON.stringify({at:new Date(at).toISOString(),event:'exit',pid,identity,reason:'requested stop'})+'\n');
+    const booted=Date.now()-uptime()*1000;
+    stop(booted+(Date.now()-booted)/2);
+    assert.match(await recoverMissingWorker(store,state,'open')??'',/stopped on request/,'a stop since the start of the computer counts');
+    stop(booted-60_000);
+    assert.doesNotMatch(await recoverMissingWorker(store,state,'open')??'',/stopped on request/);
+    assert.equal(workerEvents(state).filter(event=>event.event==='restart').length,1);
+  } finally {store.close();}
+});
+
 test('a running goal is eligible for recovery after a legacy worker releases its row',async t=>{
   const state=mkdtempSync(join(tmpdir(),'hf-worker-released-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -337,9 +356,9 @@ test('status advises a worker only when the selected work needs one',async t=>{
   for(let n=0;n<3;n++)log('restart');
   log('restart-failed',{detail:'fixture restart failed'});
   const active=await runStatus('RUNNING');
-  assert.match(active.stderr,/^Factory worker restarts are failing.*fixture restart failed/m);
+  assert.match(active.stderr,/^Crucible worker restarts are failing.*fixture restart failed/m);
   assert.match(active.stderr,new RegExp(`^No worker is running for this state.*crucible run --intake ${id} --state`,'m'));
-  assert.match(active.stderr,/^Last Factory worker exit at .*fixture worker stopped/m);
+  assert.match(active.stderr,/^Last Crucible worker exit at .*fixture worker stopped/m);
 });
 
 test('the restart limit and exponential delay survive a fresh read of the worker log',async t=>{

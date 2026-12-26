@@ -1,3 +1,4 @@
+import {acceptanceHash} from '../checks/acceptance-checklist.ts';
 import {formatCaseBlock,omitCaseBlocks,withoutCaseBlocks} from '../checks/closed-cases.ts';
 import type {FactoryStore,Intake,PlannedOutcome,TicketSpec} from '../store.ts';
 import {goalProject} from './dependent-tickets.ts';
@@ -27,6 +28,10 @@ export function ticketCloseFailure(binding:TicketBinding|undefined):string|undef
   const settlement=binding?.settlement;
   if(settlement&&!settlement.pending&&!settlement.closed&&['Delivered','Superseded','CloseFailed'].includes(settlement.outcome))return settlement.error;
 }
+/** The tracker did not confirm the end of this ticket: a close or a comment that failed, or one that was interrupted. */
+export function unconfirmedEnd(binding:TicketBinding):boolean{
+  return !!(binding.settlement?.pending||binding.settlement?.closeRetry||ticketCloseFailure(binding));
+}
 type DeliveredTicket={outcome:'Delivered';commit?:string;deliveredCommits?:string[];verifiedCandidate?:string;evidenceDirectory?:string;met?:boolean[];notes?:string[];acceptance?:string[];decisions?:DecisionRecord[];
   alreadySatisfied?:true;checks?:string[];criteria?:TicketCriterionEvidence[]};
 /** `met` is the Verifier's per-criterion result in acceptance order. */
@@ -46,6 +51,10 @@ function trackerFor(store:FactoryStore,intake:Intake,options:Options):Tracker|un
 }
 const acceptsChecklist=(tracker:Tracker,binding:TicketBinding)=>tracker.config.type==='github'||!!(binding.created&&binding.acceptanceHash);
 const writtenAcceptance=(binding:TicketBinding)=>binding.created?{writtenHash:binding.acceptanceHash,writtenOffset:binding.acceptanceOffset}:{};
+
+/** The text of a ticket without its ticks and line layout, which change without a change of what it asks. */
+const descriptionHash=(body:string)=>acceptanceHash(body.replace(/^(\s*[-*] \[)[xX]\]/gm,'$1 ]').replace(/\s+/g,' ').trim());
+const descriptionChanged='The description was changed after the work started. This delivery follows the earlier text.';
 
 const activeTicketWrites=new Set<string>();
 let writerIdentity:string|undefined;
@@ -152,7 +161,8 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         if(ref){
           // An existing ticket keeps its own title; the outcome text is only the fallback when it cannot be read.
           const read=await tracker.read(ref).catch(()=>undefined);
-          Object.assign(binding,{ticket:ref,created:false,...(read?.ok&&read.value.title.trim()?{title:read.value.title.trim()}:{})});
+          Object.assign(binding,{ticket:ref,created:false,...(read?.ok&&read.value.title.trim()?{title:read.value.title.trim()}:{}),
+            ...(read?.ok?{descriptionHash:descriptionHash(read.value.body)}:{})});
         }
         else binding.reason=`The named ticket ${JSON.stringify(existing)} is not a ${tracker.config.type} issue or work item.`;
       }else{
@@ -164,10 +174,10 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         const found=previous?await tracker.findByBodyMarker(marker,claimedAt):undefined;
         if(found&&!found.ok){failures.push(found.reason);continue;}
         const created=found?.value?{ok:true as const,value:{...found.value,...ticketAcceptanceRegistration(tracker,body,acceptance,acceptanceOffset)}}
-          :await tracker.create({title,body,acceptanceOffset,acceptance});
+          :await tracker.create({title,body,acceptanceOffset,acceptance,dependsOn:linked});
         if(created.ok){
-          const {acceptanceHash,acceptanceOffset,...ticket}=created.value;
-          Object.assign(binding,{ticket,created:true,acceptanceHash,acceptanceOffset});
+          const {acceptanceHash,acceptanceOffset,body:filed,...ticket}=created.value;
+          Object.assign(binding,{ticket,created:true,acceptanceHash,acceptanceOffset,...(filed===undefined?{}:{descriptionHash:descriptionHash(filed)})});
         }
         else if(created.binding){bindingFailed=true;binding.reason=bindingFailure;failures.push(created.reason);}
         else{binding.reason=created.reason;failures.push(created.reason);}
@@ -232,7 +242,7 @@ export const takenTicketsQuestion=(taken:TakenTicket[])=>'Plan settled, but it h
 
 /** What the human and the Orchestrator see of a binding. */
 export const ticketView=(item:TicketBinding)=>({outcome:item.outcome,title:item.title,...(item.ticket?{url:item.ticket.url,created:item.created}:{local:item.reason}),
-  ...(item.settlement?{settled:item.settlement.outcome,closed:item.settlement.closed,...(item.settlement.replacement?{replacement:item.settlement.replacement}:{}),
+  ...(item.settlement?{settled:item.settlement.outcome,closed:item.settlement.closed,...(item.settlement.descriptionChanged?{note:descriptionChanged}:{}),...(item.settlement.replacement?{replacement:item.settlement.replacement}:{}),
     ...(item.settlement.error?{error:item.settlement.error}:{})}:{})});
 
 const repeatedNote=(items:string[])=>`Crucible skipped repeated acceptance items (${items.join(', ')}).`;
@@ -340,9 +350,10 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     if(!binding||binding.pending)return binding;
     const previous=binding.settlement;
     if(previous&&(previous.pending?previous.outcome!==result.outcome
-      :!ticketCloseFailure(binding)||!options.failedClose&&result.outcome!=='Cancelled'))return binding;
+      :options.failedClose==='retry'?!previous.closeRetry||previous.outcome!==result.outcome&&previous.outcome!=='CloseFailed'
+      // A cancelled goal never takes back a delivery whose close failed.
+      :!ticketCloseFailure(binding)||!options.failedClose&&(result.outcome!=='Cancelled'||previous.outcome==='Delivered')))return binding;
     const retry=options.failedClose==='retry'||previous?.pending?previous?.closeRetry:undefined;
-    if(options.failedClose==='retry'&&!retry)return binding;
     const at=new Date().toISOString();
     const reason=result.outcome==='Delivered'?undefined:result.reason;
     const {commit,deliveredCommits,verifiedCandidate,evidenceDirectory,alreadySatisfied,checks}=result.outcome==='Delivered'?result:{};
@@ -389,13 +400,18 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     if(!binding.ticket){store.finishTicketSettlement(id,key,at,settlement);return {...binding,settlement};}
     const marked=!retry&&!alreadySatisfied&&tracker&&ref&&acceptsChecklist(tracker,binding)&&verified&&reviewed.some(item=>item.met)
       ?await tracker.markAcceptance(ref,reviewed,writtenAcceptance(binding)).catch(()=>undefined):undefined;
+    if(!retry&&result.outcome==='Delivered'&&binding.descriptionHash&&tracker&&ref){
+      const now=await tracker.read(ref).catch(()=>undefined);
+      if(now?.ok&&descriptionHash(now.value.body)!==binding.descriptionHash)settlement.descriptionChanged=true;
+    }
     const update=marked?.ok?marked.value:undefined;
     const notice=result.outcome==='Delivered'&&!verified?(result.met?.length
       ?"The final passing review's criteria could not be matched to the planned acceptance."
-      :'The final passing review had no per-criterion results available.'):update?.conflict;
-    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!update?.complete,changed,notice,update?.repeated)+checkNotes);
+      :'The final passing review had no per-criterion results available.'):settlement.descriptionChanged?undefined:update?.conflict;
+    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!update?.complete,changed,
+      [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated)+checkNotes);
     const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
-    const marker=tracker?.config.type==='github'?`<!-- ${commentMarker} -->`:commentMarker;
+    const marker=`<!-- ${commentMarker} -->`;
     let comment=text===undefined?undefined:`${text}\n\n${marker}`;
     if(tracker&&ref&&text!==undefined){
       if(previous?.pending||retry){
@@ -413,9 +429,9 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
         reason:error instanceof Error?error.message:String(error)}));
     if(settlementUnconfirmed){store.finishTicketSettlement(id,key,at,previous);return;}
     const error=done.ok?('commentWarning' in done&&typeof done.commentWarning==='string'?done.commentWarning:undefined):done.reason||'The tracker did not confirm the requested update.';
-    const failedClose=!done.ok&&closing;
+    const failedClose=!done.ok&&closing,unsaid=!done.ok&&!closing&&!!tracker;
     store.finishTicketSettlement(id,key,at,{...settlement,closed:done.ok&&closing,...(error?{error}:{}),
-      ...(failedClose?{closeRetry:{comment:text}}:{}),
+      ...(failedClose||unsaid?{closeRetry:{comment:text}}:{}),
       ...(failedClose&&(alreadySatisfied||result.outcome==='Superseded')?{outcome:'CloseFailed'}:{})});
     return store.tickets(id).find(item=>item.outcome===key);
   }catch{return store.tickets(id).find(item=>item.outcome===key);}
@@ -455,7 +471,9 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
   try{
     if(!goal)return store.tickets(id);
     const finished=['COMPLETED','CANCELLED','FAILED','TERMINATED'].includes(goal.status);
-    const open=store.tickets(id).filter(item=>!item.pending&&(item.settlement?.pending||finished&&(!item.settlement||ticketCloseFailure(item))));
+    // A ticket that ended is final, also while the goal works on others. One whose early close failed (CloseFailed) is still being built.
+    const open=store.tickets(id).filter(item=>!item.pending&&(item.settlement?.pending||finished&&!item.settlement||
+      unconfirmedEnd(item)&&(finished||item.settlement!.outcome!=='CloseFailed'&&!!item.settlement!.closeRetry)));
     const receipts=goal.outcomeReceipts??[];
     const goalReason=goal.aggregate?.finding??goal.aggregate?.reason;
     for(const item of open)try{
@@ -466,8 +484,12 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
           deliveredCommits:previous.deliveredCommits,verifiedCandidate:previous.verifiedCandidate,evidenceDirectory:previous.evidenceDirectory},options);
         continue;
       }
+      if(previous&&!previous.pending&&previous.closeRetry&&(previous.outcome==='Blocked'||previous.outcome==='Cancelled')){
+        await settleTicket(store,id,item.outcome,{outcome:previous.outcome,reason:previous.reason!},{...options,failedClose:'retry'});
+        continue;
+      }
       if(previous&&(previous.pending&&(previous.outcome==='Delivered'||previous.outcome==='Superseded')||
-        !previous.pending&&goal.status!=='CANCELLED'&&(previous.closeRetry||previous.outcome==='Superseded'))){
+        !previous.pending&&(goal.status!=='CANCELLED'||previous.outcome==='Delivered')&&(previous.closeRetry||previous.outcome==='Superseded'))){
         const result:TicketResult=previous.replacement
           ?{outcome:'Superseded',replacement:previous.replacement,reason:previous.reason!}
           :{outcome:'Delivered',commit:previous.commit,deliveredCommits:previous.deliveredCommits,verifiedCandidate:previous.verifiedCandidate,
@@ -475,7 +497,7 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
         if(await settleTicket(store,id,item.outcome,result,{...options,failedClose:previous.pending?undefined:previous.closeRetry?'retry':'replace'}))continue;
       }
       const roots=receipt?.status==='Blocked'?blockedRoots(receipts,item.outcome):[];
-      const label=(key:string)=>{const url=store.tickets(id).find(entry=>entry.outcome===key)?.ticket?.url;return /\/(\d+)$/.exec(url??'')?.[1]?'#'+/\/(\d+)$/.exec(url!)![1]:key;};
+      const label=(key:string)=>{const ref=store.tickets(id).find(entry=>entry.outcome===key)?.ticket;return ref?ticketLabel(ref):key;};
       if(receipt?.status==='Delivered'&&!previous?.pending){
         await settleObservedDelivery(store,id,receipt,{...options,failedClose:'replace'});
         continue;
@@ -525,12 +547,12 @@ export function recordTicketCi(store:FactoryStore,id:string,key:string,receipt:C
     const tracker=trackerFor(store,store.intake(id),options);
     const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
     if(!tracker||!ref)return true;
-    const name=`Crucible CI result ${identity}`,marker=tracker.config.type==='github'?`<!-- ${name} -->`:name;
+    const marker=`<!-- Crucible CI result ${identity} -->`;
     // An earlier try may have reached the tracker without Crucible noting it (#1219).
     const found=first?undefined:await tracker.findCommentByBodyMarker(ref,marker);
     if(found&&!found.ok)return false;
     if(!found?.value){
-      const result=await tracker.comment(ref,`${ciEvidenceText(receipt)}\n\n${marker}`);
+      const result=await tracker.comment(ref,`${ciEvidenceText(receipt).replace(/^Remote CI check/gm,'Hosted CI check').replace(/^Automatic retry of remote CI/gm,'Automatic retry of hosted CI')}\n\n${marker}`);
       if(!result.ok)return false;
     }
     store.markTicketCiCommented(id,key,identity);
@@ -569,7 +591,7 @@ export async function createRemainderTicket(store:FactoryStore,id:string,key:str
     const findings=remainder.findings?.map(({id,summary,acceptance})=>`- ${id}: ${summary}\n  Acceptance: ${acceptance}`);
     const created=await tracker.create({title:firstSentence(remainder.outcome),acceptance:remainder.acceptance,body:[remainder.outcome,
       ...(findings?.length?['## Open review findings\n'+findings.join('\n')]:[]),
-      acceptanceSection(remainder.acceptance),'## Delivery',marker].join('\n\n')});
+      acceptanceSection(remainder.acceptance),'## Delivery',marker].join('\n\n'),related:binding?.ticket?[binding.ticket.url]:[]});
     return created.ok?{url:created.value.url}:{failed:created.reason};
   }catch(error){return {failed:String(error)};}
 }

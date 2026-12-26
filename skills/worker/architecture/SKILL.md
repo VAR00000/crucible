@@ -5,7 +5,7 @@ description: "Produce a grounded one-page ARCHITECTURE.md and decision records d
 
 # Grounded architecture
 
-Use it in intake once product decisions are settled. Grounded means every consequential choice cites evidence: the repository, the human's constraints, or a primary source checked today. Model memory is not evidence.
+Use it in intake once product decisions are settled. Grounded means every consequential choice cites evidence: the repository, the owner's constraints, or a primary source checked today. Model memory is not evidence.
 
 ## 1. Understand first
 
@@ -46,13 +46,13 @@ For the few consequential decisions (hard to reverse, surprising without context
 
 ## 6. Draft, agree, hand over
 
-Before showing the draft, check it once for authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, rules used but unstated, and measured versus assumed. Check each `scope:` against the rule's callers: a scope too narrow lets a ticket skip the rule.
+Before showing the draft, check it once for authoritative versus derived values, clean-checkout checks, minimal foundation, stateful behaviour without a model, invariants used but unstated, and measured versus assumed. Check each `scope:` against the invariant's callers: a scope too narrow lets a ticket skip the invariant.
 
-Show both complete artifacts in the design reply, never a summary first, and agree them with the human. Intake hands them off unchanged in the foundation outcome's `documents`; the factory commits them verbatim before the foundation Developer starts.
+Show both complete artifacts in the design reply, never a summary first, and agree them with the owner. Intake hands them off unchanged in the foundation outcome's `documents`; Crucible commits them verbatim before the foundation Developer starts.
 
 `ARCHITECTURE.md` is the one-page entry point a newcomer reads before a ticket. Keep it within the agreed word budget (default 500; `architecture.words` sets another), held by the `fast` check `crucible architecture check` or an equal project test.
-1. Under `## Invariants`, give numbered rules only where separately built parts could diverge, and keep the reviewed list as short as the project needs. Prefer an automated check to a review obligation. Write each as `N. **Title.** rule`, continuing the numbers, or under its own `## LEDGER-001` heading in `docs/invariants/<area>.md`, keeping that ID across moves. Give each a real caller and one breaking example. For each invariant, name the check and its tier (`check: <test or lint> (<fast or full>)`) or explain why review alone can catch violations. State what remains for review (`review: <obligation and why>`), or `review: none (check-backed)` when the check fully enforces the rule; check-backed rules don't count toward the reviewed list.
-   A rule that governs only part of the code gets its own line `scope: <directory/>, <file>` under it: a directory ends in `/`, any other path is one file. Only tickets that change a path in its scope answer for it; a rule without `scope:` applies to every ticket. Scope a rule to every path that can break it, never only where it is implemented. The owner's Rules page groups named rules by file and ID prefix (the area) and numbered ones as Project-wide, and shows a check or test tag named after a rule's ID (`Rule <n>` for a numbered rule) as its proof, so name each rule's check after it.
+1. Under `## Invariants`, give numbered invariants only where separately built parts could diverge, and keep the reviewed list as short as the project needs. Prefer an automated check to a review obligation. Write each as `N. **Title.** text`, continuing the numbers, or under its own `## LEDGER-001` heading in `docs/invariants/<area>.md`, keeping that ID across moves. Give each a real caller and one breaking example. For each invariant, name the check and its tier (`check: <test or lint> (<fast or full>)`) or explain why review alone can catch violations. State what remains for review (`review: <obligation and why>`), or `review: none (check-backed)` when the check fully enforces the invariant; check-backed invariants don't count toward the reviewed list.
+   An invariant that governs only part of the code gets its own line `scope: <directory/>, <file>` under it: a directory ends in `/`, any other path is one file. Only tickets that change a path in its scope answer for it; an invariant without `scope:` applies to every ticket. Scope an invariant to every path that can break it, never only where it is implemented. The owner's Invariants page groups named invariants by file and ID prefix (the area) and numbered ones as Project-wide, and shows a check or test tag named after an invariant's ID (`Invariant <n>` for a numbered invariant) as its proof, so name each invariant's check after it.
 2. State the purpose and show a module map with owners and public interfaces. Mark what exists today, what is a fixture assumption, and what is deferred.
 
 Detail belongs in decision records and tickets. Use the bundled domain-modeling ADR format in `docs/adr/` for consequential choices, versions, dated sources, `unverified` items, trade-offs, detailed boundaries and state models (Mermaid diagrams welcome).

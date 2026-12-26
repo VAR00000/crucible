@@ -33,7 +33,7 @@ test('a repository under the tracked-file threshold is skipped and roles are tol
  const guidance=codebaseMemoryGuidance(status);
  assert.match(guidance,/skipped: small repo/);
  assert.match(guidance,/No graph index exists/);
- assert.doesNotMatch(guidance,/Factory-indexed graph project/);
+ assert.doesNotMatch(guidance,/Crucible-indexed graph project/);
 });
 
 test('the default threshold and its setting are part of the Codebase Memory limits',()=>{
@@ -62,7 +62,7 @@ test('concurrent lease attempts in one process each get their own refusal',async
    acquireCodebaseMemoryIndexLease(contenderDirectory,'contender',heldWorkspace,executable,environment),
    acquireCodebaseMemoryIndexLease(repeatDirectory,'repeat',thirdWorkspace,executable,environment)]);
   assert.equal(holder.lease,undefined);assert.equal(again.lease,undefined);
-  assert.match(holder.refusal!,/another Factory process holds this workspace graph lease/);
+  assert.match(holder.refusal!,/another Crucible process holds this workspace graph lease/);
   assert.equal(again.refusal,'this invocation already records a graph lease');
  }
 });

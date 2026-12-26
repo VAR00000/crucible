@@ -29,7 +29,7 @@ export async function deliveryProject(store:FactoryStore,project:Project,branch?
   if(project.bootstrap)throw Error('Finish project check setup on the integration target before choosing a delivery branch.');
   const git=new GitDelivery();
   const base=await git.featureHead(repo,target);
-  if(!base)throw Error('The approved integration branch is missing.');
+  if(!base)throw Error('The approved target branch is missing.');
   const head=await git.featureHead(repo,branch);
   const policyFiles=['ARCHITECTURE.md','docs/invariants',...project.checks.flatMap(check=>check.coverage?.baseline?[check.coverage.baseline]:[])];
   for(const path of [project.configFile,project.architecture?.rules??'.factory/architecture.md']){

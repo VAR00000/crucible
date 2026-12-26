@@ -178,7 +178,7 @@ test('a proposal refused again after its correction is read as an owner question
   assert.deepEqual([first.kind,first.finding,first.previousAnswer],['invalid','unbounded',answer]);
   const second=await readOrchestratorTriage(directory,{...ctx,previousError:first.finding,previousAnswer:first.previousAnswer});
   assert.equal(second.kind,'ask-owner');
-  assert.match(second.question,/my rule "Imported reports" could not be offered \(it leaves the inputs it covers open-ended\)\?$/);
+  assert.match(second.question,/my ruling "Imported reports" could not be offered \(it leaves the inputs it covers open-ended\)\?$/);
   assert.equal(second.suggestions.length,1);
 });
 
@@ -318,6 +318,9 @@ test('the proposer and reviewer keep their own project roles through launch rebi
   const request={team,owner:{cwd:root},context:ctx};
   const {invocation:proposal}=await prepareOrchestratorTriage({...request,id:'p',directory:join(root,'p'),bounded:true,
     location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'}});
+  const {invocation:corrected}=await prepareOrchestratorTriage({...request,id:'c',directory:join(root,'c'),bounded:true,previousError:'unbounded',
+    location:{state:join(root,'factory.sqlite'),intake:'i',key:'t'}});
+  assert.deepEqual([proposal.purpose,corrected.purpose],[undefined,{run:'c',recovery:true}]);
   const {invocation:reviewer}=await prepareRulingReview({...request,id:'r',directory:join(root,'r'),ruling});
   const selection:BackendSelection={configuration,commands:{codex:{...commands.codex,executable:'C:/selected/codex.exe'},
     claude:{...commands.claude,executable:'C:/selected/claude.exe'}}};

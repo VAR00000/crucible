@@ -294,14 +294,14 @@ export async function acquireCodebaseMemoryIndexLease(directory:string,invocatio
   if(lastLockOpenError)return refuse('the graph lease lock could not be opened: '+lastLockOpenError);
   // The lock is held for a lease's whole life: a live lease file means another process is indexing (skip at once); without one the lock is
   // only held for a moment (a hook reading the graph, a retirement), which a refresh may wait out.
-  if(existsSync(path)&&indexLeaseIsLive(path,identityBudget))return refuse(`another Factory process holds this workspace graph lease (${leaseHolder(path)})`);
+  if(existsSync(path)&&indexLeaseIsLive(path,identityBudget))return refuse(`another Crucible process holds this workspace graph lease (${leaseHolder(path)})`);
   return refuse('the graph lease lock is busy'+(activeIndexLeaseLocks.size?` (this process holds ${activeIndexLeaseLocks.size} graph lease lock${activeIndexLeaseLocks.size>1?'s':''})`:''));
  }
  const lease:CodebaseMemoryIndexLease={path,token:randomUUID(),invocation,workspace:resolve(workspace),project,cache,runtime:resolve(runtime),executable:resolve(executable),
   executableSha256,ownerPid:process.pid,ownerIdentity:identity};
  try{
   if(existsSync(path)){
-   if(indexLeaseIsLive(path,identityBudget))return refuse(`another Factory process holds this workspace graph lease (${leaseHolder(path)})`);
+   if(indexLeaseIsLive(path,identityBudget))return refuse(`another Crucible process holds this workspace graph lease (${leaseHolder(path)})`);
    unlinkSync(path);
   }
   writeFileSync(path,JSON.stringify(lease),{flag:'wx'});
@@ -363,7 +363,7 @@ export function codebaseMemoryGuidance(status:CodebaseMemoryStatus,project?:stri
  if(status.status==='skipped')return `Codebase Memory is skipped: ${status.reason??'small repo'}. No graph index exists for this workspace and its tools are not available; do not call or claim them. Read source with the ordinary search, read and shell tools.`;
  if(status.status!=='ready')return `Codebase Memory capability is ${status.status}: ${status.reason??'unavailable'}. The graph and its tools are unavailable in this session; do not call them. Continue with current-source investigation; do not claim graph use.`;
  const projectId=project??codebaseMemoryProjectId(status.workspace!);
- const state=indexed?'Factory-indexed graph project':'Graph may be missing or stale for project';
+ const state=indexed?'Crucible-indexed graph project':'Graph may be missing or stale for project';
  return `Codebase Memory. ${state} ${projectId}. When the graph tools are available, start there, and pass project "${projectId}" in every graph call (calls without it are rejected or flagged by the guard). The tools are named like ${cli?codebaseMemoryToolName(cli,'search_graph'):'search_graph'}. Find the symbol with search_graph, open its exact definition with get_code_snippet, and use trace_path in both directions for callers and callees before using Grep, Glob, rg or cat. Read only the returned line range. If the graph tools are absent, fail or return nothing useful, read current source directly with the ordinary search, read or shell tools and continue. Missing graph tools are never a reason to stop, wait or stay unready. See the codebase-memory skill for arguments and coverage checks.`;
 }
 

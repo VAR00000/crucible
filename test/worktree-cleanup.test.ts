@@ -179,7 +179,7 @@ test('cleanup owns only worktrees inside its state, including through a migrated
  const results=await cleanupFactoryWorktrees({...options,state:legacy});
  assert.equal(results.find(item=>item.id==='inside')?.status,'removed');
  assert.equal(existsSync(inside),false);
- assert.equal(results.find(item=>item.id==='sibling')?.reason,'worktree is outside this Factory state');
+ assert.equal(results.find(item=>item.id==='sibling')?.reason,'worktree is outside this Crucible state');
  assert.equal(existsSync(sibling),true);
 });
 

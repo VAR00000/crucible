@@ -19,8 +19,8 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Questions before work](HOW-IT-WORKS.md#intake-routes):** the Orchestrator settles what is unclear first, by asking you, looking up facts or trying a prototype, and writes down what "done" means.
 - **[Tickets that fit together](HOW-IT-WORKS.md#how-a-ticket-flows):** a big request becomes several tickets with their dependencies, and independent ones run in parallel.
 - **[New projects](REFERENCE.md#new-repositories-and-bootstrap):** start from an empty folder. The first ticket sets up the project's checks before feature work begins.
-- **[Architecture rules](HOW-IT-WORKS.md#what-steers-the-agents):** your written rules and decisions guide every agent, and the Verifier reports on each rule that applies.
-- **[Issue trackers](INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue, which Crucible reads, or link an Azure DevOps work item and describe it in your request. Crucible assigns them to you when the work starts, asks first if a teammate already has one, and comments on them and closes them when the work lands.
+- **[Architecture invariants](HOW-IT-WORKS.md#what-steers-the-agents):** your written invariants and decisions guide every agent, and the Verifier reports on each invariant that applies.
+- **[Issue trackers](INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue or an Azure DevOps work item, which Crucible reads. Crucible assigns them to you when the work starts, asks first if a teammate already has one, and comments on them and closes them when the work lands.
 
 ## Build and review
 
@@ -39,9 +39,9 @@ What Crucible does, one line each. Each name links to more detail.
 ## Check before delivery
 
 - **[Your own checks](CHECKS.md):** the tests, lint, coverage and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
-- **[Hosted CI](HOSTED-CI.md):** delivery can also wait for your pipeline on GitHub Actions to pass.
+- **[Hosted CI](HOSTED-CI.md):** delivery can also wait for your pipeline on GitHub Actions or Azure Pipelines to pass.
 - **[Real environments](ENVIRONMENTS.md):** run checks against a test or staging system and investigate problems there, within the access you set.
-- **[Running-app check](REFERENCE.md#running-app-evidence):** the Verifier also looks at screenshots or output of the running app, and a pull request you ask for can show the screenshots. Off until you turn it on.
+- **[Running-app check](REFERENCE.md#running-app-check):** the Verifier also looks at screenshots or output of the running app, and a pull request you ask for can show the screenshots. Off until you turn it on.
 - **[Final review](REFERENCE.md#stage-conformance-review):** a goal with several tickets ends with one review of the whole result, and up to five places where it drifted from your architecture become follow-up tickets.
 
 ## Watch
@@ -49,9 +49,10 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Dashboard](DASHBOARD.md#the-dashboard):** every goal and ticket as it happens, with its current step, its full story and what it cost.
 - **[Needs you](DASHBOARD.md#needs-you):** one list of everything that waits for your decision, with the possible answers. You answer in your superagent chat.
 - **[Project map](DASHBOARD.md#projects):** each project as one graph you move and zoom, on desktop and phone: what is done, what runs now, what comes next and what waits for you.
+- **[Usage report](DASHBOARD.md#usage):** where the tokens went, by project, ticket, role and model, with trends, comparisons and the tickets worth a look.
 - **[Phone app and notifications](PHONE.md):** the same pages on your phone, with a push when something needs you.
 - **[Agents in Herdr](INTEGRATIONS.md#agent-terminals):** when your superagent chat runs in Herdr, the Developers and Verifiers at work are listed under it, and a click opens their terminal.
-- **[Project rules](REFERENCE.md#rules-section):** on each project's page, every rule, how it is enforced and what it caught recently. [Rule or check?](RULES-AND-CHECKS.md) helps you choose.
+- **[Project invariants](REFERENCE.md#invariants-section):** on each project's page, every invariant, how it is enforced and what it caught recently. [Invariant or check?](RULES-AND-CHECKS.md) helps you choose.
 
 ## Run it
 

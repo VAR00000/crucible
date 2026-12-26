@@ -1,4 +1,4 @@
-// Sign in from the Factory machine's own browser without a terminal command (#903).
+// Sign in from the machine that runs Crucible's own browser without a terminal command (#903).
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';

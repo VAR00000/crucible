@@ -1,5 +1,5 @@
-// The Rules section of a project (#989): what rules the project has, how each is enforced, what they did on recent
-// deliveries and how well they work. Read-only and computed when the page is read: rules and their history from the
+// The Invariants section of a project (#989): what invariants the project has, how each is enforced, what they did on recent
+// deliveries and how well they work. Read-only and computed when the page is read: invariants and their history from the
 // repository, verdicts and check runs from the dashboard snapshot. Nothing here is stored. No I/O: dashboard-rules-data.ts
 // gathers the facts.
 import type {CheckRunView,DashboardView,GoalView,OutcomeView,StepView} from './dashboard-model.ts';
@@ -8,45 +8,45 @@ import type {Invariant} from '../checks/invariant-verdict.ts';
 const DAY=86_400_000;
 /** The Health window and the per-rule sums, in days. */
 export const RULES_WINDOW_DAYS=30;
-/** Delivery columns on the Rules tab. */
+/** Delivery columns on the Invariants tab. */
 export const RULE_COLUMNS=5;
 /** Deliveries listed on the Deliveries tab. */
 export const DELIVERY_ROWS=10;
-/** "Applied often": a rule applied at least this many times in the window that never sent work back raises a question. */
+/** "Applied often": an invariant applied at least this many times in the window that never sent work back raises a question. */
 export const QUIET_RULE_MINIMUM=5;
-/** "Worth a real check": a rule no check proves that sent work back at least this many times. */
+/** "Worth a real check": an invariant no check proves that sent work back at least this many times. */
 export const WORTH_A_CHECK_MINIMUM=2;
 
-/** check: a configured check or tagged test named after the rule passes; pending: one exists without a pass; verifier: none. */
+/** check: a configured check or tagged test named after the invariant passes; pending: one exists without a pass; verifier: none. */
 export type RuleEnforcement='check'|'pending'|'verifier';
 /**
- * How a rule fared on one delivery. sent-back: a violated verdict or a failed check named after it in some round of a delivery
- * that later passed. not-touched: the delivery changed no path in the rule's scope. not-recorded: no review of the delivery
- * reported the rule (it is newer than the delivery, or the delivery had no review).
+ * How an invariant fared on one delivery. sent-back: a violated verdict or a failed check named after it in some round of a delivery
+ * that later passed. not-touched: the delivery changed no path in the invariant's scope. not-recorded: no review of the delivery
+ * reported the invariant (it is newer than the delivery, or the delivery had no review).
  */
 export type RuleMark='held'|'sent-back'|'changed'|'not-touched'|'not-recorded';
-export type CheckKind='check'|'affected check'|'coverage'|'mutation'|'environment check'|'app evidence'|'remote CI';
+export type CheckKind='check'|'affected check'|'coverage'|'mutation'|'environment check'|'app evidence'|'hosted CI';
 
 /** A configured check as the page shows it: its tool is the command as configured, never a guess. */
 export interface RuleCheckFact {name:string;kind:CheckKind;tier:'fast'|'full';tool:string;
   /** The package script an `npm run x` (pnpm, yarn) or `npm test` wrapper runs, and its line in package.json. */
   scriptName?:string;script?:string;
   coverage?:{minLines?:number};mutation?:{maxSurvivors:number}}
-/** A rule file of docs/invariants (or ARCHITECTURE.md for the numbered rules): its `# Title` and first intro line. */
+/** An invariant file of docs/invariants (or ARCHITECTURE.md for the numbered invariants): its `# Title` and first intro line. */
 export interface RuleAreaFact {file:string;title?:string;purpose?:string}
-/** One commit that changed the rules: what it added, edited and removed, by rule ID (numbered rules by number). */
+/** One commit that changed the invariants: what it added, edited and removed, by invariant ID (numbered invariants by number). */
 export interface RuleChangeFact {at:string;commit:string;subject:string;added:string[];edited:string[];removed:string[]}
 export interface RulesFacts {
   project:string;now:number;
-  /** The rules at the target branch's tip, as the Developer receives them. */
+  /** The invariants at the target branch's tip, as the Developer receives them. */
   rules:Invariant[];
   areas:RuleAreaFact[];
-  /** Reader warnings about the rule files (numbering gaps, unreadable files). */
+  /** Reader warnings about the invariant files (numbering gaps, unreadable files). */
   warnings:string[];
-  /** Rules (by number) whose scope is unreadable or names nothing in the repository: they apply to every change. */
+  /** Invariants (by number) whose scope is unreadable or names nothing in the repository: they apply to every change. */
   scopeTypos:number[];
   checks:RuleCheckFact[];
-  /** Contract coverage by rule ID, when the project keeps .factory/contract.yaml. */
+  /** Contract coverage by invariant ID, when the project keeps .factory/contract.yaml. */
   contract?:{id:string;status:'proven'|'pending'|'missing';tag?:string}[];
   changes:RuleChangeFact[];
   /** package.json scripts per delivered commit, for the Deliveries tab's tool lines. */
@@ -58,10 +58,10 @@ export interface RuleCell {delivery:string;mark:RuleMark;evidence?:string}
 export interface RuleRow {
   id:string;name:string;index:number;area:string;text:string;title:string;scope?:string[];scopeTypo?:true;
   enforcement:RuleEnforcement;
-  /** The check that proves (or should prove) the rule, its tool and its last recorded run. */
+  /** The check that proves (or should prove) the invariant, its tool and its last recorded run. */
   check?:{name:string;tool?:string;script?:string;tag?:string;lastRun?:{at?:string;result:'passed'|'failed';runMs?:number}};
   cells:RuleCell[];
-  /** Deliveries in the window that the rule applied to, and how many of them it sent back. */
+  /** Deliveries in the window that the invariant applied to, and how many of them it sent back. */
   applied:number;sentBack:number;
   changes:RuleChange[];
 }
@@ -101,9 +101,9 @@ export interface RulesView {
 }
 
 const ruleId=(rule:Invariant)=>rule.id??String(rule.index);
-export const ruleDisplayName=(rule:Pick<Invariant,'id'|'index'>)=>rule.id??'Rule '+rule.index;
+export const ruleDisplayName=(rule:Pick<Invariant,'id'|'index'>)=>rule.id??'Invariant '+rule.index;
 const plain=(text:string)=>text.replace(/\*\*/g,'').replace(/\s+/g,' ').trim();
-/** The rule text without its leading bold ID or title. */
+/** The invariant text without its leading bold ID or title. */
 function ruleText(rule:Invariant):{title:string;text:string}{
   const bold=/^\*\*([^*]+?)\*\*\s*/.exec(rule.rule.trim());
   const rest=plain(bold?rule.rule.trim().slice(bold[0].length):rule.rule);
@@ -111,9 +111,10 @@ function ruleText(rule:Invariant):{title:string;text:string}{
   const title=bold?.[1]?.replace(/\.$/,'').trim()??rest.split(/(?<=[.!?])\s/)[0]!.replace(/\.$/,'');
   return {title,text:bold?`${title}. ${rest}`.trim():rest};
 }
-/** A configured check proves a rule when it is named after the rule: its ID (or `Rule N` for a numbered rule), exactly or followed by a space and words. */
-export const checkProves=(check:string,name:string)=>check===name||check.startsWith(name+' ');
-const proofCheck=(checks:readonly RuleCheckFact[],rule:Pick<Invariant,'id'|'index'>)=>checks.find(check=>checkProves(check.name,ruleDisplayName(rule)));
+/** A configured check proves an invariant when it is named after the invariant: its ID (or `Invariant N`, or the older `Rule N`, for a numbered invariant), exactly or followed by a space and words. */
+export const checkProves=(check:string,rule:Pick<Invariant,'id'|'index'>)=>(rule.id?[rule.id]:['Invariant '+rule.index,'Rule '+rule.index])
+  .some(name=>check===name||check.startsWith(name+' '));
+const proofCheck=(checks:readonly RuleCheckFact[],rule:Pick<Invariant,'id'|'index'>)=>checks.find(check=>checkProves(check.name,rule));
 const median=(values:number[])=>{
   const sorted=values.toSorted((a,b)=>a-b),upper=Math.floor(sorted.length/2);
   return sorted.length?Math.round((sorted[upper]!+sorted[Math.floor((sorted.length-1)/2)]!)/2):undefined;
@@ -153,7 +154,7 @@ function markOf(rule:Invariant,outcome:OutcomeView,check:string|undefined):{mark
   // A failure of a check this ticket marked flaky passed on a plain re-run: nothing was sent back.
   const flaky=check!==undefined&&outcome.checkTime?.flaky.includes(check);
   const failedCheck=check&&!flaky?runsOf(outcome).find(({run})=>run.name===check&&run.result==='failed'):undefined;
-  // A rule reported changed in a round the Verifier rejected, before a later round, was sent back like a violation.
+  // An invariant reported changed in a round the Verifier rejected, before a later round, was sent back like a violation.
   const violated=reports.find(({item,pass,last})=>item.status==='violated'||item.status==='changed'&&!pass&&!last);
   if(final?.status==='changed')return {mark:'changed',...(final.evidence?{evidence:final.evidence}:{})};
   if(failedCheck)return {mark:'sent-back',by:'check',evidence:`${failedCheck.run.name} failed in round ${failedCheck.round}; the repair passed it.`+
@@ -166,7 +167,7 @@ function markOf(rule:Invariant,outcome:OutcomeView,check:string|undefined):{mark
 
 function checkResult(outcome:OutcomeView,check:RuleCheckFact):Pick<DeliveryCheckRow,'result'|'round'|'runMs'>{
   const runs=runsOf(outcome).filter(({run})=>run.name===check.name&&['passed','failed'].includes(run.result));
-  if(check.kind==='remote CI'){
+  if(check.kind==='hosted CI'){
     const ci=(outcome.pipeline??[]).filter(step=>/\bCI\b/.test(step.name));
     return ci.some(step=>step.ciPassed||step.state==='done')?{result:'passed'}:ci.length?{result:'failed'}:{result:'not run'};
   }
@@ -184,7 +185,7 @@ const scriptLine=(check:RuleCheckFact,scripts:Record<string,string>|undefined)=>
   return script!==undefined?{script}:check.script?{script:check.script}:{};
 };
 
-/** The Rules section's view for one project. */
+/** The Invariants section's view for one project. */
 export function rulesView(facts:RulesFacts):RulesView{
   const {now}=facts,windowStart=now-RULES_WINDOW_DAYS*DAY;
   const inWindow=(at:string|undefined)=>{const time=Date.parse(at??'');return time>windowStart&&time<=now;};
@@ -200,7 +201,7 @@ export function rulesView(facts:RulesFacts):RulesView{
   const label=(outcome:OutcomeView)=>outcome.ticket?.label??outcome.key;
   const deliveryKey=({goal,outcome}:Ticket)=>goal.id+'/'+outcome.key;
 
-  // Changes: commits to the rule files, plus `changed` verdicts and the owner decision behind them.
+  // Changes: commits to the invariant files, plus `changed` verdicts and the owner decision behind them.
   const byCommit=new Map(delivered.flatMap(ticket=>ticket.outcome.commit?.sha?[[ticket.outcome.commit.sha,label(ticket.outcome)] as const]:[]));
   const ticketOf=(commit:string)=>[...byCommit].find(([sha])=>sha.startsWith(commit)||commit.startsWith(sha))?.[1];
   const changes:RuleChange[]=[];
@@ -218,7 +219,7 @@ export function rulesView(facts:RulesFacts):RulesView{
     const id=rule?ruleId(rule):String(item.index),at=ticket.outcome.deliveredAt!;
     if(changes.some(change=>change.rule===id&&change.ticket===label(ticket.outcome)))continue;
     changes.push({at,rule:id,what:'Changed by this delivery'+(decision?' with your decision.':'.'),
-      why:decision?.title??item.evidence??'The Verifier reported the rule changed.',ticket:label(ticket.outcome)});
+      why:decision?.title??item.evidence??'The Verifier reported the invariant changed.',ticket:label(ticket.outcome)});
   }
   changes.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
 
@@ -251,7 +252,7 @@ export function rulesView(facts:RulesFacts):RulesView{
       const fact=facts.areas.find(item=>item.file===row.area);
       const stem=row.area.replace(/^.*\//,'').replace(/\.md$/i,'');
       area={file:row.area,name:row.area==='ARCHITECTURE.md'?'Project-wide':fact?.title??titleCase(stem),
-        purpose:row.area==='ARCHITECTURE.md'?'Numbered rules in ARCHITECTURE.md; each applies to every change unless it names a scope.':fact?.purpose,
+        purpose:row.area==='ARCHITECTURE.md'?'Numbered invariants in ARCHITECTURE.md; each applies to every change unless it names a scope.':fact?.purpose,
         prefixes:[],rules:[]};
       areas.push(area);
     }
@@ -259,7 +260,7 @@ export function rulesView(facts:RulesFacts):RulesView{
     if(prefix&&!area.prefixes.includes(prefix))area.prefixes.push(prefix);
     area.rules.push(row);
   }
-  // Named areas first, in file order; the project-wide numbered rules last.
+  // Named areas first, in file order; the project-wide numbered invariants last.
   areas.sort((a,b)=>Number(a.file==='ARCHITECTURE.md')-Number(b.file==='ARCHITECTURE.md')||a.file.localeCompare(b.file));
 
   const deliveries:RuleDelivery[]=delivered.slice(0,DELIVERY_ROWS).map(ticket=>{
@@ -282,7 +283,7 @@ export function rulesView(facts:RulesFacts):RulesView{
         :outcome.mutation==='not configured'||!mutationCheck?'not configured':'not recorded'};
   });
 
-  // Health: the window's sums, per week and per rule.
+  // Health: the window's sums, per week and per invariant.
   const sentBackEvents=recent.flatMap(ticket=>facts.rules.flatMap(rule=>{
     const cell=markOf(rule,ticket.outcome,proofCheck(facts.checks,rule)?.name);
     return cell.mark==='sent-back'?[{at:ticket.outcome.deliveredAt!,by:cell.by!}]:[];
@@ -297,13 +298,13 @@ export function rulesView(facts:RulesFacts):RulesView{
     const runs=tickets.flatMap(({outcome})=>runsOf(outcome).filter(({run,step})=>run.name===check.name&&
       (run.result==='passed'||run.result==='failed')&&inWindow(step.end??step.at??outcome.deliveredAt??outcome.since))
       .map(item=>({...item,flaky:outcome.checkTime?.flaky.includes(check.name)===true})));
-    const ci=check.kind==='remote CI'?recent.filter(({outcome})=>checkResult(outcome,check).result!=='not run'):[];
-    const proves=facts.rules.find(rule=>checkProves(check.name,ruleDisplayName(rule)));
+    const ci=check.kind==='hosted CI'?recent.filter(({outcome})=>checkResult(outcome,check).result!=='not run'):[];
+    const proves=facts.rules.find(rule=>checkProves(check.name,rule));
     const times=runs.flatMap(({run})=>run.runMs!==undefined?[run.runMs]:[]);
     const typicalMs=median(times);
     return {name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,undefined),...(proves?{proves:ruleDisplayName(proves)}:{}),
-      runs:check.kind==='remote CI'?ci.length:runs.length,
-      failures:check.kind==='remote CI'?ci.filter(({outcome})=>checkResult(outcome,check).result==='failed').length:runs.filter(({run,flaky})=>run.result==='failed'&&!flaky).length,
+      runs:check.kind==='hosted CI'?ci.length:runs.length,
+      failures:check.kind==='hosted CI'?ci.filter(({outcome})=>checkResult(outcome,check).result==='failed').length:runs.filter(({run,flaky})=>run.result==='failed'&&!flaky).length,
       flaky:recent.filter(({outcome})=>outcome.checkTime?.flaky.includes(check.name)).length,
       ...(typicalMs!==undefined?{typicalMs}:{})};
   });
