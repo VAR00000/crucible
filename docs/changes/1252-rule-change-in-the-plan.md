@@ -1,0 +1,1 @@
+- Fixed: a rule change that the owner approved during planning was refused by the review, and the owner was asked again after several repairs. The plan has to name the rule before work starts, and a changed rule that no plan names goes to the Orchestrator at once (#1252).

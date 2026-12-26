@@ -27,7 +27,7 @@ import {readableText} from '../platform/outcome-text.ts';
 import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
 import {FactoryStore,localLandingKey,unansweredPlannerChat,type Intake,type TemporalAdmission,type TicketLanding} from '../store.ts';
 import {readRemoteWriterRequests} from '../superagent/watch-queue.ts';
-import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
+import {remoteWriterFallbackFile,remoteWriterGuardFile,remoteWriterRunnerLabel,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {RepositoryOwnership} from '../state/repository-ownership.ts';
 import {ticketCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
@@ -422,7 +422,8 @@ function triageTurn(result:{exitCode?:number;failure?:string;failureCode?:string
 }
 
 /** Event times come from the invocation receipts when the workflow did not stamp them. */
-export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string):TimedEvent[] {
+export function timedEvents(native:string,events:NonNullable<Report['progress']>[number]['events'],closedAt?:string,repo?:string,
+  hosted:readonly RemoteWriterRequest[]=[]):TimedEvent[] {
   const observations=new Map<string,ReturnType<typeof guardDenials>>();
   const timed = events.map((event,index)=>{
     const started=invocationStarted(native,event.directory);
@@ -461,7 +462,12 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
     const progress=ciRunProgress(native,event);
     const fallbackPath=event.stage==='Working'&&contained(native,event.directory,remoteWriterFallbackFile);
     const remoteWriterFallback=fallbackPath?json<string>(fallbackPath):undefined;
+    // The run branch, kept in the Developer's own folder, names its request also after the goal ended.
+    const guardPath=hosted.length>0&&['Working','Submitted'].includes(event.stage)&&contained(native,event.directory,remoteWriterGuardFile);
+    const branch=guardPath?json<{branch?:string}>(guardPath)?.branch:undefined;
+    const request=branch?hosted.find(item=>item.runBranch===branch):undefined;
     return {stage:event.stage,directory:event.directory,...(validTime(at)?{at}:{}),
+      ...(request?{hosted:{runner:remoteWriterRunnerLabel[request.runner??'claude'],...(request.sessionUrl?{url:request.sessionUrl}:{})}}:{}),
       ...(['Working','Submitted','Verifying','Triage','Reviewing ruling'].includes(event.stage)&&validTime(end)?{end}:{}),...usage,
       ...(reviewPassed?{reviewPassed:true}:{}),...(observedGuardDenials?{observedGuardDenials}:{}),
       ...(event.detail?{detail:event.detail.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
@@ -727,6 +733,7 @@ export class DashboardData {
   private readonly spendCache=new Map<string,{expires:number;value:GoalSpendMap[string]|undefined}>();
   /** The last budget waits read: a ledger that cannot be read for a moment does not close and reopen them. */
   private costHolds:CostHold[]=[];
+  private remoteWriterRequests:RemoteWriterRequest[]=[];
   /**
    * Recorded agent spend per goal, ticket and repair round (#619), as `crucible status --json` reports it. Each goal is read
    * again at most every 10 s, with one ledger connection per refresh and one policy read per project file.
@@ -1124,6 +1131,7 @@ export class DashboardData {
       const names = new Map(projects.map(project=>[project.id,projectLabel(project)]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
+      this.remoteWriterRequests=readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState});
       const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
       const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
       const archived=watchOnly?[]:archivedProjects(this.state);
@@ -1146,7 +1154,7 @@ export class DashboardData {
       }catch{budgetBanners=['Agent spend is unavailable.'];}
       const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
       const context={budgetBanners,...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
-        remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
+        remoteWriterRequests:this.remoteWriterRequests,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           const file = projectFile(this.state,project);
@@ -1292,7 +1300,8 @@ export class DashboardData {
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
       const ticket = ticketLink(binding);
       const manualLanding=landings.get(ticket?ticket.url:localLandingKey(intake.id,key));
-      const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
+      const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo,
+        this.remoteWriterRequests.filter(request=>request.goal===intake.id)) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
       const contributionEvents = reported.filter(event=>event.stage==='Contribution integrated');
       const currentAttempt=currentEvidence(deliveryEvents);

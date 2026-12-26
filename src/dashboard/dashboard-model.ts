@@ -38,6 +38,8 @@ const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string; offline?:boolean;
   remoteWriterFallback?:string;
+  /** The cloud that ran this Developer, and its session when the address is known. */
+  hosted?:{runner:string;url?:string};
   observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
@@ -234,6 +236,8 @@ export interface StepView {name:string; state:StepState; at?:string; end?:string
   checkRuns?:CheckRunView[];
   triage?:TriageTurnView;
   runUrl?:string;
+  /** The text of the link to `runUrl`; a CI step has none. */
+  runLabel?:string;
   earlierCiRuns?:{note:string;url:string}[];
   ciPassed?:true;
   /** The recorded rule a rejection cites, by number and short title. */
@@ -597,6 +601,11 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     // A repair after the owner's decision says so: "after your decision", "2nd after your decision".
     const held = steps.at(-1)?.owner;
     if (held) {decided++;developer.note = (decided===1?'':ordinal(decided)+' ')+'after your decision';}
+    const hosted=round.findLast(event=>event.hosted)?.hosted;
+    if(hosted){
+      developer.note=[developer.note,hosted.runner].filter(Boolean).join(' · ');
+      if(hosted.url)Object.assign(developer,{runUrl:hosted.url,runLabel:'Session'});
+    }
     const fallback=round.find(event=>event.remoteWriterFallback)?.remoteWriterFallback;
     if(fallback)developer.note=[developer.note,'Local fallback. '+fallback].filter(Boolean).join(' · ');
     for (const step of [developer,verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.split(' ')[0]!.toLowerCase();

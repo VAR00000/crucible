@@ -20,6 +20,8 @@ const logName = 'admitted-commands.jsonl';
 const legacyRemoteWriterLog = '.crucible-run/' + logName;
 const temporaryDirectories = ['.claude', '.crucible-run'];
 export const remoteWriterFallbackFile='remote-writer-fallback.json';
+/** The run branch and guard commit of a hosted Developer, in its invocation folder. */
+export const remoteWriterGuardFile='remote-writer-guard.json';
 
 import type {RemoteWriterRunner} from './remote-writer-runner.ts';
 export {type RemoteWriterRunner, remoteWriterRunnerLabel, remoteWriterRunners} from './remote-writer-runner.ts';

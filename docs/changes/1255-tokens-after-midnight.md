@@ -1,0 +1,1 @@
+- **About these numbers** on the Usage page now says that an agent's tokens after midnight count on the day it got its message (#1255).

@@ -69,6 +69,8 @@ export interface Verification {correctable?:true;/** The answer was no readable 
   /** The Runner?s merge with the moved target needs repair. */
   reconciliation?:true;
   outsideContribution?:true;
+  /** The candidate rewrites a recorded rule that neither the plan nor the owner named (#1252). Only the reading Activity sets it. */
+  unplannedRule?:true;
   findingSummaries?:string[];
   /** The outcome waits in its workflow for the owner instead of ending. */
   ownerHold?:OwnerHold;

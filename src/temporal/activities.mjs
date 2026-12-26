@@ -34,7 +34,7 @@ import {assignmentWait,} from '../work/assignment-result.ts';
 import {repairEvidence} from './outcome-reason.ts';
 import {validateMvpReview} from '../guard/mvp-verdict.ts';
 import {measureFindings,measureReminder} from '../checks/measure-verdict.ts';
-import {invariantFindings,isArchitectureRecord,reviewedCandidate,suppliedAssignment,suppliedInvariants} from '../checks/invariant-verdict.ts';
+import {invariantFindings,isArchitectureRecord,reviewedCandidate,suppliedAssignment,suppliedInvariants,unplannedChanges} from '../checks/invariant-verdict.ts';
 import {planningRequiresSecurity,securitySectionFindings} from '../checks/review-obligations.ts';
 import {prototypeFindings} from '../project/prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../checks/source-verdict.ts';
@@ -375,9 +375,11 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const caseEvidence={followUps:[...new Set([...notes,...wrongResults(result)])],raw,checkSuggestions};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
-    const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
+    const rules=await readInvariantsVerdict(invocation,candidate,base,result,input);
+    const architecture=[...rules.findings,
       ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base),...measureFindings(raw)];
-    if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
+    if(architecture.length)return {...sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence),
+      ...(rules.unplanned?{unplannedRule:true}:{})};
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
       if(!contribution||pass)return verdict;
@@ -440,13 +442,16 @@ function reviewedInput(invocation,input,seen=new Set()){
 /** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given, the owner's on this ticket included. */
 async function readInvariantsVerdict(invocation,candidate,base,result,input){
   const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(input));
-  if(!invariants.length)return [];
+  if(!invariants.length)return {findings:[]};
   let recordChanged=false;
   if(result.invariants?.some?.(item=>item?.status==='changed')){
     const changed=await new GitDelivery().command(invocation.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
-  return invariantFindings(invariants,result.invariants,{changesDecision:[...changesDecision,...ownerChangedRules(input,invariants)],recordChanged});
+  const approved=[...changesDecision,...ownerChangedRules(input,invariants)];
+  return {findings:invariantFindings(invariants,result.invariants,{changesDecision:approved,recordChanged}),
+    // The Developer rewrote the record on purpose, so only a decision helps, not a repair (#1252).
+    unplanned:recordChanged&&unplannedChanges(invariants,result.invariants,approved).length>0};
 }
 
 /**
@@ -519,7 +524,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const {verdict:result}=classifyCaseFindings(raw,input);
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
-        :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
+        :[...(await readInvariantsVerdict(verifier,candidate,base,result,input)).findings,...await readPrototypeVerdict(verifier,candidate,base,input),
           ...await readNamedRulesVerdict(verifier,candidate,base),...measureFindings(raw),
           ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
@@ -773,7 +778,10 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
 }
 
 export async function settleIntegrationPublication({manifest,identity,group,members}){
-  const {project,route,intake,directory:goalDirectory}=readGoal(manifest),git=new GitDelivery();
+  let goal;
+  // Settling must keep trying, so that one step stays visible as failing: an unreadable goal is no final answer here (#1201).
+  try{goal=readGoal(manifest);}catch(error){throw Error(error.message,{cause:error});}
+  const {project,route,intake,directory:goalDirectory}=goal,git=new GitDelivery();
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
   const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));

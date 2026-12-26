@@ -78,6 +78,22 @@ for(const tracker of trackers)test(`an outage never loses the end of a ticket wh
   }finally{store.close();}
 });
 
+for(const tracker of trackers)test(`a close that a power cut interrupted is finished after the restart, while the goal goes on (${tracker.type}, #1243)`,async()=>{
+  const {store,id,env,calls}=await goal(tracker);
+  try{
+    // What the dead worker left: a claimed settlement with the retained comment, and itself as the writer.
+    const at=new Date().toISOString();
+    assert.ok(store.claimTicketSettlement(id,'a',{outcome:'Delivered',closed:false,at,commit:'abc1234',commentMarker:'Crucible settlement cut',
+      closeRetry:{comment:'Delivered by Crucible in commit abc1234.'},owner:{pid:2**30,identity:'gone'}}));
+    const before=calls().length;
+    await retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:()=>settleObservedTickets(store,id,{status:'RUNNING',outcomeReceipts:[{key:'a',status:'Delivered',deliveredCommit:'abc1234'}]},{env})},new Map(),undefined,Date.now()+2*minute);
+    const [a,b]=store.tickets(id);
+    assert.deepEqual([a!.settlement?.outcome,a!.settlement?.commit,a!.settlement?.closed,a!.settlement?.pending,b!.settlement],['Delivered','abc1234',true,undefined,undefined]);
+    assert.equal(calls().slice(before).filter(call=>/Delivered by Crucible in commit abc1234/.test(JSON.stringify(call))).length,1);
+  }finally{store.close();}
+});
+
 for(const tracker of trackers)test(`a cancelled ticket hears of it after an outage, while its goal goes on (${tracker.type}, #1243)`,async()=>{
   const {store,id,env,calls}=await goal(tracker);
   try{

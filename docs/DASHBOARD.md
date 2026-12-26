@@ -77,7 +77,7 @@ Choose a project and a period at the top. Tap a role, project, model, activity o
 
 How to read the figures:
 
-- **Tokens** count on the UTC day they were used (a run that goes on after midnight moves to the new day with its next turn), as input, cache reads, cache writes and output together. **Est. cost** comes from list prices and is not your bill.
+- **Tokens** count on the UTC day the agent got its message (what it uses after midnight still counts on that day, until its next message), as input, cache reads, cache writes and output together. **Est. cost** comes from list prices and is not your bill.
 - **≥** marks a total that misses something: an agent is still running, or a provider did not report its use. **Unknown** is never shown as zero.
 - **Tokens / delivery** divides everything used in the period by the tickets delivered in it, so planning, the final review and failed work count. **Direct / delivery**, under Efficiency, is what the delivered tickets used themselves, also before the period.
 - **Compare previous period** sets the figures against the same number of days before. A day that is still going is compared up to the same time of day.

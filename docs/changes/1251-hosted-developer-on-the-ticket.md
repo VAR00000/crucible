@@ -1,0 +1,1 @@
+- The Developer's step on a ticket's page now names the cloud it works in, such as Claude cloud, and links its session (#1251).

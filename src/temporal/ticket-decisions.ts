@@ -505,6 +505,7 @@ export function mergeRejections(first:Verification,second:Verification):Verifica
   const {outsideContribution,findingSummaries,...original}=first;
   return {...original,verdictSha256:undefined,structuredBlockers:undefined,
     ...(outsideContribution&&second.outsideContribution?{outsideContribution}:{}),
+    ...(second.unplannedRule?{unplannedRule:true}:{}),
     ...(findingSummaries||second.findingSummaries?{findingSummaries:[...findingSummaries??first.findings,...second.findingSummaries??second.findings].slice(0,8)}:{}),
     ...(verdictReferences.length?{verdictReferences}:{}),
     ...(second.checkSuggestions?.length?{checkSuggestions:[...new Set([...first.checkSuggestions??[],...second.checkSuggestions])]}:{}),

@@ -219,6 +219,28 @@ test('a later wave is eligible for joint integration after an earlier group sett
     [['delta','delivered-base'],['epsilon','delivered-base']]);
 });
 
+test('a joint settlement that keeps failing becomes one steady activity and releases nobody (#1201)',async t=>{
+  const workflow=await execution(t);
+  const told=commands=>commands.filter(command=>command.signalExternalWorkflowExecution?.signalName==='ticketIntegrationUpdate').length;
+  await admitIntegrationOutcomes(workflow,await begin(workflow,plan('alpha','beta'),2));
+  const group=await workflow.activate(['alpha','beta'].map(key=>signal('offerTicketIntegration',integrationOffer(key))));
+  const fallback=await workflow.activate([resolveActivity(scheduled(group,'prepareGoalIntegration').seq,{finding:'The joint merge fell back.'})]);
+  const bounded=scheduled(fallback,'settleIntegrationPublication');
+  assert.ok(Number(bounded.scheduleToCloseTimeout?.seconds)>0);
+  const retried=await workflow.activate([{resolveActivity:{seq:bounded.seq,result:{failed:{failure:{message:'Activity task timed out',
+    activityFailureInfo:{activityType:{name:'settleIntegrationPublication'},activityId:'1'},cause:{message:'The owner database is locked',applicationFailureInfo:{}}}}}}}]);
+  const steady=scheduled(retried,'settleIntegrationPublication');
+  assert.ok(steady,'the next try follows at once');
+  assert.equal(Number(steady.scheduleToCloseTimeout?.seconds??0),0,'Temporal repeats it without a new event');
+  assert.equal(told(retried),0,'no ticket is released while the publication is uncertain');
+  const final=await workflow.activate([{resolveActivity:{seq:steady.seq,result:{failed:{failure:{message:'Activity task failed',
+    activityFailureInfo:{activityType:{name:'settleIntegrationPublication'},activityId:'2'},cause:{message:'final',applicationFailureInfo:{nonRetryable:true}}}}}}}]);
+  assert.equal(scheduled(final,'settleIntegrationPublication'),undefined,'a final failure is not repeated without a pause');
+  const again=scheduled(await workflow.activate([{fireTimer:{seq:final.find(command=>command.startTimer).startTimer.seq}}]),'settleIntegrationPublication');
+  const settled=await workflow.activate([resolveActivity(again.seq,undefined)]);
+  assert.equal(told(settled),2);
+});
+
 test('six simulated hours of machine pressure retain one admission activity and no workflow timer',async t=>{
   const workflow=await execution(t);
   const commands=await begin(workflow,['queued']);

@@ -23,6 +23,7 @@ export async function completeResumeDigest(state:string,digest:ResumeDigest,gran
             ?[binding.settlement.commit??binding.settlement.deliveredCommits?.at(-1)]:[]).findLast(Boolean)??undefined;
         }catch{return undefined;}
       },
+      branch:goal=>{try{return store?.intake(goal).temporalProject?.delivery?.branch;}catch{return undefined;}},
       // One recorded while this message is on its way gets its own (see noteUpdates).
       updates:()=>appliedSince(state,Date.parse(digest.since)).filter(item=>item.at<=digest.at),
       dashboardNote:()=>{

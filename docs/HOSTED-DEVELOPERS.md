@@ -67,7 +67,7 @@ crucible setup status
 ## 3. Try it on one small ticket
 
 1. Ask your superagent for a small change.
-2. While the Developer works, a new session or task appears in your list at the provider. That is the proof that the work runs in the cloud. You don't need to answer it.
+2. While the Developer works, a new session or task appears in your list at the provider. That is the proof that the work runs in the cloud. You don't need to answer it. The Developer's step on the ticket's page names the cloud and links the session.
 3. When it is done, Crucible brings the change to your computer, runs your checks and reviews it like any other.
 4. If no session appeared, open the ticket on the dashboard and look at the Developer's step. **Local fallback** gives the reason why the work ran on your computer.
 

@@ -523,6 +523,21 @@ for(const met of [undefined,[true]])test('Azure preserves owner acceptance '+(me
   }finally{store.close();}
 });
 
+for(const type of ['github','azure-devops'] as const)test(`a ticket the owner changed during the work closes with one honest sentence (${type}, #1249)`,async()=>{
+  const {store,env,calls}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Shop'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Totals',acceptance:['Rounds down','Tests pass'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const before=calls().length;
+    const binding=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true,true,true],
+      acceptance:['Rounds down','Tests pass','Round to the nearest cent instead of down.']},{env});
+    assert.equal(binding?.settlement?.closed,true);
+    const written=JSON.stringify(calls().slice(before));
+    assert.match(written,/The owner changed this ticket during the work\. The review confirmed the delivery against the change\./);
+    assert.doesNotMatch(written,/changed or dropped|per-criterion|\[ \] Tests pass|as the independent review confirmed/);
+  }finally{store.close();}
+});
+
 for(const type of ['github','azure-devops'] as const)test(`a description changed after the work started is said in the delivery comment, a ticked box is not (${type}, #1247)`,async()=>{
   const {store,env,calls,root}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Widgets'});
   try{

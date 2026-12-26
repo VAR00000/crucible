@@ -1,0 +1,1 @@
+- Fixed: when the shared delivery of several tickets could not be confirmed, Crucible retried in a loop that grew the goal's history and raised a new notice each round. One step now keeps trying and is reported once (#1201).

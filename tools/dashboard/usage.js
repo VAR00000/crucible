@@ -342,7 +342,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     return menu;
   }
   const guide = () => h('details',{class:'ur-guide'},h('summary',{'data-focus':'guide'},'About these numbers'),h('ul',null,[
-    'Days and hours are UTC. Tokens count on the day they were used, and a run that goes on after midnight moves to the new day with its next turn. It stays one invocation.',
+    'Days and hours are UTC. Tokens count on the day the agent got its message. What it uses after midnight still counts on that day, until its next message, so an agent that works through the night can be missing from Today. It stays one invocation.',
     'Tokens are input, cache reads, cache writes and output together. Codex counts cache reads inside its input, and they are not added twice.',
     'Costs are estimates from list prices, not your bill. A model without a price is left out. ≥ marks a total that misses use nobody reported, or a run that is still going.',
     'Tokens / delivery divides all use of the period by its deliveries. Direct / delivery is the whole use of the delivered tickets alone, also from before the period. The two do not subtract. Deliveries from before the first recorded use are left out.',
