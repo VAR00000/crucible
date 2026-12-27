@@ -6,6 +6,12 @@
 </p>
 
 <p align="center">
+  <sub><b>crucible</b> /ˈkruːsɪbəl/ <i>noun</i></sub>
+  <br>
+  <sub><b>1.</b> a vessel for melting and refining metal &nbsp; <b>2.</b>&nbsp;a&nbsp;severe&nbsp;test&nbsp;that&nbsp;proves&nbsp;a&nbsp;thing's&nbsp;worth</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/VAR00000/crucible/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VAR00000/crucible/ci.yml?branch=main&logo=github&label=CI" alt="CI"></a>
   <a href="https://github.com/VAR00000/crucible/releases/latest"><img src="https://img.shields.io/github/v/release/VAR00000/crucible?label=release&color=e2541a" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
