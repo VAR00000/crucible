@@ -53,24 +53,6 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 
 Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
 
-## Test runs
-
-When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
-
-<p><a href="docs/test-runs/HARD-PROJECTS.md"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
-  <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
-</picture></a></p>
-
-**[Three hard projects](docs/test-runs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
-
-<p><a href="docs/test-runs/TEN-DAYS.md"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
-  <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
-</picture></a></p>
-
-**[Ten days of real use](docs/test-runs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
-
 ## Static checks and invariants
 
 AI agents do not reliably follow project rules, especially as a codebase grows. Crucible therefore verifies every change against the rules you define before it is delivered. There are two kinds of rule:
@@ -154,6 +136,24 @@ flowchart TB
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
 The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
+
+## Test runs
+
+When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
+
+<p><a href="docs/test-runs/HARD-PROJECTS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
+  <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
+</picture></a></p>
+
+**[Three hard projects](docs/test-runs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
+
+<p><a href="docs/test-runs/TEN-DAYS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
+  <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
+</picture></a></p>
+
+**[Ten days of real use](docs/test-runs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
 
 ## Releases
 
