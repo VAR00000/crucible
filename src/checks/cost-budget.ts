@@ -3,6 +3,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createDatabaseFolder,machineLeaseDirectory} from '../platform/machine-lease-access.ts';
+import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {stateIdentity} from '../platform/state-home.ts';
 import type {TokenSample,UsageProvider} from '../agents/provider-usage.ts';
 
@@ -59,7 +60,7 @@ function reopened({finishedAt,interrupted,...row}:UsageRow,at:string):UsageRow{
 }
 interface UsageStart {scope:CostScope;provider:UsageProvider;at:string}
 type ScopeKind='machine'|'project'|'goal'|'role';
-interface BudgetState {
+export interface BudgetState {
  scope:ScopeKind;
  role?:CostRole;
  limits:Limit;
@@ -285,7 +286,7 @@ export function readBudgetFile(file:string|undefined,where:'project'|'global'){
  let text;
  try{text=readFileSync(file,'utf8');}
  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return {};throw error;}
- const value=JSON.parse(text)?.costBudgets;
+ const value=parseConfigurationJson(file,text)?.costBudgets;
  return value===undefined?{}:parseCostBudgets(value,where);
 }
 
@@ -313,6 +314,20 @@ export function normalizedCostState(state:string):string{
  return process.platform==='win32'?identity.toLowerCase():identity;
 }
 
+/** Codex and Copilot count what they read from the cache, and wrote to it, inside their input. Claude Code reports three separate counters. */
+export const inputIncludesCache=(provider:string)=>provider==='codex'||provider==='copilot';
+
+/**
+ * What a model read in one sample, in three parts that add up: from the provider's cache, written to it, and new. Nothing when the parts
+ * are not known. Copilot may leave out its cache writes; they are then a part of the new input, and the share from the cache stays right.
+ */
+export function readParts(provider:string,{input,cached,cacheCreation}:TokenSample):{cached:number;writes:number;fresh:number}|undefined {
+ if(input===undefined||cached===undefined)return undefined;
+ if(!inputIncludesCache(provider))return cacheCreation===undefined?undefined:{cached,writes:cacheCreation,fresh:input};
+ const writes=cacheCreation??0;
+ return input>=cached+writes?{cached,writes,fresh:input-cached-writes}:undefined;
+}
+
 function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
  const total:SpendTotal={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete',costStatus:'complete'};
  let knownUsage=false,knownCost=false;
@@ -324,8 +339,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
   total.unreported+=Number(unknown);
   for(const {input,output,cached,cacheCreation,model} of row.usage==='unknown'?[]:row.usage){
    total.input+=input??0;total.output+=output??0;total.cached+=cached??0;total.cacheCreation+=cacheCreation??0;
-   // Codex input includes cached reads. The other providers report separate input and cache counters.
-   const inclusive=row.provider==='codex';
+   const inclusive=inputIncludesCache(row.provider);
    total.tokens+=(input??0)+(output??0)+(inclusive?0:(cached??0)+(cacheCreation??0));
    const missingCreation=(row.provider==='claude'||row.provider==='copilot')&&cacheCreation===undefined;
    knownUsage ||= [input,output,cached,cacheCreation].some(count=>count!==undefined);
@@ -341,7 +355,7 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
     }
     continue;
    }
-   const paidInput=inclusive?(input!==undefined&&cached!==undefined&&input>=cached?input-cached:undefined):input;
+   const paidInput=inclusive?readParts(row.provider,{input,cached,cacheCreation})?.fresh:input;
    const creationCost=cacheCreation===undefined?(missingCreation?undefined:0):
     cacheCreation===0?0:price.cacheCreation===undefined?undefined:cacheCreation*price.cacheCreation;
    const charges=[paidInput===undefined?undefined:paidInput*price.input,output===undefined?undefined:output*price.output,
@@ -357,6 +371,15 @@ function spend(rows:UsageRow[],prices:CostPolicy['prices']):SpendTotal{
  if(total.unknown)total.usageStatus=knownUsage?'partly unknown':'unknown';
  if(total.unknownCost)total.costStatus=knownCost?'partly unknown':'unknown';
  return total;
+}
+
+/** Up to a number that is easy to say: whole dollars, or two leading digits of a token count. */
+/** What a request may need where nothing was built yet: a small one takes 0.5 to 1.5 million tokens. */
+const unknownNeed={tokens:5_000_000,usd:10};
+
+function roundUp(unit:'tokens'|'usd',value:number){
+ const step=unit==='usd'?1:10**Math.max(0,Math.floor(Math.log10(value))-1);
+ return Math.ceil(value/step-1e-9)*step;
 }
 
 function assess(scope:ScopeKind,limits:Limit,usage:SpendTotal,role?:CostRole):BudgetState{
@@ -409,7 +432,8 @@ export class CostLedger {
   // The machine's ledger shares its folder with the CI export lock, which refuses a folder that others can read.
   if(!readOnly)createDatabaseFolder(path);
   this.db=new DatabaseSync(path,{readOnly,timeout:5000});
-  if(!readOnly)this.db.exec(`
+  // In one step, so that another process never opens a ledger with a part of its tables (portal fault 427).
+  if(!readOnly)this.transaction(()=>this.db.exec(`
    CREATE TABLE IF NOT EXISTS cost_usage(id TEXT PRIMARY KEY, day TEXT NOT NULL, state TEXT NOT NULL, goal TEXT NOT NULL, document TEXT NOT NULL);
    CREATE INDEX IF NOT EXISTS cost_usage_day ON cost_usage(day);
    CREATE INDEX IF NOT EXISTS cost_usage_goal ON cost_usage(state,goal);
@@ -417,9 +441,11 @@ export class CostLedger {
    CREATE INDEX IF NOT EXISTS cost_notices_day ON cost_notices(day);
    CREATE TABLE IF NOT EXISTS cost_holds(id TEXT PRIMARY KEY, state TEXT NOT NULL, goal TEXT NOT NULL, ticket TEXT, reason TEXT NOT NULL, scope TEXT NOT NULL, recheck INTEGER NOT NULL);
    CREATE INDEX IF NOT EXISTS cost_holds_goal ON cost_holds(state,goal);
-  `);
+  `));
  }
  close(){this.db.close();}
+ /** False until a writer has made the tables of a new file. */
+ ready(){return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cost_holds'").get();}
  private transaction<T>(work:()=>T):T{
   this.db.exec('BEGIN IMMEDIATE');
   try{const result=work();this.db.exec('COMMIT');return result;}
@@ -452,12 +478,15 @@ export class CostLedger {
     const complete=used.length===own.length&&used.every(sample=>sample.input!==undefined&&sample.output!==undefined&&sample.cached!==undefined&&
       (provider==='codex'||sample.cacheCreation!==undefined));
     const add=(key:'input'|'output'|'cached'|'cacheCreation')=>used.some(sample=>sample[key]!==undefined)?used.reduce((sum,sample)=>sum+(sample[key]??0),0):undefined;
+    // Added up sample by sample, so that one which kept its cache to itself does not make the share of the others smaller.
+    const parts=own.map(sample=>sample&&readParts(provider,sample)),read=(key:'cached'|'writes'|'fresh')=>parts.reduce((sum,part)=>sum+(part?.[key]??0),0);
+    const reads=parts.some(Boolean)?{cached:read('cached'),writes:read('writes'),fresh:read('fresh'),partial:!parts.every(Boolean)}:undefined;
     // The final review judges the whole goal, whichever ticket was the last to finish.
     return {day,goal,project,ticket:goalReview?undefined:ticket,role,provider,model,effort,invocation,activity,startedAt,finishedAt,workedMs,resumedAt,parallel:pass?true:undefined,
       round:repair??0,running:row.run==='admitted',interrupted,usageStatus:complete?'complete':used.length?'partly unknown':'unknown',
       costStatus:!used.length?'unknown':used.length<own.length&&total.costStatus==='complete'?'partly unknown':total.costStatus,unpriced:!!total.unpriced,
       tokens:used.length?total.tokens:null,usd:!used.length||total.costStatus==='unknown'?null:total.usd,
-      input:add('input'),output:add('output'),cached:add('cached'),writes:add('cacheCreation')};
+      input:add('input'),output:add('output'),cached:add('cached'),writes:add('cacheCreation'),reads};
    });
   });
   return {rows,next:batch.length>limit?Number(batch[limit-1]!.rowid):undefined};
@@ -489,9 +518,38 @@ export class CostLedger {
    goals:[...Map.groupBy(goalRows,row=>row.goal).values()].map(entries=>report(entries)),
   };
  }
- private budgets(scope:CostScope,policy:CostPolicy,at:string):BudgetState[]{
+ /** How the limits that apply to one run stand now. */
+ budgets(scope:CostScope,policy:CostPolicy,at=now()):BudgetState[]{
   return evaluateBudgets(scope,policy,policy.goal?this.goalRows(scope.state,scope.goal):[],
    policy.machineDay||policy.projectDay?this.dailyRows(at):[],scope.role);
+ }
+ /**
+  * Limits to offer for the project's budgets that stop this run: what is used of them now, and room for each request that waits, by what a
+  * built request of this project usually took, or an ample guess when there is none yet. Every request that a daily limit holds gets the
+  * same offer. A limit of one unit only, as `crucible setup budget` sets it. The machine's limit is not the project's to set.
+  */
+ suggestRaise(scope:CostScope,policy:CostPolicy,at=now()):{goal?:Limit;day?:Limit;took?:Limit;/** What each waiting request gets at least. */room?:Limit;waiting?:number}{
+  const held=this.budgets(scope,policy,at).filter(budget=>budget.state==='held'&&budget.scope!=='machine');
+  if(!held.length)return {};
+  const project="state=? AND json_extract(document,'$.project')=?",built=(rows:UsageRow[])=>rows.some(row=>row.role==='developer');
+  const waiting=this.holds(scope.state).filter(hold=>hold.scope.project===scope.project);
+  const open=new Set([scope.goal,...waiting.map(hold=>hold.scope.goal)]);
+  const similar=[...Map.groupBy(this.rows(project+' AND day>=?',scope.state,scope.project,
+   utcDay(new Date(Date.parse(at)-30*86_400_000).toISOString())),row=>row.goal)]
+   .filter(([goal,rows])=>!open.has(goal)&&goal!=='removed'&&built(rows)&&rows.every(row=>row.run!=='admitted')).map(([,rows])=>spend(rows,policy.prices));
+  const result:ReturnType<CostLedger['suggestRaise']>={};
+  for(const {scope:kind,limits,spend:used} of held){
+   const unit=(['tokens','usd'] as const).find(unit=>limits[unit]!==undefined&&used[unit]>=limits[unit])!;
+   const amounts=similar.map(total=>total[unit]).filter(value=>value>0).sort((a,b)=>a-b),took=amounts[Math.floor(amounts.length/2)];
+   const room=took===undefined?unknownNeed[unit]:took*1.5,share=kind==='role'?limits[unit]!/policy.goal![unit]!:1;
+   const wanted=kind==='project'?used[unit]+room*open.size:Math.max(used[unit]*2/share,used[unit]/share+room);
+   const key=kind==='project'?'day':'goal',limit=roundUp(unit,Math.max(wanted,limits[unit]!*1.5/share));
+   if((result[key]?.[unit]??0)<limit)result[key]={[unit]:limit};
+   if(took!==undefined)result.took??={[unit]:took};
+   result.room??={[unit]:room};
+   if(kind==='project')result.waiting=open.size;
+  }
+  return result;
  }
  private warn(scope:CostScope,budgets:BudgetState[],at:string){
   const day=utcDay(at);
@@ -626,7 +684,7 @@ export function readCostLedger<T>(state:string,read:(ledger:CostLedger)=>T):T|un
  const path=costLedgerFile(state);
  if(!existsSync(path))return;
  const ledger=new CostLedger(path,true);
- try{return read(ledger);}finally{ledger.close();}
+ try{return ledger.ready()?read(ledger):undefined;}finally{ledger.close();}
 }
 
 export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{scope:CostScope;policy:CostPolicy;tickets?:{ticket:string;tracker?:string}[]}[],at=now(),global=items[0]?.policy??{}){
@@ -635,9 +693,11 @@ export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{sco
  for(const item of items)if(!projects.has(item.scope.project))projects.set(item.scope.project,item);
  const goals=items.filter(item=>item.scope.goal).map(({scope,policy,tickets:knownTickets})=>{
   const rows=ledger?.goalRows(state,scope.goal)??[],tracked=new Map(knownTickets?.map(item=>[item.ticket,item.tracker]));
-  for(const row of rows)if(row.ticket&&!tracked.has(row.ticket))tracked.set(row.ticket,undefined);
+  // The final review names the last ticket, but judges the whole goal.
+  const direct=rows.filter(row=>!row.goalReview);
+  for(const row of direct)if(row.ticket&&!tracked.has(row.ticket))tracked.set(row.ticket,undefined);
   const tickets=[...tracked].map(([ticket,tracker])=>{
-   const entries=rows.filter(row=>row.ticket===ticket);
+   const entries=direct.filter(row=>row.ticket===ticket);
    const repairs=repairRounds(entries,policy.prices);
    return {ticket,tracker,spend:spend(entries,policy.prices),repairs};
   });
@@ -672,11 +732,11 @@ function repairRounds(entries:UsageRow[],prices:CostPolicy['prices']){
   .map(round=>({round,spend:spend(entries.filter(row=>row.repair===round),prices)}));
 }
 
-/** One goal's recorded spend, each ticket's and each repair round's; undefined when nothing was recorded. */
+/** One goal's recorded spend, each ticket's and each repair round's; undefined when nothing was recorded. The final review names the last ticket, but judges the whole goal. */
 export function goalSpendBreakdown(ledger:CostLedger,state:string,goal:string,prices:CostPolicy['prices']){
  const rows=ledger.goalRows(state,goal);
  if(!rows.length)return;
- const tickets=[...Map.groupBy(rows.filter(row=>row.ticket!==undefined),row=>row.ticket!)]
+ const tickets=[...Map.groupBy(rows.filter(row=>row.ticket!==undefined&&!row.goalReview),row=>row.ticket!)]
   .map(([ticket,entries])=>({ticket,spend:spend(entries,prices),repairs:repairRounds(entries,prices)}));
  return {spend:spend(rows,prices),tickets};
 }

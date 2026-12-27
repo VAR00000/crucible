@@ -2,14 +2,14 @@ import type {CaseHold,CaseOverride} from '../checks/case-dispatch.ts';
 import type {OwnerRound} from '../work/intake-workflow.ts';
 // The dashboard's view model: plain facts in, what the owner reads out. No I/O here; dashboard-data.ts gathers the facts.
 import type {LiveWorkerModel} from '../agents/native-worker-model.ts';
-import {blockedRoots,clip,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from '../platform/outcome-text.ts';
+import {blockedRoots,clip,plainLine,readableFinding,readableText,readFinding,ruleName,ruleOf,type Rule} from '../platform/outcome-text.ts';
 import {inScopeReports,omittedInvariants,suppliedAssignment,type Invariant,type OmittedInvariant} from '../checks/invariant-verdict.ts';
 import {capFollowUps,classifyCaseFindings,ledgerNotes,reviewNotes,verdictFindings,verdictLedger} from '../checks/findings-ledger.ts';
 import {approvedMeasures,measureFindings} from '../checks/measure-verdict.ts';
 import {briefCaseList,effectiveCaseList,type ClosedCase} from '../checks/closed-cases.ts';
 import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE} from '../work/loop-controller.ts';
 export {shortTitle} from '../work/ticket-status.ts';
-import {attempts,checkLabel,currentStep,FINAL_REVIEW_STEP,leaf,rounds,shortTitle,SLOT_WAIT_STEP,type Round} from '../work/ticket-status.ts';
+import {attempts,BUDGET_WAIT_STAGE,checkLabel,currentStep,FINAL_REVIEW_STEP,leaf,oldVersionRun,rounds,shortTitle,SLOT_WAIT_STEP,type Round} from '../work/ticket-status.ts';
 import {sumCodebaseMemoryUsage,type CodebaseMemoryUsage} from '../memory/codebase-memory-usage.ts';
 import type {NarrowedTicket} from '../checks/orchestrator-triage.ts';
 import type {Decided,OwnerAsk,OwnerRuleCard} from '../contracts/owner-ask.ts';
@@ -20,8 +20,12 @@ import type {WhatsNew} from '../platform/release-notes.ts';
 import {finalReviewCouldNotRun,undeliveredOutcomes,type FinalReviewHold} from '../work/final-review.ts';
 import {conformanceNotes} from '../checks/review-obligations.ts';
 import type {SuperagentAction,SuperagentSnapshot} from '../superagent/superagent-queue.ts';
+import type {WorkerStart} from '../runtime/worker-supervision.ts';
 import type {RemoteWriterRequest} from '../agents/remote-writer.ts';
+import {calledOffBy} from '../contracts/ticket-binding.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {remoteWriterRunnerLabel} from '../agents/remote-writer-runner.ts';
+import {cliSignIn,type CliBackend} from '../agents/backend-config.ts';
 import type {SpendTotal} from '../checks/cost-budget.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
@@ -29,6 +33,7 @@ import {missingProjectCheckStep} from '../checks/project-check-step.ts';
 import type {TicketNeedCheck,TicketSupersessionHold} from '../contracts/ticket-need.ts';
 import type {TicketIntegrationStep} from '../temporal/ticket-integration.ts';
 import {deliveryNotStartedYet,type deliveryStartProblem} from '../project/delivery-start.ts';
+import {startedByItself,stopWords} from '../state/intake-question.ts';
 
 export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
   /** The item a request named that no ticket binding carries: shown, but neither a filed ticket nor one that can run again. */ requested?:true}
@@ -37,7 +42,14 @@ const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=
 /** One lifecycle event of an outcome, with times read from its invocation receipts where the event itself has none. */
 export interface TimedEvent {
   stage:string; directory:string; at?:string; end?:string; detail?:string; candidate?:string; base?:string; policyHash?:string; resumeAt?:string; offline?:boolean;
+  /** The CLI whose sign-in a waiting role misses. */ signedOut?:CliBackend;
+  /** The CLI that a waiting role runs on. */ cli?:CliBackend;
+  /** The tracker that a request waits for. */ service?:string;
   remoteWriterFallback?:string;
+  /** The cloud that ran this Developer, and its session when the address is known. */
+  hosted?:{runner:string;url?:string};
+  /** Milliseconds this run waited for its provider before it went on. */
+  waited?:number;
   observedGuardDenials?:number;
   codebaseMemoryUsage?:CodebaseMemoryUsage;
   codebaseMemoryRole?:'developer'|'verifier'|'triage'|'rulingReview';
@@ -71,7 +83,9 @@ export interface InvariantResult {index:number; status:'held'|'violated'|'change
 /** A delivery's check time per tier in seconds, its budget warnings, flaky checks, and the project's recent deliveries. */
 export interface CheckTime {fast?:number; full?:number; over:string[]; flaky:string[]; at?:string; trend?:{fast?:number;full?:number}[]}
 /** Submission: the Factory sent the attempt back before any review or check (uncommitted work, a broken report, a check-policy finding). */
-export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'|'Submission'; at?:string; findings:string[]}
+export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'|'Submission'; at?:string; findings:string[];
+  /** A merge conflict with the target: the target's commit then, and the files that both sides had changed. */
+  target?:{commit:string;files:string[]}}
 /** A ticket's repair rounds by cause, so a multi-ticket goal never reads as one ticket in round N. */
 export interface RepairKinds {verifier:number; check:number; merge:number; submission?:number}
 export interface Tail {role:string; text:string; at?:string; /** The raw shell command `text` describes, shown behind a details toggle. */ command?:string}
@@ -89,18 +103,20 @@ export interface OutcomeFacts {
   key:string; title:string; ticket?:TicketLink; dependencies:string[];
   dependencyReasons?:Record<string,string>;
   integration?:TicketIntegrationStep;
-  events:TimedEvent[]; started?:boolean; mergedCommit?:string; deliveryMatch?:'exact'|'patch'|'squash'|'missing'; deliveredAt?:string;
+  events:TimedEvent[]; started?:boolean; mergedCommit?:string; /** The target had everything already; nothing was merged. */unchanged?:true; deliveryMatch?:'exact'|'patch'|'squash'|'missing'; deliveredAt?:string;
   dispatchedAt?:string;
   manualLanding?:import('../store.ts').TicketLanding;
   stale?:true;
   cancelled?:true;
+  /** Who cancelled it (`owner`, or the name of the superagent that did it) and when. */
+  cancellation?:{by?:string;at?:string};
   deliveryCi?:TimedEvent[];
   retainedCi?:TimedEvent[];
   earlierCi?:TimedEvent[];
   /** Invocation steps retained alongside the ticket's own lifecycle events. */
   relatedSteps?:StepView[];
   needChecks?:TicketNeedCheck[];
-  trackerCloseFailure?:{reason:string;at:string;satisfied:boolean};
+  trackerCloseFailure?:{reason:string;at:string;nextTry?:string};
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
@@ -109,7 +125,7 @@ export interface OutcomeFacts {
     blockedBy?:string[]};
   paused?:boolean; pausing?:boolean; activityWait?:string;
   /** The workflow's owner request. Null means the workflow reports no open hold. */
-  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; class?:string; findings?:string[]; resumeCondition?:string; publication?:true; rulingRefused?:true; recheckWithheld?:true}|null;
+  needs?:{kind:'recheck'|'decision'|'replan'; reason:string; id?:string; ask?:OwnerAsk; outside?:string; inRepository?:true; class?:string; findings?:string[]; resumeCondition?:string; publication?:true; rulingRefused?:true; recheckWithheld?:true; goOn?:true; conflicts?:string[]; conflictRules?:Record<string,string>; lastAnswer?:string}|null;
   /** An owner hold confirmed by the latest parent read. */
   parentHold?:Pick<TicketSupersessionHold,'kind'|'id'>;
   /** Ready to start but held by the machine's parallelism limit. */
@@ -122,6 +138,8 @@ export interface OutcomeFacts {
   decided?:Decided[];
   stop?:{findings?:string[]; failure?:string; status?:string; resumeCondition?:string};
   repairs:Repair[]; tail?:Tail; commit?:{sha:string; url?:string}; temporal?:string;
+  /** The repository's main branch, and whether the delivered commit is in its remote; absent where that is not known. */
+  landing?:{main?:string;pushed?:boolean};
   /** The Verifier's closing words on the last verdict. */
   verdict?:string;
   /** The ticket's acceptance criteria, in order. */
@@ -144,6 +162,8 @@ export interface Approval {invocation:string; thread:string; requestId:string|nu
   answered?:'accept'|'decline'}
 export interface GoalFacts {
   id:string; project:string; projectName:string; title:string; target:string;
+  /** What the plan of this request does, when it is one ticket. */
+  asked?:string;
   release?:string;
   continuationOf?:string;
   continuedDependants?:boolean;
@@ -158,13 +178,27 @@ export interface GoalFacts {
   planningReadbackFailed?:true;
   caseHold?:CaseHold;
   caseOverrideAllowed?:boolean;
+  /** The work started with the reply to the request itself, without another word from the owner. */
+  selfStarted?:true;
   caseOverrides?:CaseOverride[];
   openPlanningQuestion?:string;
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
   ciChecks?:string[];
   admitted:boolean; status?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
+  /** Who paused it and since when; `crucible`: by the pause of the whole installation. */
+  pause?:{by:string;since?:string;crucible?:true};
+  /** Accepted during an installation-wide pause: it is planned or started after `crucible resume`. */
+  waitsForResume?:true;
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
+  /** The planning agent of this turn has not started yet: it waits for a free place or for the budget. */
+  plannerWaits?:true;
+  /** Its agent waits for a free place on this machine. */
+  plannerSlot?:{reason:string; since:string};
+  /** The planning agent waits for its provider. */
+  plannerWait?:TimedEvent;
+  /** When the planning agent of this turn started, which can be long after the owner's words. */
+  plannerStartedAt?:string;
   ended?:boolean; unavailable?:boolean; temporal?:string; planningTail?:Tail;
   /** Why the goal's workflow status could not be read: the endpoint, the run ID or the read error. */
   unavailableReason?:string;
@@ -173,13 +207,19 @@ export interface GoalFacts {
   outcomes:OutcomeFacts[];
   /** A later goal took over this goal's ticket, or repeated its request. */
   superseded?:boolean;
+  /** The newest of those later goals. */
+  supersededBy?:{id:string;title:string};
   /** The owner dismissed it: a draft is discarded, a stopped goal leaves Needs you. */
   dismissed?:boolean;
+  /** Called off before any work began. */
+  withdrawn?:{at:string;by?:string};
   /** The Orchestrator settled the brief; the owner has not said go yet. */
   ready?:boolean; revision?:number;
   /** The owner asked for the settled plan to be built: delegation is under way. */
   starting?:boolean;
   deliveryStartUnissued?:boolean;
+  /** Why the last try to start the settled plan failed. */
+  startProblem?:string;
   /** The approved start waits for a goal the plan depends on; it starts by itself when that goal lands (public #58). */
   startWait?:{goal:string;title:string;since?:string};
   /** The settled plan depends on goals that have not landed, before any start was asked for. */
@@ -209,6 +249,8 @@ export interface GoalFacts {
 }
 export type StepState = 'done'|'current'|'failed'|'stopped'|'waiting'|'todo';
 export interface CheckRunView {
+  /** What a further run of the same check is, so that two lines with one name differ. */
+  repeat?:'on the old version'|'in a fresh checkout'|'run again';
   name:string; phase:'candidate'|'integration'; workspace?:'clean'|'developer';
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
   /** What a coverage or mutation check measured, read from its retained report (#989). */
@@ -224,7 +266,20 @@ export interface TriageTurnView {
   keptAcceptance?:string[];
 }
 export interface StepView {name:string; state:StepState; at?:string; end?:string; note?:string;
+  /** What the page calls the step where its name would mislead: a delivery to a branch other than the main one merged nothing into main. */
+  label?:string;
+  /** Milliseconds between `at` and the end in which nobody worked, such as the wait for the owner's reply between planning turns. */
+  idle?:number;
+  /** Since when a step that has not ended stands still, such as a Developer whose provider's limit is used up. */
+  heldAt?:string;
   stopReason?:string;
+  ciEnded?:{service:string;at?:string;url:string;noMachineTook?:{pool?:string}};
+  /** The build waits because no agent of its pool is online. */
+  noMachine?:{pool:string;since:string};
+  /** Why the repository host refuses the push that starts this build. */
+  pushRefused?:string;
+  /** What comes next while no build has started, or no machine has taken it. */
+  next?:string;
   /** The ruling whose arrival stopped this step while the ticket kept running. */
   stoppedBy?:string;
   /** An earlier step cut short while the ticket went on, not how the run ended. */
@@ -234,6 +289,8 @@ export interface StepView {name:string; state:StepState; at?:string; end?:string
   checkRuns?:CheckRunView[];
   triage?:TriageTurnView;
   runUrl?:string;
+  /** A Developer step that worked in the cloud. */
+  hosted?:TimedEvent['hosted'];
   earlierCiRuns?:{note:string;url:string}[];
   ciPassed?:true;
   /** The recorded rule a rejection cites, by number and short title. */
@@ -251,7 +308,14 @@ export type OutcomeState = 'running'|'waiting'|'queued'|'held'|'blocked'|'delive
 export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks'; at?:string; end?:string; summary:string;
   evidence?:string; rule?:string; findings?:string[]; verdict?:Verdict; work?:{name:string;at?:string;end?:string}; anchor?:string; contribution?:string;
   rejectionClasses?:string[]}
+/**
+ * What a goal or ticket waits for when the wait ends without the owner's answer: a CLI's usage limit, its sign-in, a service that cannot
+ * be reached, a free place on this computer, other tickets, or the end of a joint merge. The words for it stand in `step`.
+ */
+export interface Wait {on:'limit'|'sign-in'|'connection'|'place'|'tickets'|'merge';cli?:CliBackend;service?:string;since?:string;resumeAt?:string}
 export interface OutcomeView {
+  /** What a person has to put right before the hosted build goes on, and since when: a run that ended without a result, or a refused push. */
+  ciEnded?:string;
   plannedSize?:import('../store.ts').TicketSize;
   mutation?:'not configured';
   coverage?:'not configured';
@@ -264,7 +328,13 @@ export interface OutcomeView {
   /** Facts the watcher acts on, so no event depends on how `step` words them (#1011). */
   superseded?:true;
   cancelled?:true;
+  /** Who cancelled it (`owner`, or a superagent's name) and when, as far as recorded. */
+  cancelledBy?:string; cancelledAt?:string;
+  /** The tracker whose signed-out CLI keeps this delivered ticket open. */
+  closeSignIn?:string;
   terminalPrompt?:true;
+  /** Who is still at work while a pause takes hold: an agent's role, the Runner or Crucible itself. Absent once the ticket is paused. */
+  pausing?:string;
   key:string; title:string; ticket?:TicketLink; state:OutcomeState; step:string; since?:string; rounds:number;
   deliveredAt?:string;
   dispatchedAt?:string;
@@ -291,12 +361,23 @@ export interface OutcomeView {
   finalReviewResumeCondition?:string;
   publicationHold?:true;
   resumingAfterHold?:true;
+  wait?:Wait;
   need?:Need;
   holdClass?:string;
   /** The hold takes only its offered answers and Re-check from a scoped superagent; only the owner gives it a free-form ruling (public #45). */
   rulingRefused?:true;
   /** The hold failed the same way twice with nothing changed: Re-check is not offered (#906). */
   recheckWithheld?:true;
+  /** Its Developer stopped because something outside the code is missing: Re-check runs it again on its own work (#1244). */
+  goOn?:true;
+  /** The passages of the ticket that contradict each other, and the answer that left them all in place. */
+  conflicts?:string[]; conflictRules?:Record<string,string>; lastAnswer?:string;
+  /** What to put right outside the ticket: no repair of its code can pass until that is done. */
+  outside?:string;
+  /** The branch that fails in the same way without this ticket's change, so a request of its own can repair it. */
+  repairOn?:string;
+  /** The later run that delivered this ticket after all. */
+  runAgain?:{id:string;at?:string};
   holdFindings?:string[];
   /** The Orchestrator's question while the ticket waits for the owner. */
   ask?:OwnerAsk;
@@ -355,7 +436,7 @@ export interface GoalView {
   planDependsOn?:string[];
   /** The goal this settled plan is parked on until it lands (#974). */
   waitsForGoal?:string;
-  id:string; project:string; projectName:string; title:string; tickets:TicketLink[]; state:GoalState;
+  id:string; project:string; projectName:string; title:string; asked?:string; tickets:TicketLink[]; state:GoalState;
   release?:string;
   step:string; since?:string; rounds:number; pipeline:StepView[]; outcomes:OutcomeView[];
   codebaseMemoryUsage?:CodebaseMemoryUsage;
@@ -364,8 +445,12 @@ export interface GoalView {
   planningReadbackFailed?:true;
   /** Answers to the open acceptance question whose planning turn failed. */
   failedAnswers?:number;
+  /** What its planning or its final review waits for; a ticket names its own. */
+  wait?:Wait;
   /** The run's result, even if Needs you displays its open planning question. */
   result?:GoalResult;
+  /** Who cancelled the request before any work began; a ticket names its own. */
+  cancelledBy?:string;
   historyMissing?:boolean;
   openPlanningQuestion?:string;
   dependentContinuation?:GoalFacts['dependentContinuation'];
@@ -375,8 +460,12 @@ export interface GoalView {
   /** The outcome key a Re-check action addresses. */
   recheck?:string;
   aggregateHold?:FinalReviewHold;
+  /** A later request that asks for the same, for a page about one that was called off or taken over. */
+  replacedBy?:{id:string;title:string};
   /** An unanswered planning conversation that never became work. */
   draft?:boolean; hidden?:boolean;
+  /** The open question about what must be true when the work is done. */
+  acceptanceAsk?:CaseHold;
   /** Quick replies the Orchestrator's last message offers. */
   replies?:string[];
   /** What the owner can do (in the superagent chat or their own terminal). */
@@ -394,6 +483,8 @@ export interface GoalView {
   headline?:string;
   /** Which run of its ticket(s) this is (2 for the first rerun) and the goal it repeats. */
   run?:number; reruns?:string;
+  /** The later run that delivered what this one left open. */
+  runAgain?:{id:string;at?:string};
   /** The parent ticket a request resolves (its brief's ticket when the request is split into its own tickets). */
   parent?:TicketLink;
   /** A split request's final review while it runs or once it decided. */
@@ -414,9 +505,17 @@ export type NeedKind = 'question'|'re-check'|'approval'|'owner-decision'|'re-pla
 export type SuggestionAction = Exclude<Action,'pause'|'resume'|'cancel'>|'answer'|'compose'|'review';
 export interface Suggestion {label:string; action:SuggestionAction; why?:string; primary?:true; rare?:true; text?:string; outcome?:string;
   /** An answer to an open question: the question's id and the answer's id. */
-  hold?:string; answer?:string}
+  hold?:string; answer?:string;
+  /** What a superagent sends as a request of its own when the owner chooses this way. */
+  request?:string}
 /** A superagent chat that holds a need: its identity, backend and the chat's session name. */
-export interface NeedChat {superagent:string; tool?:import('../superagent/superagent-queue.ts').SuperagentTool; session:string}
+export interface NeedChat {superagent:string; tool?:import('../superagent/superagent-queue.ts').SuperagentTool; session:string;
+  /** The last message to it failed. It can still take the answer. */
+  unreachable?:true;
+  /** The owner paused its listener, or the whole of Crucible, so an answer waits until that is resumed. */
+  paused?:true;
+  /** This chat may only choose a listed answer here: its identity has no owner authority for this project. */
+  offeredOnly?:string}
 export interface Need {
   kind:NeedKind;
   superagentHandling?:string;
@@ -426,29 +525,43 @@ export interface Need {
   answered?:boolean;
   /** This need belongs to the owner, including a submitted answer awaiting acknowledgement. */
   attention?:boolean;
+  /** Settled somewhere else, such as a sign-in at the computer: no chat takes an answer to it. */
+  noAnswer?:true;
   /** A superagent parked this plan behind another goal or a time (#46): the owner can still answer it, but it does not ask them. */
   deferred?:true;
   question?:string;
   /** What happened, in one plain sentence. */
   summary:string;
+  /** The summary only repeats the beginning of the question, so a page that shows the question leaves it out. */
+  asksOnly?:true;
   /** The ticket it concerns, when one ticket of the goal does. */
   ticket?:string;
   /** Stable outcome identity for controls and links. */
   outcome?:string;
+  /** A whole answer the owner can give, in words to say after the request's name. */
+  say?:string;
+  /** The command that carries that answer out, for a cost budget. */
+  command?:string;
   /** At most two lines from the latest findings, for re-planning. */
   findings?:string[];
   ruleCard?:OwnerRuleCard&{blocked:string};
   recheckReason?:string;
+  /** The planner's own refused answers in Crucible's raw words: folded, since they ask the owner nothing. */
+  plannerErrors?:string;
   /** Primary first; empty when nothing on the dashboard can help (a provider limit or a lost connection resumes by itself). */
   suggestions:Suggestion[];
 }
 export interface Health {temporal:'up'|'down'|'unknown'; temporalAddress?:string; worker:'up'|'down'|'unknown'; source?:string; longPathWarning?:string; watcherWarning?:string;
-  workerRecovery?:string; lastWorkerExit?:string; workerLogWarning?:string}
+  workerRecovery?:string; workerStart?:WorkerStart; lastWorkerExit?:string; workerLogWarning?:string}
 export interface DashboardView {
   superagent?:SuperagentSnapshot;
   remoteWriterRequests?:(RemoteWriterRequest&{provider:string})[];
   at:string; state:string; build:string; temporalUi:string; banners:string[];
   temporalDown?:true;
+  /** No worker runs although work waits for one: why, and how it comes back. */
+  workerDown?:WorkerStart;
+  /** `crucible pause` is in force, or still stopping things (`pausing`). `working`: a worker runs all the same, so work can go on. */
+  factoryPause?:{since:string;by:string;pausing?:true;working?:true};
   bannerEvents?: (string|null)[];
   bannerKeys?: string[];
   stalls?:{goal:string;outcome?:string;id:string}[];
@@ -459,6 +572,8 @@ export interface DashboardView {
   updateAvailable?:string;
   whatsNew?:WhatsNew&{releaseId:string};
   running:GoalView[]; needsYou:GoalView[]; drafts:GoalView[]; recent:GoalView[]; history:GoalView[];
+  /** Requests that no list shows, so an old link to one still says what became of it (the newest 200). */
+  gone?:{id:string;title:string;project:string;replacedBy?:{id:string;title:string}}[];
   projects:{id:string;name:string;warnings?:string[];
     /** The project folder is gone, and `warnings` holds that one line. */
     missing?:true;
@@ -479,23 +594,30 @@ export function goalViewExpiry(goal:GoalFacts,now:number):number {
     const expires=valid(at)?Date.parse(at)+window:Infinity;
     return expires>now?expires:Infinity;
   };
+  // A sentence that says only the hour of a cancel gets its day at midnight.
+  const midnight=new Date(now).setHours(24,0,0,0),today=(at?:string)=>!!at&&new Date(at).toDateString()===new Date(now).toDateString();
+  if([goal.withdrawn?.at,...goal.outcomes.map(outcome=>outcome.cancellation?.at)].some(today))return midnight;
   if(!goal.admitted&&goal.lastSpeaker==='assistant')
     return next(end,QUESTION_WINDOW);
   return goal.status==='COMPLETED'?next(goal.closedAt,BLOCKED_WINDOW):Infinity;
 }
 
-/** Mark an earlier goal when another run shares its project and title or ticket. */
+/** Mark an earlier goal when another run shares its project and title or ticket. One that was called off takes nothing over, nor does one without work from a goal that runs. */
 export function markSuperseded(goals:GoalFacts[]):void {
-  const later=new Map<string,(string|undefined)[]>();
+  type Later={from?:string;admitted:boolean;goal:{id:string;title:string}};
+  const later=new Map<string,Later[]>();
   for(let index=goals.length-1;index>=0;index--){
-    const goal=goals[index]!;
+    const goal=goals[index]!,runs=goal.admitted&&!goal.ended&&(!goal.status||goal.status==='RUNNING');
     const keys=[JSON.stringify([goal.project,'title',goal.title.toLowerCase()]),
       ...goal.tickets.map(ticket=>JSON.stringify([goal.project,'ticket',ticket.url]))];
-    goal.superseded=keys.some(key=>later.get(key)?.some(source=>source!==goal.id));
+    const over=keys.flatMap(key=>later.get(key)??[]).find(item=>item.from!==goal.id&&(item.admitted||!runs));
+    goal.superseded=!!over;
+    if(over)goal.supersededBy=over.goal;
+    if(goal.withdrawn||goal.dismissed&&!goal.admitted)continue;
     for(const key of keys){
-      const sources=later.get(key);
-      if(!sources)later.set(key,[goal.continuationOf]);
-      else if(sources.length===1&&sources[0]!==goal.continuationOf)sources.push(goal.continuationOf);
+      const sources=later.get(key),entry={from:goal.continuationOf,admitted:goal.admitted,goal:{id:goal.id,title:goal.title}};
+      if(!sources)later.set(key,[entry]);
+      else if(!sources.some(item=>item.from===entry.from&&item.admitted===entry.admitted))sources.push(entry);
     }
   }
 }
@@ -573,14 +695,17 @@ export function verdictView(raw:Record<string,unknown>|undefined, rejected=false
     ...(structured?{met:listed.map(item=>(item as {met:boolean}).met)}:{}),...(invariants.length?{invariants}:{}),...(outOfScope.length?{outOfScope}:{}),...(findings.length?{findings}:{})};
 }
 
+/** "Both sides had changed the same place in src/cart.mjs (commit f036579)". */
+const joined = ({commit,files}:NonNullable<Repair['target']>,lead:string) => lead+(files.length?' in '+files.join(', '):'')+` (commit ${commit.slice(0,7)})`;
+
 /** Every attempt in order: each earlier attempt ends at the step that failed, with what the Developer then received. */
-function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[], finished:'delivered'|'blocked'|undefined, stopFindings?:string[], rules:Rule[]=[]):StepView[] {
+function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[], finished:'delivered'|'blocked'|undefined, stopFindings?:string[], rules:Rule[]=[], target='The target branch'):StepView[] {
   const steps:StepView[] = [];
   let decided = 0, attempt = -1;
   (all as Round<TimedEvent>[]).forEach((round,index)=>{
     const last = index===all.length-1;
     const [developer,verifier,checks,merged] = deliverySteps(round,last?finished:undefined);
-    const ci=last?ciSteps:[];
+    const ci=last?ciSteps:[], resultless=developer.state==='failed'&&developer.note===noResult;
     const ciStart=round.find(event=>event.ci)?.at;
     if(round.some(event=>event.ci)&&checks.state==='current')Object.assign(checks,{state:'done',end:ciStart,note:'local checks passed'});
     if (round.continued) {
@@ -594,9 +719,15 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     }
     if (!round.resumed) attempt++;
     if (attempt) developer.name = 'Repair '+attempt;
+    if (round.resumed) {
+      const before = steps.findLast(step=>step.name===developer.name);
+      if (before && before.state!=='failed' && !steps.at(-1)?.owner) before.note = 'its process ended without a result, so Crucible started it again';
+    }
     // A repair after the owner's decision says so: "after your decision", "2nd after your decision".
     const held = steps.at(-1)?.owner;
     if (held) {decided++;developer.note = (decided===1?'':ordinal(decided)+' ')+'after your decision';}
+    const hosted=round.findLast(event=>event.hosted)?.hosted;
+    if(hosted)developer.hosted=hosted;
     const fallback=round.find(event=>event.remoteWriterFallback)?.remoteWriterFallback;
     if(fallback)developer.note=[developer.note,'Local fallback. '+fallback].filter(Boolean).join(' · ');
     for (const step of [developer,verifier,checks,merged]) step.id = 'a'+index+'-'+step.name.split(' ')[0]!.toLowerCase();
@@ -604,6 +735,7 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     const repair = (all[index+1] as Round|undefined)?.resumed ? undefined : repairs.find(item=>item.round===attempt+1);
     const handed = repair?.findings ?? (last ? stopFindings : undefined);
     const sentBack = developer.state==='failed' && /^sent back before review/.test(developer.note??'');
+    if (repair?.target) developer.findings = [`${target} had changed while this ticket was being built. ${joined(repair.target,'Both sides had changed the same place')}. The Developer joins the two in the next round. If something of that commit is missing, ask for it.`];
     if (!failing && handed?.length && (sentBack || !last && repair?.cause==='Submission')) {
       // The Factory sent this attempt back before any review or check ran: the Developer step ends it, with the reason.
       const next = all[index+1]?.find(event=>valid(event.at))?.at;
@@ -620,10 +752,18 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
       }
       failing.findings = handed.map(readableFinding);
       const own = failing.verdict && !/^Rejected:/.test(failing.verdict.summary) ? failing.verdict.summary : undefined;
-      failing.note = (failing===verifier ? 'rejected: ' : failing.note+': ')+clip(own ?? (read.evidence || readableFinding(lead)),90);
+      // A Verifier without a verdict rejected nothing; its own note says so.
+      if (failing.note!==noVerdict) failing.note = (failing===verifier ? 'rejected: ' : failing.note+': ')+clip(own ?? (read.rule&&read.evidence || readableFinding(lead)),90);
     }
     if (last) steps.push(developer,verifier,checks,...ci,merged);
     else steps.push(developer,...[verifier,checks,...ci].filter(step=>step.state!=='todo'));
+    // The case went to the owner instead of a verdict. Nothing broke, so no red cross (a Verifier that ended by itself keeps it).
+    const asked = round.findLast(event=>event.stage==='NeedsOwner')?.detail;
+    if (asked && verifier.state==='failed' && verifier.note===noVerdict && !verifier.verdict && !/Verifier|\b(?:ended|stopped|interrupted|vanished)\b/i.test(asked))
+      Object.assign(verifier,{state:'stopped',note:undefined,findings:undefined,stopReason:'Not judged: a question for you came first.'});
+    // It stopped with a question of its own, which is no failure of the work either.
+    if (asked && resultless && !/\b(?:interrupted|ended|vanished)\b/i.test(asked))
+      Object.assign(developer,{state:'stopped',note:undefined,stopReason:'It stopped with a question for you.'});
     pushHold(round,index);
   });
   /** The ticket waited for the owner: its own step, in sequence, from the hold to the first event the workflow resumed with. */
@@ -632,7 +772,7 @@ function attemptTimeline(all:TimedEvent[][], repairs:Repair[], ciSteps:StepView[
     if (!hold) return;
     const next = all[index+1]?.[0];
     const kind = /re-?plan/i.test(hold.detail??'') ? 're-planning' : /re-?check/i.test(hold.detail??'') ? 'Re-check' : 'a decision';
-    steps.push({name:'Waited for you',state:next?'done':'waiting',owner:true,id:'a'+index+'-owner',at:hold.at,...(next?.at?{end:next.at}:{}),
+    steps.push({name:next?'Waited for you':'Waiting for you',state:next?'done':'waiting',owner:true,id:'a'+index+'-owner',at:hold.at,...(next?.at?{end:next.at}:{}),
       note:(next?'decided: ':'waits for ')+kind});
   }
   return [...steps.filter(step=>step.state!=='todo'),...steps.filter(step=>step.state==='todo')];
@@ -675,10 +815,17 @@ export function currentEvidence(events:TimedEvent[]):TimedEvent[] {
 /** Azure Pipelines runs report their state in GitHub's words too, so only the address tells the services apart. */
 const queuedLabel=(url?:string)=>'Queued on '+(url?.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub');
 
+const noBuildMachine="No build machine has taken it yet. It starts by itself when one is free. If none is before the check's time limit, you are asked.";
+
+/** Minutes without a build machine before the owner hears of it: a computer that restarts is back sooner. */
+const machineGraceMs=5*60_000;
+const noMachineOnline=(pool:string)=>`No build machine of the pool ${pool} is online, so nothing takes this build.`;
+
 function ciLabel(status:string,conclusion?:string,url?:string):string {
   if (status==='queued'||status==='waiting') return queuedLabel(url);
   if (status==='in_progress') return 'CI running';
-  if (status!=='completed'||!conclusion) return status;
+  if (status!=='completed') return 'CI starting';
+  if (!conclusion) return status;
   if (conclusion==='success') return 'passed';
   if (conclusion==='failure'||conclusion==='timed_out') return 'failed';
   return conclusion;
@@ -688,6 +835,40 @@ function ciLabel(status:string,conclusion?:string,url?:string):string {
 const slowCi=(event:TimedEvent)=>event.stage!=='Waiting for CI'&&event.ci?.conclusion==='timed_out'&&
   (event.github?event.github.status!=='completed':event.stage==='CI unavailable');
 const slowCiLabel='took longer than allowed';
+
+/**
+ * The service ended the run without a result, for example because somebody cancelled it. Crucible waits for a new attempt of that run,
+ * which a person starts. A poll that got no answer changes nothing about it. `at` is when it ended, so each time asks anew.
+ */
+function endedCi(run:TimedEvent[]):StepView['ciEnded'] {
+  const last=run.at(-1),url=run.findLast(event=>event.ci?.url)?.ci?.url,known=run.filter(event=>event.ci?.state);
+  const ended=known[known.findLastIndex(event=>event.ci!.state!=='ended')+1];
+  return url&&ended&&last?.stage==='Waiting for CI'?{service:url.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub Actions',at:ended.at,url,
+    ...(last.github?.noMachineTook?{noMachineTook:last.github.noMachineTook}:{})}:undefined;
+}
+
+/** Before a build exists: whether the push arrived, was refused or can't reach the service (`pushProblem` writes these words). */
+function beforeBuild(run:TimedEvent[]):Pick<StepView,'note'|'at'|'pushRefused'|'next'>|undefined {
+  const last=run.at(-1)!,detail=last.detail??'';
+  const refused=/^(GitHub|Azure DevOps) refuses the push: /.exec(detail);
+  if(refused)return {note:refused[1]+' refuses the push',at:last.at,pushRefused:detail,
+    next:"Crucible tries again by itself, so there is nothing to answer here once that is put right. At the check's time limit you are asked for a Re-check."};
+  const failedPush=/^(?:Can't push to (GitHub|Azure DevOps),|Could not push\b|CI publication could not be confirmed)/;
+  if(failedPush.test(detail)){
+    const first=run.slice(run.findLastIndex(event=>!failedPush.test(event.detail??''))+1)[0]!;
+    const service=run.map(event=>failedPush.exec(event.detail??'')?.[1]).findLast(Boolean), since=clock(first.at);
+    return {note:"Can't push"+(service?' to '+service:'')+(since?' since '+since:'')+', trying again',at:first.at,
+      next:(detail.startsWith("Can't push")?'':detail+' ')+"It goes on by itself when the push works. At the check's time limit you are asked."};
+  }
+  const pushed=run.find(event=>event.ci?.state==='pushed');
+  if(pushed){
+    const at=clock(pushed.at);
+    return {note:(at?'Pushed at '+at:'Pushed')+', no build has started yet',at:pushed.at,
+      next:last.ci?.state==='pushed'?"A build normally starts within a minute. If none comes, look at the build's trigger: it has to cover the branches that Crucible pushes. At the check's time limit you are asked.":detail};
+  }
+  // What the service answered instead of a build, and not only that Crucible waits for one.
+  return !detail||last.ci?.state==='starting'?undefined:{note:'CI starting',at:run[0]!.at,next:detail};
+}
 
 function ciRunLink(event:TimedEvent) {
   return {url:event.ci!.url!,note:slowCi(event)?slowCiLabel:event.github?ciLabel(event.github.status,event.github.conclusion,event.ci!.url):
@@ -727,6 +908,8 @@ function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepV
     const url=run.findLast(event=>event.ci?.url)?.ci?.url;
     const pending=last.stage==='Waiting for CI';
     const github=last.github;
+    const stopped=running?endedCi(run):undefined;
+    if(stopped)return {...step,state:'current',neutral:true,at:stopped.at,note:`CI stopped on ${stopped.service}`,runUrl:url,ciEnded:stopped};
     const ciPassed=last.stage==='CI passed'?{ciPassed:true as const}:{};
     if(github){
       const note=slowCi(last)?slowCiLabel:ciLabel(github.status,github.conclusion,last.ci?.url);
@@ -734,15 +917,18 @@ function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepV
       const state=completed&&note==='failed'?'failed':pending&&!completed&&running?'current':'done';
       const started=github.startedAt&&Number.isFinite(Date.parse(github.startedAt))?github.startedAt:undefined;
       return {...step,...ciPassed,state,note,runUrl:url,at:started??last.at,end:completed||!pending?last.at:undefined,
+        ...(state==='current'&&github.status==='queued'&&github.noMachine?{noMachine:github.noMachine}:{}),
         ...(state==='current'&&note==='CI running'||completed&&note==='passed'||state==='failed'?{}:{neutral:true})};
     }
-    const queued=pending&&!!last.ci?.url&&last.detail==='The configured pipeline is waiting for a runner.';
-    const lockWait=pending&&last.detail?.startsWith('waiting for the export lock (')?last.detail:undefined;
-    const active=run.find(event=>event.ci?.url&&event.detail==='The configured pipeline is running.');
-    const unavailable=last.stage==='CI unavailable'||pending&&(!running||last.detail==='The configured pipeline completed without a usable result.');
+    const queued=pending&&!!last.ci?.url&&last.ci.state==='queued';
+    const lockWait=pending&&last.ci?.state==='locked'?last.detail:undefined;
+    const active=run.find(event=>event.ci?.url&&event.ci.state==='running');
+    const unavailable=last.stage==='CI unavailable'||pending&&(!running||last.ci?.state==='unavailable');
+    const waits=pending&&running&&!url&&!lockWait?beforeBuild(run):undefined;
+    if(waits)return {...step,state:'current',neutral:true,...waits};
     const conclusion=last.ci?.conclusion;
-    return {...step,...ciPassed,state:pending&&!unavailable?'current':last.stage==='CI failed'?'failed':'done',at:queued?last.at:active?.at??first.at,end:pending?undefined:last.at,
-      note:pending?(unavailable?'Result unavailable':lockWait??(queued?queuedLabel(last.ci?.url):active?'CI running':'starting')):
+    return {...step,...ciPassed,state:pending&&!unavailable?'current':last.stage==='CI failed'?'failed':'done',at:queued?last.at:active?.at??first.at,end:pending?undefined:last.at,...(pending&&!unavailable&&!active?{neutral:true as const}:{}),
+      note:pending?(unavailable?'Result unavailable':lockWait??(queued?queuedLabel(last.ci?.url):active?'CI running':'CI starting')):
         [slowCi(last)?slowCiLabel:conclusion&&ciLabel('completed',conclusion),last.detail].filter(Boolean).join(' · ')||last.stage,
       runUrl:url,...(unavailable?{neutral:true}:{})};
   });
@@ -751,6 +937,16 @@ function remoteCiSteps(names:string[],events:TimedEvent[],running:boolean):StepV
 const checkResult:Partial<Record<string,CheckRunView['result']>> = {
   CheckPassed:'passed',CheckFailed:'failed',CheckSuperseded:'superseded',Waiting:'waiting',
 };
+
+/** The run of a check on the version before this change, which says nothing about this change's own result. */
+const onOldVersion=(event:TimedEvent)=>/-old-[\da-f-]+$/.test(event.directory);
+
+/** Once a pause is in force no check runs: the one it interrupted starts again after the resume. */
+function haltChecks(step:StepView):void {
+  if (step.state!=='waiting') return;
+  for (const run of step.checkRuns??[]) if (run.result==='running'||run.result==='queued') run.result='waiting';
+  if (step.checkRuns) step.note=step.note?.replace(/ (?:running|queued)$/,' waits');
+}
 
 /** A start and its eventual result describe one invocation, including a re-run of the same check in another directory. */
 function checkExecutions(events:TimedEvent[]):CheckRunView[] {
@@ -764,11 +960,15 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
     const startedAt = check.startedAt ?? (checking?event.at:executions.get(key)?.startedAt);
     executions.set(key,{startedAt,last:event,result});
   }
+  const seen=new Set<string>();
   return [...executions.values()].map(({startedAt,last,result})=>{
     const check = last.check!;
     const name = check.name || (check.tier ? check.tier[0]!.toUpperCase()+check.tier.slice(1)+' check' : `Check ${check.position}`);
     const runMs = check.runMs ?? Date.parse(last.at??'')-Date.parse(startedAt??'');
-    return {name,phase:check.phase,result,...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
+    const place=check.phase+':'+name,again=seen.has(place);
+    seen.add(place);
+    const repeat=onOldVersion(last)?'on the old version':/-fresh-[\da-f-]+$/.test(last.directory)?'in a fresh checkout':again?'run again':undefined;
+    return {name,phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
       ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{}),
       ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{})};
   });
@@ -794,10 +994,22 @@ function verifierStep(events:TimedEvent[]):StepView {
   if (!verdict) return {name:'Verifier',state:'todo'};
   const end = latest(...results.map(event=>event.at),...verifiers.map(event=>event.end));
   return {name:'Verifier',state:verdict.stage==='Verified'?'done':'failed',at:at??verdict.at,end,
-    note:verdict.stage==='Rejected'?'rejected':verdict.stage==='Unavailable'?'no valid verdict':'passed',
+    note:verdict.stage==='Rejected'?'rejected':verdict.stage==='Unavailable'?noVerdict:'passed',
     ...(verdict.verdict?{verdict:verdict.verdict}:{})};
 }
 
+const noResult='ended without a result';
+const sameBefore='The version before this change fails in the same way: ';
+/** One line for a failure that the version before has too. The test that fails, as the usual runners print it, else the check. */
+function failsBefore(output:string,check:string):string {
+  const text=output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
+  const names=[...new Set([...text.matchAll(/^[ \t]*(?:[✖✗×●] |not ok \d+ (?:- )?|FAILED |--- FAIL: )(.+)$/gm)]
+    .map(match=>match[1]!.replace(/\s+[([][\d.]+ ?m?s[)\]]\s*$/,'').replace(/(::\S+) - .*$/,'$1').trim()).filter(name=>name&&!/^failing tests:?$/.test(name)))];
+  const files=[...new Set([...text.matchAll(/(?<![\w@./\\-])(?:[\w@.-]+[\\/])*[\w@.-]+\.(?:test|spec)\.\w+\b/g)].map(match=>match[0]))];
+  const tests=names.filter(name=>!files.includes(name)).map(name=>files.length&&!name.includes('::')?`'${clip(name,120)}'`:clip(name,120));
+  const named=[...(files.length===1?files:[]),...tests.slice(0,2)].join(', ')+(tests.length>2?` and ${tests.length-2} more`:'');
+  return `${sameBefore}${named||files.slice(0,2).join(', ')||`the check ${check}`}.`;
+}
 /** The four delivery steps of one outcome's current round. */
 function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefined):[StepView,StepView,StepView,StepView] {
   const find = (...stages:string[]) => round.filter(event=>stages.includes(event.stage));
@@ -806,12 +1018,16 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   const merged:StepView = {name:'Merged',state:'todo'};
   const working = find('Working')[0], submitted = find('Submitted').at(-1);
   if (working) Object.assign(developer,{state:working.end?'done':'current',at:working.at,end:working.end,neutral:working.end?true:undefined});
+  if (working?.waited) developer.idle = working.waited;
   if (submitted) Object.assign(developer,{state:'done',neutral:undefined,at:developer.at??submitted.at,end:working?.end??submitted.end??submitted.at});
   // The run ended but left no submission the dashboard can read.
   const ended = find('Ended').at(-1);
-  if (ended && !submitted) Object.assign(developer,{state:'failed',end:ended.at,note:'result unavailable'});
-  // The attempt ended in a merge conflict with the moved target: no review ran, and the next repair resolves it.
-  if (find(MERGE_CONFLICT_STAGE).length && developer.state==='done') developer.note = 'merge conflict with the target';
+  if (ended && !submitted) Object.assign(developer,{state:'failed',end:ended.at,note:noResult});
+  // The attempt ended in a merge conflict with the moved target: no review ran, and the next repair resolves it. Its Developer had finished
+  // the work, although a running ticket records no submission for it.
+  const conflict = find(MERGE_CONFLICT_STAGE).at(-1);
+  if (conflict && (developer.state==='done'||developer.state==='current')) Object.assign(developer,{state:'done',neutral:undefined,
+    end:developer.end??conflict.at,note:'merge conflict with the target'});
   // A new submission within the same round can trigger a fresh review and checks against a new base.
   const submittedEvents = round.slice(submitted ? round.lastIndexOf(submitted)+1 : 0);
   // Sent back before any review. Workflows before #869 recorded a refused capture as a rejection in the Developer's own
@@ -829,7 +1045,10 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
   const checkEvents = round.filter(event=>event.check);
   if (checkEvents.length) {
     // A retry replaces the same required check's current state even when it runs in another directory.
-    const currentChecks = submittedEvents.filter(event=>event.check&&(event.stage==='Checking'||checkResult[event.stage]));
+    const ended = new Set(submittedEvents.filter(event=>event.stage!=='Checking'&&checkResult[event.stage]).map(event=>event.directory));
+    // Once the run on the old version has ended, the step says again what this change's own checks said.
+    const currentChecks = submittedEvents.filter(event=>event.check&&(event.stage==='Checking'||checkResult[event.stage])&&
+      !(onOldVersion(event)&&ended.has(event.directory)));
     const states = [...new Map(currentChecks.map(event=>[`${event.check!.phase}:${event.check!.position}`,event])).values()];
     const active = states.findLast(event=>event.stage==='Checking'||event.stage==='Waiting');
     const failed = !active && states.findLast(event=>event.stage==='CheckFailed');
@@ -843,9 +1062,11 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
       const reused = integrating && !currentChecks.some(event=>event.check!.phase==='integration'&&event.stage!=='CheckPassed');
       // Delivery and integration can reuse candidate receipts without emitting a new CheckPassed event.
       const allPassed = last.stage==='CheckPassed' && (finished==='delivered'||!!delivered||
-        lastPositionPassed&&(!check.tier||check.phase==='integration'||reused));
-      Object.assign(checks,{state:failed?'failed':allPassed?'done':'current',at:currentChecks[0]!.at,
-        end:failed||allPassed?last.at:undefined,
+        lastPositionPassed&&(!check.tier||check.phase==='integration'||reused)||
+        // The review ended this attempt: the checks that ran have passed, and no more of them come.
+        verifier.state==='failed'&&states.every(event=>event.stage==='CheckPassed'));
+      Object.assign(checks,{state:failed?'failed':allPassed?'done':'current',at:earliest(...currentChecks.map(event=>event.check!.startedAt))??currentChecks[0]!.at,
+        end:failed||allPassed?last.at:undefined,...(last.stage==='CheckPassed'&&!allPassed?{heldAt:last.at}:{}),
         note:failed?checkLabel(check)+' failed':allPassed?plural(checkRuns.filter(run=>run.result==='passed').length,'check')+' passed':
           last.stage==='Checking'?checkLabel(check)+(check.startedAt?' running':' queued'):last.stage==='Waiting'?'waiting on a prerequisite':
           checkLabel(check)+(last.stage==='CheckSuperseded'?' superseded':' passed')});
@@ -860,7 +1081,7 @@ function deliverySteps(round:TimedEvent[], finished:'delivered'|'blocked'|undefi
     if (!checkEvents.length) checks.note='no check runs recorded';
   }
   if (finished==='blocked') {
-    if (verifier.state==='current') verifier.note='no valid verdict';
+    if (verifier.state==='current') verifier.note=noVerdict;
     for (const step of [developer,verifier,checks,merged]) if (step.state==='current') step.state='failed';
   }
   return [developer,verifier,checks,merged];
@@ -904,7 +1125,7 @@ function afterChecks(facts:OutcomeFacts, goal:Partial<Pick<GoalFacts,'outcomes'|
   const final:StepView = live||reviewing ? {name:FINAL_REVIEW_STEP,id:'after-review',state:'current',at:live?.at,note:'the Verifier reviews all tickets together'}
     : !review ? {name:FINAL_REVIEW_STEP,id:'after-review',state:'todo',note:'after every ticket is checked'}
     : {name:FINAL_REVIEW_STEP,id:'after-review',state:review.pass===true?'done':review.pass===false?'failed':'waiting',at:review.at,end:review.end,
-      note:review.pass ? 'passed'+(review.summary?': '+review.summary:'') : review.pass===false ? 'rejected'+(review.summary?': '+review.summary:'')+(sentBack?' · sends '+sentBack+' back':'') : 'no valid verdict'};
+      note:review.pass ? 'passed'+(review.summary?': '+review.summary:'') : review.pass===false ? 'rejected'+(review.summary?': '+review.summary:'')+(sentBack?' · sends '+sentBack+' back':'') : noVerdict};
   pipeline.splice(mergedAt,0,wait,final);
   const merged = pipeline.at(-1)!;
   if (merged.name==='Merged' && merged.state==='current') {
@@ -920,21 +1141,41 @@ function afterChecks(facts:OutcomeFacts, goal:Partial<Pick<GoalFacts,'outcomes'|
   return {step:'Waiting for the final review',since:checks.end};
 }
 
-/** What the current event means in plain words. */
-
-/** The steps of a ticket that waits for its provider and goes on by itself. */
-const providerWait = /provider (?:limit|connection)/;
 const clock = (value?:string) => valid(value)
   ? new Date(value).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}) : undefined;
-const providerWaitStep = (wait:Pick<TimedEvent,'offline'|'resumeAt'>) => {
-  const resumes = clock(wait.resumeAt);
-  return wait.offline?'waiting for the provider connection'+(resumes?`, next try ~${resumes}`:''):'waiting for provider limit'+(resumes?`, resumes ~${resumes}`:'');
+/** The same with its day, unless that is today: "at 08:09", "on 20 Dec at 08:09". */
+const moment = (value:string|undefined,now:number) => !valid(value) ? ''
+  : (new Date(value).toDateString()===new Date(now).toDateString()?'':' on '+new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short'}))+' at '+clock(value);
+/** What a paused goal says: who paused it, since when, that nothing is wrong or lost, and how to go on. */
+function pausedNext(pause:GoalFacts['pause'],ticket?:string):string {
+  const what=pause?.crucible?'Crucible':'this',time=clock(pause?.since);
+  // A damaged record has the start of time.
+  const since=time&&Date.parse(pause!.since!)>0?' at '+time:'';
+  const who=!pause||pause.by==='unknown'?(pause?.crucible?'Crucible':'This')+' was paused':
+    pause.by==='owner'?'You paused '+what:`The superagent ${pause.by} paused ${what}`;
+  return `${who}${since}. This is no fault, and nothing is lost. To go on, `+
+    (pause?.crucible?'run crucible resume.':`tell your superagent: resume ${ticket??'this goal'}.`);
+}
+/** A workflow writes a time for every time zone; the owner reads it on this computer's clock. */
+const readableTimes = (text:string) => text.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g,
+  at=>new Date(at).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}));
+const providerWaitStep = (wait:Pick<TimedEvent,'offline'|'resumeAt'|'signedOut'|'service'|'cli'>) => {
+  if (wait.service) return `waiting for ${wait.service}`;
+  if (wait.signedOut) return `waiting for the ${cliSignIn[wait.signedOut].name} sign-in`;
+  const resumes = clock(wait.resumeAt), name = wait.cli&&cliSignIn[wait.cli].name;
+  return wait.offline?`waiting for ${name??'the provider connection'}`+(resumes?`, next try ${resumes}`:''):`waiting for ${name?`the ${name}`:'provider'} limit`+(resumes?`, resumes ~${resumes}`:'');
 };
 const finalReviewWait = (wait:TimedEvent) => 'Final review '+providerWaitStep(wait);
 const INTEGRATION_WAITS = {collecting:'Waiting for overlapping tickets',withdrawing:'Leaving joint integration'};
-/** Waits that Crucible ends by itself, so they never ask for the owner. */
-const endsByItself = (step:string) => step==='Waiting for CI' || step===SLOT_WAIT_STEP || providerWait.test(step) || Object.values(INTEGRATION_WAITS).includes(step);
 const resumesByItself = 'Nothing to do; Crucible resumes it automatically.';
+const signInFix = (cli:CliBackend) => `Sign in on the computer that runs Crucible, with this command: ${cliSignIn[cli].command}`;
+/** What a wait for the provider says besides its step. */
+const providerWaitWords = ({detail,cli,service,offline,signedOut,at,resumeAt}:TimedEvent) => ({reason:detail,
+  next:signedOut?signInFix(signedOut)+'. It then goes on by itself.':resumesByItself,
+  wait:{on:signedOut?'sign-in':offline?'connection':'limit',cli:signedOut??cli,service,since:at,resumeAt} satisfies Wait});
+const slotWaitWords = ({reason}:{reason:string}) => ({reason:capital(reason),next:'Nothing to do; it starts when a place is free.',wait:{on:'place'} satisfies Wait});
+/** A path or a file name keeps its first letter: on Linux the other name is another file. `needLine` in view.js does the same. */
+const capital = (text:string) => /^\S*(?:[\\/]|\.\w)/.test(text) ? text : text.charAt(0).toUpperCase()+text.slice(1);
 
 /** One row per review: the attempt that led to it, the verdict, and what differs (the evidence) first. */
 function reviewRounds(steps:StepView[]):ReviewRound[] {
@@ -948,10 +1189,10 @@ function reviewRounds(steps:StepView[]):ReviewRound[] {
     if (!judged) continue;
     const pass = step.state==='done';
     const lead = step.findings?.find(item=>!/^Stopped after/.test(item)) ?? step.verdict?.points[0];
-    const evidence = lead ? (/^Invariant \d+ \([^)]*\) [^:]+: /.exec(lead) ? lead.replace(/^Invariant \d+ \([^)]*\) [^:]+: /,'') : lead) : undefined;
+    const evidence = lead?.replace(/^(?:Invariant \d+ \([^)]*\)|Your rule \S+ is) [^:]+: /,'');
     const own = step.verdict && !/^Rejected:/.test(step.verdict.summary) ? step.verdict.summary : undefined;
     const summary = own ?? (isCheck ? (step.note??'Checks failed') : pass ? 'Passed' : evidence ? clip(evidence,160) : 'Rejected without findings');
-    const classes=isCheck?step.checkRuns?.filter(check=>check.result==='failed').map(check=>check.name):step.verdict?.rejectionClasses;
+    const classes=isCheck?step.checkRuns?.filter(check=>check.result==='failed'&&check.repeat!=='on the old version').map(check=>check.name):step.verdict?.rejectionClasses;
     reviews.push({review:reviews.filter(item=>item.by===(isCheck?'Checks':'Verifier')).length+1,pass,by:isCheck?'Checks':'Verifier',at:step.at,end:step.end,summary,
       ...(!pass&&classes?.length?{rejectionClasses:[...new Set(classes)]}:{}),
       ...(evidence&&!pass?{evidence}:{}),...(step.rule?{rule:step.rule}:{}),...(step.findings?.length?{findings:step.findings}:{}),
@@ -968,22 +1209,28 @@ function memoryByRole(records:(readonly [string,CodebaseMemoryUsage])[]):Record<
     [role,sumCodebaseMemoryUsage(entries.map(([,usage])=>usage))!]));
 }
 
+/** The Verifier's run ended, but its answer could not be used: neither an approval nor a rejection. */
+export const noVerdict='gave no verdict, so the work is neither approved nor rejected';
+
 function ticketCheckStep(facts:OutcomeFacts):StepView|undefined{
   const check=facts.needChecks?.at(-1);
   if(!check)return;
   const label={'still-needed':'Still needed','already-done':'Already done','partly-done':'Partly done',superseded:'Superseded',unchecked:'Could not confirm'}[check.outcome];
+  const detail=check.detail&&readableText(check.detail);
+  if(check.outcome==='unchecked')return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,neutral:true,
+    note:`Crucible could not check whether the target already has this, so the work goes on as planned.${detail?' '+detail:''}`};
   const evidence=check.covered.map(({index,path,reason})=>`${facts.acceptance?.[index]??`Criterion ${index+1}`} (${path}) — ${reason}`);
   const planning=facts.needChecks?.[0];
-  const note=[`${label}${check.commit?` at ${check.commit.slice(0,12)}`:''}`,
-    ...evidence,check.detail,check.replacement&&`${check.replacement.url} — ${check.replacement.quote}`,
+  const note=[`${label}${check.commit?` at ${check.commit.slice(0,8)}`:''}`,
+    ...evidence,detail,check.replacement&&`${check.replacement.url} — ${check.replacement.quote}`,
     check.outcome==='partly-done'&&check.applied?`Acceptance at dispatch: ${check.remaining.join(' · ')}`:undefined,
-    check.phase==='dispatch'&&planning?.phase==='planning'?`At planning: ${planning.detail??planning.outcome.replaceAll('-',' ')}`:undefined,
+    check.phase==='dispatch'&&planning?.phase==='planning'?`At planning: ${planning.detail&&readableText(planning.detail)||planning.outcome.replaceAll('-',' ')}`:undefined,
   ].filter(Boolean).join('\n');
-  return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,note,...(check.outcome==='unchecked'?{neutral:true}:{})};
+  return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,note};
 }
 
-export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'target'|'pausedAt'|'ciChecks'|'closedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'|'unread'>>,
-  titles:Map<string,string>, settled:Set<string>):OutcomeView {
+export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'pause'|'target'|'pausedAt'|'ciChecks'|'closedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'|'unread'>>,
+  titles:Map<string,string>, settled:Set<string>, readAt=Date.now()):OutcomeView {
   const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
     [[event.detail,event] as const]:[])).values()];
   const related:StepView[] = [...facts.relatedSteps??[],...contention.map(event=>({name:SHARED_CHECK_STEP,state:'done' as const,at:event.at,note:event.detail}))];
@@ -1100,10 +1347,14 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(observedGuardDenials?{observedGuardDenials}:{})};
   const rules:Rule[] = [];
   const verifiedTarget=check?.outcome==='already-done'&&check.applied;
+  const nothingChanged=!!(facts.unchanged||merge?.base&&merge.base===merge.candidate)&&!verifiedTarget;
   const timeline = confirmed ? all : all.map(round=>Object.assign(round.filter(event=>event.stage!=='Delivered'),{continued:round.continued,resumed:round.resumed}));
   if (confirmed&&observedDelivery&&!merge) timeline.at(-1)?.push({stage:'Delivered',directory:'',at:goal.closedAt});
-  const pipeline = (receipt==='Superseded'?ciSteps:attemptTimeline(timeline,facts.repairs,ciSteps,confirmed?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules))
-    .filter(step=>!verifiedTarget||step.name!=='Developer'&&step.name!=='Merged');
+  const pipeline = (receipt==='Superseded'?ciSteps:attemptTimeline(timeline,facts.repairs,ciSteps,confirmed?'delivered':blocked?'blocked':undefined,facts.stop?.findings,rules,goal.target))
+    .filter(step=>!verifiedTarget||step.name!=='Developer'&&step.name!=='Merged')
+    .filter(step=>!(confirmed&&nothingChanged)||step.name!=='Merged');
+  const branch=facts.landing?.main&&facts.landing.main!==goal.target?{label:'On '+goal.target,main:facts.landing.main}:undefined;
+  if(branch)for(const step of pipeline)if(step.name==='Merged')Object.assign(step,{label:branch.label,...(step.state==='done'?{note:`${branch.main} is unchanged`}:{})});
   // A finished owner hold names what was decided: the first line of the decision taken during the hold (#677).
   for(const step of pipeline)if(step.owner&&step.note==='decided: a decision'){
     const at=(value?:string)=>Date.parse(value??'');
@@ -1115,10 +1366,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const scope=ticketCheckStep(facts);
   if(scope)pipeline.unshift(scope);
   const closeFailure=facts.trackerCloseFailure;
-  const closeLabel=closeFailure?.satisfied?'Satisfied, tracker close failed':'Tracker close failed';
-  // The tracker's own words stay as they are.
-  const closeFailed=closeFailure&&`${closeLabel}. ${closeFailure.reason.replace(/\.$/,'')}. Crucible keeps trying.`;
-  if(closeFailure)pipeline.push({name:closeLabel,state:'failed',at:closeFailure.at,note:closeFailure.reason});
+  // Plain words for the lists; the tracker's own words stay on the step, below them.
+  const closeFailed=closeFailure&&trackerStillOpen(facts.ticket?.url,closeFailure.reason,closeFailure.nextTry);
+  if(closeFailure&&closingSignedOut(closeFailure.reason))Object.assign(base,{closeSignIn:closingService(facts.ticket?.url,closeFailure.reason)});
+  if(closeFailure)pipeline.push({name:'Closing the ticket',state:'waiting',at:closeFailure.at,note:`${closeFailed}\n${closeFailure.reason}`});
   for (const step of related) {
     const before = pipeline.findIndex(other=>other.state==='todo'||!!(step.at&&other.at&&other.at>step.at));
     pipeline.splice(before<0?pipeline.length:before,0,{...step});
@@ -1132,6 +1383,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       goal.status==='FAILED'?'The run failed.':undefined);
   for (const step of pipeline) {
     if (step.state!=='current') continue;
+    // Its checks had all passed when the attempt ended: the wait after the last one belongs to no check.
+    if (step.name==='Checks'&&step.heldAt&&(needs||!running||step!==newest&&!step.id?.startsWith(activeDelivery))) {
+      Object.assign(step,{state:'done',end:step.heldAt,note:plural(step.checkRuns?.filter(run=>run.result==='passed').length??0,'check')+' passed'});
+      continue;
+    }
     const active=step===newest||step.id?.startsWith('ci-')||step.id?.startsWith(activeDelivery)||related.some(item=>item.id===step.id&&item.name===step.name);
     if(active&&running&&!facts.cancelled&&!needs)continue;
     if(active&&!handLanding&&!confirmed&&!running&&(stopReason||receipt!=='Delivered')){
@@ -1174,10 +1430,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     return {text,...(met?{met:met[reviewedIndex]===true}:lastVerdict?.pass||confirmed?{met:true}:{})};
   });
   Object.assign(base,checklist?.length?{checklist}:{},lastVerdict?.invariants?{invariants:lastVerdict.invariants}:{},lastVerdict?.outOfScope?{invariantsOutOfScope:lastVerdict.outOfScope}:{},facts.checkTime?{checkTime:facts.checkTime}:{});
-  const hold = () => {for (const step of pipeline) if (step.state==='current') step.state = 'waiting';};
+  const hold = (since?:string) => {for (const step of pipeline) if (step.state==='current') Object.assign(step,{state:'waiting',...(since?{heldAt:since}:{})});};
   const approvalWait = (asked:Approval):OutcomeView => {
     const until = clock(asked.until);
-    hold();
+    hold(asked.at);
     return {...base,state:'waiting',step:`${asked.role} waiting for your approval`,since:asked.at,pipeline,approval:asked,tail:facts.tail,
       reason:`${asked.role} asks: ${asked.command ?? 'approval'}`+(asked.reason?` (${asked.reason})`:''),
       next:asked.answered?`Your ${asked.answered==='accept'?'approval':'decline'} was sent; the worker applies it within seconds.`:
@@ -1191,15 +1447,30 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       last?.stage==='NeedsOwner'&&facts.events.at(-2)?.stage==='Waiting for repository');
     const waitingForRunner=ci?.stage==='CI unavailable'&&ci.ci?.conclusion==='queued';
     const missingStep=needs.reason.startsWith(missingProjectCheckStep+'. ');
+    const alsoOld=/[Tt]he (?:old version|version before) fails (.+?) (?:the same way,|in the same way\.)/.exec(needs.reason)?.[1];
+    const outside=needs.outside??needs.ask?.outside??(alsoOld?`Make ${alsoOld} pass on ${goal.target}, where it fails too.`
+      :/Restore the missing tool or dependencies/.test(needs.reason)?'Restore the missing tool or dependencies.':undefined);
+    // The hold counts the limit it reached; the page counts every repair of the ticket.
+    const counted=needs.reason.replace(/^Stopped after (\d+) repair rounds?/,(_all,count)=>'Stopped after '+plural(Math.max(repairCount,Number(count)),'repair round'));
+    // The failure is not this change's: one line says so and names it. Its output stands once, folded, under Findings.
+    const reason=alsoOld?(/^Repairs wait, because the work changes [^.]+\. /.exec(needs.reason)?.[0]??'')+failsBefore([needs.reason,...needs.findings??[]].join('\n'),alsoOld):counted;
+    const printed=(line:string)=>line.includes('Its output ends:'),output=alsoOld?needs.findings?.find(printed):undefined;
+    const findings=alsoOld?needs.findings?.filter(line=>!needs.reason.includes(line)&&!printed(line)):needs.findings;
+    // The Verifier judged nothing, because what it needs is not there: no failure of the work (#1244).
+    const unjudged=needs.goOn&&!needs.conflicts?pipeline.findLast(step=>step.name==='Verifier'&&step.state==='failed'&&!step.verdict):undefined;
+    if(unjudged)Object.assign(unjudged,{state:'stopped',note:undefined,stopReason:'Not judged yet: something outside the code is missing.'});
+    // Where triage named what to put right, that is what it asks for: a question beside it only asks for a yes (portal fault 309).
     return {...base,state:'waiting',step:missingStep?missingProjectCheckStep:needs.publication||repositoryWait||ci?'Waiting for your Re-check':'Waiting for your decision',since:holdEvent?.at??last?.at,pipeline,
-      reason:needs.reason,needsOwner:needs.kind,...(needs.ask?{ask:needs.ask}:{}),...(needs.id?{hold:needs.id}:{}),
+      reason,needsOwner:needs.kind,...(outside?{outside}:{}),...(outside&&(needs.inRepository??needs.ask?.inRepository)?{repairOn:goal.target}:{}),...(needs.ask?{ask:{...needs.ask,question:readableTimes(needs.ask.outside??needs.ask.question)}}:{}),...(needs.id?{hold:needs.id}:{}),
       ...(needs.publication?{publicationHold:true}:needs.resumeCondition?{finalReviewResumeCondition:needs.resumeCondition}:{}),
-      ...(needs.rulingRefused?{rulingRefused:true as const}:{}),...(needs.recheckWithheld?{recheckWithheld:true as const}:{}),
-      ...(needs.class?{holdClass:needs.class}:{}),...(needs.findings?.length?{holdFindings:needs.findings}:{}),
+      ...(needs.rulingRefused?{rulingRefused:true as const}:{}),...(needs.recheckWithheld?{recheckWithheld:true as const}:{}),...(needs.goOn?{goOn:true as const}:{}),
+      ...(needs.conflicts?.length?{conflicts:needs.conflicts,...(needs.conflictRules?{conflictRules:needs.conflictRules}:{}),...(needs.lastAnswer?{lastAnswer:needs.lastAnswer}:{})}:{}),
+      ...(needs.class?{holdClass:needs.class}:{}),...(findings?.length?{holdFindings:findings}:{}),...(output?{findings:[readableFinding(output)]}:{}),
       next:missingStep?needs.reason.slice(missingProjectCheckStep.length+2):replacement?'Choose whether to close this ticket or run its original acceptance.':waitingForRunner?'Choose Re-check when a CI runner is available.':
-        needs.publication?needs.resumeCondition:repositoryWait?'Once the blocking goal ends, choose Re-check to retry publication.':
-        needs.resumeCondition?'Re-check runs the final review again on the same candidate.':needs.kind==='recheck'?'Re-check runs its checks again on the same candidate; the tickets waiting for it continue in this goal.'
-        :'Amend the ticket (the Orchestrator can split or narrow it); it then continues in this goal.'};
+        needs.publication?readableText(needs.resumeCondition??''):repositoryWait?'Once the request in the way has ended, choose Re-check to deliver again.':
+        needs.goOn&&!needs.conflicts?'Choose Go on once it is there. The same work then continues.':
+        needs.resumeCondition?'Re-check runs the final review again on the same work.':needs.kind==='recheck'?'Re-check runs its checks again on the same work. The tickets that wait for it then go on.'
+        :'Answer with what should change in the ticket, or let the Orchestrator split it or make it smaller. The work then goes on.'};
   };
   if(handLanding){
     const waiting=active&&(pendingApproval?approvalWait(pendingApproval):needs&&decisionWait(needs));
@@ -1218,12 +1489,21 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (confirmed) {
     const at = latest(...facts.events.map(event=>event.at));
     const deliveredAt=facts.deliveredAt??at??goal.closedAt;
-    if(closeFailure)return {...base,state:'delivered',step:closeLabel,since:at??closeFailure.at,deliveredAt,pipeline,headline:closeFailed};
-    const headline = (facts.deliveryMatch==='patch'?'Delivered (landed by hand)':facts.deliveryMatch==='squash'?'Delivered to '+goal.target+' (squash-merged)':verifiedTarget?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
-      +(repairCount?' after '+plural(repairCount,'repair round'):'')+'.';
-    return {...base,state:'delivered',step:verifiedTarget?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(narrowed?{narrowed}:{})};
+    const clash = facts.repairs.findLast(repair=>repair.target)?.target;
+    const headline = (facts.deliveryMatch==='patch'?'Delivered (landed by hand)':facts.deliveryMatch==='squash'?'Delivered to '+goal.target+' (squash-merged)':verifiedTarget||nothingChanged?'Already satisfied on '+goal.target:'Delivered to '+goal.target)
+      +(repairCount&&!nothingChanged?' after '+plural(repairCount,'repair round'):'')+'.'+(nothingChanged?' Nothing had to change.':'')
+      +(clash&&!nothingChanged?` ${goal.target} had changed meanwhile, ${joined(clash,'and both changes touched the same place')}.`:'')
+      +(branch?` ${branch.main} is unchanged.`:'')
+      +(nothingChanged||facts.landing?.pushed===undefined?'':facts.landing.pushed?' Pushed to origin.':' It is on this computer, not pushed yet.')
+      +(closeFailed?' '+closeFailed:'');
+    return {...base,state:'delivered',step:verifiedTarget||nothingChanged?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(narrowed?{narrowed}:{})};
   }
-  if(facts.cancelled)return {...base,state:'stopped',step:'Cancelled',cancelled:true,since:last?.at,pipeline};
+  if(facts.cancelled){
+    const {by,at}=facts.cancellation??{},change=facts.events.findLast(event=>event.candidate&&event.candidate!==event.base)?.candidate;
+    const headline=`Cancelled${calledOffBy(by)}${moment(at,readAt)}. Nothing was merged.`+
+      (facts.ticket?` ${facts.ticket.label} is left open on ${trackerName(facts.ticket.url)}.`:'')+(change?` The unfinished change is commit ${change.slice(0,8)}.`:'');
+    return {...base,state:'stopped',step:'Cancelled',cancelled:true,...(by?{cancelledBy:by}:{}),...(at?{cancelledAt:at}:{}),since:at??last?.at,pipeline,headline};
+  }
   if (receipt==='Completed') return {...base,state:'stopped',step:'Report ready',since:last?.at,pipeline};
   // A ticket that never ran because a prerequisite stopped is not blocked itself; goalView names what it waits for.
   if (blocked && facts.receipt?.blockedBy?.length && !facts.events.length)
@@ -1236,8 +1516,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if (blocked) {
     const waiting = facts.receipt?.waiting;
     const findings = facts.stop?.findings?.length ? facts.stop.findings : undefined;
-    const rounds = /^Stopped after (\d+) repair rounds/.exec(findings?.[0]??'')?.[1];
-    const reason = waiting?.reason ?? (rounds ? `Still rejected after ${rounds} repair rounds: ${findings![1] ?? 'see the findings'}` : facts.receipt?.reason ??
+    const rounds = /^Stopped after (\d+) repair rounds?/.exec(findings?.[0]??'')?.[1];
+    const reason = waiting?.reason ?? (rounds ? `Still rejected after ${plural(Number(rounds),'repair round')}: ${findings![1] ?? 'see the findings'}` : facts.receipt?.reason ??
       (facts.stop?.status==='rejected'?'The Verifier rejected the change.':
       facts.stop?.failure ?? findings?.[0] ?? 'Stopped before delivery; no cause was recorded.'));
     const next = waiting?.resumeCondition ?? facts.stop?.resumeCondition ??
@@ -1245,13 +1525,13 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const rejections = reviews.filter(review=>!review.pass), last = reviews.at(-1);
     const sameRule = repeated && repeated.times===rejections.length && rejections.length>1;
     const lastFinding = last && !last.pass && last.evidence ? ' Last finding: '+clip(last.evidence,240) : '';
-    const stated = Number(/Stopped after (\d+) repair rounds/.exec((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''))?.[1]??0);
-    const capped = repairCount && /Stopped after \d+ repair rounds/.test((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''));
+    const stated = Number(/Stopped after (\d+) repair rounds?/.exec((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''))?.[1]??0);
+    const capped = repairCount && /Stopped after \d+ repair rounds?/.test((findings??[]).join(' ')+' '+(waiting?.reason??facts.receipt?.reason??''));
     const headline = sameRule
-      ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the Verifier rejected '+(rejections.length===reviews.length?'all ':'')+rejections.length+' reviews for the same invariant, '+repeated!.rule.replace(/^(Invariant \d+): (.*)$/,'$1 ($2)')+'.'+lastFinding
+      ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': '+(rejections.length===reviews.length?'all ':'')+rejections.length+' reviews found the same rule broken, '+repeated!.rule.replace(/^((?:Invariant|Rule) \S+): (.*)$/,'$1 ($2)')+'.'+lastFinding
       : repairCount && last && !last.pass ? 'Blocked after '+plural(Math.max(repairCount,stated),'repair round')+': the last review rejected it: '+clip(last.summary,200)+(last.summary===last.evidence?'':lastFinding)
       : 'Blocked: '+clip(readableText(reason),240);
-    const cause = [capped?'repair cap':undefined,repeated?.rule.replace(/:.*/,'')].filter(Boolean).join(', ') || clip(readableText(reason),60);
+    const cause = [capped?'no repairs left':undefined,repeated?.rule.replace(/:.*/,'')].filter(Boolean).join(', ') || clip(readableText(reason),60);
     const ci=facts.events.findLast(event=>event.ci);
     const ciFailed=ci?.stage==='CI failed'&&!facts.events.slice(facts.events.lastIndexOf(ci)+1).some(event=>
       event.stage==='Verified'||event.stage==='CheckFailed');
@@ -1265,23 +1545,33 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       facts.deliveryMatch==='missing'||landedCandidate?'Delivery not confirmed':'Not delivered',pipeline};
   }
   const waitingToStart = !facts.events.length && !facts.started && !needs;
-  if (facts.paused || (goal.paused && !waitingToStart)) return hold(), {...base,state:'waiting',step:facts.pausing||goal.paused==='pausing'?'Pausing':'Paused',pipeline,
-    ...(goal.pausedAt?{since:goal.pausedAt}:{}),
-    next:'Resume through the Orchestrator.'};
+  if (facts.paused || (goal.paused && !waitingToStart)) {
+    const step = pipeline.findLast(step=>step.state==='current'), view = {...base,state:'waiting' as const,pipeline,...(goal.pausedAt?{since:goal.pausedAt}:{})};
+    const next = pausedNext(goal.pause,facts.ticket?.label);
+    if (!facts.pausing && goal.paused!=='pausing') return hold(goal.pausedAt), pipeline.forEach(haltChecks), {...view,step:'Paused',next};
+    // A pause takes hold only once the agent or check at work has ended.
+    const checking = step?.checkRuns?.some(run=>run.result==='running');
+    const agent = !checking&&facts.workerActive ? step&&['Developer','Verifier'].includes(step.name) ? step.name : facts.tail?.role : undefined;
+    const pausing = checking ? 'Runner' : agent ?? 'Crucible';
+    if (!agent) hold(goal.pausedAt);
+    // A pause of the request lets it finish. A pause of one ticket or of all of Crucible stops it.
+    const ends = !facts.pausing&&!goal.pause?.crucible ? checking ? 'finishes' : 'finishes its step' : 'stops';
+    return {...view,step:'Pausing',pausing,next:(agent||checking?`The ${agent??'running check'} ${ends}, then nothing more starts. `:'')+next};
+  }
   if (facts.approval) return approvalWait(facts.approval);
   if (facts.prompt) {
-    hold();
+    hold(facts.prompt.at);
     return {...base,state:'waiting',step:`${facts.prompt.role} waiting at a terminal prompt`,terminalPrompt:true,since:facts.prompt.at,pipeline,tail:facts.tail,
       reason:`The ${facts.prompt.role.toLowerCase()} terminal shows a ${facts.prompt.kind} prompt that Crucible cannot answer.`,
       next:'Open the worker terminal and answer it there.'};
   }
   const limit = facts.receipt?.waiting;
   const waitingLast = last?.stage==='Waiting' ? last : undefined;
-  if (limit?.resumeAt || waitingLast?.resumeAt || /provider (usage )?limit/i.test(waitingLast?.detail??'')) {
-    const step = providerWaitStep({offline:waitingLast?.offline,resumeAt:limit?.resumeAt ?? waitingLast?.resumeAt});
-    hold();
-    return {...base,state:'waiting',step:step.charAt(0).toUpperCase()+step.slice(1),since:last?.at,pipeline,
-      reason:limit?.reason ?? last?.detail,next:resumesByItself};
+  if (limit?.resumeAt || waitingLast?.resumeAt || waitingLast?.offline || waitingLast?.signedOut || waitingLast?.cli || /provider (usage )?limit/i.test(waitingLast?.detail??'')) {
+    const step = providerWaitStep({offline:waitingLast?.offline,signedOut:waitingLast?.signedOut,cli:waitingLast?.cli,resumeAt:limit?.resumeAt ?? waitingLast?.resumeAt});
+    hold(last?.at);
+    return {...base,state:'waiting',step:capital(step),since:last?.at,pipeline,
+      ...providerWaitWords({...last!,detail:limit?.reason ?? last?.detail})};
   }
   if (waitingToStart) {
     const waits = facts.dependencies.filter(key=>!settled.has(key));
@@ -1293,16 +1583,19 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   }
   // A running ticket's workflow states its own step (#972); events are read only for tickets of older workers.
   const reported = facts.status?.state==='running' ? facts.status : undefined;
-  const now = reported ? {step:reported.step,...(reported.since?{since:reported.since}:{})}
-    : currentStep(last?.stage==='Delivered' ? undefined : last,attempts(all)-1,goal.target);
+  const observed = currentStep(last?.stage==='Delivered' ? undefined : last,all,goal.target);
+  // The workflow stamps few of its events, so the time often comes from the receipts. Several Verifiers are one review, which began with the first.
+  const since = observed.step==='Verifier reviewing' ? pipeline.findLast(step=>step.name==='Verifier'&&step.state==='current')?.at ?? observed.since : observed.since;
+  // Workflows of older releases still say "round" for the repair number. An answer starts a fresh allowance, but the page counts every repair.
+  const now = {step:reported?.step.replace(/^Developer repairing \((?:round|repair) (\d+)/,(_all,count)=>'Developer repairing (repair '+Math.max(repairCount,Number(count))) ?? observed.step,since:reported?.step===observed.step ? latest(reported.since,since) : reported?.since ?? (reported?.step===FINAL_REVIEW_STEP ? undefined : since)};
   if (needs) return decisionWait(needs);
   const phaseAfterChecks = (after:ReturnType<typeof afterChecks>):OutcomeView|undefined => after?.step ? {...base,state:after.wait?'waiting':'running',step:after.step,since:after.since,
-    pipeline,checked:true,tail:after.tail??facts.tail,...(after.wait?{reason:after.wait.detail,next:resumesByItself}:{})} : undefined;
+    pipeline,checked:true,tail:after.tail??facts.tail,...(after.wait?providerWaitWords(after.wait):{})} : undefined;
   if (holdCleared && holdEvent && last && (last.stage==='NeedsOwner'||last.stage==='Waiting'||last.stage==='Checking'&&!last.check?.startedAt) &&
     facts.events.slice(facts.events.lastIndexOf(holdEvent)+1).every(event=>event.stage==='Waiting'||event.stage==='Checking')) {
     hold();
     const ownerStep = pipeline.findLast(step=>step.owner);
-    if (ownerStep?.state==='waiting') Object.assign(ownerStep,{state:'done',note:answer?.title??'Hold cleared',end:answer?.at});
+    if (ownerStep?.state==='waiting') Object.assign(ownerStep,{name:'Waited for you',state:'done',note:answer?.title??'Hold cleared',end:answer?.at});
     // The answer started the final review again (#1137).
     const review = reachedFinalReview(facts,goal) ? phaseAfterChecks(afterChecks(facts,goal,pipeline)) : undefined;
     if (review) return review;
@@ -1310,16 +1603,38 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     return {...base,...progress,state:'waiting',resumingAfterHold:true,pipeline,next:'Crucible resumes it automatically.',tail:facts.tail};
   }
   const activeCi=ciSteps.find(step=>step.state==='current');
-  if (activeCi) return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:last?.ci?last.detail:undefined};
+  if(activeCi?.ciEnded){
+    const {service,at,url,noMachineTook:none}=activeCi.ciEnded;
+    const again=service==='Azure Pipelines'?'Rerun failed jobs':'Re-run all jobs';
+    return {...base,state:'waiting',step:activeCi.note!,since:at,pipeline,ciEnded:`${url}@${at}`,
+      reason:none?`No build machine took it, so Azure DevOps gave up (${url}).`:`The run on ${service} was cancelled or lost before it had a result (${url}).`,
+      next:`${none?`Start a build machine of ${none.pool?`the pool ${none.pool}`:'its pool'}, then run it again there`:`Open that run on ${service} and run it again there`} (${again}). Don't start a new one, because Crucible follows that run. It then goes on by itself. Without that the check stops at its time limit.`};
+  }
+  if(activeCi?.pushRefused)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,ciEnded:`push@${leaf(last!.directory)}`,
+    reason:activeCi.pushRefused,next:activeCi.next};
+  if (activeCi?.noMachine) {
+    const {pool,since}=activeCi.noMachine, next="It starts when one is on again. At the check's time limit you are asked.";
+    if(readAt-Date.parse(since)>=machineGraceMs)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,
+      ciEnded:`machine@${activeCi.runUrl}@${since}`,reason:noMachineOnline(pool),next:'Switch one on. The build then starts by itself, and there is nothing to answer here.'};
+    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:noMachineOnline(pool)+' '+next,next:noMachineOnline(pool)+' '+next};
+  }
+  if (activeCi) {
+    const next=activeCi.note===queuedLabel(activeCi.runUrl)?noBuildMachine:activeCi.next;
+    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:next??(last?.ci?last.detail:undefined),...(next?{next}:{})};
+  }
   if(integration&&integrationName){
     if(integration.state==='integrating')return {...base,state:'running',step:integrationName,since:integration.startedAt,pipeline};
     if(integration.state==='collecting'||integration.state==='withdrawing')
-      return {...base,state:'waiting',step:integrationName,since:integration.startedAt,pipeline,next:resumesByItself};
+      return {...base,state:'waiting',step:integrationName,since:integration.startedAt,pipeline,next:resumesByItself,
+        wait:{on:integration.state==='collecting'?'tickets':'merge'}};
   }
   if (last?.stage==='Waiting for repository') return {...base,state:'waiting',...now,pipeline,reason:last.detail};
-  if (facts.slotWait) return {...base,state:'waiting',step:SLOT_WAIT_STEP,since:facts.slotWait.since,pipeline,
-    reason:facts.slotWait.reason.charAt(0).toUpperCase()+facts.slotWait.reason.slice(1),next:'Nothing to do; it starts when a place is free.'};
+  // While the budget holds it, withCostHolds says so. Without a hold the owner released it already, and nothing is asked (portal fault 319).
+  if (last?.stage===BUDGET_WAIT_STAGE) return {...base,state:'waiting',step:'Waiting to resume',since:now.since,resumingAfterHold:true,pipeline,next:resumesByItself};
+  if (facts.slotWait) return {...base,state:'waiting',step:SLOT_WAIT_STEP,since:facts.slotWait.since,pipeline,...slotWaitWords(facts.slotWait)};
   if (facts.activityWait) return {...base,state:'running',step:now.step+' · waiting for the Temporal worker',since:facts.activityWait,pipeline,tail:facts.tail};
+  // Crucible does this itself: nobody is asked. Older workers report it as a wait.
+  if (last?.stage==='Waiting'&&oldVersionRun.test(last.detail??'')) return {...base,state:'running',step:observed.step,since:now.since,pipeline};
   if (last?.stage==='Waiting') return {...base,state:'waiting',...now,pipeline,reason:last.detail,
     next:'Crucible retries when the prerequisite changes.',tail:facts.tail};
   const after = afterChecks(facts,goal,pipeline), phase = phaseAfterChecks(after);
@@ -1327,23 +1642,48 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   return {...base,state:'running',...now,pipeline,...(after?{checked:true as const}:{}),tail:facts.tail};
 }
 
+const plannerWaits='Starting the Orchestrator';
+const trackerName=(url?:string)=>url?.startsWith('https://dev.azure.com/')?'Azure DevOps':url?.startsWith('https://github.com/')?'GitHub':'the tracker';
+
+const closingService=(url:string|undefined,reason:string)=>!url&&/\baz boards\b/.test(reason)?'Azure DevOps':trackerName(url);
+const closingSignedOut=(reason:string)=>!serviceUnreachable(reason)&&/is not signed in/.test(reason);
+const trackerSignedOut=(service:string)=>`the ${service==='Azure DevOps'?'Azure':'GitHub'} CLI is not signed in on the computer that runs Crucible. Sign in there with ${service==='Azure DevOps'?'az login':'gh auth login'}.`;
+
+/** Why a delivered ticket is still open in its tracker, without the command's own output. */
+export function trackerStillOpen(url:string|undefined,reason:string,nextTry?:string):string {
+  const again=valid(nextTry)?`Crucible tries again at ${clock(nextTry)}.`:'Crucible keeps trying.';
+  const service=closingService(url,reason),azure=service==='Azure DevOps';
+  const open=`The ${azure?'work item':'issue'} on ${service} is still open because `;
+  if(serviceUnreachable(reason))return `${open}${service} can't be reached. ${again}`;
+  if(closingSignedOut(reason))return `${open}${trackerSignedOut(service)} ${again}`;
+  return `${open}${service} did not accept closing it. ${again}`;
+}
+
+
 function planningStep(goal:GoalFacts):StepView {
   const first = goal.turns[0]?.at, last = goal.turns.at(-1);
   const turns = goal.turns.length;
   const note = turns===1?'1 Orchestrator turn':turns+' Orchestrator turns';
-  if (goal.pending && !goal.planningClosed) return {name:'Planning',state:'current',at:first,note};
+  // Between two turns the planner waited for the owner.
+  const waited = goal.turns.reduce((sum,turn,index)=>sum+Math.max(0,Date.parse(goal.turns[index+1]?.at??'')-Date.parse(turn.end??'')||0),0);
+  const idle = waited?{idle:waited}:{};
+  if (goal.pending && !goal.planningClosed) return goal.plannerWait?{name:'Planning',state:'waiting',at:goal.plannerWait.at,...idle,note:providerWaitStep(goal.plannerWait)}:goal.plannerSlot?{name:'Planning',state:'waiting',at:goal.plannerSlot.since,...idle,note:SLOT_WAIT_STEP}:goal.plannerWaits?{name:'Planning',state:'current',neutral:true,at:last?.at,note:plannerWaits}:{name:'Planning',state:'current',at:first,...idle,note};
   if (!goal.admitted && goal.caseHold?.exhausted)
-    return {name:'Planning',state:'waiting',at:first,end:last?.end,note:'waiting for your dispatch decision'};
+    return {name:'Planning',state:'waiting',at:first,end:last?.end,...idle,note:'waiting for your dispatch decision'};
   if (!goal.admitted && !goal.deliveryStartProblem &&
     goal.lastSpeaker==='assistant' && !goal.noWork && goal.ownerPending!==false)
-    return {name:'Planning',state:'waiting',at:first,end:last?.end,note:goal.ready?'waiting for your go':'waiting for your reply'};
-  return {name:'Planning',state:turns||goal.admitted?'done':'todo',at:first,end:last?.end??goal.startedAt,note:turns?note:undefined};
+    return {name:'Planning',state:'waiting',at:first,end:last?.end,...idle,note:goal.ready?'waiting for your go':'waiting for your reply'};
+  const started = goal.selfStarted&&goal.admitted?startedByItself:undefined;
+  return {name:'Planning',state:turns||goal.admitted?'done':'todo',at:first,end:last?.end??goal.startedAt,...idle,note:[turns?note+(started?'.':''):undefined,started].filter(Boolean).join(' ')||undefined};
 }
 
 function ticketStep(goal:GoalFacts):StepView {
   const tickets = boundTickets(goal);
   const name = tickets.length>1 ? 'Tickets filed' : 'Ticket filed';
   if (tickets.length) return {name,state:'done',at:goal.ticketsAt,note:tickets.map(ticket=>ticket.label).join(' ')};
+  // A request made from a ticket has that ticket since before it was made.
+  const from=goal.tickets.find(ticket=>ticket.requested&&!ticket.external);
+  if (from) return {name,state:'done',note:`${from.label}, which the request was made from`};
   if (goal.admitted) return {name,state:'done',note:'no tracker; brief kept local'};
   return {name,state:'todo'};
 }
@@ -1355,7 +1695,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   const titles = new Map(goal.outcomes.map(outcome=>[outcome.key,outcome.ticket?.label?outcome.ticket.label+' '+outcome.title:outcome.title]));
   const settled = new Set(goal.outcomes.filter(outcome=>outcome.receipt||outcome.manualLanding?.commit).map(outcome=>outcome.key));
-  const outcomes = goal.admitted ? goal.outcomes.map(outcome=>outcomeView(outcome,goal,titles,settled)) : [];
+  const outcomes = goal.admitted ? goal.outcomes.map(outcome=>outcomeView(outcome,goal,titles,settled,now)) : [];
   const turnsAt = goal.turns[0]?.at;
   // Several tickets run in dependency order; each knows what it waits for and its place in that order.
   const order = new Map<string,number>();
@@ -1374,7 +1714,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   if (outcomes.length>1) outcomes.sort((a,b)=>(a.order??0)-(b.order??0));
   const overrides=(goal.caseOverrides??[]).map(override=>({
-    key:override.key,step:{name:'Dispatch as is',state:'done' as const,at:override.at,note:'Owner approved dispatch without a case block.'},
+    key:override.key,step:{name:'Build as it is',state:'done' as const,at:override.at,note:'You chose to build it as it is described, without more examples.'},
   }));
   for (const outcome of outcomes) {
     outcome.pipeline.unshift(...overrides.filter(item=>item.key===outcome.key).map(item=>item.step));
@@ -1394,16 +1734,18 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   for (const outcome of outcomes.filter(item=>item.state==='held')) {
     const roots = blockedRoots(receipts,outcome.key);
     const cancelledPrerequisites=roots.filter(key=>goal.outcomes.find(item=>item.key===key)?.cancelled).map(label);
+    // Only cancelled tickets hold it back: the owner chose that, so the owner also says what happens to this one (#1246).
+    const onlyCancelled=cancelledPrerequisites.length>0&&cancelledPrerequisites.length===roots.length;
     const names = roots.map(label), cause = roots.map(key=>outcomes.find(item=>item.key===key)?.cause).filter(Boolean).join('; ');
     Object.assign(outcome,{waitsFor:names,step:'Not started: waits for '+names.join(' and '),
       ...(cancelledPrerequisites.length?{cancelledPrerequisites}:{}),
-      reason:names.join(' and ')+(roots.length>1?' were':' was')+' stopped'+(cause?' ('+cause+')':'')+', so this ticket never started. Nothing is wrong with it.',
-      headline:'Not started: waits for '+names.join(' and ')+', which '+(roots.length>1?'are':'is')+' blocked. Nothing is wrong with this ticket.',
-      next:`After ${names.join(' and ')} ${names.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`});
+      reason:names.join(' and ')+(roots.length>1?' were':' was')+(onlyCancelled?' cancelled':' stopped')+(cause?' ('+cause+')':'')+', so this ticket never started. Nothing is wrong with it.',
+      headline:'Not started: waits for '+names.join(' and ')+', which '+(onlyCancelled?(roots.length>1?'were':'was')+' cancelled':(roots.length>1?'are':'is')+' blocked')+'. Nothing is wrong with this ticket.',
+      next:onlyCancelled?`Continue without ${names.join(' and ')}, or dismiss the goal to leave this ticket open.`:`After ${names.join(' and ')} ${names.length===1?'is':'are'} delivered, look for the continuation on the delivered rerun.`});
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
-  const base = {...(goal.planDependsOn?.length?{planDependsOn:goal.planDependsOn}:{}),id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,tickets:goal.tickets,...(goal.parent?{parent:goal.parent}:{}),
+  const base = {...(goal.planDependsOn?.length?{planDependsOn:goal.planDependsOn}:{}),id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,...(goal.asked?{asked:goal.asked}:{}),tickets:goal.tickets,...(goal.supersededBy?{replacedBy:goal.supersededBy}:{}),...(goal.parent?{parent:goal.parent}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
@@ -1418,6 +1760,15 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const rounds = outcomes.reduce((sum,outcome)=>sum+outcome.rounds,0);
   const turn = goal.turns.at(-1);
   const end = turn?.end;
+  if(!goal.admitted&&goal.withdrawn){
+    const {by,at}=goal.withdrawn;
+    return {...base,state:'stopped',result:'cancelled',step:'Cancelled',cancelledBy:by,since:at,endedAt:at,rounds:0,
+      pipeline:front.map((step,index)=>index===0&&step.state!=='done'||step.state==='current'||step.state==='waiting'?{...step,state:'stopped' as const,end:step.end??at,note:undefined}:step),
+      active:false,needsYou:false,actions:[],headline:`Cancelled${calledOffBy(by)}${moment(at,now)}, before any work began. Nothing was built.`+
+        (goal.tickets.length?` ${goal.tickets.map(ticket=>ticket.label).join(' and ')} is left as it was.`:'')};
+  }
+  if(!goal.admitted&&goal.waitsForResume&&!goal.dismissed)return {...base,state:'waiting',step:'Waits for crucible resume',rounds:0,pipeline:front,
+    active:true,needsYou:false,actions:[],next:'Crucible is paused. This is kept and starts by itself after crucible resume.'};
   if(!goal.admitted&&goal.deliveryStartProblem){
     const hidden=goal.dismissed;
     return {...base,state:'question',...goal.deliveryStartProblem,
@@ -1437,12 +1788,16 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     if (goal.pending && goal.planningClosed) return {...base,state:'waiting',step:'Waiting to recover the planning reply',
       endedAt:end,rounds:0,pipeline:front,active:false,needsYou:false,actions:[]};
     if (goal.pending) {
-      return {...base,state:'planning',step:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
-        since:turn?.at,rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
+      if (goal.plannerWait) return {...base,state:'waiting',step:capital(providerWaitStep(goal.plannerWait)),since:goal.plannerWait.at,rounds:0,pipeline:front,
+        active:true,needsYou:false,...providerWaitWords(goal.plannerWait),actions:[]};
+      if (goal.plannerSlot) return {...base,state:'waiting',step:SLOT_WAIT_STEP,since:goal.plannerSlot.since,rounds:0,pipeline:front,active:true,needsYou:false,...slotWaitWords(goal.plannerSlot),actions:[]};
+      return {...base,state:'planning',step:goal.plannerWaits?plannerWaits:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
+        ...(goal.plannerWaits?{next:'Nothing to do; planning begins as soon as the agent has a free place.'}:{}),
+        since:latest(turn?.at,goal.plannerStartedAt),rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
     }
     if (goal.caseHold && !goal.dismissed && !goal.superseded) return {...base,state:'question',step:goal.caseHold.exhausted?'Acceptance needs your decision':'Acceptance needs your reply',
-      since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,revision:goal.revision,
-      ...(goal.planningError?{reason:`${ANSWER_FAILED} ${goal.planningError}`,
+      since:end,rounds:0,pipeline:front,active:false,needsYou:true,question:goal.caseHold.question,acceptanceAsk:goal.caseHold,revision:goal.revision,
+      ...(goal.planningError?{reason:`${ANSWER_FAILED} ${plannerIncomplete(goal.planningError)?.problem??goal.planningError}`,
         failedAnswers:(goal.conversation??[]).length-1-(goal.conversation??[]).findLastIndex(message=>message.role==='assistant')}:{}),
       actions:['reply' as const,...(goal.caseOverrideAllowed?['dispatch-as-is' as const]:[]),'discard']};
     if (goal.startWait&&!goal.dismissed) return {...base,state:'waiting',step:`Plan settled; waiting on goal ${goal.startWait.goal} to land`,waitsForGoal:goal.startWait.goal,
@@ -1451,6 +1806,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       actions:['cancel'],revision:goal.revision};
     if (goal.ready && goal.starting) return {...base,state:'planning',
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
+      ...(goal.startProblem?{reason:`The last try to start it failed: ${goal.startProblem}`,
+        next:'Crucible tries again by itself every 5 minutes. If it still cannot start it, it asks you here.'}:{}),
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
       active:true,needsYou:false,actions:['cancel']};
     // A question about it, such as a ticket that a teammate has (#1113), shows like any settled plan's.
@@ -1479,14 +1836,19 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     }
     return {...base,state:'unknown',step:'Not started',rounds:0,pipeline:front,active:false,needsYou:false,actions:[],hidden:true};
   }
+  // The workflow gives no reason for a ticket that is only next in line: the goal works a few tickets at a time.
+  const busy = outcomes.filter(outcome=>['running','waiting'].includes(outcome.state)).map(outcome=>outcome.ticket?.label??outcome.title);
+  if (busy.length) for (const outcome of outcomes) if (outcome.state==='queued'&&outcome.step==='Waiting to start')
+    outcome.step = `Waiting to start: ${busy.length>1?busy.length+' other tickets go':busy[0]+' goes'} first`;
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const superseded = outcomes.filter(outcome=>outcome.superseded).length;
   const delivered = outcomes.filter(outcome=>outcome.state==='delivered').length-superseded;
   const completed = delivered+superseded;
   const tally = superseded?`${delivered} delivered, ${superseded} superseded`:`${delivered} of ${outcomes.length} delivered`;
+  const over = !!goal.ended || !!goal.status&&goal.status!=='RUNNING';
   const summaryStep:StepView = single ? undefined as never : {name:'Tickets',
     // Red is for a goal that failed; while it runs, one stopped ticket is progress, not a failure.
-    state:completed===outcomes.length&&outcomes.length?'done':outcomes.some(outcome=>outcome.state==='blocked')&&!(goal.status==='RUNNING'&&!goal.ended)?'failed':'current',
+    state:completed===outcomes.length&&outcomes.length?'done':outcomes.some(outcome=>outcome.state==='blocked')&&!(goal.status==='RUNNING'&&!goal.ended)?'failed':over?'stopped':'current',
     at:goal.startedAt,end:goal.closedAt,note:tally};
   const review = goal.outcomes.map(item=>item.finalReview).find(Boolean);
   const live = !review && goal.aggregateReview ? goal.aggregateReview : undefined;
@@ -1517,6 +1879,8 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     ...(reviewFindings?.length?{findings:reviewFindings}:{}),
     ...(review?.verdict?{verdict:goal.aggregateConformance?.length?{...review.verdict,
       followUps:[...review.verdict.followUps.filter(item=>!item.startsWith('Conformance (')),...goal.aggregateConformance]}:review.verdict}:{})}];
+  // A run that ended took its unfinished final review with it.
+  if(over&&reviewStep[0]?.state==='current')Object.assign(reviewStep[0],{state:'stopped',end:reviewStep[0].end??goal.closedAt});
   const finalReview:GoalView['finalReview'] = !single && goal.aggregateReview ? {
     state:aggregateWaiting?'waiting':!goal.aggregateReview.end?'running':goal.aggregateReview.pass===undefined?'unavailable':goal.aggregateReview.pass?'passed':'rejected',at:goal.aggregateReview.at,
     ...(goal.aggregateReview.end?{end:goal.aggregateReview.end}:{}),...(goal.aggregateReview.summary?{summary:goal.aggregateReview.summary}:{}),
@@ -1531,7 +1895,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const named = (outcome:OutcomeView) => (outcome.ticket?.label ?? outcome.title)+': '+outcome.step[0]!.toLowerCase()+outcome.step.slice(1);
     const owed = waiting.find(outcome=>outcome.phase==='needs-owner');
     // The review of a goal whose tickets are all delivered belongs to no ticket.
-    const reviewWait = !lead && !goal.paused && finalReview?.state==='running' ? goal.aggregateReview?.wait : undefined;
+    const reviewWait = !lead && !goal.paused && finalReview?.state==='running' ? goal.aggregateReview?.wait : undefined, own = reviewWait&&providerWaitWords(reviewWait);
     const step = reviewWait ? finalReviewWait(reviewWait) : goal.aggregateHold?.publication?'Publication waiting for Re-check':
       goal.aggregateHold?'Final review waiting for Re-check':single ? single.step : owed ? owed.step : live.length ? live.map(named).join(' · ')
       : waiting[0]?.step ?? lead?.step ?? (outcomes.length>1&&completed>0&&completed+dropped===outcomes.length?FINAL_REVIEW_STEP:'Starting');
@@ -1540,28 +1904,35 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const idle = outcomes.some(outcome=>outcome.state==='queued'||outcome.state==='held');
     const state:GoalState = goal.aggregateHold||reviewWait||!live.length && (waiting.length||idle) ? 'waiting' : 'running';
     // A worker waiting on the owner needs them even while other tickets keep running.
-    const asking = owed ?? waiting.find(outcome=>outcome.approval||/terminal prompt/.test(outcome.step));
+    const asking = owed ?? waiting.find(outcome=>outcome.approval||outcome.ciEnded||outcome.terminalPrompt);
     const attention = blocked[0] ?? asking ?? (state==='waiting' ? waiting.find(outcome=>outcome.phase!=='paused'&&
-      !outcome.resumingAfterHold&&!endsByItself(outcome.step)) : undefined);
-    const explain = attention ?? (state==='waiting' ? waiting[0] : undefined);
+      !outcome.resumingAfterHold&&!outcome.wait) : undefined);
+    const explain = attention ?? (state==='waiting' ? waiting.find(outcome=>outcome.pausing&&outcome.pausing!=='Crucible') ?? waiting[0] : undefined);
     const approval = outcomes.find(outcome=>outcome.approval)?.approval;
+    // Words to type stand here only while the request works: under a wait or a question they read like the answer that is wanted.
+    const planning = pipeline[0]!;
+    if (goal.selfStarted && state==='running' && !attention && !waiting.length && !goal.paused) pipeline[0] = {...planning,note:planning.note+' '+stopWords(goal.title)};
     const worker = [...live,...waiting].some(outcome=>/^(Developer|Verifier)/.test(outcome.step)) || !!approval?.declineOnly;
     const control:Action[] = goal.paused ? ['resume','cancel'] : [...(approval&&!approval.answered?approval.declineOnly?['decline' as const]:['approve' as const,'decline' as const]:[]),
-      ...(owed?.needsOwner==='recheck'&&!owed.recheckWithheld||goal.aggregateHold?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
+      ...((owed?.needsOwner==='recheck'||owed?.goOn)&&!owed.recheckWithheld||goal.aggregateHold?['recheck' as const]:[]),'pause','cancel',...(worker?['open' as const]:[])];
     const openPlanningQuestion = !goal.superseded && !goal.dismissed && goal.ownerPending!==false ? goal.openPlanningQuestion : undefined;
     if(openPlanningQuestion)control.push('reply');
     return {...base,state:goal.paused?'waiting':state,step,since,rounds,pipeline,active:true,needsYou:!!attention||!!goal.aggregateHold,...(finalReview?{finalReview}:{}),
       ...(goal.aggregateHold?{aggregateHold:goal.aggregateHold}:{}),
-      ...(owed?.needsOwner==='recheck'&&!owed.recheckWithheld?{recheck:owed.key}:{}),...(openPlanningQuestion?{openPlanningQuestion}:{}),
-      reason:explain?.reason??reviewWait?.detail,next:explain?.next??(reviewWait&&resumesByItself),tail:single?.tail,actions:control,...(approval&&!goal.paused?{approval}:{})};
+      ...((owed?.needsOwner==='recheck'||owed?.goOn)&&!owed.recheckWithheld?{recheck:owed.key}:{}),...(openPlanningQuestion?{openPlanningQuestion}:{}),
+      reason:explain?.reason??own?.reason,next:explain?.next??(goal.paused?pausedNext(goal.pause,single?.ticket?.label):own?.next),wait:own?.wait,tail:single?.tail,actions:control,...(approval&&!goal.paused?{approval}:{})};
   }
   if (goal.status==='RUNNING') return {...base,state:'unknown',step:'Run ended; refreshing',rounds,pipeline,active:false,needsYou:false,actions:[]};
   if (goal.status==='COMPLETED') {
     if(superseded&&superseded===outcomes.length)return {...base,state:'finished',result:'superseded',step:'Superseded',since:ended,endedAt:ended,
       rounds,pipeline:single?pipeline:[...front,summaryStep],active:false,needsYou:false,actions:[],headline:single?.headline??'The owner confirmed replacements for all tickets.'};
     const blocked = outcomes.filter(outcome=>outcome.state==='blocked');
-    if (blocked.length) {
-      const fresh = !goal.superseded && !goal.dismissed && (!valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW);
+    const inWindow = !valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW;
+    const leftOut = goal.dependentContinuation?.without?.length&&goal.dependentContinuation.source.id===goal.id&&!goal.dismissed&&inWindow
+      ?goal.dependentContinuation:undefined;
+    // Once the blocked ticket runs again elsewhere, only the tickets that waited for a cancelled one are left to decide.
+    if (blocked.length&&!(goal.superseded&&leftOut)) {
+      const fresh = !goal.superseded && !goal.dismissed && inWindow;
       const first = blocked[0]!;
       // The goal names the ticket that stopped and, separately, the tickets that never started because of it.
       const at = blocked.map(item=>item.ticket?.label??item.title).join(' and ');
@@ -1570,17 +1941,40 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
         (held.length?' '+held.join(' and ')+' did not start.':'');
       return {...base,state:'blocked',result:'blocked',step:single?first.step:'Blocked at '+at,since:ended,endedAt:ended,rounds,pipeline,
         active:false,needsYou:fresh,reason:single?first.reason:line,next:goal.superseded?'A later run took over this ticket.':first.next,headline:line,
-        actions:fresh?[...(boundTickets(goal).length?['retry' as const]:[]),'dismiss']:[]};
+        actions:fresh?[...(boundTickets(goal).length?['retry' as const]:[]),...(leftOut?['continue-dependants' as const]:[]),'dismiss']:[],
+        ...(leftOut?{dependentContinuation:leftOut}:{})};
+    }
+    // Only a cancelled ticket holds these back. Nothing failed, but the owner has not said what happens to them (#1246).
+    const stranded = outcomes.filter(outcome=>outcome.state==='held'&&outcome.cancelledPrerequisites?.length===outcome.waitsFor?.length);
+    if (stranded.length) {
+      const problem=goal.dependentContinuationProblem,fresh=!goal.dismissed&&inWindow&&(!!leftOut||!goal.superseded);
+      const names=(items:string[])=>[...new Set(items)].join(' and '),waiting=stranded.map(item=>item.ticket?.label??item.title);
+      const gone=stranded.flatMap(item=>item.cancelledPrerequisites!);
+      const line=`${names(waiting)} did not start: ${waiting.length>1?'they wait':'it waits'} for ${names(gone)}, which ${new Set(gone).size>1?'were':'was'} cancelled.`+(problem?' '+problem:'');
+      return {...base,state:'blocked',result:'blocked',step:'Waits for a cancelled ticket',since:ended,endedAt:ended,rounds,pipeline,
+        active:false,needsYou:fresh,reason:line,headline:line,...(fresh?{next:stranded[0]!.next}:{}),
+        actions:fresh?[...(leftOut?['continue-dependants' as const]:[]),'dismiss']:[],...(fresh&&leftOut?{dependentContinuation:leftOut}:{})};
     }
     if (reviewFailure) {
-      const fresh = !goal.superseded && !goal.dismissed && (!valid(ended) || now-Date.parse(ended)<BLOCKED_WINDOW);
+      const fresh = !goal.superseded && !goal.dismissed && inWindow;
       const deliveredLine = delivered>1&&delivered===outcomes.length ? `All ${delivered} tickets were delivered. ` : '';
       const line = deliveredLine+(aggregateRejected?'The final review of the whole goal did not pass: '+(rejection??'no reason was recorded'):reviewFailure);
       return {...base,state:'blocked',result:'blocked',step:'Final review blocked',since:ended,endedAt:ended,rounds,
         pipeline:fresh?pipeline.map(step=>step===front[1]?{...step,note:undefined}:step):pipeline,
         active:false,needsYou:fresh,reason:line,headline:line,actions:fresh?['dismiss']:[]};
     }
-    if(endedByOwner)return {...base,state:'stopped',result:completed?'completed':'cancelled',step:completed?`${tally}, ${dropped} cancelled`:'Cancelled',since:ended,endedAt:ended,rounds,pipeline,
+    // What was not cancelled was delivered and passed the final review: finished, not stopped. The result stays `completed`: a plan that
+    // waits for this goal may need the cancelled ticket, so it must not count as landed.
+    if(endedByOwner&&completed&&!unavailableReview&&(goal.aggregatePassed===true||live?.pass===true||review?.verdict?.pass===true)){
+      const gone=outcomes.filter(outcome=>outcome.cancelled),actors=new Set(gone.map(outcome=>outcome.cancelledBy));
+      const [actor]=actors,time=moment(latest(...gone.map(outcome=>outcome.cancelledAt)),now);
+      const counts=[`${delivered} delivered`,...(superseded?[`${superseded} superseded`]:[]),`${dropped} cancelled`].join(', ');
+      const step=`Finished: ${counts}${actors.size===1?calledOffBy(actor):''}${time}`;
+      Object.assign(summaryStep,{state:'done',note:counts});
+      return {...base,state:'delivered',result:'completed',step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],headline:step+'.',
+        ...(goal.dependentContinuationProblem?{reason:goal.dependentContinuationProblem}:{})};
+    }
+    if(endedByOwner)return {...base,state:'stopped',result:completed?'completed':'cancelled',step:completed?`${tally}, ${dropped} cancelled`:'Cancelled',since:ended,endedAt:ended,rounds,pipeline,...(single?.headline?{headline:single.headline}:{}),
       active:false,needsYou:false,actions:[],...(goal.dependentContinuationProblem?{reason:goal.dependentContinuationProblem}:{})};
     const report = outcomes.length>0&&outcomes.every(outcome=>outcome.step==='Report ready');
     if (report||!outcomes.length||completed<outcomes.length) return {...base,state:report?'finished':'stopped',result:'completed',step:report?'Report ready':'Delivery not confirmed',since:ended,endedAt:ended,rounds,pipeline,
@@ -1588,7 +1982,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const deliveryNote = [outcomes.length<=1?unavailableReview:undefined,goal.dependentContinuationProblem].filter(Boolean).join(' ');
     const continuation=goal.dependentContinuation;
     if(deliveryNote && single?.headline)single.headline += ' '+deliveryNote;
-    return {...base,state:'delivered',result:'delivered',step:single?.step==='Delivered (not verified)'?single.step:'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
+    return {...base,state:'delivered',result:'delivered',step:single?.step==='Delivered (not verified)'||single?.step==='Already satisfied'?single.step:'Delivered',since:ended,endedAt:ended,rounds,pipeline,active:false,
       needsYou:!!continuation,actions:continuation?['continue-dependants']:[],...(continuation?{dependentContinuation:continuation}:{}),
       ...(deliveryNote?{reason:deliveryNote}:{}),
       ...(single?.headline?{headline:single.headline}:outcomes.length>1?{headline:superseded?tally+'.':'Delivered: all '+outcomes.length+' tickets'+(rounds?' after '+plural(rounds,'repair round'):'')+'.'}:{})};
@@ -1597,7 +1991,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const stopped:Record<string,[GoalResult,string]> = {CANCELLED:['cancelled','Cancelled'],TERMINATED:['terminated','Terminated'],
       FAILED:['failed','Run failed'],TIMED_OUT:['timed-out','Run timed out']};
     const [result,step]=stopped[goal.status]??[undefined,goal.status];
-    return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[]};
+    return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],...(single?.cancelled&&single.headline?{headline:single.headline}:{})};
   }
   // An admitted goal with no readable workflow is unknown, never 'Starting', and says why it could not be read.
   const unreadable = goal.unavailable || goal.unavailableReason;
@@ -1606,8 +2000,13 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
 }
 
 /** Opens the reason of an acceptance question whose last answer ended in a failed planning turn; the whole error follows it. */
+/** Planning ended because the planner's own answer missed its form each time it was corrected (planningFailure in planning-correction.ts). */
+function plannerIncomplete(error?:string):{problem:string;errors:string}|undefined {
+  const [,count,errors]=/^Planning failed after (\d+) refusals\.\s*([\s\S]*)$/.exec(error??'')??[];
+  return count===undefined?undefined:{problem:`The planner's own answer was incomplete ${count==='3'?'three':count} times. That is no fault of yours.`,errors:errors!.trim()};
+}
 const ANSWER_FAILED = 'The planning turn after the last answer failed, so the question is still open.';
-const plain = (text:string|undefined) => (text??'').replace(/\*\*|`/g,'').replace(/\s+/g,' ').trim();
+const plain = (text:string|undefined) => plainLine(text??'');
 /** The first sentence, without a leading "Blocked:" or "Blocked after N repair rounds:" the need's kind already says. */
 function sentence(text:string|undefined, limit=200):string {
   const value = plain(text).replace(/^Blocked( after \d+ repair rounds?)?: /,'');
@@ -1615,21 +2014,45 @@ function sentence(text:string|undefined, limit=200):string {
   const [,number='',rest=''] = /^(\d+[.)]\s+)?(.*)$/.exec(value)!;
   const body = number ? rest.split(new RegExp(`\\s+(?=${parseInt(number)+1}[.)]\\s+[A-Z])`))[0]! : rest;
   const first = number+(/^(.+?[.!?])(?=\s+[A-Z(#]|$)/.exec(body)?.[1] ?? body);
-  const clipped = clip(first.charAt(0).toUpperCase()+first.slice(1),limit);
+  const clipped = clip(capital(first),limit);
   return /[.!?…:]$/.test(clipped) || !clipped ? clipped : clipped+".";
 }
+/** The Orchestrator names its route by the method it runs; the owner reads what happens. Unknown names stay as they are. */
+const ROUTES:Record<string,string>={'diagnosing-bugs':'reproduce it and find the cause','grill-with-docs':'settle the open questions with you',
+  grilling:'settle the open questions with you',wayfinder:'list the decisions that are still open',research:'look up the missing facts',
+  prototype:'try it in a throwaway prototype',investigation:'look at the environment where it happens','codebase-design':'design the module',
+  'improve-codebase-architecture':'look through the code structure',architecture:'agree on the architecture'};
+function suggestedRoute(question:string|undefined):string|undefined {
+  const [,route,reason]=/^\s*Suggested route:\s*\**([a-z-]+)[^\n]*?\s-\s+([\s\S]+?)\s*(?:Reply proceed\b[\s\S]*)?$/.exec(question??'')??[];
+  if(route&&reason&&ROUTES[route])return `The Orchestrator suggests to ${ROUTES[route]} first: ${sentence(reason,220)}`;
+}
+function plannerAsks(question:string|undefined):string {
+  // What it found comes first, and what it asks can stand a few sentences later.
+  // A question that stands alone needs no number.
+  const whole=sentence(question,220),first=/(?:^|\s)2[.)]\s/.test(question??'')?whole:whole.replace(/^1[.)]\s+/,''),asked=/(?:^|[.!?]\s+)((?:[^.!?]|[.!?](?!\s))*\?)(?=\s|$)/.exec(plain(question))?.[1];
+  return 'The Orchestrator asks: '+(!asked||first.includes(asked)||first.endsWith('…')?first:first.replace(/^\d+[.)]\s+/,'')+' '+clip(asked,220));
+}
+const discarding='Drops this request. Nothing is built.';
 const REPLIES:Record<string,{label:string;text:string;why:string}> = {
-  proceed:{label:'Proceed',text:'proceed',why:'Takes the route the Orchestrator suggests.'},
+  proceed:{label:'Proceed',text:'proceed',why:'Does that first, then the work.'},
   'as recommended':{label:'Accept all',text:'Yes to all questions, as recommended.',why:'Answers every question as the Orchestrator recommends.'},
-  skip:{label:'Skip route',text:'skip',why:'Plans without the suggested route.'}};
-/** The primary first, then alternatives, then Ask the Orchestrator, then the rare ones behind More. */
+  skip:{label:'Skip route',text:'skip',why:'Goes straight to the work, without that step.'}};
+/** The primary first, then alternatives, then a question about it, then the rare ones behind More. */
 /** A re-check repeats what stopped: the checks, a merge or a lost review (#1171). */
+/** Also what `crucible recheck` does for such a hold. */
+const goOnWhy = (condition?:string) => (condition?`Choose this once it is true: ${condition}${/[.!?]$/.test(condition)?'':'.'}`
+  :'First put in place what is missing, for example install the program or start the service.')+' Then the same work continues, and what the ticket asks for stays the same.';
 const recheckWhy = 'Repeats only the step that stopped, on the same work. Nothing is rebuilt.';
+const ownWords = 'Or say in your own words what may change, or cancel the ticket.';
+/** The file a change has to break to do what the ticket asks, as the recorded reason names it. */
+const fileBeyond = (owed:OutcomeView) => [owed.reason,...(owed.holdFindings??[])].flatMap(text=>/\b(?:also|would|necessarily) breaks?\s+`?([\w@./\\-]+\.\w+)/.exec(text??'')?.[1]??[])[0];
 const ordered = (list:(Suggestion|false|undefined)[]):Suggestion[] => {
   const kept = list.filter((item):item is Suggestion=>!!item);
-  const rank = (item:Suggestion) => item.primary ? 0 : item.rare ? 3 : item.label==='Ask the Orchestrator' ? 2 : 1;
+  const rank = (item:Suggestion) => item.primary ? 0 : item.rare ? 3 : /^Ask (?:the Orchestrator|about it)$/.test(item.label) ? 2 : 1;
   return kept.map((item,index)=>({item,index})).sort((a,b)=>rank(a.item)-rank(b.item)||a.index-b.index).map(entry=>entry.item);
 };
+
+const ended = (text:string) => /[.!?…]$/.test(text)?text:text+'.';
 
 /** What a goal waits for and how the owner resolves it, derived from its state; undefined for work that needs nobody. */
 export function needOf(goal:GoalView,selected?:OutcomeView):Need|undefined {
@@ -1640,26 +2063,57 @@ export function needOf(goal:GoalView,selected?:OutcomeView):Need|undefined {
 function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   const label = (outcome?:OutcomeView) => outcome?.ticket?.label;
   const named = (outcome?:OutcomeView) => [label(outcome),outcome?.title ?? goal.title].filter(Boolean).join(' ');
-  const ask = (text:string):Suggestion => ({label:'Ask the Orchestrator',action:'compose',why:'Writes this case out for the Orchestrator as a new request.',text});
+  // While the goal waits, the chat answers from the ticket's own evidence. A new request would start without it, and settle nothing here (portal fault 143).
+  const ask = (text:string):Suggestion => goal.active
+    ?{label:'Ask about it',action:'compose',why:'Your superagent chat reads the failures, findings and commits recorded here and answers you. The ticket goes on waiting until you decide.',text:`Question about ${text}`}
+    :{label:'Ask the Orchestrator',action:'compose',why:'It looks into this case first, as a new request. Nothing is decided by that.',text};
+  const discard = goal.actions.includes('discard')&&{label:'Discard',action:'discard' as const,rare:true as const,why:discarding};
+  const dismiss = (why:string) => goal.actions.includes('dismiss')&&{label:'Dismiss',action:'dismiss' as const,rare:true as const,why};
+  const start:Suggestion = {label:'Start delivery',action:'start',primary:true,why:'Files the tickets and starts the work as planned.'};
   if(goal.deliveryStartNeedsOwner)return selected?undefined:{kind:'crucible-fault',summary:`${goal.step}. ${goal.reason}`,
-    suggestions:[{label:'Run again',action:'retry',primary:true},{label:'Discard',action:'discard'}]};
-  if (!selected && goal.dependentContinuation) {
+    suggestions:[{label:'Run again',action:'retry',primary:true,why:'Starts the same plan again.'},{label:'Discard',action:'discard',why:discarding}]};
+  const leftOut=goal.dependentContinuation?.without&&goal.dependentContinuation.source.id===goal.id?goal.dependentContinuation:undefined;
+  const runWithout:Suggestion|undefined=leftOut&&{label:`Continue without ${leftOut.without!.join(' and ')}`,action:'continue-dependants',
+    why:`Starts ${leftOut.tickets.map(item=>item.label).join(' and ')} with the original ${leftOut.count===1?'brief':'briefs'}, built without the cancelled work.`};
+  if (goal.state==='blocked'&&goal.step==='Waits for a cancelled ticket'&&(!selected||selected.state==='held')) {
+    if(!goal.needsYou)return;
+    const summary=goal.headline!;
+    return {kind:'blocked',...(leftOut?{id:leftOut.id}:{}),summary,suggestions:ordered([runWithout&&{...runWithout,primary:true},
+      runWithout?ask(summary):{...ask(summary),primary:true},
+      dismiss('Leaves the tickets open and stops showing them here.')])};
+  }
+  if (!selected && goal.dependentContinuation && !leftOut) {
     const tickets=plural(goal.dependentContinuation.count,'dependent ticket');
     return {kind:'dependent-continuation',id:goal.dependentContinuation.id,summary:`${goal.tickets[0]?.label??goal.title} was delivered.`,
-      suggestions:[{label:`Continue ${tickets}`,action:'continue-dependants',primary:true,why:'Starts delivery with the original briefs and order.'}]};
+      suggestions:[{label:`Continue ${tickets}`,action:'continue-dependants',primary:true,why:'Starts delivery with the original briefs and order'+
+        (goal.dependentContinuation.without?`, without ${goal.dependentContinuation.without.join(' and ')}, which was cancelled`:'')+'.'}]};
   }
   if (goal.state==='question') {
     if (goal.actions.includes('start')&&!goal.actions.includes('reply')) return {kind:'dependent-continuation',summary:'The retained plan is ready to start.',
-      suggestions:[{label:'Start delivery',action:'start',primary:true},{label:'Discard',action:'discard',rare:true}]};
+      suggestions:[start,{label:'Discard',action:'discard',rare:true,why:discarding}]};
     if (goal.actions.includes('start')) return {kind:'question',question:goal.question,summary:'The plan is settled and waits for your go.',
-      suggestions:ordered([{label:'Start delivery',action:'start',primary:true,why:'Files the tickets and starts the work as planned.'},
-        {label:'Answer',action:'answer',why:'Change the plan before it starts.'},goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
-    const quick = (goal.replies??[]).flatMap(word=>REPLIES[word] ? [{...REPLIES[word]!,action:'reply' as const}] : []);
-    return {kind:'question',question:goal.question,summary:goal.pipeline[0]?.state==='failed'?'Planning failed.': (goal.failedAnswers?`${ANSWER_FAILED} ${sentence(goal.reason?.slice(ANSWER_FAILED.length))} `:'')+'The Orchestrator asks: '+sentence(goal.question,220),
+      suggestions:ordered([start,
+        {label:'Answer',action:'answer',why:'Change the plan before it starts.'},
+        {label:'Not now',action:'compose',answer:'not-now',why:'Say so, and your superagent keeps the plan under Drafts. Nothing starts until you order it.',text:`Not now: keep the plan for ${named()} for later.`},discard])};
+    if (goal.pipeline[0]?.state==='failed') {
+      const incomplete=plannerIncomplete(goal.question),summary=incomplete?`${incomplete.problem} Say “plan it again”, or discard the request.`:'Planning failed.';
+      return {kind:'question',question:incomplete?summary:goal.question,summary,...(incomplete?.errors?{plannerErrors:incomplete.errors}:{}),
+        suggestions:ordered([{label:'Plan it again',action:'reply',text:'Plan it again.',primary:true,why:'Plans the same request once more. Nothing you wrote is lost.'},
+          {label:'Answer',action:'answer',why:incomplete?'Add something the planner should know, and it plans again.':'Give your own reply, and it plans again.'},
+          discard])};
+    }
+    const asIs = goal.acceptanceAsk, route = suggestedRoute(goal.question);
+    const quick = (goal.replies??[]).flatMap(word=>REPLIES[word] ? [{...REPLIES[word]!,action:'reply' as const,
+      // Only a suggested route comes before the work.
+      ...(word==='proceed'&&!/Suggested route:/i.test(goal.question??'')?{why:'Starts the work as described.'}:{})}] : []);
+    return {kind:'question',question:goal.question,summary:(goal.failedAnswers?`${ANSWER_FAILED} ${sentence(goal.reason?.slice(ANSWER_FAILED.length))} `:'')+(route??plannerAsks(goal.question)),
+      ...(goal.failedAnswers||route?{}:{asksOnly:true as const}),
       suggestions:ordered([...quick.map((item,index)=>index ? item : {...item,primary:true as const}),
-        {label:'Answer',action:'answer',why:'Give your own reply.',...(quick.length?{}:{primary:true as const})},
-        goal.actions.includes('dispatch-as-is')&&{label:'Dispatch as is',action:'dispatch-as-is',why:'Approve this ticket without a case block.'},
-        goal.actions.includes('discard')&&{label:'Discard',action:'discard',rare:true}])};
+        goal.actions.includes('dispatch-as-is')&&{label:asIs?.ticket?'Build it as the ticket says':'Build it as described',action:'dispatch-as-is',
+          why:`Starts the work. What ${asIs?.ticket?'the ticket':'your request'} says decides when it is done.`,...(asIs?.ticket?{primary:true as const}:{})},
+        asIs&&!asIs.ambiguity?{label:'Say what must be true when it is done',action:'answer',why:`For example: ${asIs.example??'which result one input gives.'}`,...(quick.length||asIs.ticket?{}:{primary:true as const})}
+          :{label:'Answer',action:'answer',why:'Give your own reply.',...(quick.length||asIs?.ticket?{}:{primary:true as const})},
+        discard])};
   }
   const owed = selected??goal.outcomes.find(outcome=>outcome.phase==='needs-owner');
   const wholeGoalReview = selected?undefined:goal.aggregateHold;
@@ -1674,11 +2128,28 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     summary:accepts.length?`${clip(plain(reviewWait.reason),650)} ${sentence(reviewWait.resumeCondition,300)}`
       :`${sentence(reviewWait.reason)} ${sentence(reviewWait.resumeCondition)}`,
     suggestions:ordered([...acceptAnswers,goal.actions.includes('recheck')&&{label:'Re-check',action:'recheck',outcome:reviewOutcome?.key,
-      hold:reviewWait.id,primary:true as const,why:wholeGoalReview?.publication?reviewWait.resumeCondition:'Captures fresh evidence and runs the final review again.'},
+      hold:reviewWait.id,primary:true as const,why:wholeGoalReview?.publication?plain(reviewWait.resumeCondition):'Runs the final review again and collects new evidence for it.'},
       ask(`${named(reviewOutcome)}. ${plain(reviewWait.reason)} ${plain(reviewWait.resumeCondition)}`)])};
-  const hold = owed?.hold ? {id:owed.hold} : {};
-  const holdFindings = owed?.holdFindings?.slice(0,2).map(line=>clip(plain(line),160));
-  const findingClass = owed?.holdClass ? ` The finding class is ${clip(owed.holdClass,140)}.` : '';
+  const about = owed&&{...(owed.hold?{id:owed.hold}:{}),ticket:label(owed),outcome:owed.key};
+  const it = label(owed)??owed?.title;
+  const decide = (why=ownWords,matter=owed?.reason):Suggestion => ({label:'Decide',action:'compose',why,text:`Decide for ${named(owed)}: ${plain(matter)}`});
+  // The way that can work when no change in the ticket can: say who does what, and what brings the ticket on afterwards.
+  const fixOutside = (afterwards:string) => ({label:`I repair it myself, then ${afterwards}`,outcome:owed?.key,hold:owed?.hold,...(repair?{}:{primary:true as const}),
+    why:`${owed?.outside} Choose this once it is done. More repairs of this ticket can't help before that.`});
+  // Where the target branch itself fails, Crucible can repair it as a request of its own.
+  const repair = owed?.repairOn&&`Let Crucible repair ${owed.repairOn} first`, say = repair?{say:repair.replace(/^L/,'l')}:{};
+  const crucibleRepairs:Suggestion|false = !!repair&&{label:repair,action:'compose',primary:true,text:`${repair}, then go on with ${named(owed)}: ${owed!.outside}`,
+    request:`Repair on ${owed!.repairOn}: ${owed!.outside}\n\nThis is a ticket of its own. ${named(owed)} waits for it, and its work is not part of this request.`,
+    why:`${owed!.outside} Your superagent sends that as a request of its own. Once it is delivered, it lets this ticket go on.`};
+  const askOwed = (what='',then='') => ask(`${named(owed)}${what}: ${plain(owed?.reason)}${then}`);
+  const recheckHold = (why=recheckWhy) => ({label:'Re-check',action:'recheck' as const,outcome:owed?.key,hold:owed?.hold,why});
+  // A finding that asks something is what the owner has to answer, so it leads.
+  const recorded = owed?.holdFindings?.map(line=>plain(readableFinding(line))), asks = recorded?.find(line=>/\?(?:\s|$)/.test(line));
+  const holdFindings = recorded&&[...new Set([...(asks?[asks]:[]),...recorded])].slice(0,2).map(line=>clip(line,600));
+  const allowFile = (outcome:OutcomeView,file:string,primary?:boolean):Suggestion => ({label:'Allow the change of '+file,action:'compose',...(primary?{primary:true}:{}),
+    why:'The work may then change that file where what the ticket asks for makes it necessary, and nothing else in it.',
+    text:`Decide for ${named(outcome)}: ${file} may be changed too, only where what the ticket asks for makes it necessary. Everything else stays as agreed.`});
+  const findingClass = owed?.holdClass ? ` The Verifier's objection: ${clip(owed.holdClass.replace(/^recorded invariant\b/,'project rule').replace(/\s*\(Verifier findings?[^)]*\)$/,''),140)}.` : '';
   const asked = selected ? selected.approval : goal.approval;
   if (asked) {
     // The line never shows a clipped command nor approves blind: Review opens the exact request, and Approve sits after it.
@@ -1692,7 +2163,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
           ?'Shows the request; decline it in your superagent chat.':'Shows the exact command, its directory and permissions; then approve or decline it in your superagent chat.'},
         goal.actions.includes('open')&&{label:'Open terminal',action:'open',why:'Answer it in the worker terminal.'}])};
   }
-  const prompted = (selected?[selected]:goal.outcomes).find(outcome=>/terminal prompt/.test(outcome.step));
+  const prompted = (selected?[selected]:goal.outcomes).find(outcome=>outcome.terminalPrompt);
   if (prompted && goal.needsYou) return {kind:'approval',summary:sentence(prompted.reason),ticket:label(prompted),outcome:prompted.key,
     suggestions:ordered([goal.actions.includes('open')?{label:'Open terminal',action:'open',primary:true,why:'Answer the prompt where the worker shows it.'}
       :{...ask(`${named(prompted)} waits at a terminal prompt: ${plain(prompted.reason)}`),primary:true}])};
@@ -1702,26 +2173,31 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const failure=owed.ask.failedAnswer;
     const failedDecision=failure&&owed.ask.suggestions.find(item=>item.id===failure.id)?.decision?.kind;
     const failedRuling=failedDecision==='rule',failedNarrowing=failedDecision==='narrow';
-    const answers = owed.ask.suggestions.map(item=>{
+    const canRecheck=owed.needsOwner==='recheck'&&!owed.recheckWithheld, outside=!failure&&!!owed.outside;
+    const answers = owed.ask.suggestions.flatMap(item=>{
+      // Going on with the repairs can't pass while the cause lies outside the ticket.
+      const goesOn=outside&&!item.decision&&!item.revoke&&!item.acceptFinalReview&&!item.rerunReview;
+      if(goesOn&&canRecheck)return [];
+      if(goesOn)return [{...fixOutside('go on'),action:'amend' as const,answer:item.id,text:item.amendment}];
       const retry=item.id===failure?.id;
-      const primary=failure?retry:item.recommended;
+      const primary=failure?retry:item.recommended&&!outside;
       const label=retry?(failedRuling?'Retry ruling':failedNarrowing?'Retry filing follow-up':'Retry split'):item.label;
       const why=retry?(failedRuling?'Tries to record the ruling again.':'Tries to file the remainder ticket again.')
         :item.consequence+(primary&&item.why?' '+item.why:'');
-      return {label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
+      return [{label,action:'amend' as const,outcome:owed.key,hold:owed.hold,answer:item.id,
         text:item.revoke?`Revokes decision ${item.revoke}.`:item.amendment,
         why,
-        ...(primary?{primary:true as const}:{})};
+        ...(primary?{primary:true as const}:{})}];
     });
-    const recheck=owed.needsOwner==='recheck'&&!owed.recheckWithheld&&{label:'Re-check',action:'recheck' as const,outcome:owed.key,hold:owed.hold,why:recheckWhy};
+    const recheck=canRecheck&&(outside?{...fixOutside('Re-check'),action:'recheck' as const}
+      :recheckHold());
     const kind=owed.needsOwner==='recheck'?'re-check':owed.needsOwner==='replan'?'re-planning':'owner-decision';
-    const owedHold={outcome:owed.key,...hold};
-    const checkReason=recheck&&owed.reason?{recheckReason:owed.reason}:{};
+    const checkReason=owed.reason&&(recheck||owed.reason.includes(sameBefore))?{recheckReason:owed.reason}:{};
     if(failure){
       const reason=plain(failure.reason),detail=/[.!?]$/.test(reason)?reason:reason+'.';
       const summary=failedRuling?`The ruling could not be recorded. ${detail}`:failedNarrowing
         ?`The follow-up filing is unconfirmed. ${detail}`:`The split could not be filed: ${detail} Nothing was changed.`;
-      return {kind,ticket:label(owed),...owedHold,...checkReason,summary,
+      return {kind,...about,...checkReason,summary,
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${summary}`)])};
     }
     if(owed.ask.ruleCard){
@@ -1737,7 +2213,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
       const unfinished=goal.outcomes.filter(item=>item.phase!=='delivered');
       const blocked=dependents.length?`${dependents.join(' and ')} ${dependents.length===1?'waits':'wait'} for this decision.`
         :unfinished.length===1?'The last ticket in this run waits for your decision.':'Work on this ticket waits for your decision.';
-      return {kind,ticket:label(owed),...owedHold,...checkReason,
+      return {kind,...about,...checkReason,
         summary:ruleCard.summary.join('\n'),ruleCard:{...ruleCard,blocked},
         suggestions:ordered([...answers,recheck,ask(`${named(owed)}: ${ruleCard.summary.join(' ')}`)])};
     }
@@ -1745,27 +2221,64 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const reviewProblem=review?.objection??(review?.verdict==='no-conflict'?undefined:review?.verdict);
     const objection=reviewProblem?` The reviewer: ${reviewProblem.replace(/[.!?]$/,'')}.`:'';
     // A final review hold that offers to integrate on the reviewer's pass is the review's own hold, not an Orchestrator question.
-    const reviewHold=owed.ask.suggestions.some(item=>item.acceptFinalReview||item.rerunReview);
-    return {kind,ticket:label(owed),...owedHold,...checkReason,
+    const reviewHold=owed.ask.suggestions.some(item=>item.acceptFinalReview||item.rerunReview), file=outside?undefined:fileBeyond(owed);
+    return {kind,...about,...checkReason,
       summary:reviewHold?(label(owed) ? label(owed)+': ' : '')+clip(plain(owed.reason),650)+' '+sentence(owed.ask.question,220)
-        :(label(owed) ? label(owed)+': ' : '')+'the Orchestrator asks: '+sentence(owed.ask.question,220)+objection+findingClass,
+        :(label(owed) ? label(owed)+': the' : 'The')+' Orchestrator asks: '+plain(owed.ask.question)+objection+findingClass,
       ...(holdFindings?{findings:holdFindings}:{}),
-      suggestions:ordered([...answers,recheck,
+      // One answer to a question with more sides than that: the owner's own words are an answer too.
+      ...(outside?say:{}),
+      suggestions:ordered([outside&&crucibleRepairs,...answers,recheck,!!file&&allowFile(owed,file),(outside||!!file||answers.length===1&&!recheck)&&!reviewHold&&decide(outside||file?ownWords:'Say in your own words what you want instead, for example to change the ticket or a project rule.',owed.ask.question),
         ask(`${named(owed)}: ${plain(owed.ask.question)} ${plain(owed.reason)}`)])};
   }
-  if (owed?.needsOwner==='recheck') return {kind:'re-check',...hold,ticket:label(owed),outcome:owed.key,
-    summary:(label(owed)??owed.title)+' stopped: '+clip(plain(owed.reason),650).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
-    suggestions:ordered([!owed.recheckWithheld&&{label:'Re-check',action:'recheck',outcome:owed.key,hold:owed.hold,primary:true,
-      why:owed.publicationHold?owed.next:recheckWhy},
-      ask(`${named(owed)} stopped: ${plain(owed.reason)} Look into it before I re-check.`)])};
+  if (owed?.conflicts&&owed.conflicts.length>1&&owed.needsOwner==='decision') {
+    // The ticket says two things that cannot both hold, so the real choice is which passage stays. What each way changes is written out:
+    // an answer that names one number only leaves the other one in the ticket.
+    const passages=owed.conflicts.map(plain), quoted=passages.map(line=>`“${line}”`), and=(lines:string[])=>lines.length>1?lines.slice(0,-1).join(', ')+' and '+lines.at(-1):lines[0]!;
+    return {kind:'owner-decision',...about,
+      summary:`${it} contradicts itself, so it cannot be built as it stands. ${ended(plain(owed.reason))}`+
+        (owed.lastAnswer?` The last answer, “${clip(plain(owed.lastAnswer).replace(/^Owner: /,''),200)}”, left ${quoted.length>2?'all of them':'both'} in place.`:'')+' Which one is right?',
+      suggestions:ordered([...quoted.map((line,index)=>{
+        const others=quoted.filter((_,at)=>at!==index),all=and(others);
+        // Only a line that names the project rule lets the ticket change it.
+        const rules=[...new Set(owed.conflicts!.flatMap((passage,at)=>at!==index&&owed.conflictRules?.[passage]||[]))];
+        return {label:`“${clip(passages[index]!,80)}” is right`,action:'compose' as const,
+          why:`Then ${all} ${others.length>1?'are':'is'} changed to agree with it.${rules.length?` That changes the project rule ${rules.join(' and ')}.`:''}`,
+          text:`Decide for ${named(owed)}: ${line} holds. ${all} no longer ${others.length>1?'hold as written: change them':'holds as written: change it'} to agree with it.`+
+            rules.map(rule=>`\nChange the recorded invariant ${rule}: ${line} holds.`).join('')};
+      }),owed.goOn&&{...recheckHold('For a cause outside the ticket, such as a file, a program or a setting on the computer. Choose this once it is put right. The same work then goes on, and what the ticket asks for stays as written.'),
+        label:'Neither has to change: I put right what is outside the ticket, then go on'},decide(),askOwed(' contradicts itself')])};
+  }
+  if (owed?.goOn) {
+    // Go on says what has to be true, whole: it is what the owner has to do. A finding would only repeat it.
+    const condition=/^Not there yet\. Before you say Go on, this has to be true: ([\s\S]+)$/.exec(owed.holdFindings?.[0]??'')?.[1];
+    const others=condition?holdFindings?.filter(line=>!line.startsWith('Not there yet. Before you say Go on')):holdFindings;
+    return {kind:'re-check',...about,...(others?.length?{findings:others}:{}),
+      summary:it+' waits for something outside the code: '+clip(plain(owed.reason),650),
+      suggestions:ordered([{...recheckHold(goOnWhy(condition&&plain(condition))),label:'Go on',primary:true},decide(),askOwed(' waits for something outside the code')])};
+  }
+  if (owed?.needsOwner==='recheck') return {kind:'re-check',...about,
+    summary:it+' stopped: '+clip(plain(owed.reason),650).replace(/^Its /,'its ').replace(/\s*Re-check\?$/,''),
+    ...say,suggestions:ordered([crucibleRepairs,!owed.recheckWithheld&&(owed.outside?{...fixOutside('Re-check'),action:'recheck' as const}:{...recheckHold(owed.publicationHold?owed.next:recheckWhy),primary:true}),
+      !!owed.outside&&decide(),askOwed(' stopped',' Look into it before I re-check.')])};
+  if (owed?.outside&&owed.needsOwner) return {kind:'owner-decision',...about,...(holdFindings?{findings:holdFindings}:{}),
+    summary:`${it} needs your decision. ${clip(plain(owed.reason),650)}`,
+    ...say,suggestions:ordered([crucibleRepairs,{...fixOutside('say so'),action:'compose',text:`Decide for ${named(owed)}: this is put right outside the ticket: ${owed.outside} Keep the acceptance as written and go on.`},
+      decide(),askOwed()])};
   if (owed?.needsOwner==='decision') {
-    const finding = /\((F\d+: [^)]*)\)/.exec(owed.reason??'')?.[1];
-    return {kind:'owner-decision',...hold,ticket:label(owed),outcome:owed.key,
-      summary:holdFindings?`${label(owed)??owed.title} needs your decision. ${sentence(owed.reason,220)}${findingClass}`:
-        (label(owed)??owed.title)+' needs your decision: the only remaining finding is evidence no code change can produce'+(finding?' ('+clip(finding,140)+')':'')+'.',
-      ...(holdFindings?{findings:holdFindings}:{}),
-      suggestions:ordered([{label:'Decide',action:'compose',primary:true,why:'Accept an alternative proof by amending the acceptance, or cancel the ticket.',
-        text:`Decide for ${named(owed)}: ${plain(owed.reason)}`},ask(`${named(owed)} waits for an owner decision: ${plain(owed.reason)}`)])};
+    const finding = /\((F\d+: [^)]*)\)/.exec(owed.reason??'')?.[1], stopped = sentence(owed.reason,400);
+    // The repairs are used up: what is still open is the question, not that they are.
+    const reason = /^Stopped after \d+ repair rounds?; the last findings remain/.test(stopped)&&holdFindings?.length
+      ?`${stopped.replace(/; the last findings remain\.?$/,'.')} Still open: ${holdFindings[0]}`:stopped;
+    const file = fileBeyond(owed);
+    // A finding often is the reason itself, which the summary says already.
+    const more = holdFindings?.filter(line=>!reason.includes(line.replace(/[.…]+$/,'')));
+    return {kind:'owner-decision',...about,
+      summary:holdFindings?`${it} needs your decision. ${reason}${findingClass}`:
+        it+' needs your decision: the work is done, but one proof is missing that no change to the code can give'+(finding?' ('+clip(finding,140)+')':'')+'.',
+      ...(more?.length?{findings:more}:{}),
+      suggestions:ordered([!!file&&allowFile(owed,file,true),{...(file?{}:{primary:true as const}),...decide(file?ownWords:holdFindings
+        ?'Say in your own words which way to go, for example change the ticket or the rule it breaks, or cancel the ticket.':'Say in your own words which other proof is enough, for example a different test, or cancel the ticket.')},askOwed(' waits for an owner decision')])};
   }
   const findingsOf = (outcome?:OutcomeView) => {
     const lastFailed = [...(outcome?.reviews??[])].reverse().find(review=>!review.pass);
@@ -1777,68 +2290,92 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const cls = owed.holdClass ?? recurring?.[2] ?? owed.repeated?.rule ?? 'one class of finding', count = recurring?.[1] ?? String(owed.repeated?.times ?? '');
     const findings = holdFindings ?? findingsOf(owed), rounds = count ? count+' rounds' : 'repeatedly';
     // The acceptance leaves a term undefined: the card asks for that definition, not for a re-plan of a repeated class.
-    if (/The ticket does not define "/.test(owed.reason??'')) return {kind:'re-planning',...hold,ticket:label(owed),outcome:owed.key,findings,
+    if (/The ticket does not define "/.test(owed.reason??'')) return {kind:'re-planning',...about,findings,
       summary:`${label(owed) ?? 'The ticket'} needs a definition: ${sentence(owed.reason!,300)}`,
-      suggestions:ordered([{label:'Define it',action:'compose',primary:true,why:'Amend the ticket with the definition; it continues in this goal.',
+      suggestions:ordered([{label:'Define it',action:'compose',primary:true,why:'Say what it means. The ticket is changed to say so, and the work goes on.',
         text:`Define for ${named(owed)}: ${plain(owed.reason!)}${findings.length?' Latest findings: '+findings.join(' '):''}`},
-        ask(`${named(owed)} needs a definition: ${plain(owed.reason!)}`)])};
-    return {kind:'re-planning',...hold,ticket:label(owed),outcome:owed.key,findings,
-      summary:`${label(owed) ?? 'The ticket'} needs re-planning: the Verifier rejected ${rounds} for the same class: ${clip(cls,140)}.`,
-      suggestions:ordered([{label:'Re-plan',action:'compose',primary:true,why:'Add a design step or narrow the ticket; it continues in this goal.',
+        askOwed(' needs a definition')])};
+    return {kind:'re-planning',...about,findings,
+      summary:`${label(owed) ?? 'The ticket'} needs a new plan. The review found the same kind of problem ${count?count+' times':'again and again'}: ${clip(cls,140)}.`,
+      suggestions:ordered([{label:'Re-plan',action:'compose',primary:true,why:'Settles first how it is to be built, or makes the ticket smaller. The work then goes on in this request.',
         text:`Re-plan ${named(owed)}: the Verifier rejected ${rounds} for the class "${cls}".${findings.length?' Latest findings: '+findings.join(' '):''} Add a design step or narrow the ticket, keeping every invariant.`},
-        {label:'Split ticket',action:'compose',why:'Settle the recurring class in a ticket of its own first.',text:`Split ${named(owed)} so that "${cls}" is settled in its own ticket first.`},
-        ask(`${named(owed)} needs re-planning: ${plain(owed.reason)}`)])};
+        {label:'Split ticket',action:'compose',why:'Solves the problem that keeps coming back first, in a ticket of its own.',text:`Split ${named(owed)} so that "${cls}" is settled in its own ticket first.`},
+        askOwed(' needs re-planning')])};
   }
   const blocked = (selected?[selected]:goal.outcomes).find(outcome=>outcome.state==='blocked');
   if(blocked?.step==='Crucible fault'&&goal.needsYou)
     return {kind:'crucible-fault',ticket:label(blocked),outcome:blocked.key,summary:blocked.reason??blocked.step,suggestions:ordered([
-      blocked.canRetry&&{label:'Run again',action:'retry',outcome:blocked.key,primary:true,why:'Starts a fresh assignment from the current target.'},
-      goal.actions.includes('dismiss')&&{label:'Dismiss',action:'dismiss',rare:true},
+      blocked.canRetry&&{label:'Run again',action:'retry',outcome:blocked.key,primary:true,why:'Starts the work anew from the current version of the project.'},
+      dismiss('Keeps the ticket open and stops showing it here.'),
     ])};
   if (!selected && goal.state==='blocked'&&goal.step==='Final review blocked') {
     const findings=goal.pipeline.find(step=>step.id==='final-review')?.findings;
     const summary=goal.headline??goal.reason??goal.step;
     return {kind:'blocked',summary,...(findings?.length?{findings}:{}),suggestions:ordered([
       {...ask(`${goal.title}: ${summary}`),primary:true},
-      goal.actions.includes('dismiss')&&{label:'Dismiss',action:'dismiss',rare:true,why:'Stops showing this goal under Needs you.'},
+      dismiss('Stops showing this goal under Needs you.'),
     ])};
   }
   if (blocked && goal.needsYou || !selected && goal.state==='blocked') {
     const stopped = blocked;
-    const retry = !!stopped && goal.actions.includes('retry'), dismiss = goal.actions.includes('dismiss');
+    const retry = !!stopped && goal.actions.includes('retry');
     const repeated = stopped?.repeated, rounds = stopped?.rounds ?? 0;
     const retryLabel=label(stopped)??'the ticket';
     const dependants=stopped&&goal.outcomes.some(item=>item.state==='held'&&item.dependsOn?.includes(stopped.key));
-    const next=dependants?' After delivery, look for the continuation on the rerun.':'';
+    const next=dependants?' Once it is delivered, the new request offers to go on with the tickets that wait for it.':'';
     const summary = stopped ? sentence(selected?.headline ?? goal.headline ?? stopped.headline ?? selected?.reason ?? goal.reason ?? goal.step,220)
       : goal.headline ?? goal.reason ?? goal.step;
     const story = stopped ? `${named(stopped)} is blocked: ${sentence(stopped.reason ?? goal.reason,300)}` : `${goal.title}: ${summary}`;
-    const dismissal:Suggestion|false = dismiss && {label:'Dismiss',action:'dismiss',rare:true,
-      why:stopped?'Keeps the ticket open and stops showing it here.':'Stops showing this goal under Needs you.'};
+    const dismissal = dismiss(stopped?'Keeps the ticket open and stops showing it here.':'Stops showing this goal under Needs you.');
     const suggestions = repeated
-      ? [{label:'Re-plan',action:'compose' as const,primary:true as const,why:`The same invariant failed ${repeated.times} times; amend or split the ticket instead of another run.`,
+      ? [{label:'Re-plan',action:'compose' as const,primary:true as const,why:`The same rule was broken ${repeated.times} times, so another run would likely end the same way. This changes or splits the ticket instead.`,
           text:`${story} The Verifier rejected it ${repeated.times} times for ${repeated.rule}. Re-plan it: add a design step, or narrow or split the ticket.`},
         ask(story),retry&&{label:'Run again unchanged',action:'retry' as const,rare:true as const,outcome:stopped?.key,
-          why:`Runs ${retryLabel} again unchanged. The same invariant failed ${repeated.times} times in a row.${next}`},dismissal]
+          why:`Runs ${retryLabel} again unchanged. The same rule was broken ${repeated.times} times in a row.${next}`},goal.actions.includes('continue-dependants')&&runWithout,dismissal]
       : [retry?{label:'Run again',action:'retry' as const,primary:true as const,outcome:stopped?.key,why:`Starts a new request for ${retryLabel}.${next}`}:undefined,
-        retry?ask(story):{...ask(story),primary:true as const},dismissal];
+        retry?ask(story):{...ask(story),primary:true as const},goal.actions.includes('continue-dependants')&&runWithout,dismissal];
     return {kind:rounds||repeated?'blocked-after-repairs':'blocked',...(stopped?{ticket:label(stopped),outcome:stopped.key}:{}),
       ...(repeated?{findings:findingsOf(stopped)}:{}),summary,suggestions:ordered(suggestions)};
   }
+  if (selected?.ciEnded || !selected && goal.active && goal.outcomes.some(outcome=>outcome.ciEnded)) {
+    const stopped = (selected??goal.outcomes.find(outcome=>outcome.ciEnded))!;
+    return {kind:'external-wait',id:stopped.ciEnded!,attention:true,ticket:label(stopped),outcome:stopped.key,summary:`${stopped.reason} ${stopped.next}`,suggestions:[]};
+  }
   if (selected?.resumingAfterHold || !selected && goal.active && goal.state==='waiting') {
     const waiting = selected??goal.outcomes.find(outcome=>outcome.state==='waiting');
-    const attention = goal.needsYou&&!waiting?.resumingAfterHold&&waiting?.phase!=='paused'&&!providerWait.test(waiting?.step??goal.step);
-    return {kind:'external-wait',attention,ticket:label(waiting),outcome:waiting?.key,summary:sentence(waiting?.step ?? goal.step)+(goal.next&&/Nothing to do/.test(goal.next)?' Nothing to do: it resumes by itself.':''),
+    const attention = goal.needsYou&&!waiting?.resumingAfterHold&&waiting?.phase!=='paused'&&!(waiting??goal).wait;
+    // Who paused it, that this is no fault and how to go on stand at the top of its page.
+    const paused = goal.actions.includes('resume')?waiting?.next??goal.next:undefined;
+    return {kind:'external-wait',attention,ticket:label(waiting),outcome:waiting?.key,summary:sentence((waiting?.step ?? goal.step).replace(/^Waiting: (?=Waiting )/,''))+(paused?' '+paused:goal.next&&/Nothing to do/.test(goal.next)?' Nothing to do: it resumes by itself.':''),
       ...(waiting?.resumingAfterHold?{answered:true}:{}),
       suggestions:attention?[{...ask(`${named(waiting)} waits: ${plain(waiting?.reason ?? goal.reason ?? goal.step)}`),primary:true}]:[]};
   }
   return undefined;
 }
 
+/** What the owner is asked once for each CLI whose sign-in is missing, however much work waits for it. */
+export const signInNeedId = (cli:CliBackend) => 'sign-in:'+cli;
+function askForSignIns(goals:GoalView[]):void {
+  for (const cli of Object.keys(cliSignIn) as CliBackend[]) {
+    const waits = goals.filter(goal=>goal.active).flatMap(goal=>[...(goal.wait?.on==='sign-in'&&goal.wait.cli===cli?[{goal,outcome:undefined,since:goal.since}]:[]),
+      ...goal.outcomes.filter(({wait})=>wait?.on==='sign-in'&&wait.cli===cli).map(outcome=>({goal,outcome,since:outcome.since}))])
+      .sort((a,b)=>(Date.parse(a.since??'')||0)-(Date.parse(b.since??'')||0)||(a.goal.id<b.goal.id?-1:1));
+    const first = waits[0], count = new Set(waits.map(item=>item.goal.id)).size;
+    if (!first) continue;
+    const {goal,outcome} = first;
+    const need:Need = {kind:'external-wait',id:signInNeedId(cli),attention:true,noAnswer:true,...(outcome?{outcome:outcome.key,ticket:outcome.ticket?.label}:{}),
+      summary:`${cliSignIn[cli].name} is signed out. ${signInFix(cli)}. ${count===1?'This request waits for it and goes on':count+' requests wait for it and go on'} by ${count===1?'itself':'themselves'} within about 5 minutes afterwards. No answer needed: sign in, and nothing is lost.`,suggestions:[]};
+    goal.needs = [need,...(goal.needs??[]).filter(other=>!(other.kind==='external-wait'&&!other.attention&&other.outcome===need.outcome))];
+    if (!goal.need?.attention) goal.need = need;
+    if (outcome) outcome.need = need;
+    goal.needsYou = true;
+  }
+}
+
 /** The page: what runs now, what needs the owner, and finished work newest first. */
 export function dashboardView(all:GoalView[], context:{at:string;state:string;build:string;release?:Release|null;versionLabel?:string;temporalUi:string;health:Health;
   projects:DashboardView['projects'];whatsNew?:DashboardView['whatsNew'];budgetBanners?:string[];
-  remoteWriterRequests?:RemoteWriterRequest[];spend?:GoalSpendMap}):DashboardView {
+  remoteWriterRequests?:RemoteWriterRequest[];spend?:GoalSpendMap;factoryPause?:DashboardView['factoryPause']}):DashboardView {
   const goals = all.filter(goal=>!goal.hidden);
   for (const goal of goals) {
     const recorded = context.spend?.[goal.id];
@@ -1862,13 +2399,18 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   if (context.health.source) banners.push(context.health.source);
   if (context.health.longPathWarning) banners.push(context.health.longPathWarning);
   if (context.health.watcherWarning) banners.push(context.health.watcherWarning);
-  if (context.health.temporal==='down') banners.push(`Temporal is not reachable at ${context.health.temporalAddress??'its configured address'}; progress shown is the last confirmed state. Start the Temporal server.`);
+  if (context.health.temporal==='down') banners.push(`Temporal is not reachable at ${context.health.temporalAddress??'its configured address'}; progress shown is the last confirmed state. Nothing is lost, and work goes on by itself once it runs again. Start the Temporal server; crucible doctor says how.`);
   const {worker,workerRecovery,lastWorkerExit} = context.health;
+  let workerDown:DashboardView['workerDown'];
   if (worker==='down' && (activity||workerRecovery)) {
-    const advice=workerRecovery??`To start it, run crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}".`;
+    const command=`crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}"`,advice=workerRecovery??`To start it, run ${command}.`;
+    workerDown=context.health.workerStart??(workerRecovery?{reason:workerRecovery}:{command});
     const explanation=lastWorkerExit && !advice.includes(lastWorkerExit) ? ' '+lastWorkerExit : '';
     banners.push('No Crucible worker is running for this state. '+advice+explanation);
   }
+  // One line for each tracker, however many tickets wait, so that the warning stays the same one.
+  for (const service of new Set(goals.flatMap(goal=>goal.outcomes.flatMap(outcome=>outcome.closeSignIn??[]))))
+    banners.push(`${capital(trackerSignedOut(service))} Until then, delivered tickets stay open on ${service}. Crucible then closes them by itself.`);
   if (context.health.workerLogWarning) banners.push(context.health.workerLogWarning);
   const newest = (a:GoalView,b:GoalView) => (Date.parse(b.endedAt??b.since??b.startedAt??'')||0)-(Date.parse(a.endedAt??a.since??a.startedAt??'')||0);
   // Runs of the same ticket(s) in a project: each knows its run number and the run it repeats.
@@ -1887,11 +2429,37 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
       count=matching.size;
     }
     if(count)Object.assign(goal,{run:count+1,reruns:byStart[last]!.id});
+    // More work on a delivered ticket is named by what was asked for now: the ticket's own title is already on the delivered row.
+    const [only,...others]=goal.outcomes;
+    if(count&&goal.asked&&only&&!others.length&&byStart[last]!.outcomes.some(item=>item.state==='delivered'&&item.ticket?.url===only.ticket?.url))
+      goal.title=only.title=goal.asked;
     for(const key of keys){
       const runs=byTicket.get(key);
       if(runs)runs.push(index);
       else byTicket.set(key,[index]);
     }
+  }
+  // A blocked run whose tickets a later run delivered is history, not an open problem.
+  const deliveredLater=new Map<string,{id:string;at?:string}>();
+  for (const goal of [...byStart].reverse()) {
+    const left=goal.outcomes.filter(outcome=>outcome.state!=='delivered'&&!outcome.cancelled);
+    const identity=(outcome:OutcomeView)=>JSON.stringify([goal.project,outcome.ticket?.label]);
+    delete goal.runAgain;
+    for (const outcome of left) {
+      const later=goal.result==='blocked'&&!goal.needsYou&&outcome.ticket?deliveredLater.get(identity(outcome)):undefined;
+      if (later) outcome.runAgain=later; else delete outcome.runAgain;
+    }
+    if (left.length&&left.every(outcome=>!!outcome.runAgain)) goal.runAgain=left[0]!.runAgain;
+    for (const outcome of goal.outcomes) if (outcome.state==='delivered'&&!outcome.superseded&&outcome.ticket) {
+      const at=outcome.deliveredAt??goal.endedAt;
+      deliveredLater.set(identity(outcome),{id:goal.id,...(at?{at}:{})});
+    }
+  }
+  // The scheduler's own count says what the computer is busy with.
+  for (const goal of goals) for (const outcome of goal.outcomes) if (outcome.state==='queued'&&outcome.step.startsWith('Queued: machine limit')) {
+    const running=Number(/(\d+) tickets? running/.exec(context.projects.find(project=>project.id===goal.project)?.parallelism??'')?.[1]??0);
+    outcome.next=(running?`${plural(running,'ticket')} ${running===1?'runs':'run'} already, as many as this computer takes at once.`:'This computer runs as many tickets as it takes at once.')+' It starts by itself when one is done.';
+    if (goal.outcomes.length===1) goal.next=outcome.next;
   }
   for (const goal of goals) {
     const need = needOf(goal);
@@ -1910,6 +2478,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     }
     goal.needs = needs;
   }
+  askForSignIns(goals);
   const running = goals.filter(goal=>goal.active).sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0));
   const needsYou = goals.flatMap(goal=>{
     if(!goal.active||!goal.openPlanningQuestion)return goal.needsYou?[goal]:[];
@@ -1920,8 +2489,9 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const drafts = goals.filter(goal=>goal.draft).sort(newest);
   const history = goals.filter(goal=>!goal.active&&(!goal.needsYou||goal.state==='delivered')&&!goal.draft).sort(newest);
   const recent = history.slice(0,5);
-  return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,...(context.health.temporal==='down'?{temporalDown:true as const}:{}),
+  const gone = all.filter(goal=>goal.hidden).slice(-200).map(({id,title,project,replacedBy})=>({id,title,project,...(replacedBy?{replacedBy}:{})}));
+  return {at:context.at,state:context.state,build:context.build,temporalUi:context.temporalUi,banners,...(context.health.temporal==='down'?{temporalDown:true as const}:{}),...(workerDown?{workerDown}:{}),...(context.factoryPause?{factoryPause:context.factoryPause}:{}),
     ...(context.release!==undefined?{release:context.release}:{}),...(context.versionLabel?{versionLabel:context.versionLabel}:{}),
     ...(context.remoteWriterRequests?{remoteWriterRequests:context.remoteWriterRequests.map(request=>({...request,provider:remoteWriterRunnerLabel[request.runner??'claude']}))}:{}),
-    ...(context.whatsNew?{whatsNew:context.whatsNew}:{}),running,needsYou,drafts,recent,projects:context.projects,history};
+    ...(context.whatsNew?{whatsNew:context.whatsNew}:{}),running,needsYou,drafts,recent,projects:context.projects,history,...(gone.length?{gone}:{})};
 }

@@ -21,7 +21,7 @@ const RUNS = {fast:'Every change',full:'Every change and at merge','hosted CI':'
 const runGroup = check => check.kind==='hosted CI' ? 'hosted CI' : check.tier;
 // The public canary branch holds the guide as soon as any release links to it; the stable branch gets it only with a stable release.
 const GUIDE = 'https://github.com/VAR00000/crucible/blob/canary/docs/RULES-AND-CHECKS.md';
-const guideLink = h => h('p',null,h('a',{href:GUIDE,target:'_blank',rel:'noreferrer',class:'desk-link'},'Invariant or check? How to choose'));
+const guideLink = h => h('p',null,h('a',{href:GUIDE,target:'_blank',rel:'noreferrer',class:'desk-link','data-desk-focus':'rules-guide'},'Invariant or check? How to choose'));
 const plural = (count,word,many=word+'s') => count+' '+(count===1?word:many);
 const day = value => new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
 const sized = (element,property,value) => {element.style[property]=value;return element;};
@@ -48,7 +48,7 @@ function rulesTab(h,view,state,select) {
   const current = rows.find(row=>row.id===state.rule) ?? rows[0];
   const columns = view.columns;
   const pick = (rule,delivery='') => event => {event.preventDefault();select({rule,delivery});};
-  const grids = view.areas.map(area=>h('div',{class:'rules-grid-wrap'},h('table',{class:'rules-grid'},
+  const grids = view.areas.map(area=>h('div',{class:'rules-grid-wrap','data-scroll-key':'rules-grid:'+area.file},h('table',{class:'rules-grid'},
     h('caption',{class:'visually-hidden'},area.name+' invariants'),
     h('thead',null,h('tr',null,
       h('th',{scope:'col',class:'rules-area'},h('span',{class:'rules-area-name'},area.name),
@@ -58,18 +58,18 @@ function rulesTab(h,view,state,select) {
       columns.map(column=>h('th',{scope:'col',class:'rules-col'},h('code',null,column.label),h('span',{class:'muted'},day(column.deliveredAt)))),
       h('th',{scope:'col',class:'rules-count'},'Sent back / applied, '+view.windowDays+' days'))),
     h('tbody',null,area.rules.map(row=>h('tr',{'aria-current':row===current?'true':undefined},
-      h('th',{scope:'row'},h('button',{type:'button',class:'rules-rule','aria-pressed':String(row===current&&!state.delivery),onclick:pick(row.id)},
+      h('th',{scope:'row'},h('button',{type:'button',class:'rules-rule','data-desk-focus':'rule:'+row.id,'aria-pressed':String(row===current&&!state.delivery),onclick:pick(row.id)},
         h('code',null,row.name),h('span',null,row.title),row.scopeTypo?h('span',{class:'rules-warn'},'Scope typo: applies everywhere'):null)),
       h('td',null,h('span',{class:'rules-badge','data-enforcement':row.enforcement},ENFORCEMENT[row.enforcement].short)),
       row.cells.map((cell,index)=>{
         const mark = MARKS[cell.mark], column = columns[index];
-        return h('td',{class:'rules-col'},h('button',{type:'button',class:'rules-mark','data-mark':cell.mark,
+        return h('td',{class:'rules-col'},h('button',{type:'button',class:'rules-mark','data-desk-focus':'mark:'+row.id+'/'+cell.delivery,'data-mark':cell.mark,
           'aria-pressed':String(row===current&&state.delivery===cell.delivery),
           'aria-label':row.name+' on '+column.label+': '+mark.label,title:row.name+' on '+column.label+': '+mark.label,onclick:pick(row.id,cell.delivery)},mark.sym));
       }),
       h('td',{class:'rules-count','data-sent':row.sentBack?'true':undefined},String(row.sentBack),h('span',{class:'muted'},' / '+row.applied))))))));
   return [
-    h('p',null,h('button',{type:'button',class:'rules-pill',onclick:()=>select({rules:'health',rule:'',delivery:''})},
+    h('p',null,h('button',{type:'button',class:'rules-pill','data-desk-focus':'rules-pill',onclick:()=>select({rules:'health',rule:'',delivery:''})},
       'Last '+view.windowDays+' days: invariants sent work back ',h('strong',null,String(view.summary.sentBack)),' '+(view.summary.sentBack===1?'time':'times')+' · ',
       h('strong',null,String(view.summary.worth)),' '+(view.summary.worth===1?'invariant':'invariants')+' worth a real check · see Health')),
     guideLink(h),
@@ -127,7 +127,7 @@ function healthTab(h,view,select) {
   const maxApplied = Math.max(1,...health.bars.map(bar=>bar.applied));
   const maxFailures = Math.max(1,...health.checks.map(check=>check.failures));
   const ruleList = (title,text,items,note) => h('section',{class:'rules-card','aria-label':title},h('h4',null,title),h('p',{class:'muted'},text),
-    items.length?h('ul',{class:'rules-picks'},items.map(item=>h('li',null,h('button',{type:'button',onclick:pick(item.id)},h('code',null,item.name),h('span',{class:'muted'},note(item)))))):h('p',{class:'muted'},'None.'));
+    items.length?h('ul',{class:'rules-picks'},items.map(item=>h('li',null,h('button',{type:'button','data-desk-focus':'pick:'+title+'/'+item.id,onclick:pick(item.id)},h('code',null,item.name),h('span',{class:'muted'},note(item)))))):h('p',{class:'muted'},'None.'));
   const coverage = health.coverage, mutation = health.mutation;
   const coverageCheck = health.checks.find(check=>check.kind==='coverage'), mutationCheck = health.checks.find(check=>check.kind==='mutation');
   return [
@@ -147,7 +147,7 @@ function healthTab(h,view,select) {
     h('section',{class:'rules-card','aria-labelledby':'rules-checks-title'},h('h4',{id:'rules-checks-title'},'This project’s checks'),
       h('p',{class:'muted'},'From the project configuration, in run order · results from every run in the last '+view.windowDays+' days'),
       guideLink(h),
-      health.checks.length?h('div',{class:'rules-grid-wrap'},h('table',{class:'rules-grid rules-checks','aria-labelledby':'rules-checks-title'},
+      health.checks.length?h('div',{class:'rules-grid-wrap','data-scroll-key':'rules-checks'},h('table',{class:'rules-grid rules-checks','aria-labelledby':'rules-checks-title'},
         h('thead',null,h('tr',null,h('th',{scope:'col'},'Check and tool'),h('th',{scope:'col'},'When'),h('th',{scope:'col',class:'rules-count'},'Runs'),
           h('th',{scope:'col',class:'rules-count'},'Failed → sent back'),h('th',{scope:'col',class:'rules-count'},'Flaky'),h('th',{scope:'col',class:'rules-count'},'Typical time'))),
         h('tbody',null,health.checks.map(check=>h('tr',null,
@@ -167,7 +167,7 @@ function healthTab(h,view,select) {
             :h('p',{class:'muted'},mutationCheck?'No mutation run recorded in this window.':'mutation: not configured'),
           h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')))),
     h('section',{class:'rules-card','aria-label':'Each invariant'},h('h4',null,'Each invariant: how often it applied, and how often it sent work back'),
-      health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button',onclick:pick(bar.id),
+      health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button','data-desk-focus':'bar:'+bar.id,onclick:pick(bar.id),
         title:bar.name+': applied '+bar.applied+', sent back '+bar.sentBack},
         h('code',null,bar.name),
         h('span',{class:'rules-rule-track','aria-hidden':'true'},sized(h('span',{class:'rules-applied'}),'width',bar.applied/maxApplied*100+'%'),
@@ -204,7 +204,7 @@ function deliveriesTab(h,view,state,select) {
       delivery.rules.length?h('ul',{class:'rules-chips','aria-label':'Invariants that applied'},delivery.rules.map(rule=>h('li',{'data-mark':rule.mark},h('code',null,rule.name),' '+MARKS[rule.mark].word)))
         :h('p',{class:'muted'},'No invariant applied to this delivery.'),
       sent.map(rule=>rule.evidence?h('p',{class:'rules-evidence'},h('code',null,rule.name),' '+rule.evidence):null),
-      h('button',{type:'button',class:'rules-checks-toggle','aria-expanded':String(open),onclick:()=>select({checks:open?'':delivery.key})},
+      h('button',{type:'button',class:'rules-checks-toggle','data-desk-focus':'checks:'+delivery.key,'aria-expanded':String(open),onclick:()=>select({checks:open?'':delivery.key})},
         h('span',{class:'rules-pass'},summary.passed),h('span',null,summary.coverage),h('span',null,summary.mutation),
         h('span',{class:'rules-link'},open?'Hide checks':'Show checks and tools')),
       open?h('ul',{class:'rules-check-rows','aria-label':'Checks of '+delivery.label},delivery.checks.flatMap(check=>{
@@ -232,7 +232,7 @@ export function rulesSection(h,{rules,state,select}) {
   if(!rules||rules.problem)return h('section',{class:'project-section rules-section','aria-labelledby':'project-rules'},heading,meaning,
     h('p',{role:'status'},rules?.problem??'Reading the invariants…'));
   const {summary} = rules;
-  const tabs = h('div',{role:'tablist','aria-label':'Invariants views',class:'rules-tabs'},RULE_TABS.map(([id,label])=>h('button',{type:'button',role:'tab',id:'rules-tab-'+id,
+  const tabs = h('div',{role:'tablist','aria-label':'Invariants views',class:'rules-tabs','data-scroll-key':'rules-tabs'},RULE_TABS.map(([id,label])=>h('button',{type:'button',role:'tab',id:'rules-tab-'+id,'data-desk-focus':'rules-tab:'+id,
     'aria-selected':String(state.tab===id),'aria-controls':'rules-panel',tabIndex:state.tab===id?0:-1,onclick:()=>select({rules:id,checks:''}),
     onkeydown:event=>{
       const index = RULE_TABS.findIndex(([tab])=>tab===id), step = event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;

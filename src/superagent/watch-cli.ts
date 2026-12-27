@@ -52,7 +52,7 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
     if(!actor&&queue.superagents.hasSuperagents())
       queue.superagents.record({superagent:'owner',action:'watch '+command,event:command==='ack'?id:undefined,result:'requested'});
     if(command==='ack'&&!actor&&queue.superagents.markWarningHandled(id!)){
-      writeFileSync(1,'Warning marked handled.\n');
+      writeFileSync(1,(fields.has('json')?output.json({message:'Warning marked handled.'}):'Warning marked handled.')+'\n');
       return;
     }
     if(name&&!actor&&(command==='ack'||command==='list')&&queue.superagents.requiresWatchCredential(name))
@@ -92,8 +92,9 @@ export async function watchCommand(command:WatchCommand,fields:ReadonlyMap<strin
         if(actor)queue.superagents.record({superagent:actor.name,action:'watch ack',event:id,result:'ok'});
         // Say what happened: an escalation stays open for the owner after the watcher's copy is acknowledged (public #59).
         // Owner authority covering it closes the owner's copy too, as the owner's Mark handled does (#76).
-        writeFileSync(1,`acknowledged ${id}${queue.isEscalation(id!)?'; owner copy kept open'+(actor&&queue.superagents.ownerCovers(actor.name,queue.superagents.warningProject(id!))
-          ?`. Close it as the owner would with crucible notify handled ${id} --as ${actor.name}`:''):''}\n`);
+        const said=`acknowledged ${id}${queue.isEscalation(id!)?'; owner copy kept open'+(actor&&queue.superagents.ownerCovers(actor.name,queue.superagents.warningProject(id!))
+          ?`. Close it as the owner would with crucible notify handled ${id} --as ${actor.name}`:''):''}`;
+        writeFileSync(1,(fields.has('json')?output.json({message:said}):said)+'\n');
         break;
     }
   } finally {queue.close();}

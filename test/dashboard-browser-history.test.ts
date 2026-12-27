@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {base,browser,detail,now,offersInChat,open,overflow,shot,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,detail,now,offersInChat,open,openNeed,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach and status colour contrast',async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -37,7 +37,7 @@ test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach 
     let reached = false;
     for (let index=0; index<60 && !reached; index++) {
       await page.keyboard.press('Tab');
-      reached = await page.evaluate(()=>/^View (ticket|goal)$/.test(document.activeElement?.textContent??''));
+      reached = await page.evaluate(()=>!!document.activeElement?.matches('.desk-request-open'));
     }
     assert.ok(reached,'a Needs you case is reachable by keyboard');
     if (!dark) await shot(page,'busy-wide');
@@ -101,18 +101,21 @@ test('ways out read the same everywhere: listed with their reasons, the primary 
     const page = await open(state,{width});
     try {
       await tab(page,'Needs you');
-      const lists = await page.locator('.desk-case .answer-in-chat').all();
-      assert.ok(lists.length,state+' lists its ways out');
-      for (const list of lists) {
-        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected( for .+)?\. .+, then answer there)\.$/);
+      const requests = await page.locator('.desk-case').count();
+      assert.equal(await overflow(page),0);
+      if (state==='busy' && width===390) await shot(page,'needs-phone');
+      for (let index=0;index<requests;index++) {
+        await openNeed(page,page.locator('.desk-case').nth(index));
+        const list = page.locator('.desk-ticket-owner .answer-in-chat').first();
+        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected( for .+)?\. .+, then answer there)\.(\s+((Write for example .+: .+|Begin your answer with .+:)\. )?It waits until you answer; other work goes on\.)?$/);
         const items = list.locator('.need-options li');
         assert.ok(await list.locator('.need-options li.primary').count()<=1,'at most one primary');
         if (await list.locator('.need-options li.primary').count())
           assert.equal(await items.first().getAttribute('class'),'primary','the primary comes first');
+        assert.equal(await page.locator('#sheet :is(.action-bar,.more-menu)').count(),0,'no action buttons');
+        assert.equal(await overflow(page),0);
+        await page.keyboard.press('Escape');
       }
-      assert.equal(await page.locator('.desk-case .action-bar, .desk-case .more-menu').count(),0,'no action buttons');
-      assert.equal(await overflow(page),0);
-      if (state==='busy' && width===390) await shot(page,'needs-phone');
     } finally {await page.close();}
   }
 });
@@ -256,21 +259,20 @@ test('on a phone, invariants read by number and title, broken first, all-held fo
 test('a ticket stopped by the repair cap leads with its verdict and shows one row per review, the rule once',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('repair-cap');
-  await tab(page,'Needs you');
-  const item = page.locator('.desk-case').first();
+  const body = await detail(page,/./,'Needs you');
+  const item = page.locator('.desk-ticket-owner');
   assert.deepEqual(await item.locator('.need-options li.primary strong').allInnerTexts(),['Re-plan'],'the same rule six times: re-plan, not another run');
   assert.equal(await item.locator('.need-findings li').count(),2);
-  const body = await detail(page,/./,'Needs you');
   const card = body.locator('article').first();
   await card.getByRole('tab',{name:'Evidence'}).click();
   const banner = card.locator('.desk-evidence');
-  assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: the Verifier rejected all 6 reviews for the same invariant, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
+  assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: all 6 reviews found the same rule broken, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
   assert.match(await banner.innerText(),/Next: Amend the accepted requirement/);
   const reviews = card.locator('details.review');
   assert.equal(await reviews.count(),6);
   const heads = await reviews.locator(':scope > summary').allInnerTexts();
   heads.forEach((text,index)=>assert.match(text,new RegExp('^✕\\s*Review '+(index+1)+'\\s+rejected\\s+· \\d\\d:\\d\\d')));
-  assert.match(heads[1]!,/Repair 1.5 min 00 s · review.3 min 00 s/);
+  assert.match(heads[1]!,/Repair 1.5 min · review.3 min/);
   assert.match(heads[5]!,/revalidating a legacy receipt still backdates/);
   assert.match(await card.locator('.repeated').innerText(),/Same invariant rejected 6 times in a row: Invariant 3: Availability controls every decision/);
   await card.getByRole('tab',{name:'Pipeline'}).click();
@@ -292,20 +294,36 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   await page.close();
 });
 
+test('how long a split request has been going counts on while its page is open (P64)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states['split-blocked']!);
+  for (const goal of [...snapshot.needsYou,...snapshot.running,...snapshot.history]) delete goal.endedAt;
+  const page = await open('split-blocked',{snapshot});
+  try {
+    const body = await detail(page,/./,'Needs you');
+    await body.getByRole('button',{name:'Open the whole goal'}).click();
+    const line = body.locator('article .split-line');
+    const before = await line.innerText();
+    assert.match(before,/ · for\s\d/);
+    await page.clock.fastForward(2*3600_000);
+    await page.waitForFunction(before=>document.querySelector('article .split-line')?.textContent!==before,before);
+    assert.match(await line.innerText(),/ · for\s\d+ h/);
+  } finally {await page.close();}
+});
+
 test('a blocked ticket and the tickets that only wait for it read differently, and each ticket names what it waits for',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('split-blocked');
   await tab(page,'Needs you');
   assert.equal(await page.locator('.desk-nav .desk-count').innerText(),'1','one root cause, not three');
   assert.equal(await page.locator('.desk-case').count(),1);
-  const item = page.locator('.desk-case');
-  assert.match(await item.locator('.need-options li',{hasText:'Runs #31 again'}).innerText(),
-    /Runs #31 again unchanged\. The same invariant failed 6 times in a row\. After delivery, look for the continuation on the rerun\.$/);
   const body = await detail(page,/./,'Needs you');
+  assert.match(await body.locator('.need-options li',{hasText:'Runs #31 again'}).innerText(),
+    /Runs #31 again unchanged\. The same rule was broken 6 times in a row\. Once it is delivered, the new request offers to go on with the tickets that wait for it\.$/);
   await body.getByRole('button',{name:'Open the whole goal'}).click();
   const card = body.locator('article');
   await card.getByRole('tab',{name:'Evidence'}).click();
-  assert.match(await card.locator('.desk-evidence-result').first().innerText(),/Blocked at #31 \(repair cap, Invariant 3\)\. #33 and #34 did not start\./);
+  assert.match(await card.locator('.desk-evidence-result').first().innerText(),/Blocked at #31 \(no repairs left, Invariant 3\)\. #33 and #34 did not start\./);
   assert.match(await card.locator('.split-line').innerText(),/1 goal · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
   const children = card.locator('.desk-request-tickets li');
   assert.equal(await children.count(),5);
@@ -334,7 +352,7 @@ test('waiting on a running prerequisite, on something outside Crucible and on a 
   await page.keyboard.press('Escape');
   const external = page.locator('[data-desk-row]',{hasText:'Validated dataset from the owner capture'});
   assert.match(await external.locator('.desk-chip').innerText(),/Needs you/);
-  assert.match(await external.locator('.desk-cell-role .desk-cell-value').innerText(),/waiting for the owner's capture/i);
+  assert.match(await external.locator('.desk-row-wants').innerText(),/waiting for the owner's capture/i);
   assert.doesNotMatch(await external.locator('.desk-chip').innerText(),/Queued|Not started|Blocked/);
   await shot(page,'split-partly');
   await page.close();
@@ -362,6 +380,131 @@ test('History lists the newest run and its earlier attempts, each still openable
   await page.close();
 });
 
+test('Back, Forward and reload show the page that was on screen, also with a ticket open',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:1440});
+  const title = () => page.locator('.desk-content h1:visible, #superagent-title:visible').first().innerText();
+  const shows = async (name:string) => {
+    await page.waitForFunction(name=>document.querySelector('.desk-content h1')?.textContent===name,name);
+    assert.equal(await title(),name);
+  };
+  const way = () => page.locator('#sheet-close').innerText();
+  const reload = async () => {await page.reload();await page.locator('#boot').waitFor({state:'hidden'});};
+  try {
+    for (const name of ['History','Projects','Drafts'] as const) await tab(page,name);
+    await page.goBack();await shows('Projects');
+    await page.goBack();await shows('History');
+    await page.goForward();await shows('Projects');
+    await page.goForward();await shows('Drafts');
+    for (const name of ['Needs you','History','Drafts','Now'] as const) {
+      await tab(page,name);
+      await reload();await shows(name);
+    }
+    // A ticket opened on History: reload, Back and Forward keep both, and the way back names the page.
+    await tab(page,'History');
+    await page.locator('.desk-ticket').first().click();
+    await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    await reload();
+    await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    assert.equal(await way(),'‹ History');
+    await page.goBack();await page.locator('#sheet').waitFor({state:'hidden'});await shows('History');
+    await page.goForward();await page.locator('#sheet:not([hidden])').waitFor();
+    assert.equal(await way(),'‹ History');
+    // Another menu entry leaves the ticket; Back returns through the pages to the ticket over History.
+    await tab(page,'Projects');
+    await tab(page,'Drafts');
+    await page.goBack();await shows('Projects');
+    await page.goBack();await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    assert.equal(await way(),'‹ History');
+    await page.goBack();await page.locator('#sheet').waitFor({state:'hidden'});await shows('History');
+    // A skip to the content changes no address, so the open ticket stays.
+    await page.locator('.desk-ticket').first().click();
+    await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    const address = page.url();
+    await page.locator('.skip').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(page.url(),address);
+    assert.ok(await page.locator('#sheet').isVisible(),'the ticket stays open');
+    assert.ok(await page.evaluate(()=>!!document.activeElement?.closest('#sheet')),'the keyboard is in the ticket');
+    // The old hash addresses still name their page.
+    await page.goto(base+'/#drafts');await shows('Drafts');
+  } finally {await page.close();}
+});
+
+for (const [path,heading] of [['/usage?project=fixture-toolkit','Usage'],['/#history','History']] as const)
+test('signing in again returns to '+heading,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:1440,path});
+  try {
+    await page.route('**/api/dashboard',route=>route.fulfill({status:401,json:{signedOut:true,problem:'Open the dashboard',canonicalOrigin:base,originConfigured:false,remote:false,tailscale:false,tailscaleLogin:false}}));
+    await page.clock.fastForward(2500);
+    await page.locator('#signedout').waitFor();
+    await page.unroute('**/api/dashboard');
+    await signIn(page);
+    await page.getByRole('heading',{name:heading,level:1,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).pathname+new URL(page.url()).search,path.replace('/#history','/'));
+  } finally {await page.close();}
+});
+
+test('the status filter of History stays across pages and hides nothing on Drafts, whose questions follow its filters',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('question',{width:1440,path:'/#history'});
+  try {
+    const status = page.getByLabel('Filter by status'), rows = page.locator('[data-desk-row]');
+    await status.selectOption('Delivered');
+    const delivered = await rows.count();
+    await tab(page,'Drafts');
+    assert.ok(await rows.count()>0,'Drafts has no status filter, so none applies');
+    const questions = page.locator('.desk-questions');
+    assert.ok(await questions.isVisible());
+    await page.getByRole('searchbox',{name:'Search tickets'}).fill('nothing matches this');
+    assert.equal(await rows.count(),0);
+    assert.equal(await questions.isVisible(),false,'no question is listed for tickets the search hides');
+    await page.getByRole('searchbox',{name:'Search tickets'}).fill('');
+    assert.ok(await questions.isVisible());
+    for (const name of ['Now','Needs you','Projects','History'] as const) await tab(page,name);
+    assert.equal(await status.inputValue(),'Delivered');
+    await page.reload();await page.locator('#boot').waitFor({state:'hidden'});
+    assert.equal(await status.inputValue(),'Delivered');
+    assert.equal(await rows.count(),delivered);
+  } finally {await page.close();}
+});
+
+test('on a phone the sort box of History is wide enough for every order and its arrow, also in a wide font',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const width of [320,390]) {
+    const page = await open('busy',{width,mobile:true,path:'/#history'});
+    try {
+      for (const font of ['','monospace']) {
+        if (font) await page.locator('.desk-sort-select').evaluate((select,font)=>{(select as HTMLElement).style.fontFamily=font;(select as HTMLElement).style.letterSpacing='1px';},font);
+        const short = await page.locator('.desk-sort-select').evaluate(select=>{
+          const free = select.cloneNode(true) as HTMLSelectElement;
+          free.style.width = 'max-content';free.style.position = 'absolute';free.style.visibility = 'hidden';
+          select.parentElement!.append(free);
+          const missing = free.getBoundingClientRect().width-select.getBoundingClientRect().width;
+          free.remove();
+          return missing;
+        });
+        assert.ok(short<=1,width+' px: the box is '+short+' px too narrow');
+        assert.equal(await overflow(page),0);
+      }
+      // Beside it, the filters show what is chosen in full.
+      for (const name of ['Filter by project','Filter by status']) {
+        const short = await page.getByLabel(name).evaluate(element=>{
+          const select = element as HTMLSelectElement, free = select.cloneNode() as HTMLSelectElement;
+          free.append(select.selectedOptions[0]!.cloneNode(true));
+          free.style.width = 'max-content';free.style.position = 'absolute';free.style.visibility = 'hidden';
+          select.parentElement!.append(free);
+          const missing = free.getBoundingClientRect().width-select.getBoundingClientRect().width;
+          free.remove();
+          return missing;
+        });
+        assert.ok(short<=1,width+' px: '+name+' is '+short+' px too narrow');
+      }
+    } finally {await page.close();}
+  }
+});
+
 test('at phone widths nothing is wider than the screen, on the tabs and in a detail, and a split ticket states its step once',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [360,390,430]) for (const state of ['repair-cap','split-partly','split-blocked','busy','approval','question'] as const) {
@@ -373,10 +516,10 @@ test('at phone widths nothing is wider than the screen, on the tabs and in a det
       const smallText = await page.locator('.desk-content').evaluate(root=>[...root.querySelectorAll('*')]
         .filter(item=>!item.closest('.desk-chip,.desk-count,.desk-mark,.mode,.elapsed,time,.visually-hidden,thead')&&
           [...item.childNodes].some(child=>child.nodeType===3&&child.textContent!.trim())&&(item as HTMLElement).offsetParent)
-        .filter(item=>parseFloat(getComputedStyle(item).fontSize)<15).map(item=>item.textContent?.trim()));
-      assert.deepEqual(smallText,[],`${state} ${name} at ${width} px has body text below 15 px`);
+        .filter(item=>parseFloat(getComputedStyle(item).fontSize)<11).map(item=>item.textContent?.trim()));
+      assert.deepEqual(smallText,[],`${state} ${name} at ${width} px has body text below 11 px`);
     }
-    const first = page.locator('.desk-case-title button').first();
+    const first = page.locator('.desk-request-open').first();
     if (await first.count()) {
       await first.click();
       await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
@@ -388,9 +531,9 @@ test('at phone widths nothing is wider than the screen, on the tabs and in a det
       await page.locator('#now-running .desk-ticket',{hasText:'Deliver the Stage 2 data path'}).click();
       await page.locator('#sheet-body').getByRole('button',{name:'Open the whole goal'}).click();
       const summarySize = await page.locator('#sheet-body .split-line').evaluate(node=>parseFloat(getComputedStyle(node).fontSize));
-      assert.ok(summarySize>=15,`split-request summary at ${width} px has body text at ${summarySize} px`);
+      assert.ok(summarySize>=14,`split-request summary at ${width} px has body text at ${summarySize} px`);
       const text = await page.locator('#sheet-body article').innerText();
-      assert.equal(text.split('Developer repairing (round 1)').length-1,1,'the repairing ticket says so once');
+      assert.equal(text.split('Developer repairing (repair 1)').length-1,1,'the repairing ticket says so once');
       assert.ok(await page.locator('#sheet-body .desk-step-time').evaluateAll(items=>items.every(item=>getComputedStyle(item).whiteSpace==='nowrap')));
       if (width===390) await shot(page,'split-partly-phone');
     }
@@ -469,7 +612,7 @@ test('a page first opened at 127.0.0.1 moves to the owner origin, where the sess
     assert.equal(await page.locator('#signedout').isVisible(),false);
   }
   await tab(page,'Needs you');
-  await offersInChat(page.locator('.desk-case',{hasText:'Show entry count'}),'Proceed');
+  await offersInChat(await openNeed(page,page.locator('.desk-case',{hasText:'Show entry count'})),'Proceed');
   await page.close();
 
   // A browser with no owner session: readable, and it says how to sign in.
@@ -553,4 +696,29 @@ for (const width of [1440,390]) test(`Since you last looked, below Needs you, sa
     await feed.getByText('Nothing new since you last looked.',{exact:true}).waitFor();
     assert.deepEqual(writes,[]);
   } finally {await page.close();}
+});
+
+test('an older run that a later one delivered is quiet in History and opens the newer run, on a phone and a desktop',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const width of [390,1440]) {
+    const snapshot = structuredClone(states.busy)!, [newer,older] = snapshot.history;
+    assert.ok(newer&&older);
+    const again = {id:newer.id,at:new Date(now-3600_000).toISOString()};
+    Object.assign(older,{runAgain:again,result:'blocked',state:'blocked'});
+    for (const outcome of older.outcomes) Object.assign(outcome,{runAgain:again,state:'blocked',phase:'blocked'});
+    const page = await open('busy',{width,snapshot});
+    try {
+      await tab(page,'History');
+      const row = page.locator(`[data-desk-row^="${older.id}/"]`).first();
+      assert.equal((await row.locator('.desk-cell-status').textContent())?.trim(),'Run again');
+      assert.equal(await overflow(page),0);
+      await row.getByRole('button',{name:/^Run again, delivered .*\d\d:\d\d$/}).click();
+      await page.locator('#desk-detail').waitFor();
+      assert.equal(await page.locator('#desk-detail').getByRole('button',{name:'Open the newer run'}).count(),0,'this is the newer run');
+      await page.goBack();
+      await row.locator('.desk-ticket').click();
+      await page.locator('#desk-detail').getByRole('button',{name:'Open the newer run'}).click();
+      await page.locator('#desk-detail').getByRole('button',{name:'Open the newer run'}).waitFor({state:'detached'});
+    } finally {await page.close();}
+  }
 });

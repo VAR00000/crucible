@@ -251,15 +251,34 @@ test('a resumed role counts only its own usage, though Claude Code reports the w
 });
 
 test('a ticket whose worker loses the connection waits, tries again and goes on in the same session (#1109)',async()=>{
- const f=fixture(),waited:number[]=[],waits:{offline?:boolean;reason:string;attempt:number}[]=[];
- await run(f,'offline',async ms=>{waited.push(ms);waits.push(f.records.get('provider-wait') as typeof waits[number]);});
+ const f=fixture(),waited:number[]=[],waits:{offline?:boolean;reason:string;attempt:number}[]=[],retries:unknown[]=[];
+ await run(f,'offline',async ms=>{retries.push((f.records.get('provider-retry') as {ended?:true}).ended);waited.push(ms);waits.push(f.records.get('provider-wait') as typeof waits[number]);});
  assert.deepEqual(roleResult(f.invocation.directory),{candidate:'abc123',summary:'done'});
  assert.deepEqual(waited,[60_000,120_000],'soon at first, then less often');
+ assert.deepEqual(retries,[undefined,undefined],'the silence is told while Claude Code tries again, before the wait');
+ assert.deepEqual(f.records.get('provider-retry'),{id:f.invocation.id,ended:true});
  assert.deepEqual(waits.map(wait=>[wait.offline,wait.attempt]),[[true,1],[true,2]]);
  assert.match(waits[0]!.reason,/^API Error: Connection refused/);
  const resumed=JSON.parse(readFileSync(f.argsFile,'utf8'));
  assert.equal(resumed.args[resumed.args.indexOf('--resume')+1],f.invocation.id,'the same session continues');
  assert.match(resumed.stdin,/^The connection to the provider is back\. Continue the assigned turn/);
+});
+
+test('a role whose sign-in has run out waits, and goes on in the same session once it works again',async()=>{
+ for(const extra of [{},{agent:undefined,mvpMode:'answer'} as Partial<Invocation>]){
+  const f=fixture('verifier',extra),waits:Record<string,unknown>[]=[];
+  await run(f,'signed-out',async()=>{
+   waits.push(f.records.get('provider-wait') as typeof waits[number]);
+   assert.equal(f.records.has('provider-answered'),false,'a try that failed again is no end of the wait');
+  });
+  assert.deepEqual(waits.map(wait=>[wait.signedOut,wait.offline,wait.attempt,wait.since]),[1,2].map(attempt=>[true,undefined,attempt,waits[0]!.since]));
+  assert.match(String(waits[0]!.reason),/401 OAuth token has expired/);
+  assert.deepEqual(f.records.get('provider-answered'),{id:f.invocation.id,attempt:2});
+  assert.equal(f.records.has('provider-retry'),false,'a refused sign-in is no lost connection');
+  const resumed=JSON.parse(readFileSync(f.argsFile,'utf8'));
+  assert.equal(resumed.args[resumed.args.indexOf('--resume')+1],f.invocation.id);
+  assert.match(resumed.stdin,/^The sign-in to the provider works again\. Continue the assigned turn/);
+ }
 });
 
 test('a connection that never comes back fails the role in the end, and says why (#1109)',async()=>{
@@ -290,11 +309,30 @@ test('only a lost connection or a provider that is down is waited out (#1109)',(
   assert.equal(next(text)?.hold.offline,true,text);
   assert.equal(next(text,false),undefined,'not for a planning turn: '+text);
  }
- for(const text of ['API Error: 400 {"type":"error","error":{"type":"invalid_request_error"}}','API Error: 401 Invalid authentication credentials','API Error: 404 model: not found',
+ for(const text of ['API Error: 400 {"type":"error","error":{"type":"invalid_request_error"}}','API Error: 404 model: not found','Failed to authenticate. API Error: 403 Request not allowed',
   'API Error: 400 {"message":"tool failed: connect ECONNREFUSED 127.0.0.1:5432"}','API Error: Unable to connect to API: Self-signed certificate detected.',
-  'stream disconnected before completion: Incomplete response returned, reason: content_filter','stream disconnected before completion: Your authentication token has expired.',
+  'stream disconnected before completion: Incomplete response returned, reason: content_filter','API Error: 402 credit balance is too low',
   'unexpected status 404 Not Found: no such model','The tests fail with connect ECONNREFUSED 127.0.0.1:5432',
-  'Not logged in · Please run /login','stream disconnected','Prompt is too long','The test expects 503 on a timeout'])assert.equal(next(text),undefined,text);
+  'The page says: Not logged in · Please run /login','stream disconnected','Prompt is too long','The test expects 503 on a timeout'])assert.equal(next(text),undefined,text);
+});
+
+test('a missing or expired sign-in is waited for by every role until it works again',()=>{
+ // What Claude Code 2.1.358 and Codex 0.180.0 said without a sign-in and to a provider that answered 401.
+ const codex='Your access token could not be refreshed. Please log out and sign in again.';
+ for(const text of ['Not logged in · Please run /login','Failed to authenticate. API Error: 401 OAuth token has expired.','API Error: 401 Invalid authentication credentials',codex,
+  'unexpected status 401 Unauthorized: Provided authentication token is expired. Please try signing in again., url: https://example.invalid/responses',
+  'stream disconnected before completion: Your authentication token has expired.'])
+  assert.equal(new ProviderWaits({waitsForConnection:false}).next(text)?.hold.signedOut,true,text);
+ const now=Date.now(),waits=new ProviderWaits({waitsForConnection:true,deadlineAt:()=>now});
+ const spell=Array.from({length:40},(_,n)=>waits.next(codex,now+n*60_000)!);
+ assert.deepEqual(spell.slice(0,5).map(wait=>wait.ms/60_000),[1,2,4,5,5]);
+ assert.equal(spell.at(-1)!.attempt,40,'an owner who sleeps loses no work');
+ assert.equal(spell.at(-1)!.since,new Date(now).toISOString(),'all tries are one wait');
+ assert.equal(waits.answered(),40);
+ assert.equal(waits.answered(),undefined);
+ assert.equal(waits.next(codex,now+3600_000)!.since,new Date(now+3600_000).toISOString(),'a sign-in that runs out later is a new wait');
+ assert.equal(waits.next('Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.'),undefined,
+  'only a new Codex process takes over another account');
 });
 
 test('limits and lost connections are counted apart, and no try outlasts the role (#1109)',()=>{
@@ -303,6 +341,11 @@ test('limits and lost connections are counted apart, and no try outlasts the rol
  assert.deepEqual(Array.from({length:8},()=>minutes(role.next(offline))),[1,2,4,5,5,5,5,5]);
  assert.deepEqual(Array.from({length:9},()=>minutes(role.next(limit))),[15,30,60,120,120,120,120,120,undefined]);
  assert.equal(role.next(offline)?.attempt,17,'the receipts have one sequence');
+ // A lost connection counts from its first failed try until the provider answers.
+ const lost=new ProviderWaits({waitsForConnection:true}),at=Date.UTC(2026,0,1,9),first=lost.next(offline,at)!;
+ assert.deepEqual([first.since,lost.next(offline,at+120_000)?.since],[new Date(at).toISOString(),new Date(at).toISOString()]);
+ lost.answered();
+ assert.equal(lost.next(offline,at+600_000)?.since,new Date(at+600_000).toISOString());
  for(let n=10;n<=24;n++)assert.ok(role.next(offline),String(n));
  assert.equal(role.next(offline),undefined);
  assert.equal(new ProviderWaits({waitsForConnection:false}).next(limit)?.hold.offline,undefined,'a usage limit stays one, for every role');
@@ -367,4 +410,11 @@ test('a Claude role whose process the system ended counts as vanished; one that 
  // A final review starts again after a vanish too (#1137).
  await assert.rejects(run(fixture('verifier',{finalReviewAttempt:'single'}),'killed'),{code:'ROLE_PROCESS_KILLED'});
  await assert.rejects(run(fixture(),'gave-up'),(error:NodeJS.ErrnoException)=>error.code===undefined&&/exited before completing its assigned turn/.test(error.message));
+});
+
+test('a Claude Verifier that ends without a verdict counts as vanished whatever its exit code says; a refusal keeps its own path',async()=>{
+ for(const [scenario,code] of [['terminated',143],['gave-up',1]] as const)
+  await assert.rejects(run(fixture('verifier'),scenario,undefined,undefined,new ProviderUsage('claude')),
+   {code:'ROLE_PROCESS_KILLED',message:`Claude Code ended before it gave a result (exit code ${code})`});
+ await assert.rejects(run(fixture('verifier'),'failed'),(error:NodeJS.ErrnoException)=>error.code===undefined&&/^Claude worker turn failed/.test(error.message));
 });

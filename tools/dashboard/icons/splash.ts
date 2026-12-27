@@ -1,4 +1,4 @@
-// Generates the mark in the header, the icons of the browser tab and of the installed app, and the iOS launch images (apple-touch-startup-image) for the common iPhone screens: the glowing crucible
+// Generates the mark in the header, the icons of the browser tab and of the installed app, the logo of the README, and the iOS launch images (apple-touch-startup-image) for the common iPhone screens: the glowing crucible
 // where the page's own opening has it, so it stays in place when the page takes over. The other threads and the shade of the
 // background start with the page: with them each picture would weigh 3 MB. Run after the opening changes: node tools/dashboard/icons/splash.ts
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -64,5 +64,24 @@ if (import.meta.url===`file:///${process.argv[1]?.replace(/\\/g,'/')}` || proces
       offset += pictures[index].length;
     });
     writeFileSync(join(icons,'favicon.ico'),Buffer.concat([head,...pictures]));
+    // The README's logo with the word, as in the header. On GitHub's dark page the crucible glows into the page; on its light one it needs a dark tile.
+    const images = join(icons,'../../../docs/images'), inter = readFileSync(join(icons,'../fonts/inter.woff2')).toString('base64');
+    for (const [theme,left,ink] of [['dark',112,'#fffaf4'],['light',108,'#1f2328']] as const) {
+      const tab = await browser.newPage({viewport:{width:372,height:88},deviceScaleFactor:3});
+      await tab.setContent(`<!doctype html><style>@font-face { font-family:Inter; font-weight:100 900; src:url(data:font/woff2;base64,${inter}); }
+        body { margin:0; } canvas { display:block; width:372px; height:88px; } p { position:absolute; left:${left}px; top:0; margin:0; font:600 76px/88px Inter; letter-spacing:-.055em; color:${ink}; }
+        ${theme==='dark'?'canvas { mask-image:radial-gradient(ellipse 60px 44px at 62px 42px,#000 52%,transparent 100%); }':''}</style>
+        <canvas width="1116" height="264"></canvas><p>Crucible</p>${opening}
+        <script type="module">${page('opening.js')}
+        const pen = document.querySelector('canvas').getContext('2d');
+        pen.scale(3,3);
+        if (${theme==='dark'}) {pen.globalCompositeOperation = 'lighter';crucible(pen,62,34,32,0,3);}
+        else {pen.beginPath();pen.roundRect(8,4,80,80,16);pen.clip();pen.fillStyle = '#11151e';pen.fill();crucible(pen,48,36,28,0,3*28/32);}</script>`);
+      await tab.waitForFunction(()=>!document.getElementById('opening'));
+      await tab.evaluate(()=>document.fonts.ready);
+      writeFileSync(join(images,'readme',`wordmark-${theme}.png`),await tab.screenshot({type:'png',omitBackground:true}));
+      await tab.close();
+    }
+    writeFileSync(join(images,'crucible-transparent.png'),await icon(512));
   } finally {await browser.close();}
 }

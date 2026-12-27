@@ -7,6 +7,8 @@ export interface CapturedOutcome extends Pick<GoalOutcomeReceipt,'key'|'status'|
   candidates:string[];
   commit?:string;
   change?:ScopeChange;
+  /** The owner cancelled it: a continuation leaves it out instead of waiting for it (#1246). */
+  cancelled?:true;
 }
 export interface CapturedContinuation extends Plan {
   source:GoalName;
@@ -22,6 +24,8 @@ export interface RetryFrom {
   /** The child run and hold identity recorded in the source ticket's owner notice, when available. */
   hold?:string;
   ticket?:string;
+  /** The ticket's own title, so the new try is not named by a bare address. */
+  title?:string;
   continuation?:CapturedContinuation|ContinuationProblem;
 }
 export type GoalName = {id:string;title:string};

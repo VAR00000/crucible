@@ -339,6 +339,8 @@ test('prod scenario: moving a project with a running goal to a new target keeps 
     assert.equal(s.store.project('sample').target,'dev');
     assert.equal(JSON.parse((await s.owner(['setup','status','sample','--json'])).stdout).superagent.registration.status,'done');
     s.replies.push({message:'Starting: Use JSON.',notes:'Use JSON.',brief,ready:true,start:true,ownerPending:false});
+    // The same words would be refused as a repeat of the running goal.
+    writeFileSync(s.request,'Then use JSON in the export too.');
     await s.superagent(['intake',s.config,s.request,'--json']);
     const second=s.store.intakes().find(item=>item.id!==first.id);
     await s.waitFor('the second goal to start',()=>s.store.intake(second.id).temporalAdmission?.runId);

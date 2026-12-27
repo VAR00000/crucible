@@ -33,6 +33,10 @@ async function restartInstallationWorker(root:string,{state,workerArgs,environme
     }else{
       throw Error('The restored release does not support state worker startup');
     }
+  }catch(error){
+    // A pause began while this worker ran: it stays off until crucible resume.
+    if((error as Error).name!=='FactoryPausedError')throw error;
+    console.log((error as Error).message);
   }finally{store.close();}
 }
 

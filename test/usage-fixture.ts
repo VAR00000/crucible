@@ -18,7 +18,8 @@ export function usageState(base:DashboardView,now:number):DashboardView&{usage:{
     const writes=claude?Math.round(tokens*.04):0,input=tokens-output-writes-(claude?cached:0),price=prices[model],rate=price??[0,0,0,0];
     rows.push({day:iso(from).slice(0,10),goal,project,...(ticket?{ticket}:{}),role,provider:claude?'claude':'codex',model,effort:role==='verifier'?'high':'medium',invocation:'run-'+(++runs),activity,
       startedAt:iso(from),finishedAt:iso(from+minutes*MINUTE),round:0,running:false,usageStatus:'complete',costStatus:price?'complete':'unknown',unpriced:!price,tokens,
-      usd:price?((claude?input:input-cached)*rate[0]!+output*rate[1]!+cached*rate[2]!+writes*rate[3]!)/1e6:null,input,output,cached,writes,...extra});
+      usd:price?((claude?input:input-cached)*rate[0]!+output*rate[1]!+cached*rate[2]!+writes*rate[3]!)/1e6:null,input,output,cached,writes,
+      reads:{cached,writes,fresh:claude?input:input-cached,partial:!!extra.running},...extra});
   };
   for(let index=0;index<96;index++){
     const id='usage-'+index,project=projects[Math.floor(random()*random()*projects.length)]!,ticket='outcome',big=random(),size=(['S','S','M','XS','L','M','XL'] as const)[Math.floor(big*7)]!;

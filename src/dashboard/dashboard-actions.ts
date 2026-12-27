@@ -6,6 +6,7 @@ import {closeSync,existsSync,mkdirSync,openSync,readFileSync,writeFileSync} from
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {FactoryStore} from '../store.ts';
 import {factoryRoot} from '../dashboard-launch.ts';
+import {pausedNote,readFactoryPause} from '../work/factory-pause.ts';
 import {approvalPresentation,writeApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
 import {invocationDirectories,temporalWorkflowUrl} from './dashboard-data.ts';
 import {repositoryProjectFile} from '../agents/backend-config.ts';
@@ -18,6 +19,8 @@ import {deliveryState} from '../project/delivery-start.ts';
 import {PlanReturned} from '../work/goal-dependencies.ts';
 import {workerApprovalWatchKey} from '../superagent/watch-events.ts';
 import {chatMarkerVariables} from '../contracts/chat-cli.ts';
+import {providerLimit,providerOffline,providerSignedOut} from '../agents/claude-worker.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 
 /**
  * The live invocation whose approval record holds this request, still pending and within its wait.
@@ -123,6 +126,12 @@ function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
   for (const name of Object.keys(owner)) if (inheritedMarkers.includes(name.toUpperCase())) delete owner[name];
   return owner;
 }
+/** Whether a stop says nothing about the work itself: a service, a limit or a sign-in was missing for a while. */
+function passingCause(text:string):boolean {
+  if(/\bF\d+:|\b(?:findings?|verifier|reviewer|acceptance|invariant|tests?|checks?)\b/i.test(text))return false;
+  return serviceUnreachable(text)||/\b(?:needs? a (?:fresh|new) sign-in|sign-in (?:has )?(?:expired|ran out|run out)|not (?:signed|logged) in)\b/i.test(text)||
+    text.split(/\n|(?<=[.:])\s+/).some(part=>!!(providerSignedOut(part)??providerOffline(part)??providerLimit(part)));
+}
 function message(state:string,text:string,extension='txt'):string {
   const directory = join(state,'dashboard','actions');
   mkdirSync(directory,{recursive:true});
@@ -133,6 +142,12 @@ function message(state:string,text:string,extension='txt'):string {
 
 export async function performAction(state:string,request:ActionRequest,options:{launch?:(args:string[])=>Promise<unknown>;
   report?:GoalReport;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
+  const result=await takeAction(state,request,options);
+  return result.ok&&readFactoryPause(state)?{ok:true,message:`${result.message} ${pausedNote}`}:result;
+}
+
+async function takeAction(state:string,request:ActionRequest,options:{launch?:(args:string[])=>Promise<unknown>;
+  report?:GoalReport;onError?:(error:unknown)=>void}):Promise<ActionResult> {
   const launch = options.launch ?? (args=>runCli(state,args));
   const text = typeof request.text==='string' ? request.text.trim() : '';
   if (!request.intake) return {ok:false,message:'No goal was named.'};
@@ -150,7 +165,7 @@ export async function performAction(state:string,request:ActionRequest,options:{
           await launch(['delegate',current.id,String(current.revision)]);
           return {ok:true,message:'Starting delivery from the retained plan.'};
         }
-        const project = intake.temporalProject ?? store.project(intake.project);
+        const project = intake.temporalProject ?? store.project(intake.project),reports=options.report?undefined:retainedTicketReports(state);
         const file = intake.projectConfigFile ?? repositoryProjectFile(project.repo) ?? projectFile(state,project);
         if(recovered.kind!=='running'&&!(recovered.kind==='ended'&&recovered.admission))
           return {ok:false,message:'Only stopped work with a ticket can be run again.'};
@@ -160,7 +175,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
         const key=chosen.binding.outcome;
         const ticket = chosen.binding.ticket!;
         if (!file) return {ok:false,message:`No project file is known for ${project.id}.`};
-        const reason = text ? ` Its previous run stopped: ${text}` : '';
+        // The planner reads a reason as something to settle. A cause that comes and goes is none: the owner runs it again because it is over.
+        const reason = !text ? '' : ' Its previous run stopped: '+(passingCause(text)
+          ?'for a cause outside the work that comes and goes, such as a lost connection, a service that did not answer, a usage limit or a sign-in. This turn runs, so it is over. Ask nothing about it and plan the ticket as it is written.':text);
         const runId=recovered.admission!.runId!,report=options.report?.(runId);
         const running=deliveryState(current,undefined,undefined,report).kind==='running'&&report?.runId===runId&&report.status==='RUNNING';
         if(running&&!report.receipts.some(receipt=>receipt.key===key&&receipt.status==='Blocked'&&!receipt.cancelled))
@@ -173,7 +190,9 @@ export async function performAction(state:string,request:ActionRequest,options:{
         await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`),
           '--retry-from',`${intake.id}/${key}`,...(evidence?['--retry-report',evidence]:[])]);
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
-        try {if(!running&&!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
+        // Tickets that waited for a cancelled one still wait for the owner's choice, so the goal keeps standing under Needs you (#1246).
+        const undecided=dependentOffers(store,store.intakes(intake.project),options.report??(id=>reports?.[id]?.value)).has(intake.id);
+        try {if(!undecided&&!running&&!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
         return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
       }
@@ -198,7 +217,8 @@ export async function performAction(state:string,request:ActionRequest,options:{
           return {ok:false,message:error instanceof PlanReturned?error.message:'Delivery could not start. The retained plan is ready under Needs you.'};
         }
         const {count}=offer.summary;
-        return {ok:true,message:`Starting ${count} dependent ${count===1?'ticket':'tickets'} with the original briefs.`};
+        return {ok:true,message:`Starting ${count} dependent ${count===1?'ticket':'tickets'} with the original briefs`+
+          (offer.summary.without?`, without ${offer.summary.without.join(' and ')}.`:'.')};
       }
     }
     return {ok:false,message:'Unknown action.'};

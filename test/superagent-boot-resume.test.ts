@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {expiredDashboardSessions} from '../src/platform/dashboard-auth.ts';
 import {queueBootResume} from '../src/superagent/superagent-boot.ts';
+import {FactoryStore} from '../src/store.ts';
 import {completeResumeDigest} from '../src/superagent/superagent-resume-sources.ts';
 import {hashSuperagentToken,type SuperagentTool} from '../src/superagent/superagent-queue.ts';
 import {recordAppliedUpdate} from '../src/platform/update-applied.ts';
@@ -130,6 +131,25 @@ test('the digest says which update was applied and that the dashboard sign-in ex
   assert.equal(expiredDashboardSessions(directory,start,start+hour),true);
   writeFileSync(join(directory,'sessions.json'),JSON.stringify({...session(start+hour/2),...session(start+30*hour)}));
   assert.equal(expiredDashboardSessions(directory,start,start+hour),false,'a session that is still valid means the owner is signed in');
+});
+
+test('the digest names the branch a goal was delivered to and asks for the rest of the request (#1248)',async t=>{
+  const {queue,state}=fixture(t);
+  install(queue,'lookout','codex',start-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start);
+  const store=new FactoryStore(join(state,'factory.sqlite')),repo=join(state,'repo');
+  const project={id:'shop',repo,target:'main',deliveryBranches:['feature/*'],checks:[]};
+  store.registerProject(project);
+  const goal=(branch?:string)=>store.createIntake('shop','Empty the cart',branch?{project:{...project,target:branch,delivery:{branch,integration:'main',base:'a',head:'a',policyFiles:[]}}}:{}).id;
+  const branched=goal('feature/empty-cart'),plain=goal();
+  store.close();
+  const digest=await completeResumeDigest(state,{...queue.resumeDigest('lookout',start+hour),ended:[branched,plain].map((id,index)=>
+    ({event:'event-'+index,goal:id,project:'shop',state:'delivered',time:new Date(start).toISOString()}))});
+  assert.deepEqual(digest.ended.map(item=>item.branch),['feature/empty-cart',undefined]);
+  const {renderResume}=await import('../src/superagent/superagent-resume.ts'),text=renderResume(digest);
+  assert.match(text,/ended on a branch may ask for more, such as a pull request\. Read its request with crucible conversation <goal> --as lookout/);
+  assert.ok(text.includes(`event-0 ${branched} on feature/empty-cart`),text);
+  assert.doesNotMatch(renderResume({...digest,ended:digest.ended.slice(1)}),/pull request/);
 });
 
 test('boot resume measures the absence from what the chat already read, and skips a chat that read the digest after the downtime (#905)',t=>{

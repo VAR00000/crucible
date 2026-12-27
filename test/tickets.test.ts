@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
-import {announceBlockedTicket,claimPlanTickets,commentTicketDecision,openTickets,settleTicket,settleObservedTickets,takenTicketsQuestion,ticketView} from '../src/work/tickets.ts';
+import {announceBlockedTicket,claimPlanTickets,commentTicketDecision,completeRequestedItems,openTickets,planTicketHolder,requestTicketHolder,settleTicket,settleObservedTickets,takenTicketsQuestion,ticketView} from '../src/work/tickets.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/project/issues.ts';
@@ -275,6 +275,30 @@ test('a failed blocked notice can be retried once without duplicate comments',as
   }finally{store.close();}
 });
 
+for(const type of ['github','azure-devops'] as const)test(`the comment on a blocked ticket names only what its hold offers (${type}, #1244)`,async t=>{
+  const {store,env,calls}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Shop'});
+  const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+  try{
+    await openTickets(store,intake.id,{env});
+    for(const [key,value] of Object.entries(env)){
+      const previous=process.env[key];
+      if(previous===value)continue;
+      t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+      process.env[key]=value;
+    }
+    const said=async(way?:'go-on'|'recheck'|'decide')=>{
+      const before=calls().length;
+      await announceBlockedTicket(store,intake.id,'outcome','run/'+way,'shelf-lint is missing.',way);
+      return JSON.stringify(calls().slice(before));
+    };
+    assert.match(await said('go-on'),/shelf-lint is missing\).*Once that is solved, choose .*Go on.*the same work continues with the same acceptance/);
+    assert.match(await said('recheck'),/Re-check it once the cause is gone/);
+    const decide=await said('decide');
+    assert.match(decide,/A decision is needed\./);
+    assert.doesNotMatch(decide,/Re-check|Go on/);
+  }finally{store.close();}
+});
+
 test('a continuation can bind the GitHub issue named by an explicit issue-comment link',async()=>{
   const {store,env,project,root}=fixture({type:'github',repo:'acme/widgets'});
   try{
@@ -329,6 +353,12 @@ test('delivery comments the commit and closes the ticket; Blocked and Cancelled 
     const close=calls().slice(before).find(call=>call.fields?.['System.State'])!.fields!;
     assert.equal(close['System.State'],'Done');
     assert.match(close['System.History']!,/Delivered by Crucible in commit abc1234 on <code>main<\/code>[\s\S]*Warnings \(not blocking\):<\/p>\n<ul>\n<li>Over budget: fast checks 3 min 10 s \(budget 2 min\)\./,'a budget warning reaches the ticket and still closes it');
+    const unchangedStore=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
+    const again=settledIntake(unchangedStore.store,{brief:{outcome:'Export',acceptance:['a'],dependencies:[]}});
+    await openTickets(unchangedStore.store,again.id,{env:unchangedStore.env});
+    await settleTicket(unchangedStore.store,again.id,'outcome',{outcome:'Delivered',commit:'abc1234',unchanged:true},{env:unchangedStore.env});
+    assert.match(unchangedStore.calls().find(call=>call.fields?.['System.State'])!.fields!['System.History']!,/Already satisfied[\s\S]*Nothing had to change/);
+    unchangedStore.store.close();
     const settledCalls=calls().length;
     await settleTicket(store,intake.id,'a',{outcome:'Delivered',commit:'abc1234'},{env});
     assert.equal(calls().length,settledCalls,'Settlement is recorded once');
@@ -415,6 +445,22 @@ test('a ticket that never started because a prerequisite stopped says so and nam
     }
     assert.ok(calls().slice(before).every(call=>!call.args.includes('close')),'every ticket stays open');
   }finally{store.close();}
+});
+
+test('a ticket whose prerequisite the owner cancelled says so on either tracker (#1246)',async()=>{
+  for(const tracker of [{type:'github' as const,repo:'acme/widgets'},{type:'azure-devops' as const,organization:'https://dev.azure.com/acme',project:'Shop'}]){
+    const {store,env,calls}=fixture(tracker);
+    try{
+      const intake=settledIntake(store,{brief:{outcome:'Sums',acceptance:['a','b'],dependencies:[]},
+        plan:[{key:'product',outcome:'Product',acceptance:['a'],covers:[0],dependencies:[]},{key:'range',outcome:'Range',acceptance:['b'],covers:[1],dependencies:['product']}]});
+      await openTickets(store,intake.id,{env});
+      const before=calls().length,ref=store.tickets(intake.id).find(item=>item.outcome==='product')!.ticket!;
+      await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'product',status:'Blocked',cancelled:true,workflowId:'goal/outcome/product'},
+        {key:'range',status:'Blocked',blockedBy:['product'],reason:'Waits for product, which is blocked: no reason was recorded'}]},{env});
+      const label=(tracker.type==='github'?'#':'AB#')+ref.id;
+      assert.match(JSON.stringify(calls().slice(before)).replace(/<[^>]*>/g,''),new RegExp(`Not started: this ticket waits for ${label}, which was cancelled\\. Nothing is wrong with this ticket; it stays open\\. The owner can have Crucible build it without ${label}\\.`));
+    }finally{store.close();}
+  }
 });
 
 test('delivery comments per-criterion results when a planned body changed outside the checklist',async()=>{
@@ -520,6 +566,44 @@ for(const met of [undefined,[true]])test('Azure preserves owner acceptance '+(me
     await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met},{env});
     assert.equal(readFileSync(file,'utf8'),original);
     assert.match(calls().find(call=>call.fields?.['System.State'])!.fields!['System.History']!,met?/Export CSV/:/no per-criterion results/i);
+  }finally{store.close();}
+});
+
+for(const type of ['github','azure-devops'] as const)test(`a ticket the owner changed during the work closes with one honest sentence (${type}, #1249)`,async()=>{
+  const {store,env,calls}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Shop'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Totals',acceptance:['Rounds down','Tests pass'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    const before=calls().length;
+    const binding=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true,true,true],
+      acceptance:['Rounds down','Tests pass','Round to the nearest cent instead of down.']},{env});
+    assert.equal(binding?.settlement?.closed,true);
+    const written=JSON.stringify(calls().slice(before));
+    assert.match(written,/The owner changed this ticket during the work\. The review confirmed the delivery against the change\./);
+    assert.doesNotMatch(written,/changed or dropped|per-criterion|\[ \] Tests pass|as the independent review confirmed/);
+  }finally{store.close();}
+});
+
+for(const type of ['github','azure-devops'] as const)test(`an amendment that changes no criterion keeps every tick, and a changed one stays open alone (${type}, #1244)`,async()=>{
+  const {store,env,calls}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Shop'});
+  try{
+    const deliver=async(amended:number[])=>{
+      const intake=settledIntake(store,{brief:{outcome:'Totals',acceptance:['Rounds down','Tests pass'],dependencies:[]}});
+      await openTickets(store,intake.id,{env});
+      const before=calls().length;
+      const binding=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true,true,true],amended,
+        acceptance:['Rounds down','Tests pass','The program is installed now.']},{env});
+      assert.equal(binding?.settlement?.closed,true);
+      return JSON.stringify(calls().slice(before));
+    };
+    const kept=await deliver([]);
+    assert.match(kept,/(\[x\]|\u2611|\\u2611) Rounds down/);
+    assert.match(kept,/(\[x\]|\u2611|\\u2611) Tests pass/);
+    assert.doesNotMatch(kept,/changed or dropped|owner changed this ticket|\[ \] |\u2610/);
+    const changed=await deliver([1,3]);
+    assert.match(changed,/Rounds down — changed or dropped by an owner amendment\./);
+    assert.match(changed,/(\[x\]|\u2611|\\u2611) Tests pass/);
+    assert.doesNotMatch(changed,/(\[x\]|\u2611) Rounds down/);
   }finally{store.close();}
 });
 
@@ -917,4 +1001,221 @@ test('no ticket of a plan is assigned while a teammate has one of them (#1113)',
     assert.deepEqual(await claimPlanTickets(store,intake,{},{env}),{taken:[]});
     assert.deepEqual(JSON.parse(readFileSync(join(root,'calls.jsonl.gh.assigned'),'utf8')),{7:['crucible'],9:['crucible']});
   }finally{store.close();}
+});
+
+test('an item that no outcome is bound to names its tickets, becomes their parent and is closed when all are delivered (#1238)',async()=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const plan=['csv','json'].map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[],...(index?{ticket:{ref:'#7'}}:{})}));
+    const intake=settledIntake(store,{requestedIssue:{url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github'},
+      brief:{outcome:'Export',acceptance:['csv','json'],dependencies:[]},plan});
+    const subIssues=()=>calls().filter(call=>call.args[1]?.endsWith('/sub_issues')).map(call=>[call.args[1],call.args.at(-1)]);
+    const comments=()=>calls().filter(call=>call.args[1]==='comment'&&call.args[2]?.endsWith('/9')).map(call=>call.stdin);
+    assert.equal((await openTickets(store,intake.id,{env})).notice,undefined);
+    assert.deepEqual(subIssues(),[['repos/acme/widgets/issues/9/sub_issues','sub_issue_id=1041'],['repos/acme/widgets/issues/9/sub_issues','sub_issue_id=1007']]);
+    assert.deepEqual(comments(),['Crucible works on this with these tickets:\n\n- #41 Export csv\n- #7 Existing\n\nCrucible closes this item when the whole request is delivered.']);
+    assert.deepEqual(store.tickets(intake.id).map(item=>item.outcome),['csv','json'],'the item is not one of the goal\'s tickets');
+    assert.deepEqual([...store.dashboardTickets().values()].flat().length,2);
+    const count=calls().length;
+    await openTickets(store,intake.id,{env});
+    assert.equal(calls().length,count,'a repeated start says nothing twice');
+    await settleObservedTickets(store,intake.id,{status:'RUNNING',outcomeReceipts:[{key:'csv',status:'Delivered'}]},{env});
+    assert.equal(store.requestedTicket(intake.id)?.settlement,undefined,'the item waits for the whole goal');
+    const receipts=[{key:'csv',status:'Delivered'},{key:'json',status:'Delivered'}];
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:receipts},{env});
+    const closed=()=>calls().filter(call=>call.args[1]==='close').map(call=>call.args[2]!.split('/').at(-1));
+    assert.deepEqual(closed(),['41','7','9']);
+    assert.match(comments().at(-1)!,/^Delivered by Crucible on `main`\.\n\nThe tickets of this item:\n- #41 Export csv\n- #7 Existing\n\n<!-- Crucible settlement/);
+    assert.equal(store.requestedTicket(intake.id)?.settlement?.closed,true);
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:receipts},{env});
+    assert.equal(closed().length,3,'the end is told once');
+  }finally{store.close();}
+});
+
+test('the requested item of a stopped goal stays open with the reason, and a later delivery of its last ticket closes it (#1238)',async()=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const plan=['csv','json'].map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[]}));
+    const requestedIssue={url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github' as const};
+    const intake=settledIntake(store,{requestedIssue,brief:{outcome:'Export',acceptance:['csv','json'],dependencies:[]},plan});
+    const said=()=>calls().filter(call=>call.args[1]==='comment'&&call.args[2]?.endsWith('/9')).map(call=>call.stdin);
+    const closed=()=>calls().some(call=>call.args[1]==='close'&&call.args[2]?.endsWith('/9'));
+    const {notice}=await openTickets(store,intake.id,{env:{...env,FAKE_GH_SUB_ISSUES_FAIL:'Issue may only have one parent'}});
+    assert.equal(notice,undefined,'a refused parent link stops nothing');
+    const [csv,json]=store.tickets(intake.id);
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:[{key:'csv',status:'Delivered'},{key:'json',status:'Blocked',reason:'The export library is missing.'}]},{env});
+    assert.match(said().at(-1)!,/^Crucible stopped this outcome \(Blocked\): 1 of its 2 tickets was not delivered: #42 \(The export library is missing\)\. The ticket stays open\./);
+    assert.equal(closed(),false);
+    // A goal with another ticket changes nothing; the one that delivers the open ticket completes the item.
+    for(const ref of [csv!.ticket!.url,json!.ticket!.url]){
+      const rerun=settledIntake(store,{brief:{outcome:'Again',acceptance:['done'],dependencies:[],ticket:{ref}}});
+      await openTickets(store,rerun.id,{env});
+      assert.equal(closed(),false);
+      await settleTicket(store,rerun.id,'outcome',{outcome:'Delivered',met:[true]},{env});
+      assert.equal(closed(),false,'the later goal has to end first');
+      await settleObservedTickets(store,rerun.id,{status:'COMPLETED',outcomeReceipts:[{key:'outcome',status:'Delivered'}]},{env});
+    }
+    assert.equal(closed(),true);
+    assert.match(said().at(-1)!,/^Delivered by Crucible.*- #41 Export csv\n- #42 Export json/s);
+    // A cancelled goal says so and leaves its item open, and a failed review of the whole goal does too.
+    for(const [goal,text] of [[{status:'CANCELLED'},/^Crucible cancelled this outcome: the goal was cancelled\. The ticket stays open/],
+      [{status:'COMPLETED',outcomeReceipts:plan.map(({key})=>({key,status:'Delivered'})),aggregate:{pass:false,finding:'The two formats disagree.'}},
+        /^Crucible stopped this outcome \(Blocked\): the review of the whole goal did not pass: The two formats disagree\. The ticket stays open/],
+      [{status:'COMPLETED',outcomeReceipts:plan.map(({key})=>({key,status:'Delivered'})),aggregate:{status:'unavailable',reason:'The reviewer was out of time.'}},
+        /the review of the whole goal did not pass: The reviewer was out of time\. The ticket stays open/],
+      [{status:'CANCELLED',outcomeReceipts:plan.map(({key})=>({key,status:'Delivered'}))},/^Crucible cancelled this outcome: the goal was cancelled/]] as const){
+      const next=settledIntake(store,{requestedIssue,brief:{outcome:'Export',acceptance:['csv','json'],dependencies:[]},plan});
+      await openTickets(store,next.id,{env});
+      await settleObservedTickets(store,next.id,goal as Parameters<typeof settleObservedTickets>[2],{env});
+      assert.match(said().at(-1)!,text);
+      assert.equal(store.requestedTicket(next.id)?.settlement?.closed,false);
+    }
+  }finally{store.close();}
+});
+
+test('one continuation that delivers several missing tickets closes the requested item, also after a crash (#1238)',async t=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const keys=['csv','json','xml'],plan=keys.map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[]}));
+    const intake=settledIntake(store,{requestedIssue:{url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github'},brief:{outcome:'Export',acceptance:keys,dependencies:[]},plan});
+    await openTickets(store,intake.id,{env});
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:keys.map((key,index)=>({key,status:index?'Blocked':'Delivered'}))},{env});
+    const next=settledIntake(store,{brief:{outcome:'Rest',acceptance:['json','xml'],dependencies:[]},
+      plan:plan.slice(1).map((item,index)=>({...item,covers:[index],ticket:{ref:store.tickets(intake.id)[index+1]!.ticket!.url}}))});
+    await openTickets(store,next.id,{env});
+    const closed=()=>calls().some(call=>call.args[1]==='close'&&call.args[2]?.endsWith('/9'));
+    const receipts=['json','xml'].map(key=>({key,status:'Delivered'}));
+    for(const {key} of receipts)await settleTicket(store,next.id,key,{outcome:'Delivered',met:[true]},{env});
+    assert.equal(closed(),false,'the review of the later goal comes after its tickets');
+    assert.deepEqual(store.unsettledTickets().map(item=>[item.intake,item.outcome]),[[next.id,'@requested']],'the worker looks at the later goal until it ended');
+    // The process ends between the end of the later goal and the item.
+    const crash=t.mock.method(store,'intake',()=>{throw Error('stopped');});
+    await settleObservedTickets(store,next.id,{status:'COMPLETED',outcomeReceipts:receipts,aggregate:{pass:true}},{env});
+    crash.mock.restore();
+    assert.equal(closed(),false);
+    await completeRequestedItems(store,undefined,{env});
+    assert.equal(closed(),true);
+  }finally{store.close();}
+});
+
+for(const type of ['github','azure-devops'] as const)test(`the requested item waits for the rest of its request, and a failed review keeps it open (${type}, #1238)`,async()=>{
+  const {store,env,calls}=fixture(type==='github'?{type,repo:'acme/widgets'}:{type,organization:'https://dev.azure.com/acme',project:'Shop',workItemType:'Issue'});
+  try{
+    const url=type==='github'?'https://github.com/acme/widgets/issues/90':'https://dev.azure.com/acme/Shop/_workitems/edit/90';
+    const plan=(keys:string[])=>keys.map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[]}));
+    const closed=()=>calls().some(call=>type==='github'?call.args[1]==='close'&&call.args[2]?.endsWith('/90'):call.id==='90'&&!!call.patch?.some(item=>item.path==='/fields/System.State'));
+    const admission=(id:string)=>({workflowType:'goalWorkflow' as const,workflowId:id,runId:'run-'+id,taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0});
+    const start=async(keys:string[])=>{
+      const goal=settledIntake(store,{requestedIssue:{url,id:'90',tracker:type},brief:{outcome:'Export',acceptance:keys,dependencies:[]},plan:plan(keys)});
+      await openTickets(store,goal.id,{env});
+      return goal;
+    };
+    const end=(id:string,receipts:{key:string;status:string}[],aggregate?:object)=>settleObservedTickets(store,id,{status:'COMPLETED',outcomeReceipts:receipts,...(aggregate?{aggregate}:{})},{env});
+    const delivered=(...keys:string[])=>keys.map(key=>({key,status:'Delivered'}));
+    const reason=(id:string)=>store.requestedTicket(id)?.settlement?.reason;
+    // A ticket was cancelled and the review of the others failed: a later delivery of that ticket does not repair the review.
+    const failed=await start(['a','b','c']);
+    await end(failed.id,[...delivered('a','b'),{key:'c',status:'Cancelled'}],{pass:false,findings:['a and b disagree.']});
+    assert.match(reason(failed.id)!,/^1 of its 3 tickets was not delivered: \S+ \(cancelled\)\. The review of the rest did not pass$/);
+    const again=settledIntake(store,{brief:{outcome:'Again',acceptance:['done'],dependencies:[],ticket:{ref:store.tickets(failed.id)[2]!.ticket!.url}}});
+    await openTickets(store,again.id,{env});
+    await end(again.id,delivered('outcome'));
+    assert.equal(closed(),false);
+    // The request goes on in a linked goal, which answers the question that the first one left open.
+    const first=await start(['x','y']);
+    const asking=store.intake(first.id);
+    store.updateIntake(first.id,asking.revision,{temporalAdmission:admission(first.id),messages:[...asking.messages,{role:'assistant',content:'Should XML follow?',ownerPending:true}]});
+    await end(first.id,delivered('x','y'),{pass:true});
+    assert.match(reason(first.id)!,/a question about the rest of the request is still open/);
+    const parent=store.intake(first.id);
+    const draft=store.continueIntakePlanning(first.id,parent.revision,'Yes, XML too.',parent.temporalProject??store.project('p'),undefined);
+    const linked=store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,brief:{outcome:'XML',acceptance:['xml','xsd'],dependencies:[]},plan:plan(['xml','xsd'])});
+    await completeRequestedItems(store,undefined,{env});
+    assert.equal(closed(),false);
+    await openTickets(store,linked.id,{env});
+    const text=JSON.stringify(calls().at(-1));
+    assert.match(text,/Crucible works on this with these tickets:.*Export xml.*Export xsd/s);
+    await end(linked.id,delivered('xml','xsd'),{pass:true});
+    assert.equal(closed(),true);
+    assert.equal(store.requestedTicket(first.id)?.settlement?.closed,true);
+  }finally{store.close();}
+});
+
+test('a requested item that the tracker did not hear about is told again, and one an outcome is bound to has no second life (#1238)',async()=>{
+  const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const plan=['csv','json'].map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[]}));
+    const requestedIssue={url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github' as const};
+    const brief={outcome:'Export',acceptance:['csv','json'],dependencies:[]};
+    const intake=settledIntake(store,{requestedIssue,brief,plan});
+    await openTickets(store,intake.id,{env});
+    const goal={status:'COMPLETED',outcomeReceipts:plan.map(({key})=>({key,status:'Delivered'}))};
+    await settleObservedTickets(store,intake.id,goal,{env:{...env,FAKE_TRACKER_REJECT_CLOSE:requestedIssue.url}});
+    assert.equal(store.requestedTicket(intake.id)?.settlement?.closed,false);
+    assert.deepEqual(store.unsettledTickets().map(item=>item.outcome),['@requested'],'the worker keeps trying');
+    await settleObservedTickets(store,intake.id,goal,{env});
+    assert.equal(store.requestedTicket(intake.id)?.settlement?.closed,true);
+    const bound=settledIntake(store,{requestedIssue,brief,plan:[plan[0]!,{...plan[1]!,ticket:{ref:'#9'}}]});
+    const count=calls().length;
+    await openTickets(store,bound.id,{env});
+    assert.equal(store.requestedTicket(bound.id),undefined);
+    assert.equal(calls().slice(count).some(call=>call.args[1]==='comment'||call.args[1]?.endsWith('/sub_issues')),false);
+  }finally{store.close();}
+});
+
+test('Azure DevOps makes the tickets of a requested work item its children, and closes it with the goal (#1238)',async()=>{
+  const {store,env,calls}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop',workItemType:'Issue',scope:{kind:'parent',value:'12'}});
+  try{
+    const plan=['csv','json'].map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[],...(index?{ticket:{ref:'AB#7'}}:{})}));
+    const intake=settledIntake(store,{requestedIssue:{url:'https://dev.azure.com/acme/Shop/_workitems/edit/9',id:'9',tracker:'azure-devops'},
+      brief:{outcome:'Export',acceptance:['csv','json'],dependencies:[]},plan});
+    assert.equal((await openTickets(store,intake.id,{env})).notice,undefined);
+    const parent={op:'add',path:'/relations/-',value:{rel:'System.LinkTypes.Hierarchy-Reverse',url:'https://dev.azure.com/acme/_apis/wit/workItems/9'}};
+    const linked=calls().filter(call=>call.patch?.some(item=>item.path==='/relations/-'));
+    assert.deepEqual(linked.map(call=>[call.action,call.id,call.patch!.filter(item=>item.path==='/relations/-')]),
+      [['create',undefined,[parent]],['update','7',[parent]]],'the item comes before the parent of the configured scope');
+    const said=()=>calls().filter(call=>call.id==='9').map(call=>call.patch!.map(item=>String(item.value)).join('|'));
+    assert.match(said()[0]!,/Crucible works on this with these tickets:.*AB#\d+<\/a> Export csv.*AB#7<\/a> Fake/s);
+    await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:plan.map(({key})=>({key,status:'Delivered'}))},{env});
+    assert.match(said().at(-1)!,/^Done\|.*Delivered by Crucible.*The tickets of this item:/s);
+    assert.equal(store.requestedTicket(intake.id)?.settlement?.closed,true);
+  }finally{store.close();}
+});
+
+for(const [tracker,ref,opening] of [[{type:'github',repo:'acme/widgets'},'#12','#12: subtract(a, b)'],
+  [{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},'AB#12','AB#12: subtract(a, b)']] as [NonNullable<Project['tracker']>,string,string][])
+test(`two open requests never work on one ticket, also when they start in the same moment (${tracker.type}, portal fault 142)`,async()=>{
+  const {store,project,env}=fixture(tracker);
+  const plan=(more:Parameters<FactoryStore['updateIntake']>[2]={})=>settledIntake(store,{brief:{outcome:'Subtract',acceptance:['It subtracts'],dependencies:[],ticket:{ref}},...more});
+  const runs=new Set<string>(),running=async(goal:string)=>runs.has(goal);
+  const take=(intake:ReturnType<typeof plan>,reserve=true)=>planTicketHolder(store,store.intake(intake.id),running,{env,reserve});
+  const first=plan(),second=plan();
+  assert.equal(await take(first,false),undefined);
+  assert.equal(await take(second,false),undefined,'neither has it yet');
+  const both=await Promise.all([take(first),take(second)]);
+  assert.equal(both.filter(holder=>!holder).length,1,'exactly one gets the ticket');
+  const [winner,loser]=both[0]?[second,first]:[first,second];
+  assert.equal((await take(loser))?.goal.id,winner.id);
+  assert.equal(await take(winner),undefined,'its own ticket never stands in its way');
+  assert.deepEqual(store.tickets(loser.id),[],'the refused plan notes nothing');
+  // A new request that opens with the ticket, or names it as its item, is refused before anything is planned; a mention is not.
+  const asks=(text:string,issue?:string)=>requestTicketHolder(store,project,text,issue,running,{env});
+  const {url}=store.tickets(winner.id)[0]!.ticket!;
+  assert.equal((await asks(opening))?.goal.id,winner.id);
+  assert.equal((await asks('Please build '+ref+' now'))?.goal.id,winner.id);
+  assert.equal((await asks('Subtract two numbers',url))?.goal.id,winner.id);
+  assert.equal(await asks('Add multiply(a, b), like subtract in '+ref),undefined);
+  // The repair which that ticket waits for: its plan names the ticket, also by a link that was read, and has one of its own (portal fault 320).
+  const repair='Fix the failing test on main. '+url+' waits for it.';
+  assert.equal(await asks(repair),undefined);
+  const own={outcome:'Fix the failing test on main',acceptance:['It passes'],dependencies:[]};
+  const planned=plan({sources:[{status:'read',url,message:0}] as never,brief:own,plan:[{...own,key:'repair',covers:[0],ticket:{title:'Fix the failing test',body:ref+' waits for it.'}}]});
+  assert.equal(await take(planned),undefined);
+  // The winner runs: only its end frees the ticket, and running it again takes its own ticket.
+  store.updateIntake(winner.id,store.intake(winner.id).revision,{temporalAdmission:{workflowId:'w',runId:'r'} as never});
+  runs.add(winner.id);
+  assert.equal((await take(loser))?.goal.id,winner.id);
+  assert.equal(await take(plan({retryFrom:{intake:winner.id,outcome:'outcome'} as never}),false),undefined);
+  runs.delete(winner.id);
+  assert.equal(await take(loser),undefined,'an ended goal holds nothing');
 });

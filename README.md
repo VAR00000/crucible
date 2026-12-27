@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/wordmark-dark.png">
-    <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="420">
+    <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="372">
   </picture>
 </p>
 
@@ -28,7 +28,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.3" setup
+   npx "github:VAR00000/crucible#v1.5.4" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -46,6 +46,24 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
 Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
+
+## Test runs
+
+When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
+
+<p><a href="docs/HARD-PROJECTS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
+  <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
+</picture></a></p>
+
+**[Three hard projects](docs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
+
+<p><a href="docs/TEN-DAYS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
+  <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
+</picture></a></p>
+
+**[Ten days of real use](docs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
 
 ## Static checks and invariants
 
@@ -130,27 +148,6 @@ flowchart TB
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
 The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
-
-## Tested on hard projects
-
-How reliable is the status "Delivered"? We tested Crucible on three projects that are demanding even for experienced developers:
-
-- **Acorn parser:** a deep change inside a widely used JavaScript library.
-- **SQL database:** a small database of its own, from an empty folder.
-- **Shared spreadsheet:** several people edit one sheet at once, also offline.
-
-Crucible built each project three times from one written request, without anyone answering questions. Each run included a simulated ten-minute power cut and one change request. After delivery, we graded the result with hundreds of checks that Crucible had not seen.
-
-**In all nine runs, every check passed.** Extended testing afterwards found five bugs in the spreadsheet runs.
-
-In the chart, each ring is one run and each segment is one area of the request, such as "undo". A segment is green when all checks for that area passed.
-
-<p><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/hard-projects/nine-runs-phone.svg">
-  <img src="docs/images/hard-projects/nine-runs.svg" alt="Three dials, one per project: the Acorn parser, a SQL database and a shared spreadsheet. Each has a ring per run with a piece for every area of the request, lit when all hidden checks in it passed.">
-</picture></p>
-
-[Projects, detailed results and known problems](docs/HARD-PROJECTS.md)
 
 ## Releases
 

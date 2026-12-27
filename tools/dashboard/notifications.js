@@ -33,7 +33,7 @@ export function notificationSettings(ownerHeaders){
       field.append(element('legend',device.label));
       for(const [kind,text] of choices){
         const label=element('label'),input=element('input');
-        input.type='checkbox';input.checked=device.kinds.includes(kind);
+        input.type='checkbox';input.checked=device.kinds.includes(kind);input.dataset.focusKey=device.id+':'+kind;
         input.addEventListener('change',()=>{
           const kinds=input.checked?[...device.kinds,kind]:device.kinds.filter(value=>value!==kind);
           void run(()=>request({kind:'preferences',id:device.id,kinds}));
@@ -42,7 +42,7 @@ export function notificationSettings(ownerHeaders){
       }
       // Pushes name the goal and its need; a phone whose lock screen others see can keep the text generic (#955).
       const privacy=element('label'),hide=element('input');
-      hide.type='checkbox';hide.checked=!!device.privateText;
+      hide.type='checkbox';hide.checked=!!device.privateText;hide.dataset.focusKey=device.id+':private';
       hide.addEventListener('change',()=>void run(()=>request({kind:'preferences',id:device.id,kinds:device.kinds,privateText:hide.checked})));
       privacy.append(hide,'Hide goal names on the lock screen');field.append(privacy);
       const remove=element('button','Remove device');
@@ -70,7 +70,7 @@ export function notificationSettings(ownerHeaders){
 
   async function run(operation){
     if(busy||!owner)return;
-    const started=revision;
+    const started=revision,focused=document.activeElement?.dataset.focusKey;
     busy=true;
     message.textContent='';
     try{
@@ -89,7 +89,12 @@ export function notificationSettings(ownerHeaders){
       if(started===revision)message.textContent=error instanceof DOMException?
         readiness()||'The browser could not enable notifications. Check its permissions and try again.':error.message;
     }finally{
-      if(started===revision){busy=false;render();}
+      if(started===revision){
+        busy=false;render();
+        // The rows are drawn anew: the keyboard goes back to its checkbox, unless the owner has moved on meanwhile.
+        if(focused&&[document.body,dialog].includes(document.activeElement))
+          devices.querySelector(`[data-focus-key="${CSS.escape(focused)}"]`)?.focus();
+      }
     }
   }
 

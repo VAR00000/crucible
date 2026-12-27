@@ -6,6 +6,7 @@ import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {unpricedRoles} from '../checks/cost-budget.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
 import {loadProject,parseCoverageSetting,PROJECT_FILE,unknownSettingWarnings,type Project} from '../project/project.ts';
+import {GitDelivery} from '../project/git.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
@@ -115,12 +116,13 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
   if(decline.size||config.setup?.declined!==undefined)config.setup={...config.setup,declined:[...decline]};
   const after=JSON.stringify(config,null,2)+'\n';
   loadProject(file,after,state);
+  let kept=false;
   if(before!==after){
     const pending=join(dirname(file),'.'+PROJECT_FILE+'.'+randomUUID()+'.tmp');
     try{
       writeFileSync(pending,after,{flag:'wx',mode:lstatSync(file).mode});
       if(readFileSync(file,'utf8')!==before)throw Error('Project settings changed during setup. Read setup status and retry.');
-      renameSync(pending,file);
+      kept=await new GitDelivery().saveSettings(file,after,()=>renameSync(pending,file));
     }finally{rmSync(pending,{force:true});}
   }
   // The dashboard, the tracker queue and the next goal read the stored record, so it follows the file (#78).
@@ -130,7 +132,7 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
     try{synced=syncProjectRecord(state,file,registered.id).fields;}
     catch(error){warning='Warning: the stored project record was not refreshed. '+(error as Error).message;}
   }else if(taken&&!sameRepository(taken.repo,repo))warning='Warning: '+new ProjectFolderMismatch(taken,{id:taken.id,repo}).message;
-  return {file,note,synced,warning};
+  return {file,note,synced,warning,kept};
 }
 
 /** `crucible setup sync`: writes the project file's settings into the stored project record, and moves the record after its folder. */

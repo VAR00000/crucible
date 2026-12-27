@@ -623,11 +623,11 @@ test('the Crucible logo, favicons, Apple touch icon and web app manifest are ser
     assert.match(String(icon.headers['content-type']),path.endsWith('.ico')?/^image\/x-icon$/:/^image\/png$/,path);
     assert.ok(icon.body.length>100,path);
   }
-  // The serif of the titles is fetched once; everything else is read again on each visit.
-  for(const path of ['/fonts/source-serif-4-latin.woff2','/fonts/source-serif-4-latin-ext.woff2']){
-    assert.match(page.body.includes(path)?page.body:(await call('/dashboard.css')).body,new RegExp(path.replaceAll('.','\\.')));
+  // The page's own fonts are fetched once; everything else is read again on each visit.
+  for(const [path,type] of [['/fonts/lora-400.ttf','font/ttf'],['/fonts/inter.woff2','font/woff2']] as const){
+    assert.ok(page.body.includes(`href="${path}"`)&&(await call('/dashboard.css')).body.includes(`url(${path})`),path);
     const font=await call(path);
-    assert.deepEqual([font.status,font.headers['content-type'],font.headers['cache-control']],[200,'font/woff2','max-age=31536000, immutable'],path);
+    assert.deepEqual([font.status,font.headers['content-type'],font.headers['cache-control']],[200,type,'max-age=31536000, immutable'],path);
   }
   assert.equal((await call('/dashboard.css')).headers['cache-control'],'no-store');
   assert.equal((await call('/goulash-mark.svg')).status,404);

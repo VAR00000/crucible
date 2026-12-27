@@ -37,6 +37,14 @@ for(const width of [390,1440]){
       assert.equal(await dialog.getByRole('checkbox',{name:'Superagent escalations'}).isChecked(),true);
       await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/notifications')&&response.request().method()==='POST'),
         dialog.getByRole('checkbox',{name:'Warnings'}).uncheck()]);
+      // The rows are drawn anew after each change: the keyboard stays on the checkbox it was on.
+      const idle=dialog.getByRole('checkbox',{name:'Idle'}),focused=(box:typeof idle)=>box.evaluate(node=>node===document.activeElement);
+      await idle.focus();
+      for(let press=0;press<2;press++){
+        await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/notifications')&&response.request().method()==='POST'),page.keyboard.press('Space')]);
+        await page.waitForFunction(()=>!document.querySelector('#notification-devices fieldset:disabled'));
+        assert.equal(await focused(idle),true,'focus after change '+(press+1));
+      }
       await dialog.getByRole('button',{name:'Close',exact:true}).click();
       await page.reload();
       await settings.click();

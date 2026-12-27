@@ -1,6 +1,6 @@
 # Tested on three hard projects
 
-[Back to README](../README.md#tested-on-hard-projects)
+[Back to README](../README.md#test-runs)
 
 When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw.
 

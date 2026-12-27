@@ -124,7 +124,12 @@ if(tool==='gh'){
     if(option('--method')==='POST'&&!process.env.FAKE_GH_ASSIGN_IGNORED)
       assign(id,[...new Set([...(assigned()[id]??[]),name,...(process.env.FAKE_GH_ASSIGN_RACE?[process.env.FAKE_GH_ASSIGN_RACE]:[])])]);
     if(option('--method')==='DELETE')assign(id,(assigned()[id]??[]).filter(other=>other!==name));
-    process.stdout.write(JSON.stringify({number:Number(id),assignees:(assigned()[id]??[]).map(login=>({login}))}));
+    process.stdout.write(JSON.stringify({id:1000+Number(id),number:Number(id),assignees:(assigned()[id]??[]).map(login=>({login}))}));
+  }
+  // FAKE_GH_SUB_ISSUES_FAIL: the repository or the account takes no sub-issues.
+  else if(args[0]==='api'&&args[1].endsWith('/sub_issues')){
+    if(process.env.FAKE_GH_SUB_ISSUES_FAIL){process.stderr.write('HTTP 422: '+process.env.FAKE_GH_SUB_ISSUES_FAIL);process.exit(1);}
+    process.stdout.write('{}');
   }
   else if(args[0]==='api'&&args[1]==='repos/acme/widgets'){
     process.stdout.write(JSON.stringify({full_name:'acme/widgets',visibility:process.env.FAKE_GH_VISIBILITY}));

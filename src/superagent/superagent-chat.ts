@@ -2,8 +2,10 @@ import {execFile} from 'node:child_process';
 import {isDeepStrictEqual} from 'node:util';
 import {readSuperagentChatCommand} from '../agents/backend-config.ts';
 import {claudeExecutable,claudeSessionLookup} from '../agents/claude-sessions.ts';
+import {providerSignedOut} from '../agents/claude-worker.ts';
 import {remoteWriterRunnerLabel} from '../agents/remote-writer-runner.ts';
 import {superagentEnvironment} from './superagent-launcher.ts';
+import {endingAsksNothing} from './watch-events.ts';
 import {claimHint,renderResume} from './superagent-resume.ts';
 import {deadlineMissed} from './superagent-queue.ts';
 import type {ChatClaim} from './watch-queue.ts';
@@ -28,6 +30,9 @@ function clip(value:string,bytes:number){
   return characters.join('')+'...';
 }
 
+/** A chat left the command alone, because it read like taking the work on (portal fault 207). */
+const resumeOnlyLists='It only lists: it answers, claims and changes no request.';
+
 export function chatMessage(claim:ChatClaim) {
   if('replacement' in claim)return `Crucible: This chat was replaced for superagent ${claim.name} (event ${claim.eventId}).`;
   // One catch-up message instead of one per event; its content is what `crucible superagent resume --json` prints (public #55).
@@ -35,12 +40,29 @@ export function chatMessage(claim:ChatClaim) {
   // The chat was sent these holds before and ran no command for them since, or they were deferred until now (#1110).
   if('reminders' in claim){
     const shown=claim.reminders.slice(0,5),more=claim.reminders.length-shown.length;
-    return [`Crucible: still waiting for ${claim.name}. You were sent this before and it is still open: the message may have been lost, or its deferral ended.`,
+    // Several that nobody picked up in time go out as this one message, instead of one alarm each (portal fault 193).
+    return [claim.escalations?`Crucible: needs you. Nobody picked up ${claim.reminders.length} questions in time, so they wait for the owner too now. This one message is for all of them.`
+      :`Crucible: still waiting for ${claim.name}. You were sent this before and it is still open: the message may have been lost, or its deferral ended.`,
       `Decide now, oldest first (${claim.reminders.length}): `+shown.map(item=>`${item.event} ${clip(item.goal??'',60)}`.trim()).join(', ')+(more?`, +${more} more`:''),
       claimHint(claim.name),
-      `Run crucible superagent resume --as ${claim.name} now: it tells Crucible that you got this, so the reminders stop.`].join('\n');
+      `Run crucible superagent resume --as ${claim.name} now: it shows the title, question and choices of each. ${resumeOnlyLists} Once you have read them there, these reminders stop.`].join('\n');
   }
-  const {kind,goal,reason,id,relatedEvent,note,resolution,warningKey,detail}=claim.event;
+  // Only ids and fixed words: the chat heard of these, and somebody else answered them or they went away.
+  if('over' in claim){
+    const shown=claim.over.slice(0,5),more=claim.over.length-shown.length;
+    return [`Crucible: over (${claim.over.length}). Answered or gone, so nothing is left to claim or answer: `+
+      shown.map(item=>`${item.event} ${clip(item.goal??'',60)}`.trim()).join(', ')+(more?`, +${more} more`:''),
+      `Do not ask the owner about ${claim.over.length===1?'it':'them'} again. What still waits: crucible superagent resume --as ${claim.name}`].join('\n');
+  }
+  // Titles and questions are text from outside, so this message holds none: the command shows them as data (portal faults 56, 66 and 192).
+  // It is an order: a chat that only named the id could not tell the owner what is asked, nor know their answer when it came (faults 216 and 411).
+  const list=`Now run crucible superagent resume --as ${claim.name} (it only reads). Then tell the owner the title, question and choices of this event in full, never only an ID.`;
+  const {kind,goal,id,relatedEvent,note,resolution,warningKey}=claim.event;
+  // An id says nothing to the owner, so a budget warning speaks of the request and names the command that shows its title (portal fault 119).
+  const budgetGoal=warningKey?.startsWith('cost-budget:')?/^Goal ([\w-]+) (?:[\w-]+ )?budget reached/.exec(claim.event.reason)?.[1]:undefined;
+  const named=(text:string)=>{const kept=warningKey?.startsWith('cost-budget:')?text.replace(/\bGoal [\w-]+ is held\b/g,'A request is held'):text;
+    return budgetGoal?kept.replaceAll(`Goal ${budgetGoal}`,'The request’s'):kept;};
+  const reason=named(claim.event.reason),detail=claim.event.detail&&named(claim.event.detail);
   const project=clip(claim.event.project??'none',120),ticket=clip(claim.event.ticket??'none',120);
   if(kind==='remote-writer-request'&&claim.event.remoteWriter){
     const {runBranch,repositoryUrl,runner,model,codexEnvironment}=claim.event.remoteWriter;
@@ -56,6 +78,7 @@ export function chatMessage(claim:ChatClaim) {
     `Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,`Ticket: ${ticket}`,`Reason: ${clip(reason,300)}`,
     // The event's JSON keeps the full warning text; the chat line shows its start.
     ...kind==='banner'&&detail?[`Warning: ${clip(detail,300)}`]:[],...kind==='banner'&&warningKey?[`Warning key: ${clip(warningKey,120)}`]:[],
+    ...budgetGoal?[`Its title, for the owner: crucible status --intake ${budgetGoal} --as ${claim.name}`]:[],
     // A round of a human-facing skill route is the owner's (public #77): it reaches them in full, and only their decisions answer it.
     ...kind==='needs-owner'&&claim.event.audience==='owner'?[`Route: ${clip(claim.event.route??'grilling',60)}`,
       'Audience: owner. Read the brief, put every question to the owner in full (context, options, recommendation) in the chat, never condensed, '+
@@ -65,12 +88,12 @@ export function chatMessage(claim:ChatClaim) {
   if(kind==='escalation'&&claim.event.superagent===claim.name&&relatedEvent&&deadlineMissed(reason))
     return [`Crucible: needs you (escalation ${id} for event ${relatedEvent})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,`Ticket: ${ticket}`,
       `Reason: ${reason} It waits for the owner too now.`,
-      'Claim the event and handle it if you can. If the decision is the owner’s, tell them now and pass on their answer the same way.',
+      'Claim the event and handle it if you can. If the decision is the owner’s, tell them now and pass on their answer the same way.',list,
       `crucible superagent claim ${relatedEvent} --as ${claim.name}`,`crucible superagent brief ${relatedEvent} --as ${claim.name}`].join('\n');
   // The owner's copy of this superagent's own escalation: plain text for the owner, nothing to claim or answer (public #59).
   if(kind==='escalation'&&claim.event.superagent===claim.name)
     return [`Crucible: needs you (escalation ${id}${relatedEvent?` for event ${relatedEvent}`:''})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
-      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides it in this chat or their own terminal.'].join('\n');
+      `Reason: ${clip(reason,600)}`,'Superagent '+claim.name+' handed this decision to the owner. Tell the owner now. It is not yours to claim or answer; the owner decides it in this chat or their own terminal.',list].join('\n');
   // A start grant that a delivery made stale: the holder did not raise it (public #52). Owner authority for the project re-approves it (#67, #929).
   if(kind==='escalation'&&claim.event.grantHolder===claim.name)
     return [`Crucible: your start grant went stale (event ${id})`,`Project: ${project}`,`Goal: ${clip(goal??'none',120)}`,
@@ -83,19 +106,32 @@ export function chatMessage(claim:ChatClaim) {
       session?`Hosted session: ${session}\nStop this hosted session.`:
         'Stop any hosted session you launched for this request, including a launch still in progress.'].join('\n');
   }
+  // The end of a cancelled goal, or of one that another ticket replaced, needs no act at all (portal fault 197).
+  if(endingAsksNothing(claim.event)&&claim.event.state!=='delivered')
+    return [...lines,`State: ${claim.event.state}`,'Nothing to claim or answer. Tell the owner only if they do not know it yet.'].join('\n');
   // A delivered goal's ending is information: the chat acts on it (the owner's next step), with nothing to claim (public #83).
   if(kind==='goal-ended'&&claim.event.state==='delivered')
     return [...lines,'State: delivered',...claim.event.commit?[`Commit: ${clip(claim.event.commit,80)}`]:[],
-      'Nothing to claim or answer. Continue the plan that waited on this goal.'].join('\n');
+      ...claim.event.verified?['Built, checked and verified: its checks and the Verifier passed on this commit.']:[],
+      `Nothing to claim or answer. Where the work is and what was asked: crucible superagent brief ${id} --as ${claim.name}`,
+      'If the request itself asks for something after its delivery, such as a pull request, do that. Otherwise just say that it is delivered. Go on with a plan that waited on this goal.',
+      // The chat asked for a second go-ahead here, though the owner had decided it when they ordered the repair (portal fault 326).
+      `If the owner ordered this as a repair that a held ticket waits for, they decided already that the ticket goes on: answer its hold now, as its brief says, and ask nothing. Find it with: crucible superagent resume --as ${claim.name}`].join('\n');
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));
     return lines.join('\n');
   }
-  return [...lines,
-    `crucible superagent claim ${id} --as ${claim.name}`,
-    `crucible superagent answer ${id} <decision.json> --as ${claim.name}`,
-  ].join('\n');
+  const command=(verb:string,rest='')=>`crucible superagent ${verb} ${id}${rest} --as ${claim.name}`;
+  // Each kind names only the commands it takes. The message leaves out the question itself, so it says where that is.
+  if(kind==='needs-owner')
+    return [...lines,list,command('claim'),command('brief')+' (what is asked)',command('answer',' <decision.json>')].join('\n');
+  if(kind==='escalation')
+    return [...lines,...relatedEvent?[`For event: ${relatedEvent}`]:[],list,command('claim'),command('brief')+' (what is asked)',command('complete',' --reason "<what you did>"')].join('\n');
+  if(kind==='goal-ended')
+    return [...lines,`State: ${claim.event.state??'unknown'}`,command('claim'),
+      command('brief')+' (what happened, and the command for Run again when the owner says so)',command('complete',' --reason "<what you did>"')].join('\n');
+  return [...lines,command('claim'),kind==='stalled'?command('brief')+' (what it waits for)':command('complete',' --reason "<what you did>"')].join('\n');
 }
 
 /**
@@ -115,8 +151,8 @@ function signInFailure(stdout:string,stderr:string){
     if(item?.type==='assistant'&&Array.isArray(item.message?.content)&&item.message.content.some((block:{type?:string})=>block?.type==='tool_use'))return;
     if(item?.type==='result'&&typeof item.result==='string')said.push(item.result);
   }
-  if(/\bnot logged in\b|please run \/login/i.test(said.join('\n')))
-    return 'Claude Code CLI is not signed in for the sender. Run claude in a terminal and use /login; a CLAUDE_CODE_OAUTH_TOKEN variable alone does not reach it.';
+  if(/\bnot logged in\b|please run \/login/i.test(said.join('\n'))||said.some(text=>providerSignedOut(text)))
+    return 'Claude is signed out, so Crucible cannot send messages to the chat. On the computer that runs Crucible, run claude auth login; a CLAUDE_CODE_OAUTH_TOKEN variable alone does not reach it.';
 }
 
 function deliveryFailure(text:string,session:string){

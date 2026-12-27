@@ -70,6 +70,35 @@ test('a ticket that only waits for its cloud Developer leaves the machine to the
   assert.equal(await admit('c'), false);
 });
 
+test('a ticket the owner paused leaves the machine to the next one once nothing of it runs (portal fault 428)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-paused-slots-')), repo = join(root, 'repo');
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const connection = Connection.lazy({ address: '127.0.0.1:7233' });
+  t.after(() => connection.close());
+  const runId = '00000000-0000-4000-8000-000000000001', phases: Record<string, string | undefined> = { 'goal/outcome/a': 'Running' };
+  const client = { withDeadline: (_: number, run: () => Promise<unknown>) => run(), workflow: { connection, options: { namespace: 'default' },
+    getHandle: (id: string) => ({ describe: async () => ({ status: { name: 'RUNNING' } }),
+      query: async (name: string) => { if (!phases[id]) throw Error('not launched'); return name === 'controlState' ? { phase: phases[id] } : {}; } }) } };
+  const context = { client, info: { workflowExecution: { workflowId: 'goal', runId }, workflowNamespace: 'default' } } as unknown as Context;
+  const project = { id: 'p', repo, target: 'main', checks: [] };
+  const machine = { cores: 2, totalMemory: 8 * GB, freeMemory: 4 * GB, cpu: 0.2, at: Date.now() };
+  const admit = (key: string) => asyncLocalStorage.run(context, () => admitGoalSlot(project, undefined, `goal/${runId}/${key}`, undefined, () => machine));
+  assert.equal(await admit('a'), true);
+  assert.equal(await admit('b'), false);
+  phases['goal/outcome/a'] = 'Pausing';
+  assert.equal(await admit('b'), false, 'its agent is still being stopped');
+  phases['goal/outcome/a'] = 'Paused';
+  assert.equal(await admit('b'), true, 'nothing of the paused ticket runs');
+  phases['goal/outcome/b'] = 'Running';
+  phases['goal/outcome/a'] = 'Running';
+  assert.equal(await admit('c'), false, 'both count again');
+  // A request that was paused before it launched its ticket has no ticket workflow to ask.
+  phases['goal/outcome/b'] = undefined;
+  phases['goal/outcome/a'] = undefined;
+  phases.goal = 'Paused';
+  assert.equal(await admit('c'), true);
+});
+
 test('a ticket held by the machine limit says so instead of "Waiting to start"', () => {
   const facts: GoalFacts = { id: 'g', project: 'p', projectName: 'p', title: 'Two fixes', target: 'main', pending: false, noWork: false, turns: [], tickets: [],
     admitted: true, status: 'RUNNING', startedAt: new Date().toISOString(),

@@ -333,6 +333,14 @@ function describedCommand(method:string,params:any):string|undefined{
   .filter((item:unknown)=>typeof item==='string').join(' / ')||'Answer a question';
  if(method==='mcpServer/elicitation/request')return 'Input for '+(typeof params?.serverName==='string'?params.serverName:'an MCP server');
 }
+
+/** Whether the worker of this directory waits for the owner: for the answer to a permission it asked for, or at a prompt of its terminal. */
+export function ownerWaiting(directory:string):boolean{
+ const read=(name:string)=>{try{return JSON.parse(readFileSync(join(directory,name),'utf8'));}catch{return undefined;}};
+ const record=read('native-approvals.json') as {invocation?:string;requests?:NativeApprovalView[]}|undefined,invocation=record?.invocation;
+ return !!invocation&&(record!.requests??[]).some(item=>item.status==='pending'&&typeof item.thread==='string'&&item.requestId!==undefined&&
+  !readApprovalAnswer(directory,{...item,invocation}))||read('terminal-prompt.json')?.state==='blocked';
+}
 export function readApprovalAnswer(directory:string,pending:Pick<NativeApprovalView,'invocation'|'thread'|'requestId'|'method'|'command'|'cwd'|'scopes'|'waitUntil'>):{decision:ApprovalDecision;by:'dashboard'|'timeout'}|undefined{
  try{
   const answer=JSON.parse(readFileSync(approvalAnswerPath(directory,pending.thread,pending.requestId),'utf8'));

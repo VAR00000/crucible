@@ -51,17 +51,24 @@ export function superagentSkillLocation(tool:SuperagentTool,env:NodeJS.ProcessEn
 // Standing superagent instructions, loaded by every chat of the tool (#780): Claude Code's user CLAUDE.md, Codex's
 // global AGENTS.md and Copilot's user copilot-instructions.md.
 // Crucible's own workers on the same CLI load these files too, so the block tells them to follow their assignment.
-const memoryBlock='\n\n<!-- Crucible superagent -->\n'+
-  'Load the crucible router for project requests. Never edit product code or tests in a project repository. '+
-  'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs. '+
-  'These rules apply only when the owner talks to you directly or you handle a crucible-superagent watcher event; '+
-  'a session Crucible launched with a role or task assignment ignores them and follows its assignment.\n'+
-  '<!-- End Crucible superagent -->\n';
-// The block before #780, still in Claude Code memory files: refreshed in place and removed like the current one.
-const legacyBlock='\n\n<!-- Crucible superagent -->\n'+
-  'Load the crucible router for project requests. Never edit product code or tests in a project repository. '+
-  'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.\n'+
-  '<!-- End Crucible superagent -->\n';
+// It opens with what waits: a chat that has not read the router skill took "(a) Update the expected value" as an order (portal faults 56, 182 and 207).
+const block=(...lines:string[])=>`\n\n<!-- Crucible superagent -->\n${lines.join('\n')}\n<!-- End Crucible superagent -->\n`;
+const routing='Load the crucible router for project requests. Never edit product code or tests in a project repository. '+
+  'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.';
+const ownerOnly=' These rules apply only when the owner talks to you directly or you handle a crucible-superagent watcher event; '+
+  'a session Crucible launched with a role or task assignment ignores them and follows its assignment.';
+const memoryBlock=block('When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
+  '("(a) ...", "yes", an order to change a file) may answer it: run `crucible superagent resume --as <name>`. It only lists: it answers, claims '+
+  'and changes no request. `crucible superagent list` shows your name. If their words fit, answer that request with them.',
+  'When the owner asks how things are, or about a request, their question is the order to look: run `crucible status --as <name>` and that list now, and answer in the '+
+  'same turn. Never offer to look, and never answer from memory. When something new waits, tell them its title, question and choices, never only an ID.',
+  routing+ownerOnly);
+// Earlier blocks, still in memory files: refreshed in place and removed like the current one. The last is from before #780, in Claude Code only.
+const legacyBlocks=[block('When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
+  '("(a) ...", "yes", an order to change a file) may answer it: run `crucible superagent resume --as <name>`. It only lists: it answers, claims '+
+  'and changes no request. `crucible superagent list` shows your name. If their words fit, answer that request with them.',routing+ownerOnly),
+  block(routing+ownerOnly),block(routing)];
+const legacyIn=(text:string)=>legacyBlocks.find(block=>text.includes(block));
 
 export function superagentMemoryPath(tool:SuperagentTool,skill:string,env:NodeJS.ProcessEnv){
   if(tool==='codex')return resolve(env.CODEX_HOME||join(env.USERPROFILE??homedir(),'.codex'),'AGENTS.md');
@@ -72,9 +79,10 @@ function installMemory(tool:SuperagentTool,skill:string,env:NodeJS.ProcessEnv,{l
   const path=superagentMemoryPath(tool,skill,env),name=basename(path);
   if(legacyOnly){
     const current=lstatSync(path,{throwIfNoEntry:false})?.isFile()?readFileSync(path,'utf8'):'';
-    if(current.includes(legacyBlock)&&!current.includes(memoryBlock)){
+    const legacy=legacyIn(current);
+    if(legacy&&!current.includes(memoryBlock)){
       outsideRepository(path);
-      writeFileSync(path,current.replace(legacyBlock,memoryBlock));
+      writeFileSync(path,current.replace(legacy,()=>memoryBlock));
     }
     return false;
   }
@@ -86,8 +94,9 @@ function installMemory(tool:SuperagentTool,skill:string,env:NodeJS.ProcessEnv,{l
   if(existing&&!existing.isFile())throw Error(`Use a regular ${name} file for ${toolNames[tool]} instructions.`);
   const personal=existing?readFileSync(path,'utf8'):'';
   if(personal.includes(memoryBlock))return false;
-  if(personal.includes(legacyBlock)){
-    writeFileSync(path,personal.replace(legacyBlock,memoryBlock));
+  const legacy=legacyIn(personal);
+  if(legacy){
+    writeFileSync(path,personal.replace(legacy,()=>memoryBlock));
     return false;
   }
   if(personal.includes('<!-- Crucible superagent -->'))throw Error(`The Crucible instructions in ${name} have local changes.`);
@@ -100,7 +109,7 @@ function removeMemory(tool:SuperagentTool,skill:string,env:NodeJS.ProcessEnv){
   const path=superagentMemoryPath(tool,skill,env);
   if(!lstatSync(path,{throwIfNoEntry:false})?.isFile())return;
   outsideRepository(path);
-  const original=readFileSync(path,'utf8'),remaining=original.replaceAll(memoryBlock,'').replaceAll(legacyBlock,'');
+  const original=readFileSync(path,'utf8'),remaining=[memoryBlock,...legacyBlocks].reduce((text,block)=>text.replaceAll(block,''),original);
   if(remaining===original)return;
   if(remaining)writeFileSync(path,remaining);
   else rmSync(path);
@@ -303,9 +312,12 @@ export function skillUpdateMessage(skill:string,backup?:string){
 }
 
 export function refreshInstalledSuperagentSkills(root:string,env:NodeJS.ProcessEnv,print:(line:string)=>void){
-  // An upgrade gives an existing Claude Code block the current wording, which lets Crucible's own sessions ignore it.
-  try{installMemory('claude',superagentSkillLocation('claude',env),env,{legacyOnly:true});}
-  catch(error){print(`Could not refresh the Crucible instructions in CLAUDE.md. ${(error as Error).message}`);}
+  // An upgrade gives an existing block of any tool the current wording. A tool without the block gets none here.
+  for(const tool of Object.keys(toolNames) as SuperagentTool[]){
+    const skill=superagentSkillLocation(tool,env);
+    try{installMemory(tool,skill,env,{legacyOnly:true});}
+    catch(error){print(`Could not refresh the Crucible instructions in ${basename(superagentMemoryPath(tool,skill,env))}. ${(error as Error).message}`);}
+  }
   try{
     for(const copy of checkSuperagentSkills(root,env,true)??[]){
       if(copy.status==='updated')print(skillUpdateMessage(copy.skill,copy.backup));

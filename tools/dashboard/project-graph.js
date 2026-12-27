@@ -3,10 +3,11 @@
 import {attemptLabel,clock,dotReason,DOTS,graphLayout,linkCurves,repairLabel,STAGES,twoLines} from '/view.js';
 
 const NAMED = .74; // from this zoom on the tickets show their names, in full; further away they could not be read
-const COLOURS = {needs:'--blocked',repairing:'--attention',running:'--live',progress:'--waiting',wait:'--waiting',paused:'--waiting',
-  next:'--muted',stopped:'--quiet',unknown:'--quiet',over:'--quiet',queued:'--muted',done:'--done',ink:'--bg',tag:'--surface-2',text:'--text',thread:'--pipeline-connector',chosen:'--lilac'};
+const COLOURS = {needs:'--attention',repairing:'--attention',running:'--live',progress:'--waiting',wait:'--waiting',paused:'--waiting',
+  next:'--dim',stopped:'--quiet',unknown:'--quiet',over:'--quiet',queued:'--dim',done:'--done',ink:'--bg',tag:'--surface-2',text:'--text',thread:'--thread',chosen:'--lilac'};
 const clamp = (value, low, high) => Math.min(high,Math.max(low,value));
 const rgba = (hex, alpha) => `rgba(${[1,3,5].map(at=>parseInt(hex.slice(at,at+2),16)).join(',')},${alpha})`;
+const STAR = '#fffbee', CORE = '#10141e'; // the light on a thread and in a running ticket, and the dark inside of a ticket at work
 const TURN = Math.PI*2;
 
 /** One graph for the page's life: `update` shows a project's latest tickets and keeps the camera, the open card and the focus. */
@@ -25,7 +26,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
         button([h('span',null,'Full screen'),h('span',{'aria-hidden':'true'},'⤢')],{id:'graph-full','aria-label':'Full screen'},enterFull)),
       button('Exit',{id:'graph-exit',class:'primary'},exitFull)),note,
     h('div',{class:'map-space'},stage,
-      h('div',{class:'map-key','aria-hidden':'true'},h('i',{class:'done'}),'done',h('i',{class:'thread'}),h('i',{class:'now'}),'now',h('i',{class:'thread later'}),h('i',{class:'next'}),'next'),
+      h('div',{class:'map-key','aria-hidden':'true'},h('i',{class:'done'}),'done',h('i',{class:'thread'}),h('i',{class:'now'}),'now',h('i',{class:'thread later'}),h('i',{class:'next'}),'next',h('i',{class:'needs'}),'needs you'),
       empty,card));
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)'), low = matchMedia('(max-width: 1023px) and (max-height: 500px) and (orientation: landscape)');
@@ -112,9 +113,13 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       const waits = node.before.length ? 'after '+node.before.map(other=>other.label).join(', ') : '';
       // The list's heading says what most of its tickets are.
       const more = [node.word===DOTS[node.kind].word&&node.kind!=='stopped'?'':node.word,waits,ended&&clock(ended)].filter(Boolean).join(', ');
-      const content = [h('i',{class:'map-dot '+node.kind}),h('span',null,node.name,more?h('span',{class:'muted'},' · '+more):null)];
+      // What the tracker says of a queued item: somebody else's work on it, and the first line of its description.
+      const {summary,inProgressElsewhere} = node.kind==='queued' ? node.entry.outcome.ticket??{} : {};
+      const content = [h('i',{class:'map-dot '+node.kind}),h('span',null,node.name,more?h('span',{class:'muted'},' · '+more):null,
+        inProgressElsewhere?h('span',{class:'map-elsewhere'},' · In progress elsewhere'):null,
+        summary?h('span',{class:'map-summary muted'},summary):null)];
       return h('li',null,node.entry.goal ? button(content,{class:'map-item','data-item':node.key,'data-desk-focus':'card:'+node.key},()=>openTicket(node))
-        : h('a',{class:'map-item','data-item':node.key,href:node.entry.outcome.ticket.url,target:'_blank',rel:'noreferrer',title:node.entry.outcome.ticket.summary},content));
+        : h('a',{class:'map-item','data-item':node.key,href:node.entry.outcome.ticket.url,target:'_blank',rel:'noreferrer'},content));
     };
     // Requests of one ticket have no heading of their own: one after the other they are one list.
     const sections = [];
@@ -228,10 +233,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     root.style.height = root.classList.contains('full') ? '' : Math.max(180,Math.floor(innerHeight-(root.getBoundingClientRect().top+scrollY)-foot()))+'px';
     const w = stage.clientWidth, tall = stage.clientHeight, ratio = Math.min(3,devicePixelRatio||1);
     if (!w || !tall) {width = 0;layout = undefined;return;} // out of sight: laid out again once it has a size
-    if (layout && !changed && !fresh && w===width && tall===height && canvas.width===Math.round(w*ratio)) return;
+    if (layout && !changed && !fresh && !lettered && w===width && tall===height && canvas.width===Math.round(w*ratio)) return;
     if (!changed) hold = anchor();
     const started = !fresh && target;
     const before = layout && narrow, rested = side && target && ['x','y','s'].every(axis=>side[axis]===target[axis]);
+    lettered = false;
     width = w;height = tall;narrow = width<620&&!low.matches;
     if (before && !narrow) upright = far ? {} : {hold};
     else if (narrow && !before && upright && rested) hold = upright.hold;
@@ -457,7 +463,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   for (const name of ['pointerdown','click']) stage.addEventListener(name,scrolled,true);
   // Esc closes the open card first, then what is under it. On the document, because Safari does not focus a clicked button.
   document.addEventListener('keydown',event=>{
-    if (event.key!=='Escape' || !root.isConnected || !(chosen||list) || sheetOpen()) return;
+    // Help, or a dialog, lies over the card and takes Esc first.
+    if (event.key!=='Escape' || !root.isConnected || !(chosen||list) || sheetOpen() || document.querySelector('#help[open],dialog[open]')) return;
     event.preventDefault();event.stopPropagation();open();
   },true);
   stage.addEventListener('keydown',event=>{
@@ -477,11 +484,12 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     if (!frameId) {last = 0;frameId = requestAnimationFrame(frame);}
   }
   calm.addEventListener('change',()=>{moved = true;wake();});
-  let measured = 0, settled = 0;
+  let measured = 0, settled = 0, lettered = false;
   const resized = () => {
     measured = 0;
     if (!graph) return;
     const turned = place();
+    if (turned && !sheetOpen()) paint(still() ? 3 : last/1000,still(),0); // a new size empties the picture: drawn at once, it never shows empty
     showCard();
     if (turned && chosen) show(graph.byKey.get(chosen));
     wake();
@@ -498,6 +506,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   for (const part of document.querySelectorAll('.top')) sizes.observe(part);
   addEventListener('resize',resize);
   addEventListener('orientationchange',resize);
+  // Names measured before the page's own font was there are measured again.
+  document.fonts.addEventListener('loadingdone',()=>{lettered = true;resize();});
   window.visualViewport?.addEventListener('resize',resize);
   const sheetOpen = () => document.documentElement.classList.contains('sheet-open');
   function frame(time) {
@@ -599,23 +609,44 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     pen.beginPath();pen.arc(x,y,radius,0,TURN);pen.stroke();
     pen.globalAlpha = 1;
   }
-  /** Threads that leave together, swell and meet again. `curves` are screen coordinates; each keeps its own share of the colours. */
-  function silk(curves, first, end, {count,wide,seed,time,alpha,fade=[.9,.8]}) {
-    const [[ax,ay]] = curves, [,,,,,,bx,by] = curves.at(-1), colour = pen.createLinearGradient(ax,ay,bx+.01,by);
-    colour.addColorStop(0,rgba(first,fade[0]));colour.addColorStop(1,rgba(end,fade[1]));
-    pen.strokeStyle = colour;pen.globalAlpha = alpha;
-    for (let index = 0; index<count; index++) {
-      const lane = (index-(count-1)/2)/count*1.5, sway = Math.sin(time*.5+seed+index*.8)*.4, drift = Math.cos(time*.42+seed*1.7+index*.65)*.4;
-      pen.lineWidth = index===count>>1 ? 1.8 : 1;
-      pen.beginPath();pen.moveTo(ax,ay);
-      const apart = lane*wide*.4; // side by side where one curve goes over into the next
-      curves.forEach(([px,py,cx,cy,dx,dy,x,y],part)=>{
-        const swell = Math.min(wide,Math.hypot(x-px,y-py)*.2), final = part===curves.length-1;
-        pen.bezierCurveTo(cx,cy+(part?apart:(lane+sway)*swell),dx,dy+(final?(lane+drift)*swell:apart),x,y+(final?0:apart));
+  /** Where a share of the way along joined curves lies on the screen. */
+  function pointOn(curves, share) {
+    const part = share*curves.length, at = Math.min(curves.length-1,Math.floor(part)), u = part-at, v = 1-u, curve = curves[at];
+    return [0,1].map(axis=>v*v*v*curve[axis]+3*v*v*u*curve[axis+2]+3*v*u*u*curve[axis+4]+u*u*u*curve[axis+6]);
+  }
+  function strand(points, colour, thick, alpha) {
+    pen.globalAlpha = Math.min(1,alpha);pen.strokeStyle = colour;pen.lineWidth = thick;
+    pen.beginPath();
+    for (const [x,y] of points) pen.lineTo(x,y);
+    pen.stroke();pen.globalAlpha = 1;
+  }
+  /** Four fine strands that leave together, wave apart and meet again, and one light that travels along them (#1266). `curves` are screen coordinates. */
+  function silk(curves, first, end, {wide,seed,time,alpha}) {
+    if (!curves.some(([ax,ay,,,,,bx,by])=>Math.max(ax,bx)>-60&&Math.min(ax,bx)<width+60&&Math.max(ay,by)>-60&&Math.min(ay,by)<height+60)) return;
+    const [ax,ay] = curves[0], [bx,by] = curves.at(-1).slice(6), across = bx-ax, down = by-ay, length = Math.hypot(across,down)||1;
+    // From afar a big project has many short threads: they need fewer points, and no soft light under them. A link past other columns is joined from many curves: each stays round.
+    const steps = Math.max(clamp(Math.round(length/6),12,36),curves.length*14), middle = Array.from({length:steps+1},(_,step)=>pointOn(curves,step/steps));
+    const spread = Math.min(length*.19,wide*.55), inspected = lit&&alpha>.6;
+    const colour = pen.createLinearGradient(ax,ay,bx+.01,by);
+    colour.addColorStop(0,first);colour.addColorStop(.5,end);colour.addColorStop(1,end);
+    for (let index = 0; index<4; index++) {
+      const lane = index/3*2-1, phase = seed*3.17+index*2.4, inner = index===1||index===2;
+      const points = middle.map(([x,y],step)=>{
+        const share = step/steps, off = (lane*.46+.26*Math.sin(share*7+phase+time*.38))*spread*Math.sin(Math.PI*share);
+        return [x-down/length*off,y+across/length*off];
       });
-      pen.stroke();
+      if (inner&&(inspected||length>80)) strand(points,colour,7,alpha*(inspected?.14:.05));
+      strand(points,colour,1.15,alpha*(inspected?.98:.55));
+      if (index===1) starlight(points,(time*(.065+.031*(1+Math.sin(seed+1)))+seed*.87+.391)%1,end,alpha,Math.min(18,length*.25));
     }
-    pen.globalAlpha = 1;
+  }
+  /** The light: it fades in as it leaves, draws a short tail behind it and fades out before it arrives. */
+  function starlight(points, share, colour, alpha, reach) {
+    const way = share*(points.length-1), at = Math.floor(way), strength = alpha*Math.sin(Math.PI*share);
+    const [x,y] = [0,1].map(axis=>points[at][axis]+(points[at+1][axis]-points[at][axis])*(way-at));
+    const tail = Math.min(8,Math.round(points.length/4.6));
+    for (let back = 1; back<=Math.min(tail,at); back++) strand([points[at-back],points[at-back+1]],colour,1.85,strength*(1-back/(tail+1)));
+    glow(x,y,reach,colour,strength*.75);glow(x,y,5,colour,strength);disc(x,y,1.75,STAR,strength);
   }
   /** From a request's start to a ticket: steep at first, so it passes beside the names above and below. */
   function branch(ax, ay, bx, by) {
@@ -637,9 +668,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const {s} = camera, wide = 18*Math.max(s,.55), startSize = 9*Math.max(dot,.72);
     const bright = nodes => Math.max(...nodes.map(node=>node.bright));
     for (const item of [...graph.blocks,...graph.lines]) {
-      const urgent = item.open?.find(node=>node.kind==='needs');
       pen.globalAlpha = .4+bright(item.nodes)*.6;
-      pen.fillStyle = urgent ? rgba(colours[urgent.kind],.065) : 'rgba(255,255,255,.032)';
+      pen.fillStyle = item.open ? 'rgba(148,157,194,.024)' : 'rgba(255,255,255,.032)';
       const [y,tall] = item.open ? frameOf(item) : [item.y,item.height];
       pen.beginPath();pen.roundRect(sx(item.x),sy(y),item.width*s,tall*s,14*Math.max(s,.7));pen.fill();
       if (item.open) opens(sx(item.x+item.width)-15,sy(y+tall)-15,1-names);
@@ -661,7 +691,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     for (const block of graph.blocks) {
       const x = sx(block.startX), y = sy(block.startY), alpha = Math.max(.3,bright(block.done.length?block.done:block.open));
       for (const node of block.open) if (!node.depth) silk([branch(x,y,sx(node.x),sy(node.y))],colours.done,threadColour(node),
-        {count:node.active?6:4,wide,seed:seedOf(node),time,alpha:node.bright,fade:[.85*alpha,node.active?.95:.7]});
+        {wide,seed:seedOf(node),time,alpha:node.bright});
       if (block.done.length) tick(x,y,startSize,alpha);
       else {glow(x,y,startSize*2.2,colours.done,alpha*.3);halo(x,y,startSize*1.1,colours.done,alpha*.48);disc(x,y,startSize*.55,colours.done,alpha);disc(x,y,startSize*.26,'#fffbe9',alpha);} // planned, nothing delivered yet
     }
@@ -670,9 +700,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       const {from:source,to} = link, colour = threadColour(source), alpha = Math.min(source.bright,to.bright)*(link.far&&!lit?.5:1);
       const curves = linkCurves(link).map(curve=>curve.map((value,index)=>index%2?sy(value):sx(value))), end = curves.at(-1), tip = sx(to.x)-to.radius*dot-3;
       end[4] = Math.min(end[4],tip-12*s);end[6] = tip-5*dot;
-      silk(curves,colour,colour,{count:source.active?5:3,wide:wide*.8,seed:seedOf(source)+seedOf(to),time,alpha,fade:[.95,.75]});
+      silk(curves,colour,colour,{wide:wide*.8,seed:seedOf(source)+seedOf(to),time,alpha});
       heads.push([tip,sy(to.y),source.active?colour:colours.next,alpha]);
-      if (!calmed && source.active) spark(curves,(time*.16+seedOf(source))%1,colour,alpha);
     }
     for (const [x,y,colour,alpha] of heads) {
       const size = Math.max(dot,.7);
@@ -687,13 +716,6 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   function opens(x, y, alpha) {
     pen.globalAlpha = alpha;pen.strokeStyle = colours.next;pen.lineWidth = 1.8;
     pen.beginPath();pen.moveTo(x-2.7,y-4.5);pen.lineTo(x+1.8,y);pen.lineTo(x-2.7,y+4.5);pen.stroke();
-  }
-  /** A light that runs along a link, from the ticket at work to the one that waits. */
-  function spark(curves, share, colour, alpha) {
-    const part = share*curves.length, curve = curves[Math.min(curves.length-1,Math.floor(part))], u = part%1, v = 1-u;
-    const [x,y] = [0,1].map(axis=>v*v*v*curve[axis]+3*v*v*u*curve[axis+2]+3*v*u*u*curve[axis+4]+u*u*u*curve[axis+6]);
-    const strength = Math.sin(share*Math.PI)*alpha;
-    glow(x,y,10,colour,strength*.8);disc(x,y,1.5,'#fff',strength);
   }
   /** A phone on its side sees the whole project from afar: a short name stands beside each dot, just under its thread. The card has all of it. */
   function shortName(node, alpha) {
@@ -730,9 +752,10 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const breath = calmed ? .5 : .5+.5*Math.sin(time*(node.kind==='needs'?3:1.9)+seedOf(node));
     if (node.active) {
       glow(x,y,radius*(4.4+breath),colour,alpha*(.4+breath*.2));
-      const ball = pen.createRadialGradient(x-radius*.35,y-radius*.4,radius*.1,x,y,radius);
-      ball.addColorStop(0,'#fff');ball.addColorStop(.28,colour);ball.addColorStop(1,rgba(colour,.92));
-      disc(x,y,radius,ball,alpha);
+      disc(x,y,radius,CORE,alpha);
+      pen.globalAlpha = alpha;pen.strokeStyle = colour;pen.lineWidth = 1.45;
+      pen.beginPath();pen.arc(x,y,radius,0,TURN);pen.stroke();
+      if (!['needs','wait','paused'].includes(node.kind)) {glow(x,y,12*dot,colour,alpha);disc(x,y,2.6*dot,STAR,alpha);} // those carry a sign
       if (!node.request) ring(node,x,y,radius,colour,{time,calmed,breath,alpha});
       sign(node,x,y,radius,{time,calmed,alpha,colour});
     } else {
@@ -781,11 +804,11 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
         pen.strokeStyle = rgba(colour,(1-share)*.5);pen.lineWidth = 1.5;
         pen.beginPath();pen.arc(x,y,radius+12*dot+share*16*dot,0,TURN);pen.stroke();
       }
-      pen.fillStyle = colours.ink;pen.font = `800 ${Math.round(17*dot)}px ${font}`;pen.textAlign = 'center';pen.textBaseline = 'middle';
+      pen.fillStyle = colour;pen.font = `800 ${Math.round(17*dot)}px ${font}`;pen.textAlign = 'center';pen.textBaseline = 'middle';
       pen.fillText('!',x,y+1);
     } else if (node.kind==='wait'||node.kind==='paused') {
       const unit = radius*.22;
-      pen.fillStyle = colours.ink;
+      pen.fillStyle = colour;
       pen.fillRect(x-unit*1.7,y-unit*2,unit*1.2,unit*4);pen.fillRect(x+unit*.5,y-unit*2,unit*1.2,unit*4);
     }
     pen.globalAlpha = 1;

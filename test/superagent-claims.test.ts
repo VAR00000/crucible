@@ -448,6 +448,14 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
   assert.equal(delegated.rulingRefused,false);
   assert.ok(answers(delegated));
   assert.match(delegated.ruling??'',/owner authority/);
+  // Portal fault 84: the owner's first plain words are the ruling.
+  assert.match(delegated.ruling??'',/also when it changes the scope or the acceptance: pass it on now, and never ask them to call it a ruling/);
+  // The page says beforehand which chat cannot take the owner's own words.
+  const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
+  goal.outcomes[0]!.need=goal.need={...goal.need!,kind:'owner-decision',outcome:goal.outcomes[0]!.key};
+  const chat=(ownerProjects:string[])=>withSuperagentDashboard(view,{events:[],log:[],registrations:[{name:'lookout',project:'sample',events:['needs-owner'],
+    chat:{session:'c'},reach:{chatConnected:true},superagent:{tool:'claude',ownerProjects}}]} as unknown as Parameters<typeof withSuperagentDashboard>[1]).needsYou[0]!.need!.chats![0]!.offeredOnly;
+  assert.deepEqual([chat([]),chat(['other']),chat(['sample']),chat(['*'])],['sample','sample',undefined,undefined]);
 });
 
 // Public #61: the answer that integrates on a reviewer pass without its evidence arrays is the owner's. A default superagent is not
@@ -493,6 +501,31 @@ test('an answer that is the owner\'s alone is offered to and accepted from the o
   assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',accept),undefined);
 });
 
+test('only the owner says that neither passage of a contradiction has to change: the recheck permission alone does not offer it',async t=>{
+  const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
+  const {queue,superagents}=fixture(t);
+  install(queue,'lookout',{project:'sample'});
+  const event=hold(queue),actor={name:'lookout',run:randomUUID()};
+  const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
+  const goal=view.needsYou[0]!;
+  goal.project='sample';
+  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'decision',goOn:true,rulingRefused:true,ask:undefined,conflicts:['It costs 33 cents.','It costs 50 cents.']});
+  const read=(who?:typeof actor)=>buildSuperagentBrief(superagents,event,who,view,[],start+3),offered=(who?:typeof actor)=>read(who).ways.some(way=>way.answer==='recheck');
+  assert.equal(offered(),true,'the owner');
+  assert.equal(offered(actor),false);
+  assert.doesNotMatch(read(actor).ruling??'',/recheck/);
+  superagents.setPermissionsAndOwnerProjects('lookout',['amend'],[],[],start);
+  assert.equal(offered(actor),true);
+  assert.match(read(actor).ruling??'',/"recheck"\} when the owner says that neither passage has to change/);
+  superagents.setPermissionsAndOwnerProjects('lookout',[],['amend'],['sample'],start+1);
+  assert.equal(offered(actor),true);
+  superagents.setPermissionsAndOwnerProjects('lookout',[],[],['another'],start+2);
+  assert.equal(offered(actor),false,'owner authority for another project');
+  // What is missing outside the code keeps the recheck permission.
+  Object.assign(goal.outcomes[0]!,{needsOwner:'recheck',conflicts:undefined});
+  assert.equal(offered(actor),true);
+});
+
 // Public #57 follow-up (#906): a Re-check that would fail the same way is neither listed nor offered to a superagent.
 test('a hold that withholds Re-check lists no recheck command in the brief',async t=>{
   const {buildSuperagentBrief}=await import('../src/superagent/superagent-brief.ts');
@@ -503,7 +536,7 @@ test('a hold that withholds Re-check lists no recheck command in the brief',asyn
   const goal=view.needsYou[0]!;
   goal.project='sample';
   Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',finalReviewResumeCondition:'Re-check is not offered: it would fail the same way.'});
-  const rechecks=(brief:{ways:{answer:string}[]})=>brief.ways.filter(way=>way.answer==='recheck');
+  const rechecks=(brief:{ways:{answer:string|null}[]})=>brief.ways.filter(way=>way.answer==='recheck');
   assert.equal(rechecks(buildSuperagentBrief(superagents,event,actor,view,[],start+1)).length,1,'offered while nothing is withheld');
   Object.assign(goal.outcomes[0]!,{recheckWithheld:true});
   for(const who of [actor,undefined]){

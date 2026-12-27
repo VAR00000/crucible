@@ -132,7 +132,10 @@ export class WatchDelivery {
       else if(signal.aborted)failure='Chat send timed out or stopped.';
       else {
         reached=target.name;
-        if('summary' in claim)claim.summary.digest=await completeResumeDigest(this.queue.state,claim.summary.digest,this.queue.superagents.get(claim.name).startGrants);
+        if('summary' in claim){
+          const {startGrants,ownerProjects}=this.queue.superagents.get(claim.name);
+          claim.summary.digest=await completeResumeDigest(this.queue.state,claim.summary.digest,startGrants,ownerProjects);
+        }
         const text=chatMessage(claim),tried=[reached];
         failure=await transport.send(reached,text,signal,claim.sessionId??undefined);
         // A renamed session refuses the old name. Read the listing again and retry once under the name it answers to now.

@@ -13,7 +13,7 @@ export interface TemporalLifecycleEvent {
  at?:string;check?:{mutation?:true;coverage?:true;position:number;total:number;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;startedAt?:string;checkWorkspace?:'clean'|'developer'};
  /** A provider usage limit's reset time, when the provider stated one. */
  resumeAt?:string;
- ci?:{name:string;url?:string;conclusion?:string};
+ ci?:{name:string;url?:string;conclusion?:string;state?:import('../contracts/ci.ts').CiWaitState};
 }
 export interface TemporalProgress {
  key:string;workflowId:string;runId:string;revision:number;controlRevision:number;paused:boolean;
@@ -24,7 +24,7 @@ export interface TemporalProgress {
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
  /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;rulingRefused?:true;recheckWithheld?:true;
+ needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;rulingRefused?:true;recheckWithheld?:true;goOn?:true;conflicts?:string[];conflictRules?:Record<string,string>;lastAnswer?:string;
   ask?:import('../contracts/owner-ask.ts').OwnerAsk};
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('../contracts/owner-ask.ts').Decided[];

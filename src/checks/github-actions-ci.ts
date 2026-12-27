@@ -1,5 +1,5 @@
 import {parse} from 'yaml';
-import type {CiInspection, CiJobEvidence, CiRun} from './ci-check.ts';
+import {switchedOffCi,type CiInspection,type CiJobEvidence,type CiRun} from './ci-check.ts';
 import type {CiProvider, CiRunQuery} from './remote-ci.ts';
 import {logTail,maskedLog} from './ci-log.ts';
 
@@ -129,12 +129,35 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
     return rows.length?'active' as const:'absent' as const;
   };
 
+  /** Asked only while no run appears. GitHub accepts the push to a switched-off workflow and starts nothing. */
+  async function switchedOff({repository,workflow}:CiRunQuery,get:(path:string)=>Promise<Response>):Promise<CiInspection|undefined> {
+    try {
+      const response=await get('/workflows/'+encodeURIComponent(workflow));
+      if(!response.ok){await response.body?.cancel();return;}
+      const {state,path}=await response.json();
+      if(typeof state!=='string'||!state.startsWith('disabled'))return;
+      const file=typeof path==='string'&&workflowFile.test(path.split('/').at(-1)!)?path.split('/').at(-1)!:workflow;
+      return switchedOffCi(file,'GitHub',`https://github.com/${repository}/actions/workflows/${file}`);
+    }catch{return;}
+  }
+
   async function inspect(query:CiRunQuery,known:CiRun|undefined,cancel:AbortSignal):Promise<CiInspection> {
     const {repository,branch,candidate}=query;
     const signal=AbortSignal.any([cancel,AbortSignal.timeout(requestTimeout)]);
     const get=(path:string)=>read(repository,path,signal);
     const unavailable=(reason:string,run=known):Extract<CiInspection,{status:'unavailable'}>=>
       ({status:'unavailable',reason,...(run?{run}:{})});
+    /** Whether no job of the run has started. An answer that does not list every job says nothing. */
+    const allJobsWait=async (run:CiRun)=>{
+      try {
+        const listed=await get(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100`);
+        if(!listed.ok){await listed.body?.cancel();return false;}
+        const {jobs,total_count:total}=await listed.json();
+        return Array.isArray(jobs)&&jobs.length>0&&!(total>jobs.length)&&
+          jobs.every(job=>['queued','waiting','pending'].includes(job?.status)||job?.status==='completed'&&job.conclusion==='skipped')&&
+          jobs.some(job=>job.status!=='completed');
+      }catch{cancel.throwIfAborted();return false;}
+    };
     let active=known;
     try {
       const response=await get(known?`/runs/${known.id}`:runsPath(query));
@@ -145,12 +168,17 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       const data=await response.json();
       const matches=(row:any)=>row?.head_sha===candidate&&row.head_branch===branch&&row.event==='push'&&positiveInt(row.id)&&positiveInt(row.run_attempt);
       const row=known?(data?.id===known.id&&matches(data)&&data.run_attempt>=known.attempt?data:undefined):(data?.workflow_runs??[]).find(matches);
-      if (!row) return known?unavailable('GitHub Actions could not confirm the same branch and commit for the recorded run.'):{status:'pending'};
+      if (!row) return known?unavailable('GitHub Actions could not confirm the same branch and commit for the recorded run.'):await switchedOff(query,get)??{status:'pending'};
       const github=typeof row.status==='string'?{status:row.status,
         ...(typeof row.conclusion==='string'?{conclusion:row.conclusion}:{}),
         ...(typeof row.run_started_at==='string'?{startedAt:row.run_started_at}:{})}:undefined;
-      const run=active={id:row.id,attempt:row.run_attempt,url:`https://github.com/${repository}/actions/runs/${row.id}`,
+      const run:CiRun=active={id:row.id,attempt:row.run_attempt,url:`https://github.com/${repository}/actions/runs/${row.id}`,
         ...(github?{github}:{})};
+      // GitHub too can call a run "in_progress" while every job still waits, for example after a skipped job. Asked only until one has started.
+      if(row.status==='in_progress'&&!(known?.attempt===run.attempt&&known?.github?.status==='in_progress')&&await allJobsWait(run)){
+        run.github={status:'queued'};
+        return {status:'pending',run,queued:true};
+      }
       if (row.status!=='completed') return {status:'pending',run,...(row.status==='in_progress'?{}:{queued:true})};
       const conclusion=row.conclusion;
       if (conclusion==='success') return {status:'passed',conclusion,run};

@@ -344,7 +344,11 @@ export function week(run){
       const goal=[...polled.view.running,...polled.view.needsYou].find(item=>item.id===goalId('trio')),drop=goal?.outcomes.find(item=>/product/i.test(item.title+item.key));
       if(polled.view.history.some(item=>item.id===goalId('trio'))){note('trio ended before one of its tickets could be cancelled');break;}
       if(!drop||goal.outcomes.length<2)continue;
-      if((await owner(['cancel','--intake',goal.id,drop.key],`cancel the ticket ${drop.key} of trio`)).status===0){await capture('one ticket of a split cancelled (day 6)');break;}
+      const cancel=(...choice)=>owner(['cancel','--intake',goal.id,drop.key,...choice],`cancel the ticket ${drop.key} of trio`);
+      let cancelled=await cancel();
+      // The planner can have chained the tickets: then the owner has to say what happens to the ones that wait (#1246).
+      if(cancelled.status!==0&&/--dependents build/.test(cancelled.stderr))cancelled=await cancel('--dependents','build');
+      if(cancelled.status===0){await capture('one ticket of a split cancelled (day 6)');break;}
       break;
     }
     // Everything stops for the night and goes on in the morning.

@@ -107,6 +107,7 @@ test('idle and owner-authority notices never escalate for a missed pick-up; othe
   queue.superagents.record({superagent:'lookout',action:'act as owner',authority:'owner',result:'ok',reason:'All projects',decision:'crucible superagent scope lookout --all-projects'});
   const notice=queue.superagents.selfApprovalNotices()[0]!;
   const now=Date.now();
+  observe(queue,now-60_000,[dashboardBanner('Temporal is not reachable at 127.0.0.1:1.')]);
   observe(queue,now,[hold('g'),dashboardBanner(notice),dashboardBanner('Temporal is not reachable at 127.0.0.1:1.'),
     {key:'idle',event:{kind:'idle',project:null,goal:null,ticket:null,reason:'No active goals remain.'}}]);
   queue.tickSuperagent(now+limits.pickupMs+1);
@@ -235,10 +236,10 @@ test('a lapsed claim is renewed only for the session that made it, and an escala
 test('a routine idle event that nobody picked up closes once a newer one supersedes it, so they never pile up (#76 review)',async t=>{
   const {state,queue}=setup(t);
   const now=Date.now();
-  // Goals run and end twice: two idle events.
+  // Goals run and end twice: two idle events. The second run is seen by an incomplete look only, which closes no idle notice.
   observe(queue,now,[],['g']);
   observe(queue,now,[],[]);
-  observe(queue,now+1,[],['g']);
+  queue.observe({time:new Date(now+1).toISOString(),complete:false,active:['g'],uncertain:[],candidates:[]});
   observe(queue,now+1,[],[]);
   const idle=events(queue).filter(item=>item.event.kind==='idle').map(item=>item.event.id);
   assert.equal(idle.length,2);

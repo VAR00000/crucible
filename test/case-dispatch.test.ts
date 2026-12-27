@@ -56,12 +56,42 @@ test('planning retains an answered ticket and only asks about a different unreso
   const repeated=applyCasePlanning(project,{...history,...held},reply);
   assert.equal(repeated.ownerPending,true);
   const withCases={...report,outcome:report.outcome+'\n\n'+block};
-  const next=applyCasePlanning(project,{...history,...held},{...reply,ready:true,caseQuestion:undefined,plan:[withCases,exported]});
+  const next=applyCasePlanning(project,{...history,...held},{...reply,message:'What should the export show?',caseQuestion:'export',plan:[withCases,exported]});
   assert.equal(next.caseHold?.key,exportTicket!.identity);
   assert.equal(next.caseHold?.exhausted,undefined);
   const optional=applyCasePlanning({...project,planning:{requireCaseBlock:false}},history,{...reply,ready:true,start:true,caseQuestion:undefined});
   assert.equal(optional.ready,true);
   assert.equal(optional.caseHold,undefined);
+});
+
+test('a settled plan is its own case list, and only an open question asks the owner, by the ticket\'s name (portal faults 94, 210 and 408)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-dispatch-settled-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const acceptance=['percentOff(200, 150) returns 25.','percentOff(0, 5) returns 0.'];
+  const listed=acceptance.map((text,index)=>({id:`acceptance-${index+1}`,text}));
+  for(const [tracker,url] of [[{type:'github',repo:'example/reports'},'https://github.com/example/reports/issues/41'],
+    [{type:'azure-devops',organization:'https://dev.azure.com/example',project:'Shop'},'https://dev.azure.com/example/Shop/_workitems/edit/41']] as const){
+    const project={repo:'.',tracker},file=join(root,tracker.type+'.json'),title='Export percentOff(before, after)';
+    writeFileSync(file,JSON.stringify({title,body:'Export percentOff.'}));
+    const brief={outcome:'Export percentOff from src/price.mjs',acceptance,dependencies:[]};
+    const settled={brief,plan:undefined,message:'Starting.',notes:'',ready:true,start:true};
+    const plan=(content:string,reply:Parameters<typeof applyCasePlanning>[2])=>applyCasePlanning(project,{id:'goal',sources:[{url,message:0,status:'read' as const,file,title}],
+      messages:[{role:'user' as const,content}]} as Parameters<typeof applyCasePlanning>[1],reply);
+    for(const words of [url,'Build this: '+url,'Add percentOff(before, after) to src/price.mjs: how much cheaper after is, in whole percent, rounded, and 0 when before is 0. Add a test.',
+      `Build ${url} but make it better for large orders`]){
+      const started=plan(words,settled);
+      assert.deepEqual([started.ready,started.start,started.caseHold],[true,true,undefined],words);
+      assert.deepEqual(briefCaseList(started.brief!),listed);
+    }
+    // Every ticket of a plan keeps the list the planner wrote and gets one where it wrote none.
+    const [own,none]=[{key:'own',outcome:'One\n\n'+block,acceptance,covers:[0],dependencies:[]},{key:'none',outcome:'Two',acceptance,covers:[1],dependencies:[]}];
+    assert.deepEqual(plan(url,{...settled,plan:[own,none]}).plan!.map(item=>briefCaseList(item)),[cases,listed]);
+    // A list that nobody can read is no settled one, and a question the planner left open is the owner's.
+    const damaged=plan(url,{...settled,brief:{...brief,outcome:'Export\n\n```crucible-cases\n{"cases":[\n```'}}).caseHold!;
+    assert.deepEqual([damaged.question,damaged.ticket,damaged.example],[`What must be true when “${title}” is done? The ticket says: “Export percentOff.”`,true,acceptance[0]]);
+    const asked=plan(url,{...settled,ready:false,start:false,caseQuestion:'outcome',message:'Round up or down?'}).caseHold!;
+    assert.deepEqual([asked.question,asked.ticket],['Round up or down?',true]);
+  }
 });
 
 test('a renamed plan key retains the answer for the same tracker issue',()=>{
@@ -76,7 +106,7 @@ test('a renamed plan key retains the answer for the same tracker issue',()=>{
     {role:'assistant',content:asked.message},{role:'user',content:'Show the row count.'}]},
   {...reply,plan:[renamed],caseQuestion:renamed.key});
   assert.equal(answered.caseHold?.exhausted,true);
-  assert.match(answered.message,/could not write a case list after your answer/);
+  assert.match(answered.message,/could not turn your answer for/);
   assert.equal(asked.caseHold?.key,answered.caseHold?.key);
   assert.deepEqual(answered.caseAnswers,[{identity:asked.caseHold?.key,answer:"Show the row count."}]);
   const override={key:asked.caseHold!.key,brief:caseBriefIdentity(report),at:new Date().toISOString()};
@@ -105,9 +135,9 @@ test('a routed assignment cannot start without the retained case block or an exa
   const args:Parameters<typeof startRoutedAssignment>[5]=[{id:'report',directory:root,cwd:project.repo,executable:process.execPath,args:[]}];
   const start=(current:typeof intake,supplied?:typeof brief & {goal?:{intake:string;key:string}})=>startRoutedAssignment(client,store,current.id,current.revision,'fixture',
     supplied?[{...args[0],stdin:ROLE_ASSIGNMENT+JSON.stringify(supplied)+ROLE_EVIDENCE}]:args);
-  await assert.rejects(start(intake),/What observable result/);
+  await assert.rejects(start(intake),/What must be true when/);
   const stale=store.updateIntake(intake.id,intake.revision,{caseOverrides:[{key:'outcome',brief:'stale',at:new Date().toISOString()}]});
-  await assert.rejects(start(stale),/What observable result/);
+  await assert.rejects(start(stale),/What must be true when/);
   assert.equal(attempts,0);
   assert.equal(store.intake(intake.id).temporalAdmission,undefined);
   const approved=store.updateIntake(intake.id,stale.revision,{caseOverrides:[{key:'outcome',brief:caseBriefIdentity(brief),at:new Date().toISOString()}]});

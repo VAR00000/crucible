@@ -67,7 +67,8 @@ export function parseCiCheck(value: CiCheck): CiCheck {
 }
 
 export type CiInspection = {status:'pending';run?:CiRun;queued?:true} |
-  {status:'unavailable';reason:string;run?:CiRun;jobs?:CiJobEvidence[];conclusion?:'cancelled';completed?:true} |
+  {status:'unavailable';reason:string;run?:CiRun;jobs?:CiJobEvidence[];conclusion?:'cancelled';completed?:true;
+    /** No build can start before a person switches the workflow or pipeline on, so waiting is no use. */switchedOff?:true} |
   {status:'passed'|'failed';conclusion:string;run:CiRun;jobs?:CiJobEvidence[];reason?:string;setupFailure?:true};
 
 /** Display evidence from an export activity's provider poll. */
@@ -80,6 +81,8 @@ export interface CiRunProgress {
   state?:'queued'|'running'|'unavailable';
   lockWait?:string;
   github?:GitHubRunStatus;
+  /** The run ended without a result, and Crucible waits for a new attempt of it. */
+  ended?:true;
   at:string;
 }
 
@@ -98,6 +101,11 @@ export function slowCiReason(check:CiCheck):string{
 /** A passed run counts although its temporary branch stays behind: only the right to delete it is missing (#1239). */
 export const keptCiBranch=(branches:string)=>`The temporary branch ${branches} could not be deleted. The account Crucible pushes with needs the right to delete `+
   'these branches: on GitHub a ruleset or branch protection can refuse it, in Azure Repos it is "Force push (rewrite history, delete branches)". `crucible doctor` lists what is left.';
+
+/** The hosted build is switched off, so the push starts nothing. The address stands in brackets, which the lists leave out. */
+export const switchedOffCi=(name:string,service:'GitHub'|'Azure DevOps',url:string,paused=false):Extract<CiInspection,{status:'unavailable'}>=>
+  ({status:'unavailable',switchedOff:true,reason:`The build ${name} is ${paused?'paused':'switched off'} on ${service}. Switch it on (${url}), then choose Re-check.`});
+export const SWITCHED_OFF_CI='switched off';
 
 export const ciBranch = (check:CiCheck,identity:string) => `${check.branchPrefix}/${identity}`;
 

@@ -6,6 +6,7 @@ import {scopeVerifierArchitecture} from '../checks/architecture.ts';
 import {repairReviewInstructions,sourceRepairReview} from '../checks/source-repair-review.ts';
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
+import {amendedCriteriaGuidance,amendmentMarker} from '../work/ticket-verdict.ts';
 import {fileScopeImpact} from '../checks/change-impact.ts';
 import {measureChanges} from '../checks/measure-changes.ts';
 import {MEASURE_GUIDANCE} from '../checks/measure-verdict.ts';
@@ -31,7 +32,7 @@ export async function prepareSourceVerification(invocation,context,sourceMvp,con
     const guide=reviewGuide&&reviewGuideSection(invocation.cwd,context.base);
     // Changes to the tests, build or limits this candidate is judged by, which the Verifier answers for one by one (#1183).
     const measures=context.base&&context.candidate?measureChanges(invocation.cwd,context.base,context.candidate):[];
-    const guidance=[instructions,guide,measures.length?MEASURE_GUIDANCE:undefined,
+    const guidance=[instructions,guide,sourceMvp&&bound?.includes(amendmentMarker)?amendedCriteriaGuidance:undefined,measures.length?MEASURE_GUIDANCE:undefined,
       context.narrowedAcceptance?'Use narrowedAcceptance as the current acceptance. For each item, in order, report met and a note with evidence from this candidate.':undefined,
       contribution?'For each finding, cite where the fix belongs as a repository-relative file:line. Put supporting locations in evidence.':undefined].filter(Boolean);
     const stdin=sourceVerificationInput(guidance.length?(bound??'')+'\n\n'+guidance.join('\n\n'):bound,

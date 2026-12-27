@@ -7,10 +7,12 @@ import { resolveIntakeBackend } from '../agents/backend-startup.ts';
 import { sameBackendSelection } from '../agents/backend-config.ts';
 import { assertTemporalIssueSources } from '../project/issues.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
-import { GoalDependencyRefused, PlanReturned, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../work/goal-dependencies.ts';
-import { addGateSetup, claimPlanTickets, openTickets, takenTicketsQuestion, ticketView } from '../work/tickets.ts';
+import { GoalDependencyRefused, PlanReturned, TicketHeld, returnedPlanQuestion, unresolvedGoalDependencies, waitingReceipt } from '../work/goal-dependencies.ts';
+import { addGateSetup, claimPlanTickets, openTickets, planTicketHolder, takenTicketsQuestion, ticketLabel, ticketView } from '../work/tickets.ts';
+import { goalStillRuns } from '../work/temporal-assignment-status.ts';
 import { reconcileRoutedGoal, startRoutedGoal } from './assignment-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
+import { FactoryPausedError, pausedReceipt } from '../work/factory-pause.ts';
 import { GitDelivery } from '../project/git.ts';
 import { bootstrapChecks } from './policy.mjs';
 import { prototypeBootstrapRefusal, refusesPrototypeOnBootstrap } from '../project/prototype-delivery.ts';
@@ -30,8 +32,21 @@ function answeredGoAhead(messages) {
   return [...messages.slice(0,-1), {...last, ownerPending:false}];
 }
 
+/** Gives a plan back when another open request works on one of its tickets. Nothing has been filed or dispatched for it. */
+async function assertTicketsFree(store, intake, address, reserve = false) {
+  const holder = await planTicketHolder(store, intake, goal => goalStillRuns(store, goal, address), { reserve });
+  if (!holder) return;
+  const refusal = new TicketHeld(holder.goal, ticketLabel(holder.ticket)), current = store.intake(intake.id), last = current.messages.at(-1);
+  const messages = last?.role === 'assistant' && last.content === refusal.message ? current.messages.with(-1, { ...last, ownerPending: true })
+    : [...current.messages, { role: 'assistant', content: refusal.message, ownerPending: true }];
+  store.updateIntake(intake.id, current.revision, { startWait: undefined, start: false, deliveryStartAt: undefined, deliveryStartFailure: undefined,
+    deliveryStartWasIssued: undefined, deliveryStartReissued: undefined, messages });
+  throw refusal;
+}
+
 export async function delegateTemporalIntake(store, state, id, revision, ensureWorker = ensureTemporalWorker, providedClient, yolo, dispatchAsIs = false, ownerStart = false) {
   let initial = store.intake(id);
+  yolo ??= initial.keptYolo;
   const route = store.temporalRouteForIntake(id);
   if (initial.native?.discussionOnly || initial.native?.codexGoalPaused)
     throw new Error('The terminal planner chat held this plan, and Crucible 1.5.1 removed that chat. Send the request again with crucible intake.');
@@ -101,6 +116,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     }
     throw new GoalDependencyRefused(unresolved, false);
   }
+  if (!initial.temporalAdmission) await assertTicketsFree(store, initial);
   // A teammate can have the ticket already. The owner decides, and starting again after that question means to start anyway (#1113).
   const asked = initial.ticketsTaken;
   const confirmed = asked && (asked.startAnyway || ownerStart || initial.messages.slice(asked.message + 1).some(message => message.role === 'user'));
@@ -123,13 +139,21 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     ...(!initial.temporalAdmission && initial.brief.dependencies.length ? {brief:{...initial.brief,dependencies:[]}} : {}),
     ...(!initial.temporalAdmission?{startWait:initial.startWait?{...initial.startWait,landed:true}:undefined,start:true,
       // A retry from a landed wait keeps the time the start was first tried, so a start that keeps failing stalls and ends (public #64).
+      waitsForResume:undefined,
       deliveryStartAt:initial.startWait?.landed&&initial.deliveryStartAt?initial.deliveryStartAt:Date.now(),deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined}:{}),
     ...(answered?{messages:answered}:{}),
     // The owner started a plan that was asked for without its execution, so a retry may start it too (#1125).
     ...(ownerStart?{ownerStart:'command',planOnly:undefined}:{}),
     ...(confirmed?{ticketsTaken:{...asked,startAnyway:true}}:{}),
   }).revision;
-  const worker = await ensureWorker(store, state, id);
+  let worker;
+  try { worker = await ensureWorker(store, state, id); }
+  catch (error) {
+    if (!(error instanceof FactoryPausedError)) throw error;
+    // The approved start is stored; the worker issues it after crucible resume. A recorded admission is recovered as it is.
+    if (!initial.temporalAdmission) store.updateIntake(id, approvedRevision, { waitsForResume: true, keptYolo: yolo });
+    return pausedReceipt(id);
+  }
   const assertCurrent = expected => {
     const current = store.intake(id);
     if (current.revision !== expected) throw new Error('Intake revision changed during Temporal admission');
@@ -166,6 +190,8 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
     // The same refusal preparation gives, before any tracker ticket opens or the goal starts.
     if(refusesPrototypeOnBootstrap(approved,approved.temporalProject??store.project(approved.project)))throw Error(prototypeBootstrapRefusal);
   }
+  // Checked again in one step with noting them as its own: another plan can have started meanwhile.
+  if (!approved.temporalAdmission) await assertTicketsFree(store, approved, worker.address, true);
   const opened = await openTickets(store, id);
   const dispatch = async client => {
     const current = assertCurrent(approved.revision);

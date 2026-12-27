@@ -98,7 +98,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
   if (options.path) await page.goto(base+options.path);
   // The shell is there at once; the page is ready when the first snapshot replaced it.
   await page.locator('#boot').waitFor({state:'hidden'});
-  await page.locator('#desktop .desk-heading, #superagent-title, #whats-new-title').first().waitFor();
+  await page.locator(':is(#desktop .desk-heading, #superagent-title, #whats-new-title, #sheet-title):visible').first().waitFor();
   return page;
 }
 export const fixtureLink=()=>ownerLink(base,key,instance);
@@ -136,16 +136,22 @@ export async function tab(page:Page,name:'Now'|'Needs you'|'History'|'Drafts'|'P
 export async function detail(page:Page,text:string|RegExp,where:'Now'|'Needs you'|'History'='Now') {
   await tab(page,where);
   const choice = where==='Needs you'
-    ? page.locator('.desk-case',{has:page.getByRole('heading',{name:text,level:3})}).getByRole('button',{name:/^View (ticket|goal)$/})
+    ? page.locator('.desk-request-open',{hasText:text})
     : page.locator('.desk-ticket',{hasText:text});
   await choice.first().click();
   await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
   return page.locator('#sheet-body');
 }
+/** Opens a request on Needs you: its ticket's page lists the ways to answer it (#1234). */
+export async function openNeed(page:Page,request:Locator=page.locator('.desk-request').first()) {
+  await request.locator('.desk-request-open').click();
+  await page.locator('#sheet:not([hidden])').waitFor();
+  return page.locator('#sheet-body');
+}
 /**
  * The page is read-only (#976): a way out is listed by name with the superagent chat to answer in, or that none is connected (#977),
  * never offered as a button.
- * `scope` is a card, the sheet or the detail pane.
+ * `scope` is the page of the ticket, or one request on it.
  */
 export async function offersInChat(scope:Locator,label:string) {
   const answer = scope.locator('.answer-in-chat').first();

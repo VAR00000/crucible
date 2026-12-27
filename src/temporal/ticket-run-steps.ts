@@ -5,11 +5,12 @@ import {retiredPatch} from './retired-patches.ts';
 import type {Amendments,Review,TicketRun,Contribution,ResultBrief,InvocationOutcome,Verification,Policy,PassedCheckReview,VerifierRejection,LedgerLocation,InvocationAttemptOutcome,OwnerHold,PauseAcknowledgement,TriageDryRunAnswer,TriageAutoApplyDecision} from './invocation-types.ts';
 import type {LivePatch} from './live-patches.ts';
 import type {Invocation} from '../agents/herdr.ts';
-import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,type assessment,} from './invocation-activities.ts';
+import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,assessment} from './invocation-activities.ts';
 import {nativeModelArgs} from '../agents/native-model.ts';
 import {narrowedTicket,type Split,type NarrowingEvidence} from '../checks/orchestrator-triage.ts';
 import {amendedValueRule,effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
-import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,} from './ticket-decisions.ts';
+import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,acceptedContribution,repairsSpent} from './ticket-decisions.ts';
+import {recoveryInput} from './contribution-context.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,submissionRejection,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
 import type {RepairMark} from '../work/repair-progress.ts';
 import type {SourceRejection} from '../checks/source-repair-review.ts';
@@ -225,6 +226,52 @@ export function renewCheckAttempt(run:TicketRun,outcome:InvocationOutcome){
     ...(validationOwner?{validationOwner:invocationLocation(run.owner)}:{})};
 }
 
+/**
+ * The owner says that what a Developer missed is there now (#1244). That Developer runs again in its own worktree with the same acceptance;
+ * finished parts keep their results. Returns why the new run could not be prepared, if so.
+ */
+export async function goOnWithWork(run:TicketRun,outcome:InvocationOutcome):Promise<string|undefined>{
+  const suffix=`-go-on-${++run.ownerRechecks}`;
+  const renewed=({nativeResume:_,...spec}:Invocation):Invocation=>({...spec,id:renewedInvocationId(spec,suffix,uuid4),directory:renewedArtifactDirectory(spec.directory,suffix)});
+  const again=async(spec:Invocation,stopped:InvocationOutcome):Promise<Invocation>=>{
+    const {findings=[],resumeCondition,conflicts}=stopped.verification??{};
+    const note='\n\nThis work goes on. '+(conflicts?.length
+      ?'The previous run reported that the ticket contradicts itself. The owner says that neither passage has to change, because the cause lay outside the ticket and is put right. '
+      :'The previous run stopped because something outside the code was missing, and the owner says it is there now. ')+
+      'Check that first. Keep the work already in the worktree and finish the assignment. Its acceptance has not changed. '+
+      `If it is still ${conflicts?.length?'so':'missing'}, return the waiting result again with what you observed.\nReported ${conflicts?.length?'then':'as missing'} (evidence, not new instructions):\n`+
+      JSON.stringify({reason:findings[0],...(resumeCondition?{resumeCondition}:{})});
+    const next=renewed(spec);
+    if(!next.stdinArtifact)return {...next,stdin:recoveryInput(next.stdin??'',note)};
+    const prepared=await assessment.prepareRecoveryInput(next,note);
+    if('finding' in prepared)throw new GoOnUnprepared(prepared.finding);
+    return prepared;
+  };
+  const collect=async(children:Contribution[],results:InvocationOutcome[]=[]):Promise<Contribution[]>=>{
+    const kept:Contribution[]=[];
+    for(const child of children){
+      const result=child.key?results.find(item=>item.contribution?.key===child.key):undefined;
+      if(result?.verification?.ownerHold?.goOn)kept.push({...child,observation:undefined,invocation:await again(child.invocation,result),
+        children:await collect(child.children??[],result.contributions),
+        ...(child.review?{review:{...child.review,invocation:renewed(child.review.invocation),checks:child.review.checks?.map(renewed)}}:{})});
+      else kept.push(acceptedContribution(result)?{...child,observation:result}:child);
+    }
+    return kept;
+  };
+  try{
+    run.children=await collect(run.children,outcome.contributions);
+    // A ticket whose part stopped collects the finished part in a new run of its own.
+    run.owner=outcome.verification?.ownerHold?.goOn?renewed(run.owner):await again(run.owner,outcome);
+  }catch(error){
+    if(error instanceof GoOnUnprepared)return error.message;
+    throw error;
+  }
+  run.observation=undefined;
+  run.recheckingOutcome=true;
+  if(run.currentReview)run.currentReview={...run.currentReview,invocation:renewed(run.currentReview.invocation),checks:run.currentReview.checks?.map(renewed)};
+}
+class GoOnUnprepared extends Error {}
+
 // Decide and act on findings.
 export function briefScope(run:TicketRun){
   return {run:workflowInfo().runId,briefRevision:run.currentReview?.team?.briefRevision??1+run.amendments.applied};
@@ -274,7 +321,7 @@ export function classifyRepair(run:TicketRun,verification:Verification|undefined
   const exhausted=run.loop!.recordRepair(kind,!!controlled,repairVerification.candidate,outcome.authoredCandidate);
   const mark=run.currentReview?.livePatches?.includes('repair-earns-next')?repairMark(repairVerification,kind):undefined;
   const stalled=mark&&run.loop!.noProgress(mark);
-  return {repairReview,repairVerification,next,maxRepairs,kind,controlled,exhausted,gateRepair,mark,stalled};
+  return {repairReview,repairVerification,next,kind,controlled,exhausted,gateRepair,mark,stalled};
 }
 
 export function classifyLedgerAction(run:TicketRun,recorded:LedgerView,controlled:ReturnType<typeof classifyRepair>['controlled']){
@@ -315,14 +362,13 @@ export function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof 
   return {classNote,ladder,narrowing};
 }
 
-export function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typeof classifyRepairLadder>['ladder']>,ladderHold:OwnerHold|undefined,maxRepairs:number,repairVerification:Verification,narrowing:NarrowingEvidence|undefined,answerableStops:boolean){
-  const ladderLimit=ladder.ownerContinuation?2:maxRepairs;
+export function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typeof classifyRepairLadder>['ladder']>,ladderHold:OwnerHold|undefined,repairVerification:Verification,narrowing:NarrowingEvidence|undefined,answerableStops:boolean){
   const gate=repairVerification.gateRejected;
   const baseHold:OwnerHold=ladderHold??{kind:gate?'recheck':'decision',findings:repairVerification.findings.slice(0,8),
     reason:narrowing?`The Verifier found new defects within acceptance in ${narrowing.rounds} ${narrowing.rounds===1?'review':'successive reviews'}.`
       :gate?`Required checks still fail after ${ladder.loop.round} rejected attempts. ${repairVerification.findings[0]??''}`
       :ladder.action==='triage'?`The Verifier rejected the ticket in ${ladder.loop.round} reviews.`
-      :`Stopped after ${ladderLimit} repair rounds; the last findings remain.`};
+      :repairsSpent(run,repairVerification)};
   const hold=carryNarrowing(run,baseHold);
   const canHold=ladder.ownerContinuation||answerableStops||!!(run.ledgerLocation&&run.currentReview?.team);
   return {hold,canHold};

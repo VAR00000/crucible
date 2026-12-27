@@ -89,11 +89,11 @@ For machine-wide defaults, put `"version": 1` with `default` and `roles` at the 
 
 ### Set a spending limit and see that it works
 
-1. In the project's folder, run `crucible setup budget --goal usd:20 --day usd:60`. Use a plain number, such as `--goal 3000000`, for a limit in tokens. Commit `crucible.json`.
+1. In the project's folder, run `crucible setup budget --goal usd:20 --day usd:60`. Use a plain number, such as `--goal 3000000`, for a limit in tokens. Commit `crucible.json`. Until then, no delivery stops because of it, unless the delivery changes the same file.
 2. Run `crucible config`. It shows the limits in force.
 3. After the next request, open the goal on the dashboard. **Spend** shows what it has used. The amount in dollars is an estimate, not your bill.
 
-At the limit, new work waits and appears under **Needs you**. Work that is already running may finish, so the total can end a little above the limit. Raise the limit with the same command and ask your superagent to re-check, or cancel the goal.
+At the limit, new work waits and appears under **Needs you**. Work that is already running may finish, so the total can end a little above the limit. Tell your superagent the answer that **Needs you** offers, which has a new limit in it, or raise the limit with the same command and ask for a re-check. You can also cancel the goal.
 
 ### How much runs at once
 
@@ -101,7 +101,7 @@ With `"parallelism": "auto"`, the default, Crucible looks at your processors, CP
 
 | What | At most |
 | --- | --- |
-| Tickets | Half your processors. A ticket that waits for you or for its hosted Developer does not count. |
+| Tickets | Half your processors. A ticket that waits for you, that you paused or that waits for its hosted Developer does not count. One that a [cost budget](REFERENCE.md#agent-cost-budgets) stopped makes room for other requests only. When it goes on, it runs beside the others, so there can be one more for a while. |
 | Agents per ticket | One for every 5 GB of RAM in the machine, up to 3. |
 | All agents together | As many as fit in the free RAM: 0.6 GB for each new one, with 2 GB left over. |
 | Checks, such as tests and builds | Half your processors. Of these, one long check per 8 processors runs at a time on the whole machine, plus one that is [marked as short](REFERENCE.md#verification-admission). |

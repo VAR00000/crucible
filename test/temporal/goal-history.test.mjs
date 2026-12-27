@@ -219,6 +219,28 @@ test('a later wave is eligible for joint integration after an earlier group sett
     [['delta','delivered-base'],['epsilon','delivered-base']]);
 });
 
+test('a joint settlement that keeps failing becomes one steady activity and releases nobody (#1201)',async t=>{
+  const workflow=await execution(t);
+  const told=commands=>commands.filter(command=>command.signalExternalWorkflowExecution?.signalName==='ticketIntegrationUpdate').length;
+  await admitIntegrationOutcomes(workflow,await begin(workflow,plan('alpha','beta'),2));
+  const group=await workflow.activate(['alpha','beta'].map(key=>signal('offerTicketIntegration',integrationOffer(key))));
+  const fallback=await workflow.activate([resolveActivity(scheduled(group,'prepareGoalIntegration').seq,{finding:'The joint merge fell back.'})]);
+  const bounded=scheduled(fallback,'settleIntegrationPublication');
+  assert.ok(Number(bounded.scheduleToCloseTimeout?.seconds)>0);
+  const retried=await workflow.activate([{resolveActivity:{seq:bounded.seq,result:{failed:{failure:{message:'Activity task timed out',
+    activityFailureInfo:{activityType:{name:'settleIntegrationPublication'},activityId:'1'},cause:{message:'The owner database is locked',applicationFailureInfo:{}}}}}}}]);
+  const steady=scheduled(retried,'settleIntegrationPublication');
+  assert.ok(steady,'the next try follows at once');
+  assert.equal(Number(steady.scheduleToCloseTimeout?.seconds??0),0,'Temporal repeats it without a new event');
+  assert.equal(told(retried),0,'no ticket is released while the publication is uncertain');
+  const final=await workflow.activate([{resolveActivity:{seq:steady.seq,result:{failed:{failure:{message:'Activity task failed',
+    activityFailureInfo:{activityType:{name:'settleIntegrationPublication'},activityId:'2'},cause:{message:'final',applicationFailureInfo:{nonRetryable:true}}}}}}}]);
+  assert.equal(scheduled(final,'settleIntegrationPublication'),undefined,'a final failure is not repeated without a pause');
+  const again=scheduled(await workflow.activate([{fireTimer:{seq:final.find(command=>command.startTimer).startTimer.seq}}]),'settleIntegrationPublication');
+  const settled=await workflow.activate([resolveActivity(again.seq,undefined)]);
+  assert.equal(told(settled),2);
+});
+
 test('six simulated hours of machine pressure retain one admission activity and no workflow timer',async t=>{
   const workflow=await execution(t);
   const commands=await begin(workflow,['queued']);
@@ -419,6 +441,71 @@ test('cancelling a pending hard prerequisite still prevents its dependent from s
   assert.deepEqual(dependent.blockedBy,['prerequisite']);
 });
 
+test('the owner chooses what happens to the tickets that wait for a cancelled one (#1246)',async t=>{
+  const chain=()=>{
+    const items=plan('first','removed','dependent','later','other');
+    items[1].dependencies=['first'];items[2].dependencies=['removed'];items[3].dependencies=['dependent'];
+    return items;
+  };
+  const open=async()=>{
+    const workflow=await execution(t);
+    const commands=await begin(workflow,chain(),5);
+    assert.deepEqual(await workflow.query('outcomeDependents','removed'),{keys:['dependent','later'],setup:false});
+    assert.deepEqual((await workflow.query('outcomeDependents','other')).keys,[]);
+    return {workflow,commands};
+  };
+  const cancelled=await open();
+  assert.equal(updateResult(await cancelled.workflow.activate([controlOutcome('cancel-both',{key:'removed',kind:'cancel',dependents:'cancel'})])).status,'cancellation-requested');
+  assert.deepEqual((await cancelled.workflow.query('outcomeReceipts')).map(({key,status})=>[key,status]).sort(),
+    [['dependent','Cancelled'],['later','Cancelled'],['removed','Cancelled']]);
+
+  const {workflow,commands}=await open();
+  await workflow.activate([controlOutcome('cancel-one',{key:'removed',kind:'cancel',dependents:'build'})]);
+  assert.deepEqual((await workflow.query('outcomeReceipts')).map(({key})=>key),['removed'],'what waited for it stays wanted');
+  assert.deepEqual((await workflow.query('controlState')).waitingFor.find(item=>item.outcome==='dependent').prerequisites.map(item=>item.key),['first'],
+    'the ticket still waits for what the cancelled one waited for');
+  await workflow.activate([controlOutcome('cancel-other',{key:'other',kind:'cancel'})]);
+  // The first ticket is delivered: the dependent starts without the cancelled one, and its preparation says so.
+  const run=async(from,key)=>{
+    const admission=scheduled(from,'acquireGoalSlot');
+    assert.equal(decode(admission.arguments[1]),`fixture-goal/first/${key}`);
+    const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
+    const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:key},[],{livePatches:livePatchIds}])]))
+      .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+    await workflow.activate([started(child.seq,`${key}-child`)]);
+    const result=outcome(key);result.delivery.unchanged=true;
+    const settled=await workflow.activate([finished(child.seq,result)]),release=scheduled(settled,'releaseGoalSlot');
+    return {prepare,commands:[...settled,...await workflow.activate([resolveActivity(release.seq,undefined)])]};
+  };
+  const first=await run(commands,'first');
+  const dependent=await run(first.commands,'dependent');
+  assert.deepEqual(decode(dependent.prepare.arguments[6]),['removed']);
+});
+
+test('the review of a goal accepts a ticket that was built without its cancelled prerequisite (#1246)',async t=>{
+  const items=plan('removed','dependent');items[1].dependencies=['removed'];
+  const workflow=await execution(t);
+  const admission=scheduled(await begin(workflow,items,1),'acquireGoalSlot');
+  const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
+  const child=(await workflow.activate([resolveActivity(prepare.seq,[{id:'removed'},[],{livePatches:livePatchIds}])]))
+    .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+  await workflow.activate([started(child.seq,'removed-child')]);
+  // It already runs: the choice is kept here, and the command cancels the run itself.
+  assert.equal(updateResult(await workflow.activate([controlOutcome('cancel-running',{key:'removed',kind:'cancel',dependents:'build'})])).state,'dispatched');
+  const release=scheduled(await workflow.activate([{resolveChildWorkflowExecution:{seq:child.seq,result:{cancelled:{failure:{message:'Child workflow cancelled',
+    childWorkflowExecutionFailureInfo:{namespace:'default',workflowType:{name:'invocationProof'},workflowExecution:{workflowId:child.workflowId,runId:'removed'},retryState:0},
+    cause:{message:'Cancelled',canceledFailureInfo:{}}}}}}}]),'releaseGoalSlot');
+  const next=scheduled(await workflow.activate([resolveActivity(release.seq,undefined)]),'acquireGoalSlot');
+  assert.equal(decode(next.arguments[1]),'fixture-goal/first/dependent');
+  const prepared=scheduled(await workflow.activate([resolveActivity(next.seq,true)]),'prepareGoalOutcome');
+  assert.deepEqual(decode(prepared.arguments[6]),['removed']);
+  const last=(await workflow.activate([resolveActivity(prepared.seq,[{id:'dependent'},[],{livePatches:livePatchIds}])]))
+    .find(command=>command.startChildWorkflowExecution).startChildWorkflowExecution;
+  const signalled=(await workflow.activate([started(last.seq,'dependent-child')])).find(command=>command.signalExternalWorkflowExecution).signalExternalWorkflowExecution;
+  const [{aggregate}]=signalled.args.map(decode);
+  assert.deepEqual(aggregate.outcomes,[{key:'removed',status:'Cancelled',reason:'the human cancelled it',builtWithout:true}]);
+});
+
 test('pending controls fence the already-satisfied shortcut',async t=>{
   for(const [kind,stage] of [
     ['amend','preparation'],['pause','preparation'],['resume','preparation'],['cancel','preparation'],
@@ -555,6 +642,49 @@ test('cancelling while dispatch is paused removes the outcome even after resume'
   const resumed=await workflow.activate([goalPause(false,1)]);
   assert.equal(resumed.some(command=>command.scheduleActivity||command.startChildWorkflowExecution),false);
   assert.deepEqual(completedGoal(resumed),[{key:'alpha',status:'Cancelled',reason:'the human cancelled it'}]);
+});
+
+// The wait for a place ends its own turn every minute. When a cancel or pause meets that, Temporal reports the wait's failure (portal fault 437).
+test('a queued ticket that is cancelled as its wait ends its turn leaves the other tickets to go on',async t=>{
+  const workflow=await execution(t),items=plan('removed','dependent');
+  items[1].dependencies=['removed'];
+  const waiting=scheduled(await begin(workflow,items),'acquireGoalSlot');
+  await workflow.activate([controlOutcome('cancel',{key:'removed',kind:'cancel',dependents:'build'})]);
+  const release=scheduled(await workflow.activate([failActivity(waiting.seq,'Waiting for admission')]),'releaseGoalSlot');
+  const next=scheduled(await workflow.activate([resolveActivity(release.seq,undefined)]),'acquireGoalSlot');
+  assert.equal(decode(next.arguments[1]),'fixture-goal/first/dependent');
+  assert.deepEqual((await workflow.query('outcomeReceipts')).map(({key,status})=>[key,status]),[['removed','Cancelled']]);
+});
+
+test('a goal paused or cancelled as its queued ticket ends its turn is paused or cancelled, not failed',async t=>{
+  const paused=await execution(t),waiting=scheduled(await begin(paused,['alpha']),'acquireGoalSlot');
+  await paused.activate([goalPause(true,0)]);
+  const release=scheduled(await paused.activate([failActivity(waiting.seq,'Waiting for admission')]),'releaseGoalSlot');
+  await paused.activate([resolveActivity(release.seq,undefined)]);
+  assert.ok(scheduled(await paused.activate([goalPause(false,1)]),'acquireGoalSlot'),'it queues again after the pause');
+
+  const cancelled=await execution(t),queued=scheduled(await begin(cancelled,['alpha']),'acquireGoalSlot');
+  await cancelled.activate([{cancelWorkflow:{}}]);
+  const last=scheduled(await cancelled.activate([failActivity(queued.seq,'Waiting for admission')]),'releaseGoalSlot');
+  assert.ok((await cancelled.activate([resolveActivity(last.seq,undefined)])).some(command=>command.cancelWorkflowExecution));
+});
+
+test('a goal that recorded the failure of a stopped wait replays it',async t=>{
+  const workflow=await execution(t),waiting=scheduled(await begin(workflow,['alpha']),'acquireGoalSlot');
+  await workflow.activate([controlOutcome('cancel',{key:'alpha',kind:'cancel'})]);
+  const release=scheduled(await workflow.activate([failActivity(waiting.seq,'Waiting for admission')],{isReplaying:true}),'releaseGoalSlot');
+  assert.ok((await workflow.activate([resolveActivity(release.seq,undefined)],{isReplaying:true})).some(command=>command.failWorkflowExecution));
+});
+
+test('a ticket cancelled as its queued agent ends its turn is cancelled, not failed',async t=>{
+  const workflow=await execution(t,invocationProof,{workflowId:outcomeId('alpha'),parent:{workflowId:'fixture-goal',runId:'parent'}});
+  const invocation={id:'author',directory:'author',cwd:'fixture',executable:'node',args:[]};
+  const first=scheduled(await workflow.activate([initialize(invocation,[])]),'acquireDispatchSlot');
+  const waiting=scheduled(await workflow.activate([resolveActivity(first.seq,{admitted:false,reason:'queued: machine limit'})]),'acquireDispatchSlot');
+  await workflow.activate([{cancelWorkflow:{}}]);
+  const release=scheduled(await workflow.activate([failActivity(waiting.seq,'Waiting for admission')]),'releaseDispatchSlot');
+  const stop=scheduled(await workflow.activate([resolveActivity(release.seq,undefined)]),'stopInvocation');
+  assert.ok((await workflow.activate([resolveActivity(stop.seq,undefined)])).some(command=>command.cancelWorkflowExecution));
 });
 
 test('cancellation fences a preparation result and releases the reserved slot',async t=>{

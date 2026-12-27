@@ -73,12 +73,14 @@ test('a connected chat gets one message per finished goal, in sequence, while a 
   const delivered=sent.find(item=>item.ids.includes(endings[0]!.id))!.text;
   assert.match(delivered,/State: delivered/);
   assert.match(delivered,/Commit: abc1234g1/);
+  assert.match(delivered,/If the request itself asks for something after its delivery, such as a pull request, do that\. Otherwise just say that it is delivered\./,'no order that nobody gave (portal fault 421)');
+  assert.match(delivered,/a repair that a held ticket waits for, .* answer its hold now, as its brief says, and ask nothing\. Find it with: crucible superagent resume --as /,'the waiting ticket goes on by itself (portal fault 326)');
   assert.doesNotMatch(delivered,/superagent claim/,'a delivered ending is information, nothing to claim');
   assert.match(sent.find(item=>item.ids.includes(endings[4]!.id))!.text,/superagent claim/,'a failed ending still needs a look');
   const order=sent.flatMap(item=>item.ids).map(id=>events(queue).find(event=>event.id===id)!.seq);
   assert.deepEqual(order,[...order].sort((a,b)=>a-b),'the chat receives events in sequence');
   assert.ok(sent.some(item=>item.text.includes('needs-owner')),'the holds still arrive');
-  assert.ok(sent.some(item=>/escalation/.test(item.text)),'the escalation still arrives');
+  assert.equal(sent.filter(item=>/^Crucible: needs you\. Nobody picked up 2 questions in time/.test(item.text)).length,1,'both escalations arrive, as one message');
   const rows=db(queue).prepare(`SELECT count(*) AS n FROM watch_superagent_chat_sent s JOIN watch_events e USING(seq)
     WHERE s.name='lookout' AND e.kind='goal-ended'`).get() as {n:number};
   assert.equal(Number(rows.n),5,'every ending is recorded as sent to the chat');

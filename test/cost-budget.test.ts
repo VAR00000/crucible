@@ -12,7 +12,7 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {runClaudeWorker} from '../src/agents/claude-worker.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostPolicy,type CostScope} from '../src/checks/cost-budget.ts';
+import {CostLedger,budgetStatus,bundledPrice,costBanners,costLedgerFile,normalizedCostState,parseCostBudgets,priceSources,readCostLedger,readCostPolicy,recommendCostBudgets,unpricedRoles,type CostPolicy,type CostScope} from '../src/checks/cost-budget.ts';
 import {ProviderUsage} from '../src/agents/provider-usage.ts';
 import {CodexRoleEvents} from '../src/agents/codex-role-events.ts';
 import {parseBackendLayer} from '../src/agents/backend-config.ts';
@@ -591,6 +591,12 @@ test('a planning turn names the goal budget, the spend so far and what to do whe
  // The planning turn of every backend carries it under "This turn".
  const turn=copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!;
  assert.ok(turn.split('\n\nPinned methods:')[0]!.includes(line));
+ // Another request of the project is named as what it is, so the planner does not compare this one with it (#156).
+ assert.doesNotMatch(turn,/OTHER requests/);
+ const other=store.createIntake('sample','Project: sample\n\nAdd square(x)');
+ const beside=copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!;
+ assert.match(beside.split('\n\nPinned methods:')[0]!,/`projectGoals` lists the OTHER requests of this project, not this one\./);
+ assert.match(beside,new RegExp(`"id": "${other.id}",\\s+"title": "Add square\\(x\\)"`));
  // A queued turn starts only once its budget has room again, so it does not tell the owner to raise a limit that they raised (#1121).
  writeFileSync(projectFile,JSON.stringify({costBudgets:{goal:{tokens:100_000}}}));
  assert.match(copilotIntakeCommand(intake,store.project('sample'),undefined,undefined,store).stdin!,/it has used 120,000 tokens so far\. These amounts are from when the request came in\..*do not report it as used up\./);
@@ -637,4 +643,24 @@ test('a removed project takes the warnings of its own goals along, and its spend
  assert.equal(left.length,2,left.join('\n'));
  assert.match(left.join(' '),/Goal other-goal budget reached 80%/);
  assert.match(left.join(' '),/Project shop daily budget reached 80%/);
+});
+
+// Portal fault 427: a reader opened the new file between two of its tables, and the request it was starting stopped for good.
+test('a ledger gets all its tables in one step, and one without them yet reads as nothing recorded',t=>{
+ const state=mkdtempSync(join(tmpdir(),'crucible-new-ledger-')),previous=process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;
+ process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=state;
+ t.after(()=>{if(previous===undefined)delete process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY;else process.env.CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY=previous;rmSync(state,{recursive:true,force:true});});
+ const path=costLedgerFile(state),half=new DatabaseSync(path);
+ half.exec('CREATE TABLE cost_usage(id TEXT PRIMARY KEY, day TEXT NOT NULL, state TEXT NOT NULL, goal TEXT NOT NULL, document TEXT NOT NULL)');
+ half.close();
+ assert.equal(readCostLedger(state,ledger=>ledger.holds(state).length),undefined);
+ const exec=DatabaseSync.prototype.exec,open:boolean[]=[];
+ t.mock.method(DatabaseSync.prototype,'exec',function(this:DatabaseSync,sql:string){
+  if(/CREATE TABLE/.test(sql))open.push(this.isTransaction||/BEGIN IMMEDIATE[^]*CREATE TABLE/.test(sql));
+  return exec.call(this,sql);
+ });
+ new CostLedger(path).close();
+ new FactoryStore(join(state,'factory.sqlite')).close();
+ assert.deepEqual(open,[true,true],'the ledger and the store create their tables inside one transaction');
+ assert.equal(readCostLedger(state,ledger=>ledger.holds(state).length),0);
 });

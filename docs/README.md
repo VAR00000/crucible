@@ -6,6 +6,7 @@ Start with the [README](../README.md): what Crucible does and how to install it.
 | --- | --- |
 | [Install, update and uninstall](INSTALL.md) | A runbook you can hand to an agent. |
 | [Tested on three hard projects](HARD-PROJECTS.md) | What Crucible delivered, graded with checks it never saw. |
+| [Ten days of real use](TEN-DAYS.md) | Everyday work on Azure DevOps and GitHub, with everything that can go wrong. |
 | [All features](FEATURES.md) | What Crucible does, one line each. |
 | [How Crucible works](HOW-IT-WORKS.md) | The parts, a ticket step by step, the engineering method and what steers the agents. |
 | [Superagents](SUPERAGENT.md) | What your superagent does, how events reach it and what it may do. |

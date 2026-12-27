@@ -11,8 +11,10 @@ import type {ProjectStartGrant} from './superagent-start.ts';
 import type {Decision} from '../contracts/superagent-decision.ts';
 import {allProjects} from '../contracts/superagent-scope.ts';
 import {stateIdentity} from '../platform/state-home.ts';
-import {chatSessionLost,chatSessionMissing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
+import {chatSessionLost,chatSessionMissing,endingAsksNothing,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,type EventResolution,type WatchCandidate,type WatchEvent,type WatchKind} from './watch-events.ts';
 
+/** How near its own successful command a hold that ends without a recorded settler counts as that command's doing. */
+const chatOwnActionMs=10*60_000;
 export const defaultSuperagentPermissions=['status','reports','watch','answer','recheck','restart','note'] as const;
 // amend: answer a ticket hold with a free-text ruling from the person, applied as an assignment amendment (#767).
 export const superagentPermissions=[...defaultSuperagentPermissions,'amend','cancel','discard','dismiss','pause','resume','manage','schedule','start','owner'] as const;
@@ -66,7 +68,7 @@ export type SuperagentEventView={event:WatchEvent;status:'pending'|'claimed'|'ha
 export type SuperagentSnapshot={detectorHeartbeat:string|null;/** When the server computed every registration's `reach` (#928): the page shows its age and never presents an old answer as current. */reachCheckedAt?:string;/** The server's own time when it sent the snapshot, so the page never compares the server's clock with its own (#928). */reachServedAt?:string;registrations:SuperagentRegistration[];schedules:SuperagentSchedule[];
   events:SuperagentEventView[];log:SuperagentAction[];/** With a windowed log (#926): how many rows the log holds and the newest id. */logTotal?:number;logHead?:number|null;/** The newest result per event over the whole log. */outcomes?:Record<string,string>;/** Each actor's newest decisions and changes over the whole log (#978). */recentActions?:Record<string,SuperagentAction[]>;answers?:SuperagentAction[];/** Owner warnings the queue raises itself (self-approvals, public #67). */notices?:string[];permissions?:readonly SuperagentPermission[]};
 export type SuperagentEscalation=(event:WatchEvent,superagent:string,reason:string,now:number)=>void;
-const pickupMissed='Pick-up deadline missed.',handlingMissed='Handling deadline missed.';
+export const pickupMissed='Pick-up deadline missed.',handlingMissed='Handling deadline missed.';
 /** An escalation that no one raised: the hold's deadline passed. */
 export const deadlineMissed=(reason:string|null)=>reason===pickupMissed||reason===handlingMissed;
 /**
@@ -81,11 +83,13 @@ export function ownerActNotice(detail:unknown){
   const match=/^Action log entry #(\d+): Superagent (\S+) used owner authority: /.exec(typeof detail==='string'?detail:'');
   return match?{entry:Number(match[1]),superagent:match[2]!}:undefined;
 }
+/** A spending warning asks nothing. Work that a limit holds has a hold of its own (portal fault 426). */
+const budgetWarning=(event:WatchEvent)=>event.kind==='banner'&&!!event.warningKey?.startsWith('cost-budget:');
 /**
  * Events whose missed pick-up never escalates (#76): `idle` only reports that no goal runs, and a notice of an owner-authority
  * action is already the owner's record on the dashboard until they mark it handled. Neither asks the owner for a decision.
  */
-const routineEvent=(event:WatchEvent)=>event.kind==='idle'||event.kind==='banner'&&!!ownerActNotice(event.detail);
+const routineEvent=(event:WatchEvent)=>event.kind==='idle'||event.kind==='banner'&&(!!ownerActNotice(event.detail)||budgetWarning(event));
 export type {Decision};
 
 type Row={name:string;tool:SuperagentTool;created:number;token_hash:string;credential:string;skill:string|null;skill_digest:string|null;
@@ -405,6 +409,16 @@ export function initializeSuperagentSchema(db:DatabaseSync){
       db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN ${column} ${type}`);
   for(const column of ['resolution','displaced_claim'])if(!db.prepare("SELECT 1 FROM pragma_table_info('watch_superagent_work') WHERE name=?").get(column))
     db.exec(`ALTER TABLE watch_superagent_work ADD COLUMN ${column} TEXT`);
+  // The holds and questions each chat heard of and was not yet told are over. An older Crucible leaves the table alone.
+  // Created once, so what ended before this table existed is never announced.
+  if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_superagent_chat_told'").get())db.exec(`
+    CREATE TABLE watch_superagent_chat_told (
+      name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
+      seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, acted INTEGER, PRIMARY KEY(name,seq)
+    );
+    INSERT INTO watch_superagent_chat_told(name,seq) SELECT s.name,s.seq FROM watch_superagent_chat_sent s
+      JOIN watch_events e USING(seq) JOIN watch_superagent_work w USING(seq) WHERE e.kind='needs-owner' AND w.handled IS NULL
+      AND NOT EXISTS (SELECT 1 FROM watch_superagent_chat_filtered f WHERE f.name=s.name AND f.seq=s.seq);`);
 }
 
 function identity(row:Row,now:number):SuperagentIdentity {
@@ -589,17 +603,21 @@ export class SuperagentQueue {
   }
 
   /** Notice lines for self-approvals the owner has not yet marked handled; a record, not a gate. The dashboard and the watcher both show them (public #67). */
-  selfApprovalNotices():string[]{
+  selfApprovalNotices():string[]{return this.selfApprovalNoticeFacts().map(item=>item.text);}
+  /** Each notice with the one project it is about; '' where it is about several, all or none. */
+  selfApprovalNoticeFacts():{text:string;project:string}[]{
     // Handled notices are left out before the limit, so a burst of new ones never hides an older unhandled one (#929).
     const rows=this.db.prepare(`SELECT id,superagent,body FROM watch_superagent_log WHERE json_extract(body,'$.action') IN (${selfApprovalActions.map(()=>'?').join(',')})
       AND NOT EXISTS (SELECT 1 FROM watch_meta WHERE key='selfapprove-ack:'||watch_superagent_log.id)
       ORDER BY id DESC LIMIT 20`).all(...selfApprovalActions) as {id:number;superagent:string;body:string}[];
     return rows.map(row=>{
       const body=JSON.parse(row.body) as SuperagentAction,project=/^Project (.*)$/m.exec(body.decision??'')?.[1]??'a project',weakened=/^Weakened: (.*)$/m.exec(body.decision??'')?.[1];
+      const one=/^Project (\S+)$/m.exec((body.action==='act as owner'?body.reason:body.decision)??'')?.[1]??'';
+      const notice=(text:string)=>({text,project:one});
       if(body.action==='act as owner')
-        return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.decision??'an owner command'}. Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`;
-      return `Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.action==='self-approve start'?(/^First start grant$/m.test(body.decision??'')?'granted itself a start grant':'re-approved its own start grant'):'changed its own permissions'} for ${project}. `+
-        (weakened?`Checks weakened: ${weakened}. `:'')+`Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`;
+        return notice(`Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.decision??'an owner command'}. Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`);
+      return notice(`Action log entry #${row.id}: Superagent ${row.superagent} used owner authority: ${body.action==='self-approve start'?(/^First start grant$/m.test(body.decision??'')?'granted itself a start grant':'re-approved its own start grant'):'changed its own permissions'} for ${project}. `+
+        (weakened?`Checks weakened: ${weakened}. `:'')+`Review it in the action log on the Superagent page, then mark this notice handled with crucible notify handled.`);
     });
   }
 
@@ -1031,14 +1049,14 @@ export class SuperagentQueue {
   }
 
   /**
-   * A delivered goal's ending needs no pick-up, so it is settled as handled at once when the Factory observed the goal as delivered
+   * The ending of a delivered, cancelled or superseded goal needs no pick-up, so it is settled as handled at once when the Factory observed it
    * (the event's state; no commit is checked here), and is neither offered to a listener nor escalated (public #55 item B). Each
    * subscribed identity whose chat is reachable is still owed one message about it: that is per chat, so every such chat gets it
    * and an identity without a chat is not offered it (public #83).
    */
   private autoSettle(seq:number,event:WatchEvent,now:number){
     this.db.prepare('INSERT OR IGNORE INTO watch_superagent_work(seq) VALUES (?)').run(seq);
-    const decision=`auto: delivered${event.commit?`, commit ${event.commit}`:', as Crucible observed'}`;
+    const decision=`auto: ${event.state}${event.commit?`, commit ${event.commit}`:', as Crucible observed'}`;
     const resolution:EventResolution={actor:'auto',at:iso(now),decision};
     this.db.prepare('UPDATE watch_superagent_work SET handled=?,resolution=?,claim_name=NULL,claim_run=NULL,lease_until=NULL WHERE seq=? AND handled IS NULL')
       .run(now,this.output.json(resolution),seq);
@@ -1136,7 +1154,7 @@ export class SuperagentQueue {
     this.settleDeadlines(seq,now);
     if(['progress','escalation','hold-resolved','remote-writer-request','remote-writer-cancelled'].includes(candidate.event.kind))return;
     const {recipient,event}=candidate;
-    const settle=event.kind==='goal-ended'&&event.state==='delivered';
+    const settle=endingAsksNothing(event);
     const targets=this.db.prepare(`SELECT o.name,o.pickup,o.credential,
       json_extract(r.document,'$.wake.method')='superagent' AS automatic,
       (c.name IS NOT NULL AND c.failure IS NULL AND coalesce(l.paused,0)=0) AS connected,
@@ -1266,12 +1284,17 @@ export class SuperagentQueue {
       throw Error(`Already resolved by ${resolution.actor} at ${resolution.at}: ${resolution.decision}`);
   }
 
-  /** Before a way out is taken on a needs-owner event (#973): it is open, and a superagent holds its claim; the owner needs none. */
-  beginOwnerWay(id:string,actor:SuperagentActor|undefined,now=Date.now()){
+  /**
+   * Before a way out is taken on a needs-owner event (#973) or on the end of a goal: it is open, and a superagent holds its claim; the
+   * owner needs none. Any other event names the command that does the same, so that the owner's words are not lost on it.
+   */
+  beginOwnerWay(id:string,actor:SuperagentActor|undefined,now=Date.now(),way:'retry'|'continue-dependants'|'not-now'='retry'){
     return this.withWork(id,actor,now,({event,work,resolution})=>{
       this.assertNotResolvedByAnother(resolution,actor);
-      if(event.kind!=='needs-owner'||!event.goal)throw Error('Only an owner hold of a goal takes this answer.');
-      if(work?.handled!=null)throw Error('This event was already handled.');
+      const direct=way==='not-now'?event.kind==='escalation'&&event.relatedEvent?` Give it on the hold itself: ${event.relatedEvent}.`:''
+        :event.goal?` Run the command itself: crucible ${way==='retry'?`retry --intake ${event.goal} <ticket>`:`continue-dependants ${event.goal}`}${actor?' --as '+actor.name:''}.`:'';
+      if(event.kind!=='needs-owner'&&event.kind!=='goal-ended'||!event.goal)throw Error('Only an owner hold or the end of a goal takes this answer.'+direct);
+      if(work?.handled!=null)throw Error('This event was already handled.'+direct);
       if(actor)this.requireClaim(work,actor,now);
       return event;
     });
@@ -1609,15 +1632,16 @@ export class SuperagentQueue {
   }
 
   /**
-   * The newest open owner hold on a goal that `name` may answer, so a refused continuation can name it.
-   * Holds outside the identity's registrations stay hidden.
+   * The one open owner hold on a goal that `name` may answer, so a refused continuation can name it. With several open it names none:
+   * only the owner's words tell which one they answer, and `superagent resume` lists them all.
+   * Holds outside the identity's registrations stay hidden; the owner, without a name, sees every one.
    */
-  answerableHold(name:string,goal:string,now=Date.now()){
-    if(!this.get(name).permissions.includes('answer'))return;
+  answerableHold(name:string|undefined,goal:string,now=Date.now()){
+    if(name!==undefined&&!this.get(name).permissions.includes('answer'))return;
     const ids=new Set(this.db.prepare(`SELECT e.id FROM watch_open_holds h JOIN watch_events e USING(seq)
       WHERE e.kind='needs-owner' AND e.goal=?`).all(goal).map(row=>String(row.id)));
-    const view=this.snapshot(now,[],false,true).events.filter(item=>ids.has(item.event.id)&&item.registrations.includes(name)).at(-1);
-    return view&&{id:view.event.id,reason:typeof view.event.reason==='string'?view.event.reason:''};
+    const [view,...others]=this.snapshot(now,[],false,true).events.filter(item=>ids.has(item.event.id)&&(name===undefined||item.registrations.includes(name)));
+    return view&&!others.length?{id:view.event.id,reason:typeof view.event.reason==='string'?view.event.reason:''}:undefined;
   }
 
   /** The watch keys an event was raised under, so an answer can find the request behind it. */
@@ -1860,6 +1884,46 @@ export class SuperagentQueue {
     if(Number(this.metaValue('resume-since:'+name))>at)this.setMetaValue('resume-since:'+name,at);
   }
 
+  /** The chat heard of these holds and questions: from a message, or by reading them. */
+  chatTold(name:string,events:string[]){
+    const insert=this.db.prepare(`INSERT OR IGNORE INTO watch_superagent_chat_told(name,seq)
+      SELECT c.name,e.seq FROM watch_superagent_chats c,watch_events e WHERE c.name=? AND e.id=? AND e.kind='needs-owner'`);
+    for(const event of events)insert.run(name,event);
+  }
+  /**
+   * The identity runs a command on this request, or on one ticket of it. A command that succeeded makes what ends around it the
+   * chat's own doing; a refused or failed one counts for nothing. While it runs, the time is kept negative.
+   */
+  noteChatActed(name:string,goal:string,outcome:string|undefined,phase:'started'|'succeeded'|'failed',now=Date.now()){
+    this.db.prepare(`UPDATE watch_superagent_chat_told SET acted=? WHERE name=?
+      AND seq IN (SELECT seq FROM watch_events WHERE goal=? AND (? IS NULL OR outcome=?))${phase==='succeeded'?'':phase==='started'?
+      ' AND (acted IS NULL OR acted<0)':' AND acted<0'}`)
+      .run(phase==='failed'?null:phase==='started'?-now:now,name,goal,outcome??null,outcome??null);
+  }
+  /**
+   * What the chat heard of that is over now. `news` was answered or went away elsewhere; `own` the chat did itself, so it hears nothing
+   * about it. An answer sent but not yet confirmed counts as its own. Who settled it is taken from the record; only where nothing
+   * records that (a cancel, say) does the time of the chat's own command decide. What ends while such a command runs waits for its result.
+   */
+  chatOver(name:string,now=Date.now()){
+    const rows=this.db.prepare(`SELECT t.seq,e.id,e.goal,CASE
+        WHEN w.intent_by IS t.name OR json_extract(w.resolution,'$.actor') IS t.name
+          OR EXISTS (SELECT 1 FROM watch_events r WHERE r.kind='hold-resolved' AND r.recipient=t.name AND r.replay_only=0
+            AND json_extract(r.body,'$.relatedEvent')=e.id) THEN 'own'
+        WHEN w.resolution IS NOT NULL THEN 'news'
+        WHEN t.acted>0 AND abs(w.handled-t.acted)<=? THEN 'own'
+        WHEN t.acted<0 AND ?+t.acted<=? THEN 'running'
+        ELSE 'news' END AS whose
+      FROM watch_superagent_chat_told t JOIN watch_events e USING(seq) JOIN watch_superagent_work w USING(seq)
+      WHERE t.name=? AND w.handled IS NOT NULL ORDER BY t.seq`).all(chatOwnActionMs,now,chatOwnActionMs,name);
+    const of=(whose:string)=>rows.filter(row=>row.whose===whose).map(row=>({seq:Number(row.seq),event:String(row.id),goal:row.goal as string|null}));
+    return {news:of('news'),own:of('own')};
+  }
+  forgetChatTold(name:string,seqs:number[]){
+    const remove=this.db.prepare('DELETE FROM watch_superagent_chat_told WHERE name=? AND seq=?');
+    for(const seq of seqs)remove.run(name,seq);
+  }
+
   /** The chat was sent this event, or was told that its deadline passed: a hold is repeated from now on until the chat acts on it (#1110). */
   remindChat(name:string,event:string,now:number){
     this.db.prepare(`UPDATE watch_superagent_chat_sent SET remind_at=?,reminders=0 WHERE name=? AND seq=(
@@ -1869,6 +1933,11 @@ export class SuperagentQueue {
   settleChatReminders(name:string,event?:string){
     this.db.prepare(`UPDATE watch_superagent_chat_sent SET remind_at=NULL WHERE name=?1 AND remind_at IS NOT NULL AND (?2 IS NULL OR seq IN (
       SELECT seq FROM watch_events WHERE id=?2 OR id=(SELECT json_extract(body,'$.relatedEvent') FROM watch_events WHERE id=?2)))`).run(name,event??null);
+  }
+  /** The chat was sent this hold and has read it since, so it knows that it waits for the owner. */
+  chatKnowsHold(name:string,event:string){
+    return !!this.db.prepare(`SELECT 1 FROM watch_superagent_chat_sent s JOIN watch_events e USING(seq)
+      WHERE s.name=? AND e.id=? AND e.kind IN ${ownerNoticeKinds} AND s.remind_at IS NULL`).get(name,event);
   }
   /** The chat was sent a digest of everything that waits, so each reminder starts its wait again; `reminded` makes the next one longer. */
   postponeChatReminders(name:string,now:number,reminded:boolean){
@@ -1968,9 +2037,9 @@ export class SuperagentQueue {
       if(!row||due==null||Number(due)>now)return;
       const event=JSON.parse(String(row.body)) as WatchEvent;
       if(row.handling_due==null&&this.closeAtPickup?.(event,now))return;
-      // A delivered goal's ending is information: it needs no pick-up, so a missed window never escalates it (public #50).
-      if(row.handling_due==null&&event.kind==='goal-ended'&&event.state==='delivered')return;
-      if(row.handling_due==null&&routineEvent(event)){
+      // Such an ending is information: it needs no pick-up, so a missed window never escalates it (public #50).
+      if(row.handling_due==null&&endingAsksNothing(event))return;
+      if(row.handling_due==null&&routineEvent(event)||budgetWarning(event)){
         // A missed idle event stays pending for the superagent until a newer one reaches the same identity: then it closes, so
         // pending idle events never pile up (#76 review). A notice stays until the owner marks it handled.
         if(event.kind==='idle'&&this.db.prepare(`SELECT 1 FROM watch_events newer JOIN watch_superagent_deliveries d USING(seq)
@@ -2037,11 +2106,12 @@ export class SuperagentQueue {
   /**
    * Parks a claimed owner hold on purpose until another goal ends or a time passes. The identity needs the same claim it needs to
    * answer or escalate the hold; the owner still sees the hold and can answer it at any time. A new claim ends the deferral.
+   * `notNow`: the owner chose it, so it also settles an escalation of the hold, which can be raised anew once the time passed.
    */
-  defer(id:string,actor:SuperagentActor,input:{reason:string;goal?:string;until?:number},now=Date.now()){
+  defer(id:string,actor:SuperagentActor,input:{reason:string;goal?:string;until?:number;notNow?:true},now=Date.now()){
     return this.withWork(id,actor,now,({seq,event,work})=>{
       if(!ownerNotice(event.kind)||work?.handled!=null)throw Error('Choose an open owner hold to defer.');
-      if(work?.escalated!=null)throw Error('This hold was already escalated to the owner. The owner decides it.');
+      if(work?.escalated!=null&&!input.notNow)throw Error('This hold was already escalated to the owner. The owner decides it.');
       this.requireClaim(work,actor,now);
       if(work?.attempt)throw Error('Wait for the submitted decision before deferring this hold.');
       if((input.goal===undefined)===(input.until===undefined))throw Error('Choose a goal to wait for or a time, not both.');
@@ -2059,10 +2129,20 @@ export class SuperagentQueue {
           throw Error(`Goal ${input.goal} is not running, so its end would never return this hold. Check the goal ID, or use --until <time>.`);
       }
       this.clearClaim(seq);
+      if(work?.escalated!=null){
+        this.db.prepare('UPDATE watch_superagent_work SET escalated=NULL,escalation=NULL WHERE seq=?').run(seq);
+        this.db.prepare('UPDATE watch_events SET owner_escalation=NULL WHERE seq=? AND owner_pickup_due IS NOT NULL').run(seq);
+        for(const row of this.db.prepare(`UPDATE watch_events SET replay_only=1 WHERE kind='escalation' AND replay_only=0
+          AND json_extract(body,'$.relatedEvent')=? RETURNING seq`).all(id)){
+          this.db.prepare(`INSERT INTO watch_superagent_work(seq,handled) VALUES (?,?) ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled`).run(Number(row.seq),now);
+          this.clearClaim(Number(row.seq));
+        }
+      }
       this.db.prepare(`UPDATE watch_superagent_work SET deferred_at=?,deferred_by=?,deferred_reason=?,deferred_goal=?,deferred_until=?,
         handling_due=NULL,intent=NULL,intent_by=NULL WHERE seq=?`).run(now,actor.name,input.reason,input.goal??null,input.until??null,seq);
       this.append({superagent:actor.name,event:id,action:'defer',reason:input.reason,
-        decision:input.goal!==undefined?`Until goal ${input.goal} ends.`:`Until ${iso(input.until!)}.`,result:'ok'},now);
+        decision:(input.notNow?'Not now. ':'')+(input.goal!==undefined?`Until goal ${input.goal} ends.`:`Until ${iso(input.until!)}.`),result:'ok',
+        ...input.notNow?{authority:'owner' as const}:{}},now);
       return {goal:input.goal,until:input.until!==undefined?iso(input.until):undefined};
     });
   }

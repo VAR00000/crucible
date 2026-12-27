@@ -32,7 +32,8 @@ export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
   // Older auto-start drafts only retained the planning workflow's start time.
   const started=intake.deliveryStartAt??Date.parse(runStartedAt(intake.temporalTurn?.runId)??'');
   const minutes=(intake.temporalProject??project)?.stall?.activityMinutes??stallDefaults.activityMinutes;
-  const stalled=Number.isFinite(started)?now-started>=minutes*60_000:!!intake.start;
+  // A start kept during a pause waits for `crucible resume`, however long that takes.
+  const stalled=!intake.waitsForResume&&(Number.isFinite(started)?now-started>=minutes*60_000:!!intake.start);
   // Older admissions without a start flag may already exist on Temporal.
   if(admission&&admission.startIssued!==false)return {kind:stalled?'never-started':'starting',admission};
   return {kind:'queued',admission,stalled};

@@ -69,7 +69,7 @@ for(const ownerRoute of [false,true])test(`blocked receipts preserve the real fi
     assert.equal(third.status,'Blocked');
     assert.match(third.reason,/^The Developer exited with exit code 3, without a result; evidence: .*third-dev/);
     assert.equal(first.status,'Blocked');
-    assert.match(first.reason,/^Commit or discard these uncommitted changes to tracked files, then submit again: README\.md \(Stopped after 1 repair rounds\)$/);
+    assert.match(first.reason,/^Commit or discard these uncommitted changes to tracked files, then submit again: README\.md \(Stopped after 1 repair round\)$/);
     if(ownerRoute){
       assert.match(first.waiting.resumeCondition,/owner response window expired/);
       assert.equal(store.tickets(intake.id)[0].settlement?.reason,first.reason);

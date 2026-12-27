@@ -43,6 +43,7 @@ export const assessment=proxyActivities<{
   readModelRetryWorktree(cwd:string):Promise<{head:string;clean:boolean}|null>;
   reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>},projectFile?:Pick<Project,'repo'|'configFile'>):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
   containedContributions(owner:Invocation,contributions:{directory:string;base:string}[],base:string):Promise<{directory:string;contained:'ancestor'|'patch-equivalent'|'empty'|false;head?:string;error?:string;ownerUnavailable?:true}[]>;
+  workUndoesItself(cwd:string,base:string,candidate:string):Promise<boolean>;
   assessVerifierTransport(verifier:Invocation,cause:TransportCause,scope:{owner:InvocationLocation;candidate:string;base:string;
     project?:Project;policyHash?:string;deliver?:boolean;admission:'target'|'workspace'|'contribution'}):
     Promise<{failure:VerifierTransportFailure;reason?:string}>;
@@ -60,6 +61,7 @@ export const assessment=proxyActivities<{
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
+  describeTargetConflict(cwd:string,base:string,target?:string):Promise<string|undefined>;
   validateIntegrationCandidate(verifier:InvocationLocation,base:string,candidate:string,tree:string,members:TicketIntegrationMember[]):Promise<string|undefined>;
   readContributionLead(cwd:string):Promise<{head:string}|{finding:string}>;
   contributionHasMerge(cwd:string,base:string):Promise<boolean>;
@@ -82,7 +84,7 @@ export const assessment=proxyActivities<{
   revokeTicketDecision(location:LedgerLocation,decision:string):Promise<{view:LedgerView;decisions:DecisionRecord[]}>;
   recordTriageDryRun(location:LedgerLocation,entry:unknown):Promise<void>;
   readTicketDecisions(location:LedgerLocation):Promise<DecisionRecord[]>;
-  announceBlockedTicket(location:LedgerLocation,notice:string,reason:string):Promise<void>;
+  announceBlockedTicket(location:LedgerLocation,notice:string,reason:string,way?:'go-on'|'recheck'|'decide'):Promise<void>;
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string):Promise<{admitted:boolean;reason?:string}>;
   releaseDispatchSlot(invocation:Invocation,owner:string):Promise<void>;
 }>(assessmentOptions);

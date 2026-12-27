@@ -348,8 +348,11 @@ export async function acquireDispatchSlotWithSample(invocation,owner,workflowId,
     parallelism=strictestParallelism(matches.map(project=>project.parallelism));
   }
   let client;try{client=Context.current().client;}catch{/* Outside a worker. */}
+  const workflow=slot=>slot.slice(0,slot.lastIndexOf('/'));
   const stale=client?async other=>{
-    try{const {status}=await client.workflow.getHandle(other.slice(0,other.lastIndexOf('/'))).describe();return status.name!=='RUNNING';}catch{return false;}
+    // A workflow runs one invocation at a time. An earlier one of its own could not give its place back while the project's folder was gone.
+    if(workflow(other)===workflow(owner))return true;
+    try{const {status}=await client.workflow.getHandle(workflow(other)).describe();return status.name!=='RUNNING';}catch{return false;}
   }:undefined;
   const acquire=async()=>{
     const request={repo:invocation.cwd,owner,ticket:dispatchTicket(workflowId),parallelism,stale,client:client?.workflow,state:stateRoot};

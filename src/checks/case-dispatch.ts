@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
-import {briefCaseList} from './closed-cases.ts';
+import {readFileSync} from 'node:fs';
+import {briefCaseList,formatCaseBlock} from './closed-cases.ts';
 import type {Project} from '../project/project.ts';
 import type {Intake} from '../store.ts';
 import type {IntakeReply} from '../state/intake-reply.ts';
@@ -11,7 +12,7 @@ import {numberedRules} from './architecture.ts';
 export type {CaseHold,CaseAnswer,CaseOverride} from '../contracts/review.ts';
 
 type CasePolicy=Pick<Project,'planning'|'repo'|'tracker'>;
-type CaseDraft=Pick<Intake,'id'|'brief'|'plan'|'caseOverrides'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'>;
+type CaseDraft=Pick<Intake,'id'|'brief'|'plan'|'caseOverrides'|'sources'|'messages'|'continuationOf'|'continuationMessageIndex'|'requestedIssue'>;
 type CaseHistory=Pick<Intake,'caseAnswers'>;
 type CaseTicket=ReturnType<typeof caseTickets>[number];
 /** A ticket that cannot dispatch yet: its case list is missing, or the contract leaves its input format or state model open. */
@@ -25,7 +26,13 @@ export function caseTickets(project:CasePolicy|undefined,intake:CaseDraft) {
     const ref=tracker&&existingOutcomeTicket(intake,ticket,tracker);
     const parsed=tracker&&ref?tracker.parseRef(ref):undefined;
     const identity=(parsed&&boundTicketIdentity(parsed))??JSON.stringify(['goal',intake.id,ticket.key]);
-    return {...ticket,identity};
+    // The ticket as it was read for this request, so a question about it can name it and say what it says.
+    const source=ref?intake.sources?.findLast(({url})=>{
+      const read=tracker?.parseRef(url);
+      return url===ref||!!read&&boundTicketIdentity(read)===identity;
+    }):undefined;
+    const known=source?.title??(ref&&intake.requestedIssue?.url===ref?intake.requestedIssue.title:undefined);
+    return {...ticket,identity,...(ref?{existing:true as const}:{}),...(known?{known}:{}),...(source?.file?{file:source.file}:{})};
   });
 }
 
@@ -83,8 +90,24 @@ export function caseBriefIdentity(ticket:{outcome:string;acceptance:string[]},le
   return createHash('sha256').update(JSON.stringify([ticket.outcome,ticket.acceptance,legacyRef])).digest('hex');
 }
 
+/** What an issue or work item says, as it was read for the request. */
+function ticketText(file:string|undefined):string {
+  try{return file?String(JSON.parse(readFileSync(file,'utf8')).body??'').replace(/\s+/g,' ').trim():'';}catch{return '';}
+}
+
+/**
+ * A settled plan leaves no question open, so its own acceptance is the case list of every ticket whose list the planner left out: the
+ * owner would only be asked for what the plan already says. A list that is there but damaged still holds its ticket.
+ */
+function withSettledCases(project:CasePolicy,reply:IntakeReply):IntakeReply {
+  if(!reply.ready||!reply.brief||project.planning?.requireCaseBlock===false)return reply;
+  const listed=<T extends {outcome:string;acceptance:string[]}>(item:T):T=>briefCaseList(item)!==undefined?item:{...item,
+    outcome:item.outcome.trimEnd()+'\n\n'+formatCaseBlock(item.acceptance.map((text,index)=>({id:`acceptance-${index+1}`,text:text.replace(/\s+/g,' ').trim()})))};
+  return {...reply,...(reply.plan?{plan:reply.plan.map(listed)}:{brief:listed(reply.brief)})};
+}
+
 export function caseQuestion(ticket:PendingTicket,history:CaseHistory):CaseHold {
-  const name=ticket.ticket?.title??ticket.ticket?.ref??ticket.outcome.split(/\r?\n/,1)[0]!;
+  const name=ticket.ticket?.title??ticket.known??ticket.ticket?.ref??ticket.outcome.split(/\r?\n/,1)[0]!;
   const label=name.slice(0,160);
   const {ambiguity}=ticket,cases=ticket.casesMissing!==false;
   const topic=ambiguity?.about==='state-model'?'state model':'input format';
@@ -93,10 +116,12 @@ export function caseQuestion(ticket:PendingTicket,history:CaseHistory):CaseHold 
   if(history.caseAnswers?.some(answer=>(typeof answer==='string'
     ?matchesCaseIdentity(ticket,answer):answer.identity===ticket.identity)&&(cases||typeof answer!=='string'&&!!answer.ambiguity)))
     return {key:ticket.identity,exhausted:true,...(ambiguity?{ambiguity:true as const}:{}),question:cases
-      ?`The Orchestrator could not write a case list after your answer for “${label}”.`
+      ?`The Orchestrator could not turn your answer for “${label}” into results it can check.`
       :`The Orchestrator could not ${open} for “${label}” after your answer.`};
-  return {key:ticket.identity,...(ambiguity?{ambiguity:true as const}:{}),question:cases
-    ?`What observable result should count as acceptance for “${label}”?${open?` Also ${open}`:''}`
+  const says=cases?ticketText(ticket.file):'',example=ticket.acceptance[0]?.replace(/\s+/g,' ').trim();
+  return {key:ticket.identity,...(ambiguity?{ambiguity:true as const}:{}),...(ticket.existing?{ticket:true as const}:{}),
+    ...(cases&&example?{example:example.slice(0,200)}:{}),question:cases
+    ?`What must be true when “${label}” is done?${says?` The ticket says: “${says.length>400?says.slice(0,399)+'…':says}”`:''}${open?` Also ${open}`:''}`
     :`Before “${label}” can start, ${open}`};
 }
 
@@ -114,7 +139,7 @@ function withNumberedRules(project:CasePolicy,intake:CaseDraft,reply:IntakeReply
 /** Retain the answer across planning turns so a missing block never causes a second question for the ticket. */
 export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHistory & Pick<Intake,'caseHold'|'native'>,returned:IntakeReply):
   IntakeReply & Pick<Intake,'caseHold'|'caseAnswers'> {
-  const reply=withNumberedRules(project,intake,returned);
+  const reply=withSettledCases(project,withNumberedRules(project,intake,returned));
   const {caseHold:previous}=intake;
   const draft={...intake,...reply,...(previous&&!reply.brief?{brief:intake.brief,plan:intake.plan}:{})};
   // Without required case lists only an open contract ambiguity or a damaged list can hold a ticket.
@@ -145,7 +170,7 @@ export function applyCasePlanning(project:CasePolicy,intake:CaseDraft & CaseHist
   }
   const hold=caseQuestion(ticket,{...intake,caseAnswers});
   const caseHold=hold.exhausted?hold:held&&previous?{...previous,key:ticket.identity}
-    :named?{key:ticket.identity,question:reply.message.trim(),...(hold.ambiguity?{ambiguity:true as const}:{})}:hold;
+    :named?{...hold,question:reply.message.trim()}:hold;
   // An exhausted hold stays open to a new answer, which issues another planning turn, so it always stays pending for its owner.
   return {...reply,brief:draft.brief,plan:draft.plan,ready:false,start:false,ownerPending:true,
     message:caseHold.question,caseHold,caseAnswers};

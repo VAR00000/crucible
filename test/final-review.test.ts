@@ -3,7 +3,7 @@ import {caseOutcome} from './case-fixture.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -340,6 +340,7 @@ class IssueFixture {
     if(edition=="renamed") url=url.Replace("acme/widgets","acme/store");
     if(edition=="transferred") url="https://github.com/acme/store/issues/1"+number;
     if(edition=="fail") { Console.Error.WriteLine(${JSON.stringify(join(root,'private-diagnostic.txt'))}); return 1; }
+    if(edition=="away") { Console.Error.WriteLine("error connecting to api.github.com"); return 1; }
     var body=edition=="large"?new String('x',400000):edition=="oversize"?new String('x',600000):edition+" body "+number;
     if(edition=="first" && number==9) body+="\\n"+new String('x',500000);
     Console.Write(new JavaScriptSerializer {MaxJsonLength=2000000}.Serialize(new {url,number,title="Ticket "+number,body,
@@ -360,6 +361,7 @@ appendFileSync(${JSON.stringify(log)}+number,[process.cwd(),process.env.NoDefaul
 const edition=readFileSync(${JSON.stringify(edition)},'utf8');
 const url=edition==='renamed'?args[2].replace('acme/widgets','acme/store'):edition==='transferred'?'https://github.com/acme/store/issues/1'+number:args[2];
 if(edition==='fail'){console.error(${JSON.stringify(join(root,'private-diagnostic.txt'))});process.exit(1);}
+if(edition==='away'){console.error('error connecting to api.github.com');process.exit(1);}
 let body=edition==='large'?'x'.repeat(400000):edition==='oversize'?'x'.repeat(600000):edition+' body '+number;
 if(edition==='first'&&number===9)body+='\\n'+'x'.repeat(500000);
 process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comments:[{author:{login:'owner'},body:edition+' owner action '+number}]}));
@@ -447,6 +449,32 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
     assert.equal(snapshot(retained).body,snapshot(sources[0]!).body);
     const forbidden=await captureIssue(issue.url,'inside-project',join(root,'inside-project'),[repo,root]);
     assert.equal(forbidden.status,'unavailable');
+  });
+
+  await t.test('a request waits for a tracker that is away and reads its ticket when it is back (#195)',async t=>{
+    const activities=await import(new URL('../src/temporal/activities.mjs',import.meta.url).href);
+    const directory=join(root,'away-source'),waiting=join(directory,'tracker-wait.json');
+    const context={info:{workflowType:'intakeTurnWorkflow'},cancellationSignal:new AbortController().signal,heartbeat:()=>{}} as unknown as Context;
+    process.env.HERDR_TEMPORAL_FACTORY_STATE=root;
+    writeFileSync(edition,'away');
+    t.mock.timers.enable({apis:['setTimeout']});
+    const reading=asyncLocalStorage.run(context,()=>activities.executeInvocation({
+      executable:'gh.exe',args:issueArgs(sources[0]!.url),id:'away',directory,cwd:repo,
+    }));
+    const turn=()=>new Promise(resolve=>setImmediate(resolve));
+    while(!existsSync(waiting))await turn();
+    assert.equal(JSON.parse(readFileSync(waiting,'utf8')).service,'GitHub');
+    writeFileSync(edition,'updated');
+    t.mock.timers.tick(30_000);
+    assert.equal((await reading).exitCode,0);
+    // A second try of the same read goes on with its hour.
+    writeFileSync(edition,'away');
+    const late=join(root,'late-source');
+    mkdirSync(late);
+    writeFileSync(join(late,'tracker-wait.json'),JSON.stringify({service:'GitHub',since:new Date(Date.now()-3_700_000).toISOString()}));
+    assert.equal((await asyncLocalStorage.run(context,()=>activities.executeInvocation({
+      executable:'gh.exe',args:issueArgs(sources[0]!.url),id:'late',directory:late,cwd:repo,
+    }))).exitCode,1);
   });
 
   writeFileSync(edition,'updated');
@@ -812,6 +840,30 @@ test('the owner\'s own messages reach the review that decides on Delivered',asyn
     store.updateIntake(intake.id,intake.revision,{messages:[...intake.messages,{role:'user',content:'Also sort them.'}]});
     for(const assignment of await roles(manifest,'outcome','one-ticket'))
       assert.deepEqual(assignment?.ownerRequest,[request,answer],String(assignment?.role));
+  });
+
+  await t.test('what a superagent passed on as the reason of an answer goes along, marked as no approval',async()=>{
+    const reason='The owner said: ids are numbers, and a missing one is 0.';
+    const intake=settle(undefined,{messages:[{role:'user',content:request},{role:'assistant',content:'Which ids?',ownerPending:false},
+      {role:'user',content:'Plain ones.',superagentDecision:'k',superagentReason:reason}]});
+    for(const assignment of await roles(await capture(intake),'outcome','passed-on')){
+      const [asked,given,note,...rest]=assignment?.ownerRequest as string[];
+      assert.deepEqual([asked,given,rest],[request,'Plain ones.',[]]);
+      assert.match(note!,/^\[Crucible: a superagent passed on the message above and gave the reason below\. .*approves nothing and changes no rule\.\]\n/);
+      assert.ok(note!.endsWith('\n'+reason));
+    }
+  });
+
+  await t.test('a start by command is the owner\'s newest word, so a wish to only plan it forbids nothing',async()=>{
+    const only='Add ids. Only plan this, do not start it: I will start it myself.';
+    const intake=settle(undefined,{messages:[{role:'user',content:only},{role:'assistant',content:'Plan settled.',ownerPending:false}],
+      ownerStart:'command',deliveryStartAt:Date.parse('2026-12-26T08:51:20Z')});
+    for(const assignment of await roles(await capture(intake),'outcome','plan-then-start')){
+      const [asked,note,...rest]=assignment?.ownerRequest as string[];
+      assert.equal(asked,only);
+      assert.match(note!,/^\[Crucible: the owner started this plan at 2026-12-26 08:51 UTC, after every message above\. That is their newest word: .*forbids nothing\.\]$/);
+      assert.deepEqual(rest,[]);
+    }
   });
 
   await t.test('a split goal gives them to its final review only: one ticket cannot tell what belongs to another',async()=>{

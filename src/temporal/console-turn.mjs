@@ -10,10 +10,12 @@ import { withTemporalIntake } from '../work/temporal-assignment-status.ts';
 import { invocationTimeouts } from '../platform/timeouts.ts';
 import { planningCostHold } from '../runtime/invocation-cost.ts';
 import { intakeProject } from '../work/intake-workflow.ts';
+import { planningSource, planningSourceText } from '../work/planning-source.ts';
 import { startRoutedIntakeTurn } from './assignment-client.ts';
 import { reconcileIntakeTurn } from './intake-turn-client.ts';
 import { ensureTemporalWorker } from './worker-startup.mjs';
 import {directAddress} from '../platform/temporal-address.ts';
+import {FactoryPausedError} from '../work/factory-pause.ts';
 
 function verifyPlanningInputs(store, turn) {
   if (turn.temporalTurn?.startIssued || turn.temporalTurn?.runId) return turn;
@@ -31,7 +33,15 @@ function verifyPlanningInputs(store, turn) {
   return turn;
 }
 
-function reserveConsoleInvocation(store, state, turn) {
+/** The planner may read the committed text beside the owner's folder: through its policy, or through its own option. */
+function readableSource(planned, source) {
+  const { mvpReadSources: scope, args, backend } = planned;
+  return { planningSource: source, stdin: planned.stdin + planningSourceText(source),
+    ...(scope ? { mvpReadSources: { ...scope, directories: [...scope.directories ?? [], source.directory] } } : {}),
+    ...(backend?.cli !== 'codex' ? { args: [...args, '--add-dir', source.directory] } : {}) };
+}
+
+async function reserveConsoleInvocation(store, state, turn) {
   if (turn.temporalTurnInvocation) return turn;
   const issue = nextIssue(turn);
   const project = intakeProject(store, turn);
@@ -48,7 +58,9 @@ function reserveConsoleInvocation(store, state, turn) {
   const instructions = turn.instructions ?? captureInstructions(state);
   const backend = turn.temporalBackend === undefined ? selection.backend : turn.temporalBackend ?? undefined;
   const command = backendIntakeCommand(backend?.configuration, backend?.commands ?? {}, backend?.frozenPermissions);
-  const spec = { ...identity, ...command({ ...turn, instructions }, project, undefined, undefined, store),
+  const planned = command({ ...turn, instructions }, project, undefined, undefined, store);
+  const source = await planningSource(project, join(identity.directory, 'target')).catch(() => undefined);
+  const spec = { ...identity, ...planned, ...(source ? readableSource(planned, source) : {}),
     ...(turn.sources?.length ? { temporalIssueSources: turn.sources } : {}),
     modelObservation: 1, timeoutMs: invocationTimeouts(project).verifier };
   return store.updateIntake(turn.id, turn.revision, { instructions, temporalTurnInvocation: spec });
@@ -56,7 +68,7 @@ function reserveConsoleInvocation(store, state, turn) {
 
 /**
  * Reads a finished planning run back. The Worker's recovery does the same, and only this command starts the next step: when the Worker was first,
- * also before this read, the command goes on from what is stored (#1111). `revision` is the one the command last saw.
+ * also before this read, the command goes on from what is stored (#1111). The same holds for a cancel that comes in between. `revision` is the one the command last saw.
  */
 async function readBack(store, id, revision, read) {
   const stored = store.intake(id);
@@ -69,8 +81,38 @@ async function readBack(store, id, revision, read) {
   }
 }
 
+const issued = turn => !!(turn.temporalTurn?.startIssued || turn.temporalTurn?.runId);
+
+/** A turn that nothing issued because Crucible is paused is marked, so the worker issues it after `crucible resume`. */
+function keepForResume(store, id) {
+  const turn = store.intake(id);
+  if (!turn.pending || issued(turn) || turn.waitsForResume) return turn;
+  return store.updateIntake(id, turn.revision, { waitsForResume: true });
+}
+
+/** The worker's start of a turn kept during a pause; its usual recovery reads the result back. */
+export async function issueKeptTurn(store, state, id, client, taskQueue) {
+  store.assertTemporalDispatchOpen(id, 'temporalTurn');
+  let turn = verifyPlanningInputs(store, store.intake(id));
+  if (!turn.pending) return turn;
+  turn = await readBack(store, id, turn.revision, () => reserveConsoleInvocation(store, state, turn));
+  // Cancelled, or taken by another command, while its invocation was prepared.
+  if (!turn.pending || !turn.temporalTurnInvocation) return turn;
+  await startRoutedIntakeTurn(client, store, id, turn.temporalTurn?.revision ?? turn.revision, taskQueue,
+    turn.temporalTurnInvocation, turn.temporalTurnIssue);
+  return store.intake(id);
+}
+
 /** Returns the settled turn, or a pending one that a cost budget holds: it goes on once the owner re-checks it, without this command (#1121). */
 export async function processConsoleTurn(store, state, id, signal, ensureWorker = ensureTemporalWorker) {
+  try { return await consoleTurn(store, state, id, signal, ensureWorker); }
+  catch (error) {
+    if (!(error instanceof FactoryPausedError)) throw error;
+    return keepForResume(store, id);
+  }
+}
+
+async function consoleTurn(store, state, id, signal, ensureWorker) {
   let turn = store.intake(id);
   const answeringCase = turn.caseHold && turn.native?.input?.completed && !turn.native.owner?.retiring;
   if (!store.temporalRouteForIntake(id) || (turn.native && !answeringCase) || turn.job || turn.jobs?.length || turn.temporalAdmission) {
@@ -94,6 +136,9 @@ export async function processConsoleTurn(store, state, id, signal, ensureWorker 
   turn = verifyPlanningInputs(store, turn);
   if (!turn.pending) return turn;
   worker ??= await ensureWorker(store, state, id);
+  // This command goes on itself now, so the worker need not.
+  turn = store.intake(id);
+  if (turn.waitsForResume || turn.resumedAt) turn = store.updateIntake(id, turn.revision, { waitsForResume: undefined, resumedAt: undefined });
   const connection = await Connection.connect({ ...directAddress(worker.address), connectTimeout: 5_000 });
   try {
     const client = new Client({ connection, namespace: worker.namespace });
@@ -102,7 +147,10 @@ export async function processConsoleTurn(store, state, id, signal, ensureWorker 
       store.assertTemporalDispatchOpen(id, 'temporalTurn');
       turn = verifyPlanningInputs(store, turn);
       if (!turn.pending) return turn;
-      turn = reserveConsoleInvocation(store, state, turn);
+      const reserving = turn;
+      turn = await readBack(store, id, turn.revision, () => reserveConsoleInvocation(store, state, reserving));
+      // The request changed while its invocation was prepared: a cancel ends this command, anything else is read again.
+      if (!turn.pending || !turn.temporalTurnInvocation) continue;
       try {
         await connection.withDeadline(Date.now() + 10_000, () => startRoutedIntakeTurn(
           client.workflow, store, id, turn.temporalTurn?.revision ?? turn.revision, worker.taskQueue,

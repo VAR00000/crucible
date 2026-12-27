@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.5.4
+
+### What changed
+
+- **In short:** The dashboard now has the design it was meant to have, with new lettering and a new project graph. It says what is true, what waits for you and what to do, and a long test of every page found hundreds of small faults that are now fixed. Requests get stuck far less often: missing sign-ins, lost connections, budgets, pauses and stopped builds now wait, say why and go on by themselves where they can.
+
+**The dashboard's look**
+
+- A ticket opens as a page beside the menu, with its pipeline as one card and the context beside it. **Needs you** is a short list of what waits, the longest wait first; a tap opens the ticket with the answers. **History** and **Drafts** are lists by day (#1234).
+- New lettering: titles in Lora, everything else in Inter. Both fonts come with Crucible, so every device shows the same letters, also without the internet (#1267).
+- The project graph has a new look: a dark blue night sky, fine threads with a light travelling along each, and tickets at work as glowing rings. What it shows and how it is used stay the same (#1266).
+- The red line at the top of every page is gone. What stops the work turns the word at the top right into a red button, which leads to a first card under **Needs you**: what happened, that nothing is lost and what to do. All other warnings stand behind the bell.
+- Tap a listener or a recent decision on the **Superagent** page to read in plain words what it is, what it did, for which work and how it ended (#1234).
+- **Usage** has a new chart, **Cached tokens**: how much agents read from the cache, wrote to it and read new. A figure that was only partly measured is marked **≥**, and one that nobody measured reads Unknown instead of 0 (#1234).
+- **Spend** on a ticket's page shows the ticket's own use beside that of the whole goal.
+- Pages keep their place: Back, Forward, reload, an update and a new sign-in bring you back to where you were, with your filters, your selected text and the keyboard's position (#1234).
+- Many layout faults on phones, on small windows and in print are fixed.
+
+**What the dashboard says**
+
+- **Now**, the number in the menu and the **Needs you** page count the same things, and each row says what is wanted of you.
+- Nothing is shown as running while it waits. Planning that has not started, a build in a queue, work held by a budget and a pause are shown as waiting, and their clocks stand still.
+- A question reaches you whole, with its choices and what each one does. A ticket that contradicts itself quotes each side and lets you name the right one.
+- When the target branch fails the same check, the page says that this change did not cause it, and offers to let Crucible repair the main branch first or to do it yourself.
+- **Since you last looked** tells **You decided** from **Decided for you**, and also lists cancelled requests, planning that failed and work that needed no change.
+- A delivered ticket says whether its commit is only on this computer or pushed, and a delivery to another branch says that main is unchanged.
+- A cancelled ticket keeps its rounds and says who cancelled it, when, and which commit holds the unfinished change.
+
+**Requests and tickets that no longer get stuck**
+
+- A request that clearly orders something to be built starts by itself after planning when no question is open, and says how to stop it. When you ask only for a plan, or send no more than a link, it asks you first. **Not now** keeps a plan under **Drafts**. The Orchestrator and your superagent judge what you mean, in any language.
+- When the sign-in of Claude, Codex or Copilot has run out, the work waits instead of ending **Blocked**. **Needs you** says it once, with the command to run, and the work goes on by itself after the sign-in.
+- GitHub or Azure DevOps that can't be reached is no longer taken for a missing sign-in. A request that names a ticket waits up to an hour, and a delivered ticket is closed soon after the service is back.
+- A ticket whose Developer stopped because a program, a service or an access is missing offers **Go on** once it is there: the same work continues with the same acceptance (#1244).
+- While Crucible is paused, nothing but `crucible resume` starts a worker. A request that you send meanwhile is kept and starts afterwards.
+- A project folder that is renamed or missing, or a `crucible.json` that can't be read, shows under **Needs you** at once, with the folder or the line.
+- A ticket that waits for a raised budget, or that you paused, no longer keeps the next one waiting. A budget stop suggests a limit that leaves enough room.
+- Cancelling a queued ticket no longer makes the whole request fail. Cancelling a ticket that others wait for asks first what happens to them: `--dependents build` or `--dependents cancel` (#1246).
+- Two open requests never work on one issue or work item. The second one is refused and names the first.
+- A Verifier whose process dies without a verdict starts once more by itself on the same finished work. A plan whose start failed is started again every five minutes.
+- Fixed: when the shared delivery of several tickets could not be confirmed, Crucible retried in a loop that raised a new notice each round (#1201).
+- Fixed: a rule change that you approved during planning was refused by the review (#1252).
+- Work that ends without any change is no longer called delivered: the ticket says **Already satisfied**, or asks you.
+
+**GitHub and Azure DevOps**
+
+- An issue or work item that you name for a request with several tickets now lists them, becomes their parent and is closed when all of them are delivered (#1238).
+- A build that nobody runs says why: a refused push, a workflow or pipeline that is switched off, or no machine online in the Azure pool. The ticket asks you and goes on once that is put right.
+- A build that somebody cancelled no longer says "CI running". It stands under **Needs you** with the run to start again.
+- Comments on tickets are more exact: which ways out a blocked ticket has, which criteria an amendment changed, and that the owner changed the ticket during the work (#1244, #1249).
+- The Developer's step names the cloud a hosted Developer works in and links its session when the address is known (#1251).
+
+**Your superagent chat**
+
+- The superagent looks at what waits before it answers, finds the request you mean by its title or by your answer, and reads out the question with all its choices.
+- `crucible superagent resume --as <name>` lists everything that waits, and `crucible status` says what is wrong for the whole installation and what each open request does.
+- A cancel is never taken as an answer to a question.
+- A superagent with owner authority for a project can set its spending limits, with `crucible setup budget --project <id> --as <name>`.
+- The same escalation reaches the chat once, and a question that is answered elsewhere is taken back with one short message.
+
+**Also**
+
+- Fixed: Crucible counted Copilot's cached tokens twice. Its tokens and estimated cost were too high in **Usage**, in **Spend** and against `costBudgets`; runs that are already recorded are corrected too (#1223).
+- A new page, `docs/TEN-DAYS.md`, reports ten days of work with Crucible, and the README shows the new logo.
+- Updated dependencies: `@modelcontextprotocol/server` 2.6 and `ws` 8.23.4.
+
+### What to do after updating
+
+- Reload an open dashboard.
+- If you use Azure Pipelines on your own machines: Crucible can name a pool without a machine only when its token may read agent pools.
+
 ## 1.5.3
 
 ### What changed

@@ -365,6 +365,9 @@ test('setup status requires a connected chat and a confirmed private origin for 
   const claim=queue.reserveChatSend(actor.name,Date.now(),15_000)!;
   assert.ok('event' in claim&&claim.event.id===request.id);
   queue.settleChatSend(claim,'Chat send timed out or stopped.',Date.now()+60_000);
+  assert.doesNotMatch((await status()).superagent.chat.reason,/Chat send timed out/,'one message without a receipt says nothing yet');
+  const again=queue.reserveChatSend(actor.name,Date.now()+61_000,15_000)!;
+  queue.settleChatSend(again,'Chat send timed out or stopped.',Date.now()+120_000);
   const deliveryFailure=await status();
   assert.match(deliveryFailure.superagent.chat.reason,/Chat send timed out or stopped/);
   assert.match(formatSetupStatus(deliveryFailure),/Chat send timed out or stopped/);
@@ -470,12 +473,16 @@ test('setup recommends dollar limits for Claude roles and refuses a dollar limit
   const saved=run(['setup','budget','--goal','usd:2','--day','usd:5','--project',repo]);
   assert.equal(saved.status,0,saved.stderr||saved.stdout);
   assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).costBudgets,{goal:{usd:2},projectDay:{usd:5}});
+  // The test wrote the file by hand before, so nothing in it is taken for Crucible's own.
+  assert.doesNotMatch(saved.stdout,/stops no delivery/);
   execFileSync('git',['add','--','crucible.json'],{cwd:repo,stdio:'pipe'});
   execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Crucible setup: Budgets'],
     {cwd:repo,stdio:'pipe'});
   const configured=status();
   assert.equal(configured.status,'done');
   assert.match(configured.reason,/Dollar spend is estimated from token usage/);
+  const raised=run(['setup','budget','--day','usd:6','--project',repo]);
+  assert.match(raised.stdout,/The change is not committed; commit it once you approve it\. Until then it stops no delivery that leaves this file alone\./);
 
   project('claude-unreleased-9');
   const unpriced=status();

@@ -182,7 +182,8 @@ function budgeted(s,scopeName){
 
 // #1015 (live run, 2026-12-21): a goal passed its token limit between the Developer and the Verifier. The Verifier's start was refused and the
 // goal waited as "Verifier reviewing" with no Verifier running, nothing under Needs you and no event for the superagent.
-for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn over the cost budget waits under Needs you until the raised budget is re-checked`,{timeout:300_000},async t=>{
+// All three ways to Re-check it work (portal fault 418): the event's answer, the command that names the event, and the plain command.
+for(const [stage,way] of [['planning','answer'],['planning','command'],['delivery','command with the event']])test(`prod scenario: a ${stage} turn over the cost budget waits under Needs you until the raised budget is re-checked (${way})`,{timeout:300_000},async t=>{
   const s=await scenario(t);
   const {limit,admission,spent}=budgeted(s,'goal');
   await withWorker(s,async()=>{
@@ -190,7 +191,7 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
     limit(10);
     spent(request.id);
     if(stage==='planning')s.replies.push(admission,settled);
-    else{s.replies.push(settled);s.deliver.push(admission);}
+    else{s.replies.push(settled);s.deliver.push(admission,admission);}
     // The command that answers waits for the planning turn, but not for a budget that holds it (#1121).
     const answered=s.decide(route,'proceed');
     if(stage==='delivery')await answered;
@@ -198,7 +199,7 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
       (await s.poll()).needsYou.find(goal=>goal.id===current().id&&goal.needs.some(need=>need.kind==='cost-budget')));
     assert.equal(held.step,'Cost budget reached');
     const need=held.needs.find(item=>item.kind==='cost-budget');
-    assert.match(need.summary,/reached its limit.*Raise the budget and Re-check, or stop the goal/);
+    assert.match(need.summary,/This goal's budget reached its limit\. Now: .* tokens used of /);
     assert.equal(need.suggestions[0].action,'recheck');
     assert.deepEqual(held.needs.filter(item=>item.attention).map(item=>item.kind),['cost-budget']);
     const event=s.planningEvent(held.id);
@@ -211,9 +212,11 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
     assert.ok(owner.commands.some(line=>line.startsWith('crucible recheck --intake '+held.id)),owner.commands.join('\n'));
 
     limit(100);
-    // The superagent runs the command its brief names; the owner runs the plain one.
-    if(stage==='planning')await s.superagent(['recheck','--intake',held.id,'--reason','The owner raised the limit to 100 tokens.']);
-    else await s.owner(['recheck','--intake',held.id]);
+    assert.deepEqual(told.ways.map(way=>way.answer),['recheck']);
+    const why='The owner raised the limit to 100 tokens.';
+    if(way!=='command')await s.superagent(['superagent','claim',event]);
+    await s.superagent(way==='answer'?['superagent','answer',event,s.wayFile('recheck',why)]
+      :['recheck','--intake',held.id,...way==='command'?[]:['--event',event],'--reason',why]);
     await answered;
     if(stage==='planning')await s.waitFor('the plan to be saved',()=>savedByWorker(s,held.id));
     const clear=await s.waitFor('the wait to clear',async()=>{
@@ -222,7 +225,15 @@ for(const stage of ['planning','delivery'])test(`prod scenario: a ${stage} turn 
     });
     assert.ok(!clear.needsYou.some(goal=>goal.needs?.some(item=>item.kind==='cost-budget')));
     assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.id===event&&item.status!=='handled'),'the event closes with the wait');
-    if(stage==='delivery')await s.waitFor('the Developer to start again',()=>s.roles.length>1);
+    if(stage==='delivery'){
+      await s.waitFor('the Developer to start again',()=>s.roles.length>1);
+      // A Re-check of work that goes on succeeds and says so; one for an unknown goal still fails (portal fault 417).
+      const again=JSON.parse((await s.superagent(['recheck','--intake',held.id,'--reason','Go on with both.'])).stdout);
+      assert.deepEqual([again.status,again.message],['running','It goes on already, so there is nothing to re-check.']);
+      await s.owner(['recheck','--intake',held.id]);
+      assert.equal((await s.run.async(['recheck','--intake',randomUUID()])).status,1);
+    }
+    assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.goal===held.id&&/waiting for your attention/.test(item.event.reason)));
   });
 });
 
@@ -241,7 +252,8 @@ test('prod scenario: a request over the daily budget is saved, its command says 
     // Sending the same request once more says it in words.
     const text=(await s.owner(['intake',s.config,s.request,id])).stdout;
     assert.match(text,/^Planning has not started\. Project sample daily budget reached its limit/);
-    assert.ok(text.includes(`The request is saved as ${id}. Raise the limit (crucible setup budget), then let it go on with: crucible recheck --intake ${id}`),text);
+    assert.ok(text.includes(`The request is saved as ${id}. Raise the limit (crucible setup budget --day 5100000 --project "sample" `),text);
+    assert.ok(text.includes(`), then let it go on with: crucible recheck --intake ${id}`),text);
 
     limit(100);
     await s.owner(['recheck','--intake',id]);

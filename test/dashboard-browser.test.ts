@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {writeFileSync} from 'node:fs';
-import {base,browser,detail,fixture,fixtureLink,nextDashboardPoll,now,offersInChat,open,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {base,browser,detail,fixture,fixtureLink,nextDashboardPoll,now,offersInChat,open,openNeed,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 import type {Locator} from 'playwright-core';
 
 for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`,async t=>{
@@ -38,33 +38,37 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
       assert.equal(await row.locator('.desk-field-label').count(),0);
       assert.equal((await tiles.nth(0).boundingBox())!.y,(await tiles.nth(1).boundingBox())!.y);
       assert.ok((await tiles.nth(2).boundingBox())!.y>(await tiles.nth(0).boundingBox())!.y);
-      for (const control of [...await sections.all(),ticket,...await tiles.all()]) {
+      for (const control of [...await sections.all(),row,...await tiles.all()]) {
         const bounds = (await control.boundingBox())!;
         assert.ok(bounds.width>=44&&bounds.height>=44);
       }
+      assert.equal(await row.evaluate(node=>{node.scrollIntoView({block:'center'});const box = node.getBoundingClientRect();
+        return [box.top+4,box.bottom-4].every(y=>document.elementFromPoint(box.right-6,y)?.closest('.desk-ticket'));}),true,'the whole row opens the ticket');
     }
     assert.equal(await overflow(page),0);
     if (width!==360) await shot(page,`dashboard-${width}-start`);
     await ticket.click();
     const tabs = page.getByRole('tablist',{name:'Ticket detail'});
     assert.deepEqual(await tabs.getByRole('tab').allInnerTexts(),['Pipeline','Event history','Evidence','Usage']);
-    assert.equal(await page.getByRole('link',{name:/Temporal workflow/}).isVisible(),true);
+    assert.equal(await page.getByRole('link',{name:/Technical log \(Temporal\)/}).isVisible(),true);
     assert.equal(await overflow(page),0);
     if (phone) {
-      const dialog = (await page.getByRole('dialog').boundingBox())!;
-      assert.deepEqual(dialog,{x:0,y:0,width,height:844});
+      assert.equal(await nav.isVisible(),true,'the ticket is a page: the menu stays');
       assert.equal(await page.locator('#sheet-body').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
-      for (const control of [...await tabs.getByRole('tab').all(),page.getByRole('button',{name:'Close',exact:true})])
-        assert.ok((await control.boundingBox())!.height>=44);
+      for (const control of await tabs.getByRole('tab').all()) assert.ok((await control.boundingBox())!.height>=44);
+      assert.equal(await page.locator('#sheet-close').evaluate(node=>{const box = node.getBoundingClientRect();
+        return [box.top-5,box.bottom+5].every(y=>document.elementFromPoint(box.left+box.width/2,y)===node);}),true,'the way back takes a finger 44 px high');
     }
+    await page.locator('.desk-context-section > summary',{hasText:/^Spend/}).click();
     const spend = page.getByRole('list',{name:'Spend'});
     assert.deepEqual((await spend.getByRole('listitem').allInnerTexts()).map(line=>line.replace(/\s+/g,' ')),[
-      'This ticket · 52,000 tokens / $0.31 (estimated)','Repair 1 · 12,000 tokens / $0.07 (estimated)','Repair 2 · 0 tokens / $0.00 (estimated) · 1 run in flight']);
+      'This ticket · 52,000 tokens / $0.31 (estimated)','Repair 1 · 12,000 tokens / $0.07 (estimated)','Repair 2 · 0 tokens / $0.00 (estimated) · 1 run not finished']);
     if (width!==360) await shot(page,`dashboard-${width}-detail`);
     await tabs.getByRole('tab',{name:'Event history'}).click();
     assert.equal(await page.getByRole('tabpanel',{name:'Event history'}).isVisible(),true);
     await tabs.getByRole('tab',{name:'Evidence'}).click();
     assert.equal(await page.getByRole('tabpanel',{name:'Evidence'}).isVisible(),true);
+    await tabs.getByRole('tab',{name:'Pipeline'}).click();
     const workerOutput = page.locator('.desk-context-section').filter({has:page.getByText('Worker output',{exact:true})});
     await workerOutput.locator('summary').click();
     assert.equal(await workerOutput.getAttribute('open'),null);
@@ -233,13 +237,13 @@ for (const width of [390,1440]) {
     const page = await open('down',{width,mobile:width===390});
     try {
       const status = page.locator('#updated');
-      assert.equal(await status.textContent(),'Online','a restart passes within a minute (#958)');
+      assert.equal(await status.textContent(),'Checking…','a restart passes within a minute (#958), and nobody says Online meanwhile (fault 76)');
       await page.clock.runFor(61_000);
-      await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Temporal down');
+      await page.waitForFunction(()=>!!document.querySelector('#updated button .status-long'));
       const words = await status.evaluate(node=>{
         const range = document.createRange();range.selectNodeContents(node);
         const text = range.getBoundingClientRect();
-        return {size:parseFloat(getComputedStyle(node).fontSize),inside:text.width>40&&text.left>=0&&text.right<=innerWidth,colour:getComputedStyle(node).color};
+        return {size:parseFloat(getComputedStyle(node).fontSize),inside:text.width>30&&text.left>=0&&text.right<=innerWidth,colour:getComputedStyle(node).color};
       });
       assert.ok(words.size>=12&&words.inside,JSON.stringify(words));
       assert.equal(await page.locator('#bell-count').getAttribute('data-serious'),'true');
@@ -264,13 +268,67 @@ for (const width of [390,1440]) {
       }
       assert.equal(await page.locator('#bell-count').isVisible(),false);
       await page.clock.runFor(5_000);
-      assert.equal(await status.textContent(),'Temporal down');
+      assert.equal(await status.innerText(),width===390?'Stopped':'Work is stopped');
       use('idle');
       await nextDashboardPoll(page);
       await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Online');
     } finally {await page.close();}
   });
 }
+
+for (const [width,height] of [[1440,620],[1024,500],[844,390]] as const)
+test(`the help stays on the screen, and closes on Escape, a click beside it and a change of page, at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('running',{width,height});
+  try {
+    const help = page.locator('#help'), panel = page.locator('.help-panel'), summary = page.locator('#help > summary');
+    const isOpen = () => help.evaluate(node=>(node as HTMLDetailsElement).open);
+    await summary.click();
+    await panel.waitFor();
+    const {bottom,hidden} = await panel.evaluate(node=>({bottom:node.getBoundingClientRect().bottom,hidden:node.scrollHeight-node.clientHeight}));
+    assert.ok(bottom<=height,`the help ends at ${bottom} of ${height}`);
+    assert.ok(hidden>0,'the rest of the help is reached by scrolling it');
+    // Escape closes the help first; the ticket under it stays for the next press.
+    await summary.click();
+    await page.locator('#now-running .desk-ticket').first().click();
+    await page.locator('#desk-detail').waitFor();
+    await summary.click();
+    await page.keyboard.press('Escape');
+    assert.equal(await isOpen(),false);
+    assert.equal(await summary.evaluate(node=>node===document.activeElement),true,'the focus is back on the button');
+    assert.equal(await page.locator('#sheet').isVisible(),true,'the ticket stays open');
+    await page.keyboard.press('Escape');
+    await page.locator('#sheet').waitFor({state:'hidden'});
+    await summary.click();
+    await panel.locator('dl').click({position:{x:5,y:5}});
+    assert.equal(await isOpen(),true,'a click in the help keeps it');
+    await page.locator('.brand').click({position:{x:2,y:2}});
+    await page.locator('#desktop h1').first().waitFor();
+    assert.equal(await isOpen(),false,'a click beside it closes it');
+    await summary.click();
+    await page.evaluate(()=>{history.pushState(null,'','/projects');dispatchEvent(new PopStateEvent('popstate'));});
+    assert.equal(await isOpen(),false,'a change of page closes it');
+  } finally {await page.close();}
+});
+
+test('on paper the page is dark text on white, without header, menus and floating bars',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const width of [390,1440]) {
+    const page = await open('running',{width});
+    try {
+      await page.emulateMedia({media:'print'});
+      const printed = await page.evaluate(()=>{
+        const light = (colour:string) => colour.match(/\d+/g)!.slice(0,3).reduce((sum,part)=>sum+Number(part),0)/3;
+        const texts = [...document.querySelectorAll('#desktop h1,#desktop .desk-ticket *,#desktop .desk-chip')];
+        return {paper:getComputedStyle(document.body).backgroundColor,palest:Math.max(...texts.map(node=>light(getComputedStyle(node).color))),
+          bars:['.sticky-top','.desk-rail'].filter(name=>document.querySelector(name)!.getClientRects().length)};
+      });
+      assert.deepEqual(printed.bars,[]);
+      assert.equal(printed.paper,'rgb(255, 255, 255)');
+      assert.ok(printed.palest<80,'text colour '+printed.palest);
+    } finally {await page.close();}
+  }
+});
 
 test('parallel review highlights both running steps on phone and desktop',async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -285,7 +343,7 @@ test('parallel review highlights both running steps on phone and desktop',async 
       assert.deepEqual(await running.locator('.desk-step-line > strong').allInnerTexts(),['Verifier','Checks']);
       const verifier = running.nth(0), checks = running.nth(1);
       assert.deepEqual(await running.locator('.desk-step-content').evaluateAll(rows=>rows.map(row=>getComputedStyle(row).backgroundColor)),
-        ['rgb(23, 24, 29)','rgb(23, 24, 29)']);
+        ['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)'],'a step has no box of its own');
       assert.deepEqual(await running.locator('.desk-marker').evaluateAll(markers=>markers.map(marker=>getComputedStyle(marker,'::after').animationName)),
         ['desk-pulse','desk-pulse']);
       assert.deepEqual(await running.locator('.desk-step-current').allInnerTexts(),['Reviewing','Running']);
@@ -321,8 +379,9 @@ test('desktop screenshots and live ruling review',async t=>{
     await detail.waitFor({state:'hidden'});
     use('desktop-owner');
     await nav.getByRole('button',{name:/^Needs you/}).click();
-    await desk.locator('.need-rule').waitFor();
+    await desk.locator('.desk-request').first().waitFor();
     await shot(page,'crucible-desktop-needs-you');
+    await (await openNeed(page,page.locator('.desk-request',{hasText:'#24'}))).locator('.need-rule').waitFor();
     use('desktop');
     await nav.getByRole('button',{name:'Projects',exact:true}).click();
     await desk.locator('.map-ticket[data-node="#41"]').waitFor();
@@ -332,8 +391,9 @@ test('desktop screenshots and live ruling review',async t=>{
   const phone = await open('desktop-owner',{width:390,height:844,mobile:true});
   try {
     await tab(phone,'Needs you');
-    await phone.locator('.desk-case .need-rule').waitFor();
+    await phone.locator('.desk-request').first().waitFor();
     await shot(phone,'crucible-phone-needs-you');
+    await (await openNeed(phone,phone.locator('.desk-request',{hasText:'#24'}))).locator('.need-rule').waitFor();
   } finally {await phone.close();}
 });
 
@@ -342,7 +402,7 @@ test('a long proposed rule stays readable at phone width',async t=>{
   const page=await open('proposed-rule',{width:360,height:800,mobile:true});
   try{
     await tab(page,'Needs you');
-    const card=page.locator('.desk-case .need-rule');
+    const card=(await openNeed(page)).locator('.need-rule');
     assert.deepEqual(await card.locator('.need-summary').allInnerTexts(),[
       'Secrets in imported text kept getting through.','Check imported text for three supported forms.','Would refuse: files that contain a password.']);
     assert.deepEqual(await card.locator('.need-options li.primary strong').allInnerTexts(),['Use the proposed ruling']);
@@ -383,12 +443,18 @@ test('dashboard connection stays steady across successful polls and recovers aft
     let failing = true;
     await page.route('**/api/dashboard',route=>failing
       ? route.fulfill({status:503,json:{problem:'Temporarily unavailable'}}) : route.continue());
-    await page.locator('#boot').waitFor({timeout:6000});
+    await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Connecting…');
+    assert.equal(await page.locator('#boot').isVisible(),false,'a failed poll hides nothing');
+    assert.equal(await page.locator('#desktop h1').first().isVisible(),true);
     assert.equal(await indicator.getAttribute('title'),lastUpdate);
     await page.clock.fastForward(31_000);
     await page.waitForFunction(()=>document.getElementById('updated')!.textContent!.startsWith('Offline:'));
     const offline = await indicator.innerText();
-    assert.match(offline,/^Offline: last update \d\d:\d\d$/);
+    assert.match(offline,/^Offline$/);
+    // The page keeps what it last knew, under a card that says so.
+    await page.locator('#boot').waitFor({state:'hidden'});
+    await indicator.getByRole('button').click();
+    assert.match(await page.locator('.stop-card:focus').innerText(),/The dashboard does not answer\s+This page has heard nothing from Crucible’s dashboard server since \d\d:\d\d/);
     assert.equal(await indicator.evaluate(element=>getComputedStyle(element).whiteSpace),'nowrap');
     assert.ok(await indicator.evaluate(element=>element.getBoundingClientRect().right<=innerWidth));
     await page.clock.fastForward(60_000);
@@ -453,25 +519,23 @@ test('a running line keeps its height while its time ticks and its worker activi
   } finally {await page.close();}
 });
 
-test('a detail opens in a sheet with the existing content, keeps focus inside, and closes with Close, Esc or Back',async t=>{
+test('a ticket opens as a page with the existing content, and closes with its way back, Esc or Back',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const width of [390,1440]) {
     const page = await open('running',{width});
     try {
       const row = page.locator('[data-desk-row]').first();
       await row.locator('.desk-ticket').click();
-      const dialog = page.getByRole('dialog');
+      const dialog = page.locator('#sheet');
       await dialog.waitFor();
-      assert.equal(await dialog.getAttribute('aria-modal'),'true');
-      assert.match(await dialog.getAttribute('aria-labelledby') ?? '',/sheet-title/);
+      assert.equal(await page.getByRole('dialog').count(),0,'it covers nothing and traps no focus');
+      assert.equal(await dialog.getAttribute('aria-label'),await page.locator('#desk-detail').getAttribute('aria-label'),'a region with the name of the ticket');
       assert.equal(await page.locator('#sheet-title').innerText(),'fixture-toolkit · #8');
       assert.equal(await page.evaluate(()=>document.activeElement?.id),'sheet-close');
       assert.equal(await page.locator('#sheet-body .desk-lanes').count(),1,'the existing detail: its pipeline');
-      const box = await page.locator('.sheet-panel').boundingBox();
-      if (width<1000) assert.ok(box!.width===width && box!.y===0,'a full-screen detail on a phone');
-      else assert.ok(box!.x>0 && box!.height>=880,'a side drawer on a desktop');
-      for (let index=0; index<30; index++) await page.keyboard.press('Tab');
-      assert.ok(await page.evaluate(()=>document.getElementById('sheet')!.contains(document.activeElement)),'focus stays in the sheet');
+      const box = (await dialog.boundingBox())!, rail = (await page.locator('.desk-rail').boundingBox())!, top = (await page.locator('.top').boundingBox())!;
+      assert.ok(box.y>=top.y+top.height-1,'it starts under the header');
+      if (width>=1000) assert.ok(box.x>=rail.x+rail.width-1,'it stands beside the menu');
       await page.keyboard.press('Escape');
       await dialog.waitFor({state:'hidden'});
       assert.equal(await page.evaluate(()=>document.activeElement?.classList.contains('desk-ticket')),true,'focus returns to the line');
@@ -492,7 +556,7 @@ test('History and Drafts show recent work with its pipeline, review evidence and
   const page = await open('idle',{width:390});
   try {
     await tab(page,'Projects');
-    assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').innerText(),/fixture-toolkit\s+idle · \d+ tickets/);
+    assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').getAttribute('title')??'',/^idle/);
     await tab(page,'History');
     const rows = page.locator('.desk-ticket');
     assert.equal(await rows.count(),4);
@@ -550,15 +614,37 @@ test('Needs you navigation reaches the owner cases from Now',async t=>{
   } finally {await page.close();}
 });
 
+test('a planner that failed at its own answer says so, and folds what was wrong (#100)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('planning-refused',{width:390,mobile:true});
+  try {
+    const said = /The planner's own answer was incomplete three times\. That is no fault of yours\. Say “plan it again”, or discard the request\./;
+    await tab(page,'Needs you');
+    const listed = page.locator('.desk-request',{hasText:'Show entry count'});
+    assert.match(await listed.innerText(),said);
+    assert.doesNotMatch(await listed.innerText(),/signals/);
+    const need = await openNeed(page,listed);
+    assert.match(await need.locator('.need-summary').innerText(),said);
+    assert.doesNotMatch(await need.innerText(),/signals/,'the raw words stay folded');
+    await offersInChat(need,'Plan it again');
+    await need.getByText('What was wrong with the planner’s answer').click();
+    assert.match(await need.innerText(),/security needs \{signals/);
+    assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
 test('route questions, a grilling round and a settled plan list their answers for the superagent chat',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('question');
   await tab(page,'Needs you');
-  const route = page.locator('.desk-case',{hasText:'Show entry count'});
-  assert.match(await route.locator('.need-summary').innerText(),/^The Orchestrator asks: Suggested route/);
-  await offersInChat(route,'Proceed');
-  await offersInChat(page.locator('.desk-case',{hasText:'Export the report as CSV'}),'Accept all');
-  await offersInChat(page.locator('.desk-case',{hasText:'Category totals'}),'Start delivery');
+  const listed = page.locator('.desk-request',{hasText:'Show entry count'});
+  assert.match(await listed.innerText(),/The Orchestrator suggests to /);
+  const route = await openNeed(page,listed);
+  assert.match(await route.locator('.need-summary').first().innerText(),/^The Orchestrator suggests to /);
+  for (const [text,answer] of [['Show entry count','Proceed'],['Export the report as CSV','Accept all'],['Category totals','Start delivery']] as const) {
+    await tab(page,'Needs you');
+    await offersInChat(await openNeed(page,page.locator('.desk-request',{hasText:text})),answer);
+  }
   assert.equal(await page.getByRole('textbox').count(),0,'the page takes no reply');
   await tab(page,'Drafts');
   await page.locator('.desk-ticket').first().click();
@@ -629,7 +715,7 @@ test('repair, blocked and provider-limit states say what happened and what comes
   if (skip()) return t.skip(skip() as string);
   let page = await open('repair');
   let body = await detail(page,'Summary statistics');
-  assert.match(await body.locator('article').innerText(),/Developer repairing \(round 1\)[\s\S]*Verifier[\s\S]*Repair/);
+  assert.match(await body.locator('article').innerText(),/Developer repairing \(repair 1\)[\s\S]*Verifier[\s\S]*Repair/);
   await activityCommand(body);
   await body.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await body.locator('.story-item.failed').innerText(),/Rejected by Crucible: architecture invariant 1 violated/);
@@ -637,8 +723,8 @@ test('repair, blocked and provider-limit states say what happened and what comes
   await page.close();
   page = await open('blocked');
   await tab(page,'Needs you');
-  const item = page.locator('.desk-case').first();
-  assert.match(await item.locator('.need-summary').innerText(),/^The last review rejected it/);
+  const item = await openNeed(page);
+  assert.match(await item.locator('.need-summary').first().innerText(),/^The last review rejected it/);
   await offersInChat(item,'Dismiss');
   body = await detail(page,'format json','Needs you');
   await body.getByRole('tab',{name:'Evidence'}).click();
@@ -708,11 +794,10 @@ test('a worker waiting for approval says what it asks under Needs you and shows 
   if (skip()) return t.skip(skip() as string);
   const page = await open('approval');
   await tab(page,'Needs you');
-  const item = page.locator('.desk-case').first();
-  assert.equal(await item.locator('.need-summary').innerText(),'Developer on #24 asks to run a command.');
+  const item = page.locator('.desk-request').first();
+  assert.match(await item.innerText(),/Developer on #24 asks to run a command\./);
   assert.equal(await item.getByRole('button',{name:'Approve'}).count(),0,'the line never approves blind');
-  await item.getByRole('button',{name:/^View (ticket|goal)$/}).click();
-  const body = page.locator('#sheet-body');
+  const body = await openNeed(page,item);
   const command = body.locator('.approval .command').first();
   await command.waitFor();
   // The exact command, whole: monospace, wrapped, not clipped. It is answered in the superagent chat or the worker terminal.
@@ -798,7 +883,7 @@ test('unavailable sources show a warning, and a project in the address shows onl
   await tab(page,'Now');
   assert.equal(await page.locator('#now-running [data-desk-row]').count(),0);
   await tab(page,'Projects');
-  assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').innerText(),/rust-workbench\s+idle/);
+  assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').innerText(),/^rust-workbench$/);
   await page.goto(base+'/#running');
   await page.locator('.desk-metric.live').waitFor();
   assert.equal(Number(await page.locator('.desk-metric.live strong').innerText()),await page.locator('#now-running [data-desk-row]').count());
@@ -835,14 +920,48 @@ for (const width of [1440,390]) test(`work in progress answers, per running goal
     const r1 = await read('r1');
     assert.deepEqual({...r1,time:undefined},{ticket:'#8',stage:'Developer working',who:'Developer · gpt-6.2-sol',time:undefined,spend:'$0.42'});
     assert.match(r1.time,/^\d+ min/);
-    assert.deepEqual({...await read('r2'),time:undefined},{ticket:'#17',stage:'Developer repairing (round 1)',who:'Developer',time:undefined,spend:'$1.50'});
+    assert.deepEqual({...await read('r2'),time:undefined},{ticket:'#17',stage:'Developer repairing (repair 1)',who:'Developer',time:undefined,spend:'$1.50'});
     const multi = await read('m1');
     assert.deepEqual([multi.ticket,multi.stage,multi.who,multi.spend],['Goal','#21 Check 2 of 3 running','#21 Runner','None recorded']);
     assert.match((await read('w1')).stage,/^Waiting for provider limit, resumes ~\d\d:\d\d$/);
     assert.equal((await read('w1')).who,'Nobody: it waits');
     assert.equal(await section.locator('[data-desk-row="r1"] .desk-cell-spend .desk-cell-value').getAttribute('title'),
-      '42,000 tokens / $0.42 (estimated) · 1 run in flight');
+      '42,000 tokens / $0.42 (estimated) · 1 run not finished');
     assert.equal(await overflow(page),0);
     await shot(page,`work-in-progress-${width}`);
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) test(`a ticket's page says why its spend differs from the one on Now at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const spent = (tokens:number,usd:number) => ({tokens,input:tokens,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd,
+    unknownCost:0,unpriced:0,unpricedModels:[],usageStatus:'complete' as const,costStatus:'complete' as const});
+  const snapshot = structuredClone(states['phone-run']!), goal = snapshot.running.find(item=>item.id==='phone-run')!, started = goal.outcomes.find(item=>item.ticket?.label==='#101')!;
+  const only = {...structuredClone(goal),id:'only',title:'One ticket',outcomes:[structuredClone(goal.outcomes.find(item=>item.ticket?.label==='#102')!)]};
+  const fresh = {...structuredClone(only),id:'fresh',title:'Nothing yet'};
+  goal.spend = spent(90_000,0.9);started.spend = {spend:spent(50_000,0.5),repairs:[]};
+  only.spend = spent(70_000,0.7);delete only.outcomes[0]!.spend;delete fresh.spend;delete fresh.outcomes[0]!.spend;
+  snapshot.running.push(only,fresh);
+  const page = await open('phone-run',{width,height:900,mobile:width<1024,snapshot});
+  try {
+    const read = async(id:string,ticket?:string) => {
+      await page.goto(base+'/?'+new URLSearchParams({fresh:id+ticket})+'#detail='+id+(ticket?'&ticket='+encodeURIComponent(ticket):''));
+      const section = page.locator('.desk-context-section',{has:page.locator('summary',{hasText:/^Spend/})});
+      await section.waitFor();
+      if (await section.getAttribute('open')===null) await section.locator('summary').click();
+      assert.equal(await overflow(page),0);
+      if (id==='phone-run'&&ticket) await shot(page,`dashboard-${width}-ticket-spend`);
+      return [...await section.locator('li').allInnerTexts(),...await section.locator('p').allInnerTexts()].map(line=>line.replace(/\s+/g,' '));
+    };
+    assert.match(await page.locator('[data-desk-row="phone-run"]').innerText(),/\$0\.90/);
+    assert.deepEqual(await read('phone-run',started.key),['Whole goal · 90,000 tokens / $0.90 (estimated)','This ticket · 50,000 tokens / $0.50 (estimated)',
+      'Now shows the whole goal, which also counts planning, the other tickets and the final review.']);
+    assert.deepEqual(await read('phone-run',goal.outcomes.find(item=>!item.spend)!.key),['Whole goal · 90,000 tokens / $0.90 (estimated)',
+      'Nothing recorded for this ticket itself yet. Now shows the whole goal, which also counts planning, the other tickets and the final review.']);
+    assert.deepEqual(await read('phone-run'),['Whole goal · 90,000 tokens / $0.90 (estimated)','#101 · 50,000 tokens / $0.50 (estimated)',
+      'The whole goal also counts planning and the final review, which belong to no ticket.']);
+    assert.deepEqual(await read('only'),['Whole goal · 70,000 tokens / $0.70 (estimated)',
+      'Nothing recorded for this ticket itself yet. Now shows the whole goal, which also counts planning and the final review.']);
+    assert.deepEqual(await read('fresh'),['No spend recorded for this goal yet. A daily budget also counts the other work of that day.']);
   } finally {await page.close();}
 });

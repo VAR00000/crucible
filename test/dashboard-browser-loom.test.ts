@@ -6,8 +6,8 @@ import {test} from 'node:test';
 import type {Locator,Page} from 'playwright-core';
 import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {arrangement} from '../tools/dashboard/view.js';
-import {pipelineBundles,timelineBundles,timelineThread} from '../tools/dashboard/loom.js';
-import {detail,fixture,nextDashboardPoll,now,open,resizeDashboard,shot,skip,states} from './dashboard-browser-fixture.ts';
+import {timelineBundles,timelineThread} from '../tools/dashboard/loom.js';
+import {fixture,nextDashboardPoll,now,open,resizeDashboard,shot,skip,states} from './dashboard-browser-fixture.ts';
 
 const GRID='crucible-dashboard-grid';
 const usual=['ticket','project','status','role','activity','updated','spend'];
@@ -255,7 +255,7 @@ test('a column is dragged to a new place, keeps its values and its sort, and an 
     await drag(running,'role','project');
     const moved=['ticket','role','project','status','activity','updated','spend'];
     assert.deepEqual(await headings(page,running),moved);
-    assert.deepEqual(await headings(page,'#now-needs'),moved.slice(0,-1),'every table follows');
+    assert.deepEqual(await headings(page,'#now-queued'),moved.slice(0,-1),'every table follows');
     const upright=async()=>{
       for(const [index,key] of usual.entries())assert.deepEqual((await cell(key).allInnerTexts()).length,values[index]!.length);
       assert.deepEqual(await cell('role').allInnerTexts(),values[usual.indexOf('role')]);
@@ -291,11 +291,11 @@ test('a column is dragged to a new place, keeps its values and its sort, and an 
     await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:'History'}).click();
     const history='.desk-queue';
     await page.locator(history+' [data-desk-row]').first().waitFor();
-    assert.deepEqual(await headings(page,history),moved.slice(0,-1));
+    assert.deepEqual(await headings(page,history),['ticket','project','status','updated'],'its own four columns, in the same order');
     const sorted=()=>page.locator(history+' th[aria-sort]').evaluateAll(nodes=>nodes.map(node=>[(node as HTMLElement).dataset.column,node.getAttribute('aria-sort')]));
     assert.deepEqual(await sorted(),[['ticket','ascending']],'the sort saved before the update holds');
     await drag(history,'updated','status');
-    assert.deepEqual(await headings(page,history),['ticket','role','project','updated','status','activity']);
+    assert.deepEqual(await headings(page,history),['ticket','project','updated','status']);
     assert.deepEqual(await sorted(),[['ticket','ascending']],'a drag does not sort');
     await page.locator(history+' [data-column=updated] .desk-sort').click();
     assert.deepEqual(await sorted(),[['updated','descending']]);
@@ -342,50 +342,18 @@ test('the Layout panel moves sections and columns, and Reset layout touches noth
   }
 });
 
-test('the threads of a ticket’s pipeline join its reached steps, move, stand still with reduced motion and end with the panel (#1234)',async t=>{
+test('a sort saved by a column that History no longer has goes back to newest first (#1234)',async t=>{
   if(skip())return t.skip(skip() as string);
-  for(const [count,most] of [[2,1],[3,3],[6,6]] as const){
-    const ys=Array.from({length:count},(_,index)=>24+index*70), bundles=pipelineBundles(ys);
-    assert.equal(bundles.length,most);
-    for(const bundle of bundles)for(let index=0;index<bundle.threads;index++)for(const time of [undefined,0,77.7]){
-      const {start,curves}=timelineThread(bundle,index,ys,30,time), points=[start,...curves.map(curve=>curve.slice(4))];
-      assert.deepEqual([points[0],points.at(-1)],[[30,ys[bundle.from]],[30,ys[bundle.to]]]);
-      for(const [x] of points)assert.ok(x!>=1&&x!<=30,'inside the gutter');
-    }
-  }
-  for(const width of [390,1440]){
-    const errors:string[]=[],page=await open('parallel-review',{width,mobile:width===390,errors});
-    try{
-      await detail(page,'Keep the export header stable');
-      const threads=page.locator('.desk-lanes.woven > .loom-pipeline');
-      await threads.waitFor();
-      await page.clock.runFor(300);
-      // Every dot of the picture is at the middle of its step's marker.
-      const off=await threads.evaluate(node=>{
-        const canvas=node as HTMLCanvasElement, frame=canvas.getBoundingClientRect(), scale=canvas.width/frame.width, pen=canvas.getContext('2d')!;
-        return [...document.querySelectorAll('.desk-lanes .desk-step:not([data-marker=unreached]) .desk-marker')].map(marker=>{
-          const box=marker.getBoundingClientRect();
-          return [box.left+box.width/2-frame.left,box.top+box.height/2-frame.top].map(value=>Math.round(value*scale));
-        }).filter(([x,y])=>pen.getImageData(x!,y!,1,1).data[3]!<100).length;
-      });
-      assert.equal(off,0);
-      const before=await picture(threads);
-      await page.clock.runFor(1_200);
-      const after=await picture(threads);
-      assert.notEqual(after,before,'they move, also inside the sheet of a phone');
-      await page.emulateMedia({reducedMotion:'reduce'});
-      await page.clock.runFor(200);
-      const still=await picture(threads);
-      await page.clock.runFor(1_200);
-      assert.equal(await picture(threads),still,'reduced motion');
-      await shot(page,'loom-pipeline-'+width);
-      const kept=await threads.elementHandle();
-      await page.emulateMedia({reducedMotion:'no-preference'});
-      await page.getByRole('tab',{name:'Overview'}).or(page.getByRole('tab').nth(1)).first().click();
-      const gone=await kept!.evaluate(node=>(node as HTMLCanvasElement).toDataURL());
-      await page.clock.runFor(1_200);
-      assert.equal(await kept!.evaluate(node=>(node as HTMLCanvasElement).toDataURL()),gone,'nothing is drawn for a closed pipeline');
-      assert.deepEqual(errors,[]);
-    }finally{await page.close();}
-  }
+  const page=await open('busy',{width:1440,snapshot:eventful()});
+  try{
+    await page.evaluate(key=>localStorage.setItem(key,JSON.stringify({sort:'role',descending:false})),GRID);
+    await page.reload();
+    await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:'History'}).click();
+    await page.locator('.desk-queue [data-desk-row]').first().waitFor();
+    assert.deepEqual(await page.locator('.desk-queue th[aria-sort]').evaluateAll(nodes=>nodes.map(node=>[(node as HTMLElement).dataset.column,node.getAttribute('aria-sort')])),
+      [['updated','descending']]);
+    const times=await page.locator('.desk-queue [data-desk-row] time').evaluateAll(nodes=>nodes.map(node=>(node as HTMLTimeElement).dateTime));
+    assert.ok(times.length>1);
+    assert.deepEqual(times,[...times].sort().reverse());
+  }finally{await page.close();}
 });

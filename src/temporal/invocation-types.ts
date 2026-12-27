@@ -17,7 +17,7 @@ import type {Project} from '../project/project.ts';
 import type {BackendSelection} from '../agents/backend-config.ts';
 import type {RecoveryReaderBinding} from '../checks/recovery-evidence.ts';
 import type {Assignment} from '../state/assignments.ts';
-import type {AggregateOutcomeEvidence} from './goal-preparation.ts';
+import type {AggregateReviewOutcome} from './goal-preparation.ts';
 import type {LivePatch} from './live-patches.ts';
 import type {TicketIntegrationGroup,TicketIntegrationMember,TicketIntegrationStep,IntegrationUpdate} from './ticket-integration.ts';
 import type {RepairKinds,LoopController} from '../work/loop-controller.ts';
@@ -33,7 +33,7 @@ export type {PauseAcknowledgement} from '../contracts/record-types.ts';
 
 export interface InvocationActivities {
   executeInvocation(invocation:Invocation,cost?:CostAdmission):Promise<Pick<InvocationOutcome,
-    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'|'remoteWriterFallback'|'launchFailure'>>;
+    'state'|'directory'|'exitCode'|'failure'|'failureCode'|'stopRequested'|'model'|'verificationTiming'|'execution'|'checkContention'|'buildSteps'|'remoteWriterFallback'|'launchFailure'|'projectProblem'>>;
   stopInvocation(invocation:Invocation,holdRecoveredVerifier?:true):Promise<void|'unstarted'|'stopped'>;
 }
 
@@ -57,7 +57,7 @@ export type TransportCause='Codex connection failed'|'Codex connection closed';
 
 export interface VerifierTransportFailure {cause:TransportCause;invocation:string;directory:string;session?:string}
 
-export interface Verification {correctable?:true;/** The answer was no readable JSON, also after the same session was asked again (#1236). */unstructured?:true;vanished?:true;candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
+export interface Verification {correctable?:true;/** The answer was no readable JSON, also after the same session was asked again (#1236). */unstructured?:true;vanished?:true;/** No reviewer of this candidate ever started. */unstarted?:true;projectProblem?:InvocationOutcome['projectProblem'];candidate?:string;base:string;transportPolicyHash?:string;pass:boolean;status:'passed'|'rejected'|'unavailable';findings:string[];evidence:string[];followUps?:string[];directory:string;verdictSha256?:string;structuredBlockers?:boolean;resultFingerprint?:string;failureCode?:typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof RECOVERED_VERIFIER_PAUSED;resumeCondition?:string;
   ticketCriteria?:TicketCriterionEvidence[];
   /** Compact rejecting verdicts in the order their findings and evidence appear. */
   verdictReferences?:SourceVerdictReference[];
@@ -69,7 +69,15 @@ export interface Verification {correctable?:true;/** The answer was no readable 
   /** The Runner?s merge with the moved target needs repair. */
   reconciliation?:true;
   outsideContribution?:true;
+  /** The candidate rewrites a recorded rule that neither the plan nor the owner named (#1252). Only the reading Activity sets it. */
+  unplannedRule?:true;
   findingSummaries?:string[];
+  /** The Developer reported that a program, service or access is missing (#1244). */
+  externalWait?:true;
+  /** The passages of the ticket that the Developer reported as contradicting each other. */
+  conflicts?:string[];
+  /** The recorded invariant, by ID or number, that a passage in `conflicts` comes from. */
+  conflictRules?:Record<string,string>;
   /** The outcome waits in its workflow for the owner instead of ending. */
   ownerHold?:OwnerHold;
   /** The Verifier's class and repeat notes on its findings. */
@@ -87,11 +95,18 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   publication?:true;
   /** Set when Re-check is not offered: the reviewer refused the same verdict again and nothing it reads has changed. */
   recheckWithheld?:true;
+  /** The Developer stopped because something outside the code is missing: Re-check runs it again on its own work (#1244).
+   * With `conflicts` the owner says by it that neither passage changes, because the cause lay outside the ticket. */
+  goOn?:true;
   checkSetup?:true;
+  /** What has to be put right outside the ticket: known since an earlier stop, and the check still fails that way on the base too. */
+  outside?:string;
+  /** It is a file of this repository on the target branch, as the Orchestrator said. */
+  inRepository?:true;
   /** Names this wait, so an answer can only settle the question it was given for. */
   id?:string;
   /** The Orchestrator's one question with its suggested answers; the chosen answer is applied as the amendment. */
-  ask?:{question:string;suggestions:TriageSuggestion[];why?:string;review?:RulingReview;ruleCard?:OwnerRuleCard;failedAnswer?:{id:string;reason:string}};
+  ask?:{question:string;suggestions:TriageSuggestion[];why?:string;review?:RulingReview;ruleCard?:OwnerRuleCard;failedAnswer?:{id:string;reason:string};outside?:string;inRepository?:true};
   autoApply?:TriageAutoApplyDecision;
   /** The finding class the hold is about, so an owner ruling restarts its count. */
   class?:string;
@@ -100,7 +115,11 @@ export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
   narrowing?:NarrowingEvidence;
   narrowingRequest?:NarrowingRequest;
   contradiction?:LedgerView['contradicted'];
-  findings?:string[]}
+  findings?:string[];
+  /** The passages of the ticket that contradict each other. The owner says which one holds. */
+  conflicts?:string[];conflictRules?:Record<string,string>;
+  /** The answer to the same contradiction before, which left both passages in place. */
+  lastAnswer?:string}
 
 /** Only workflows started before 1.4.3 carry these (#970): the dry run of the removed triage.autoApply setting. */
 export interface TriageAutoApplyDecision {wouldApply:boolean;reason:string}
@@ -127,11 +146,11 @@ export interface Team extends ResultBrief {directory:string;workspaceRoot?:strin
 
 export interface AssignmentRequest {base:string;assignments:Assignment[]}
 
-export type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateOutcomeEvidence[]};blocked?:true};
+export type GoalPrerequisites={aggregate?:{manifest:GoalManifest;key:string;outcomes:AggregateReviewOutcome[]};blocked?:true};
 
 export interface Review {/** Patch ids the preparing Activity decided: a late check of one reads this recorded input and never calls patched(), whose answer in a replaying activation is false (#920). */
   livePatches?:readonly LivePatch[];/** The Verifier's input supplies a scoped invariant, so verification narrows it to the candidate (#760). */
-  scopedInvariants?:true;/** The project has a REVIEW.md at the base commit; the Verifier receives it at review time. */reviewGuide?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateOutcomeEvidence[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
+  scopedInvariants?:true;/** The project has a REVIEW.md at the base commit; the Verifier receives it at review time. */reviewGuide?:true;checkSuggestionTicket?:Pick<LedgerLocation,'state'|'intake'|'key'>;deterministicGate?:true;candidateChecksBase?:string;ticket?:{intake:string;key:string};validationOwner?:InvocationLocation;concurrentDelivery?:true;goalPublication?:boolean;goalPrerequisites?:GoalPrerequisites;aggregate?:{manifest:GoalManifest; key:string; outcomes:AggregateReviewOutcome[]};temporalRoute?:{state:string;admission:'temporal';attempt:string};ownerResponseTimeoutMs?:number;invocation:Invocation;base:string;checks?:Invocation[];project?:Project;repair?:boolean;deliver?:boolean;priorOwners?:Invocation[];sourceContribution?:boolean;contributionLead?:string;team?:Team;narrowingRounds?:number;narrowed?:NarrowedTicket;
   /** What the owner's answers and amendments add to the ticket, for the final review of its goal. */
   amendments?:string[];
   targetSatisfaction?:true;preflightDecision?:DecisionRecord;initialLedgerView?:LedgerView;
@@ -172,6 +191,8 @@ export interface RepairAttempt {
 }
 
 export interface InvocationOutcome {
+  /** Why a named work item could not be read. */
+  issueError?:string;
   gateFirst?:true;
   stopRequested?:true;
   ciChecks?:CiReceipt[];
@@ -189,6 +210,8 @@ export interface InvocationOutcome {
   remoteWriterFallback?:string;
   /** Why no try of this launch started its role; the state is then interrupted. */
   launchFailure?:string;
+  /** That reason is something only the owner can repair (the project's folder or settings), so another try does not help: what has to be true first (an older worker says only that). */
+  projectProblem?:true|string;
   authoredCandidate?:string;repairKinds?:RepairKinds;contribution?:{key:string;dependencies:string[];base?:string};contributionNotes?:string[];rebuttal?:true;output?:string;failurePrint?:FailurePrint;aggregate?:FinalReviewResult;state:string;exitCode?:number;directory:string;execution?:Invocation;model?:ModelChoice;verificationModel?:ModelChoice;verificationTiming?:VerificationTiming;failure?:string;failureCode?:string;contributions?:InvocationOutcome[];verification?:Verification;verifierTransportFailures?:VerifierTransportFailure[];unconfirmedVerifierStop?:true;checks?:CheckObservation[];repairs?:number;repairHistory?:{attempts:RepairAttempt[];omitted:number};delivery?:Delivery;integrationChecks?:CheckObservation[];amendment?:{source:string;revision:number;instructions:string[]};assignment?:{effect:'change';phase:'Contributed';candidate:string;base:string;integrated?:true};assignmentRequests?:AssignmentRequest;requiredVerification?:boolean}
 
 export interface PassedCheckReview {verifier:Invocation;verification:Verification;model?:ModelChoice;followUps?:string[];secondOpinion?:string;firstPassVerifiersCompleted?:number}
@@ -215,6 +238,8 @@ export interface TicketRun {
   review:Review|undefined;
   observation:InvocationOutcome|undefined;
   amendments:Amendments;
+  /** How many amendments there were when the owner was last asked which of two contradicting passages holds. */
+  conflictAskedAt?:number;
   preserveRecoveryInput:boolean;
   goalManaged:boolean;
   ticketState:TicketState;
@@ -234,6 +259,10 @@ export interface TicketRun {
   reviewNotes?:Set<string>;
   /** What a failing check said on the old version, so that it runs there once and not after every repair (#1181). */
   oldVersion?:{key:string;result?:{passed:true}|{passed:false;print?:FailurePrint}};
+  /** What the last question said has to be put right outside the ticket, and the check that failed then with what it said. */
+  outside?:{check:string;text:string;inRepository?:true;print?:FailurePrint};
+  /** The check of this attempt fails the same way on the old version. */
+  failsBefore?:boolean;
   explicitPause:boolean;
   controlRevision:number;
   pauseAfterOperation:boolean;
@@ -273,6 +302,8 @@ export interface TicketRun {
   rejectedAttempt:RejectedAttempt|undefined;
   repairHistory:RepairAttempt[];
   attemptSequence:number;
+  /** An attempt of this ticket handed in a change. */
+  changedWork?:true;
   interrupted:InvocationOutcome|undefined;
   activeView:Pick<Invocation,'id'|'directory'>|undefined;
   activeRecoveredVerifier:Invocation|undefined;

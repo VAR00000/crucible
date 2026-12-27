@@ -1720,6 +1720,25 @@ test('setup with an Azure DevOps project checks the Azure CLI, its extension and
   assert.doesNotMatch(lines, /FAIL \| GitHub/, 'GitHub is not needed then');
 });
 
+test('setup says that a tracker is away instead of asking for a sign-in (#195)', async t => {
+  for (const [answer, name, refused, error] of [
+    ['example/project', 'GitHub', ['gh auth status', 'gh api'], 'error connecting to api.github.com\ncheck your internet connection'],
+    ['https://dev.azure.com/acme/Shop', 'Azure DevOps', ['az devops project'], "ProxyError: HTTPSConnectionPool(host='dev.azure.com')"],
+  ] as const) {
+    const f = fixture(t), run = f.system.run!;
+    let said:string = error;
+    f.system.run = (command, args, ...rest) => refused.some(start => [command, ...args].join(' ').startsWith(start))
+      ? {ok: false, text: '', error: args[0] === 'auth' ? 'The token in GH_TOKEN is invalid.' : said} : run(command, args, ...rest);
+    writeFileSync(f.answerFile, `Q11: ${answer}\n`);
+    assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1);
+    assert.match(f.output.join('\n'), new RegExp(`FAIL \\| ${name} sign-in \\| ${name} can't be reached right now`));
+    said = 'HTTP 401: Bad credentials';
+    f.output.length = 0;
+    assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1);
+    assert.match(f.output.join('\n'), new RegExp(`FAIL \\| ${name} sign-in \\| Run (?:gh auth|az) login`));
+  }
+});
+
 const expectedSetupModels = {
   codex: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
   copilot: {default: testModel.modelId, developer: testModel.modelId, verifier: 'gpt-6.2-astra', rulingReview: 'gpt-6.2-astra'},
@@ -2704,24 +2723,25 @@ test('setup refuses agent runners named by process inventory without a worker re
   mkdirSync(join(f.root, 'src'));
   writeFileSync(join(f.root, 'src', 'cli.ts'), '');
   writeFileSync(join(f.root, 'package.json'), '{"name":"crucible"}');
-  f.system.processes = () => [{pid: 1234, created: '42',
+  f.system.processes = () => [{pid: 99991234, created: '42',
     commandLine: `"${process.execPath}" "${join(f.root, 'src', 'native-job-runner.ts')}"`}];
   assert.equal(await f.run(['setup', '--yes', '--use-existing']), 1);
-  assert.ok(f.output.some(line => line.includes('Running process PID 1234')));
+  assert.ok(f.output.some(line => line.includes('Running process PID 99991234')));
   assert.ok(!f.calls.some(call => /^npm (ci|run build)/.test(call)));
 });
 
 test('setup builds with unreadable processes and reports the incomplete inspection once', async t => {
   const f = fixture(t);
+  // Numbers no real process has: setup leaves its own process out, and once that was 1232.
   f.system.processes = () => [
-    {pid: 1231, created: '42', commandLine: null, executable: null, cwd: null},
-    {pid: 1232, created: '42', commandLine: 'service.exe', executable: '', cwd: null},
-    {pid: 1233, created: '42', commandLine: `node "${join(f.base, 'missing.mjs')}"`, executable: process.execPath, cwd: f.base},
+    {pid: 99991231, created: '42', commandLine: null, executable: null, cwd: null},
+    {pid: 99991232, created: '42', commandLine: 'service.exe', executable: '', cwd: null},
+    {pid: 99991233, created: '42', commandLine: `node "${join(f.base, 'missing.mjs')}"`, executable: process.execPath, cwd: f.base},
   ];
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
   const notes = f.output.filter(line => /could not fully inspect/i.test(line));
   assert.deepEqual(notes, [`Could not fully inspect 2 ${windows ? 'Windows ' : ''}processes.`]);
-  assert.doesNotMatch(f.output.join('\n'), /Running process PID 123[1-3]/);
+  assert.doesNotMatch(f.output.join('\n'), /Running process PID 9999123[1-3]/);
   assert.ok(f.calls.includes('npm ci'));
   assert.ok(f.calls.includes('npm run build'));
 });
@@ -2742,20 +2762,20 @@ test('setup refuses an external invocation launcher after its worker has exited'
     enumerations++;
     const external = {created: '42', executable: process.execPath, cwd: f.base};
     return [
-      {...external, pid: 1231, commandLine: `"${process.execPath}" "${launch}"`},
-      {...external, pid: 1232, commandLine: `"${process.execPath}" "${runner}"`, cwd: null},
-      {...external, pid: 1233, commandLine: null, executable: join(alias, 'program.exe'), cwd: null},
-      {...external, pid: 1234, commandLine: null, executable: null, cwd: alias},
-      {...external, pid: 1235, commandLine: `program.exe --input="${join(alias, 'src', 'cli.ts')}"`, executable: null, cwd: null},
-      {...external, pid: 1236, commandLine: null},
-      {...external, pid: 1237, commandLine: 'program.exe', cwd: f.root + '-sibling'},
+      {...external, pid: 99991231, commandLine: `"${process.execPath}" "${launch}"`},
+      {...external, pid: 99991232, commandLine: `"${process.execPath}" "${runner}"`, cwd: null},
+      {...external, pid: 99991233, commandLine: null, executable: join(alias, 'program.exe'), cwd: null},
+      {...external, pid: 99991234, commandLine: null, executable: null, cwd: alias},
+      {...external, pid: 99991235, commandLine: `program.exe --input="${join(alias, 'src', 'cli.ts')}"`, executable: null, cwd: null},
+      {...external, pid: 99991236, commandLine: null},
+      {...external, pid: 99991237, commandLine: 'program.exe', cwd: f.root + '-sibling'},
     ];
   };
   assert.equal(await f.run(['setup', '--yes', '--use-existing']), 1);
   // One look names every user. Linux looks four times more, since a helper that setup left behind ends within moments (#1116).
   assert.equal(enumerations, process.platform === 'linux' ? 5 : 1);
-  for (const pid of [1231, 1232, 1233, 1234, 1235]) assert.match(f.output.join('\n'), new RegExp(`PID ${pid}`));
-  assert.doesNotMatch(f.output.join('\n'), /PID 123[67]/);
+  for (const pid of [99991231, 99991232, 99991233, 99991234, 99991235]) assert.match(f.output.join('\n'), new RegExp(`PID ${pid}`));
+  assert.doesNotMatch(f.output.join('\n'), /PID 9999123[67]/);
   assert.ok(!f.calls.some(call => /^npm (ci|run build)/.test(call)));
 });
 
@@ -3046,6 +3066,8 @@ test('crucible pause disables autostart and stops the Factory, and resume revers
   // The fixture's stopFactory always reports a worker and dashboard; a real second stop finds them already stopped.
   f.system.stopFactory = async () => { f.calls.push('stop factory'); return []; };
   assert.equal(await f.run(['pause']), 0, f.output.join('\n'));
+  assert.equal(await f.run(['pause', '--json']), 0, f.output.join('\n'));
+  assert.equal(typeof JSON.parse(f.output.at(-1)!).summary, 'string', 'a chat reads it as data (portal fault 307)');
   assert.equal(JSON.parse(readFileSync(join(f.state, 'factory-pause.json'), 'utf8')).since, record.since);
   assert.match(f.output.join('\n'), /already paused/);
   f.output.length = 0;
@@ -3105,6 +3127,25 @@ test('doctor --fix during a pause leaves autostart and the worker off until resu
   f.system.fixWorker = async () => true;
   assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
   assert.ok(!off());
+});
+
+test('resume starts a worker for another state that holds a kept request, also when none ran there before the pause', async t => {
+  const f = fixture(t);
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const other = join(f.state, '..', 'other-state'), repo = join(other, 'repo');
+  mkdirSync(repo, {recursive: true});
+  const store = new FactoryStore(join(other, 'factory.sqlite'));
+  try {
+    store.registerProject({id: 'other', repo, target: 'main', checks: []});
+    const intake = store.createIntake('other', 'Use JSON.');
+    assert.equal(await f.run(['pause', '--state', other]), 0, f.output.join('\n'));
+    store.updateIntake(intake.id, intake.revision, {waitsForResume: true});
+  } finally { store.close(); }
+  const started: string[] = [];
+  f.system.worker = () => ({running: false, canStart: true, intake: 'x'}) as never;
+  f.system.fixWorker = async profile => { started.push(profile.state); return true; };
+  assert.equal(await f.run(['resume']), 0, f.output.join('\n'));
+  assert.ok(started.some(state => samePath(state, other)), started.join(', '));
 });
 
 test('a connected superagent chat cannot run installation-wide pause, resume or uninstall --stop-only (#60)', async t => {

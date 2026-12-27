@@ -9,7 +9,6 @@ import {fileURLToPath} from 'node:url';
 import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/checks/environments.ts';
 import {probeRefusal} from '../src/checks/env-cli.ts';
 import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project/project.ts';
-import {routeSuggestion} from '../src/work/intake-workflow.ts';
 import {checkEnvironment, escapedDefectNote, escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
 import {setupCheckResults} from '../src/checks/setup-checks.ts';
 
@@ -236,12 +235,7 @@ test('the environment check wrapper probes first and marks an unreachable enviro
   assert.equal(environmentUnavailableOutput(unreachable.stdout + 'a later line\n'), false, 'only the last line counts');
 });
 
-test('naming the investigation route opts out of the route suggestion', () => {
-  const intake = (text: string) => ({messages: [{role: 'user' as const, content: text}]});
-  const environments = parseEnvironments([profile()]);
-  assert.equal(routeSuggestion(intake('investigation: the test tenant rejects saves'), {environments}).due, false);
-  assert.equal(routeSuggestion(intake('the test tenant rejects saves'), {environments}).due, true);
-  assert.equal(routeSuggestion(intake('this needs investigation'), {}).due, true, 'only a project with environments has the route');
+test('the environments line names each environment, its level and its read tools', () => {
   assert.equal(environmentsLine(undefined), undefined);
   const line = environmentsLine(parseEnvironments([profile({level: 'ask-first'}), profile({name: 'replica', level: 'read-only', tools: [{name: 'psql', kind: 'cli', access: 'read'}]})]))!;
   assert.match(line, /^environments: test \[ask-first\]; replica \[read-only\] read tools: psql \(cli\)\. /);

@@ -14,6 +14,8 @@ export interface AssignmentWait {
   reason:string;
   resumeCondition:string;
   conflicts:string[];
+  /** The recorded invariant, by ID or number, that a passage in `conflicts` comes from. */
+  conflictRules?:Record<string,string>;
   evidence:string[];
 }
 export function fingerprint(job:Job,content:Pick<AssignmentResult,'summary'|'findings'|'evidence'|'authorFeedback'>):string{

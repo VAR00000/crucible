@@ -78,7 +78,9 @@ test('a banner event carries the dashboard warning text and key into the connect
   const worker='No Crucible worker is running for this state. Start it with crucible run.';
   const queue=new WatchQueue(state);
   try{
-    queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[line,worker].map(dashboardBanner)});
+    // The worker is told once it was down for a minute, as the page's bell does.
+    for(const age of [61_000,0])
+      queue.observe({time:new Date(Date.now()-age).toISOString(),complete:true,active:[],uncertain:[],candidates:[line,worker].map(dashboardBanner)});
     const banners=queue.superagents.snapshot(Date.now(),[],false,true).events.map(item=>item.event)
       .filter(event=>event.kind==='banner').sort((a,b)=>a.reason.localeCompare(b.reason));
     assert.deepEqual(banners.map(({reason,detail,warningKey})=>({reason,detail,warningKey})),[
@@ -201,7 +203,8 @@ test('connected chat remembers confirmed sends across restart and retries withou
   assert.match(messages[0]!.text,/^Crucible: banner \(event [^)]+\)\nProject: fixture\nGoal: goal\nTicket: ticket\nReason: First event/);
   assert.ok(messages[0]!.text.includes(`event ${id}`));
   assert.ok(messages[0]!.text.includes('crucible superagent claim '+id+' --as lookout'));
-  assert.ok(messages[0]!.text.includes('crucible superagent answer '+id+' <decision.json> --as lookout'));
+  assert.ok(messages[0]!.text.includes('crucible superagent complete '+id+' --reason "<what you did>" --as lookout'));
+  assert.doesNotMatch(messages[0]!.text,/superagent answer/,'a warning takes no answer');
 
   await delivery.stop();
   queue.close();
@@ -330,7 +333,7 @@ test('the Claude sender builds a headless SendMessage call and reads its tool re
   assert.equal(await run('Delivered to inbox.',explained),'Message held by permission mode.');
 
   // #1016: a sender that is not signed in says so instead of only "exited with code 1".
-  assert.match(await run('signed out')??'',/^Claude Code CLI is not signed in for the sender\. Run claude in a terminal and use \/login/);
+  assert.match(await run('signed out')??'',/^Claude is signed out, so Crucible cannot send messages to the chat\. .*run claude auth login/);
   // A message about signing in that was sent before the CLI failed is not a sign-in failure: a retry could deliver it twice.
   assert.equal(await run('sent, then failed','unused'),'Chat send command exited with code 1.');
 
@@ -508,8 +511,8 @@ test('a reconnect keeps the chat\'s live Claude Code process and an owner comman
 });
 
 /** A connected chat on a fake sender and listing, so a rename is a change of what the listing and the sender accept. */
-function renameFixture(t:import('node:test').TestContext,{listing,accepts,refuse=session=>`Claude Code session ${session} not found.`}:
-  {listing:()=>{id:string;name?:string;names?:string[]}[]|undefined;accepts:()=>string[];refuse?:(session:string)=>string}){
+function renameFixture(t:import('node:test').TestContext,{listing,accepts,fails,refuse=session=>`Claude Code session ${session} not found.`}:
+  {listing:()=>{id:string;name?:string;names?:string[]}[]|undefined;accepts:()=>string[];fails?:()=>string|undefined;refuse?:(session:string)=>string}){
   const state=mkdtempSync(join(tmpdir(),'hf-chat-rename-'));
   const actor={name:'lookout'};
   let now=Date.now();
@@ -517,7 +520,7 @@ function renameFixture(t:import('node:test').TestContext,{listing,accepts,refuse
   const queue=new WatchQueue(state,{autoOwnerWake:false});
   t.mock.method(queue,'verifyHooks',async()=>true);
   const delivery=new WatchDelivery(queue,{now:()=>now,retryMs:100,lookupSessions:async()=>listing(),
-    sendChat:async session=>{sent.push(session);return accepts().includes(session)?undefined:refuse(session);}});
+    sendChat:async session=>{sent.push(session);return accepts().includes(session)?fails?.():refuse(session);}});
   t.after(async()=>{await delivery.stop();queue.close();rmSync(state,{recursive:true,force:true});});
   queue.installSuperagent({...superagentDefaults,name:actor.name,credential:'fixture',tokenHash:hashSuperagentToken('sa_'+'d'.repeat(43)),
     tool:'claude',project:'fixture',events:['banner']},now);
@@ -548,6 +551,26 @@ test('a chat renamed under its session ID is reached under the current name, wit
   f.tick(1000);
   await f.delivery.pump();
   assert.deepEqual(f.sent.slice(2),['New name']);
+});
+
+test('one message without a receipt does not call the chat unreachable, a second one does (portal fault 219)',async t=>{
+  let failure:string|undefined='Claude Code did not confirm delivery.';
+  const f=renameFixture(t,{listing:()=>[{id:'stable-id',name:'day'}],accepts:()=>['day'],fails:()=>failure});
+  f.queue.connectSuperagentChat(f.actor,'day',undefined,'stable-id');
+  const reach=()=>f.queue.superagents.registrations(f.now())[0]!.chat!.failure;
+  f.emit('first');
+  await f.delivery.pump();
+  assert.deepEqual([f.sent.length,reach()],[1,null]);
+  f.tick(61_000);
+  await f.delivery.pump();
+  assert.deepEqual([f.sent.length,reach()],[2,failure],'nothing got through for a minute');
+  // Any other failure says at once that the chat cannot be reached, and a delivery ends it.
+  failure=undefined;f.tick(121_000);
+  await f.delivery.pump();
+  assert.equal(reach(),null);
+  failure='Claude Code SendMessage failed.';f.emit('second');f.tick(1000);
+  await f.delivery.pump();
+  assert.equal(reach(),failure);
 });
 
 test('a listing that already names the renamed chat sends once under the new name',async t=>{
@@ -705,4 +728,31 @@ test('two chats with one name are reported as unreachable with the way out, unti
   await f.delivery.pump();
   assert.deepEqual(f.queue.chatUnreachableLines(),[]);
   assert.equal(f.queue.superagents.registrations()[0]!.chat!.session,'Nightwatch');
+});
+
+test('each chat message names only the commands its event takes, and every question names the list with titles',()=>{
+  const text=(event:Record<string,unknown>)=>{
+    const message=chatMessage({name:'lookout',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
+      event:{id:'e'.repeat(36),time:'2026-01-15T12:00:00Z',project:'sample',goal:'g'.repeat(36),ticket:'#217',reason:'r'.repeat(400),...event} as never});
+    assert.ok(Buffer.byteLength(message)<=1024,`${event.kind}: ${Buffer.byteLength(message)}`);
+    return message;
+  };
+  const list=/Now run crucible superagent resume --as lookout \(it only reads\)\. Then tell the owner the title, question and choices of this event in full, never only an ID\./;
+  for(const event of [{kind:'needs-owner'},{kind:'escalation',superagent:'lookout',relatedEvent:'s'.repeat(36)},{kind:'escalation',superagent:'other',relatedEvent:'s'.repeat(36)},
+    {kind:'escalation',superagent:'lookout',relatedEvent:'s'.repeat(36),reason:'Pick-up deadline missed.'}])assert.match(text(event),list,JSON.stringify(event));
+  // Portal fault 197: a cancelled goal asks nothing.
+  assert.doesNotMatch(text({kind:'goal-ended',state:'cancelled',reason:'Goal cancelled.'}),/superagent (?:claim|answer|complete)/);
+  // Portal fault 180: the end of a goal that did not deliver leads to Run again.
+  const blocked=text({kind:'goal-ended',state:'blocked',reason:'Goal blocked.'});
+  assert.match(blocked,/superagent brief .*command for Run again/);
+  assert.doesNotMatch(blocked,/superagent answer/);
+  assert.match(text({kind:'goal-ended',state:'delivered',reason:'Goal delivered.',commit:'d22e311',verified:true}),/Commit: d22e311\nBuilt, checked and verified[^]*crucible superagent brief e+ --as lookout/);
+  assert.doesNotMatch(text({kind:'goal-ended',state:'delivered',reason:'Goal delivered.'}),/verified/);
+  // Portal fault 119: a budget warning speaks of the request and names the command with its title.
+  const line='Cost budget [2026-12-23/abc] Goal 2b105e9c-1 verifier budget reached 80% of its limit. Goal 2b105e9c-1 is held. Goal 2b105e9c-1 verifier budget reached its limit.';
+  const budget=text(dashboardBanner(line).event);
+  assert.match(budget,/Reason: The request’s verifier budget reached 80% of its limit\./);
+  assert.match(budget,/A request is held\./);
+  assert.doesNotMatch(budget,/Goal 2b105e9c/);
+  assert.match(budget,/for the owner: crucible status --intake 2b105e9c-1 --as lookout/);
 });

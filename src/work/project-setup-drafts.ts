@@ -41,7 +41,7 @@ export async function draftProjectSetup(state:string,project:Project,finding:Dra
       const result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
       const draft=turnReply(result);
       if(!draft||result.pending||result.ready||result.start||result.lastError)
-        throw Error(result.lastError??planningCostHold(store,result)??'The Orchestrator did not return a draft.');
+        throw Error(result.lastError??planningCostHold(store,result)??(result.waitsForResume?'Crucible is paused. The draft is written after crucible resume.':'The Orchestrator did not return a draft.'));
       const directory=join(state,'project-setup-drafts');
       mkdirSync(directory,{recursive:true});
       const file=join(directory,`${intake.id}-${finding.kind}.md`);

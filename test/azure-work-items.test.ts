@@ -223,7 +223,7 @@ test('review of #80: a failed work item type lookup is not remembered, and a hun
   const tracker=openTracker(config,root,{...env,FAKE_AZ_FAIL_ONCE:'workItemTypes:ERROR: Connection reset by peer'})!;
   const first=await tracker.create({title:'t',body:'b'});
   assert.equal(first.ok,false);
-  assert.match(!first.ok?first.reason:'',/az devops invoke --resource workItemTypes failed: ERROR: Connection reset/);
+  assert.match(!first.ok?first.reason:'',/az devops invoke --resource workItemTypes: ERROR: Connection reset/);
   assert.equal((await tracker.create({title:'t',body:'b'})).ok,true,'the next ticket reads the types again');
   const started=Date.now();
   const hung=await openTracker(config,root,{...env,FAKE_AZ_SLEEP_MS:'5000'},{timeoutMs:500})!.checkBinding!();
@@ -279,6 +279,11 @@ test('#933: a ticket shows as formatted text in Azure DevOps, with its links, ta
 
   await open({kind:'parent',value:'12'}).create({title:'t',body:'b'});
   assert.deepEqual(calls().at(-1)!.patch!.at(-1)!.value,{rel:'System.LinkTypes.Hierarchy-Reverse',url:'https://dev.azure.com/acme/_apis/wit/workItems/12'});
+  // A refusal that names no link costs the parent first; the dependency stays.
+  const linksOf=(call:ReturnType<typeof calls>[number])=>call.patch!.filter(op=>op.path==='/relations/-').map(op=>(op.value as {rel:string}).rel.split('.').at(-1));
+  assert.ok((await open(undefined,{FAKE_AZ_FAIL_ONCE:'create:ERROR: TF201036: You cannot add a Child link.'})
+    .create({title:'t',body:'b',dependsOn:[item(3)],parent:{tracker:'azure-devops',id:'9',url:item(9)}})).ok);
+  assert.deepEqual(calls().filter(call=>call.action==='create').slice(-2).map(linksOf),[['Dependency-Reverse','Hierarchy-Reverse'],['Dependency-Reverse']]);
   await open({kind:'area',value:'Shop\\Web'}).create({title:'t',body:'b'});
   assert.equal(field(calls().at(-1),'System.AreaPath'),'Shop\\Web');
   await open({kind:'tag',value:'widgets',inferred:true}).create({title:'t',body:'b'});

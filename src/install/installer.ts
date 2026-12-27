@@ -36,9 +36,10 @@ import {repositoryState} from '../project/startup.ts';
 import {factoryHome, stateOverride} from '../platform/state-home.ts';
 import {quotedArgument} from '../platform/shell-quote.ts';
 import {stateMigrationListingWarnings} from './state-migration.ts';
-import {FactoryStore} from '../store.ts';
+import {FactoryStore, isKeptRequest} from '../store.ts';
 import {ciBranch} from '../checks/ci-check.ts';
 import {parseTrackerConfig,setupTracker,setupTrackerAnswer} from '../project/tracker.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {windowsLongPathWarning} from '../platform/windows-long-paths.ts';
 import {offerHerdrCore,offerTemporalCli,windowsAdmin} from './windows-admin.ts';
 import {commandFile, commandFolder, linuxCommandPrefix, moduleFolder, onPath} from '../platform/command-links.ts';
@@ -83,8 +84,8 @@ const help = [
   '       crucible doctor [--offline | [--deep] [--fix]] [--json]',
   '       crucible update [<version>] [--channel canary|stable] [--check | --dry-run | --list-states] [--verbose] [--json] [--state <directory>]...',
   '       crucible uninstall [--stop-only] [--state <directory>]...',
-  '       crucible pause [--timeout <seconds>] [--state <directory>]...   (the whole installation; goals keep their work)',
-  '       crucible resume [--state <directory>]...',
+  '       crucible pause [--timeout <seconds>] [--json] [--state <directory>]...   (the whole installation; goals keep their work)',
+  '       crucible resume [--json] [--state <directory>]...',
   'Use --install <checkout> to select a specific installation.',
 ].join('\n');
 
@@ -98,7 +99,7 @@ function options(args: string[]) {
   }});
   const [command, release, ...extra] = parsed.positionals;
   const allowed: Record<string, string[]> = {setup: ['yes', 'answers', 'dry-run', 'use-existing', 'separate'],
-    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json', 'verbose'], uninstall: ['stop-only', 'state'], pause: ['timeout', 'state'], resume: ['state']};
+    doctor: ['offline', 'deep', 'fix', 'json'], update: ['list-states', 'state', 'check', 'dry-run', 'channel', 'json', 'verbose'], uninstall: ['stop-only', 'state'], pause: ['timeout', 'state', 'json'], resume: ['state', 'json']};
   const channel = parsed.values.channel;
   const selectedChannel: ReleaseChannel|undefined = channel==='stable' || channel==='canary' ? channel : undefined;
   if (!command || !allowed[command] || extra.length || (release && command !== 'update') ||
@@ -264,15 +265,23 @@ function windowsRows(system: InstallerSystem, profile: Installation, nodeRow: Ro
   ];
 }
 
+const unreachableNote = (service: string) => `${service} can't be reached right now, so the sign-in could not be checked. Check the connection and try again.`;
+
 function azureRows(system: InstallerSystem, tracker: {organization: string; project: string}): Row[] {
   const cli = probe('Azure CLI', () => system.run('az', ['version']).ok, 'Installed.', 'Install Azure CLI (https://aka.ms/azure-cli) and reopen the terminal.');
   const extension = probe('Azure DevOps extension', () => cli.ok && system.run('az', ['extension', 'show', '--name', 'azure-devops']).ok,
     'Installed.', 'Run az extension add --name azure-devops.');
+  let away = false;
   // One read of the project proves the sign-in, the organization and the project's name together.
-  return [cli, extension, probe('Azure DevOps sign-in', () => extension.ok &&
-    system.run('az', ['devops', 'project', 'show', '--project', tracker.project, '--org', tracker.organization, '--output', 'json']).ok,
+  const signIn = probe('Azure DevOps sign-in', () => {
+    if (!extension.ok) return false;
+    const read = system.run('az', ['devops', 'project', 'show', '--project', tracker.project, '--org', tracker.organization, '--output', 'json']);
+    away = !read.ok && serviceUnreachable(read.error??'');
+    return read.ok;
+  },
   `Signed in to ${tracker.organization}.`, `Run az login, or az devops login --org ${tracker.organization}, and check that the project ${tracker.project} exists. ` +
-    'If AZURE_DEVOPS_EXT_PAT is set, az uses that token instead: it needs Project and Team (read) and must not have expired.')];
+    'If AZURE_DEVOPS_EXT_PAT is set, az uses that token instead: it needs Project and Team (read) and must not have expired.');
+  return [cli, extension, away ? {...signIn, note: unreachableNote('Azure DevOps')} : signIn];
 }
 
 /** Crucible needs git --no-lazy-fetch (Git 2.44), newer than what Ubuntu 24.04 ships. */
@@ -306,8 +315,16 @@ function baseRows(system: InstallerSystem, profile: Installation, bundled = prof
     system.platform==='win32'?'Start Herdr and confirm hc ls --json works.':'Confirm that herdr-core ls --json works.');
   const tracker=setupTracker(profile.answers.Q11),github=tracker.type==='github',azure=tracker.type==='azure-devops';
   const gh=probe('GitHub CLI',()=>system.run('gh',['--version']).ok,'Installed.','Install GitHub CLI and reopen the terminal.',github);
-  const ghAuth=probe('GitHub sign-in',()=>gh.ok&&system.run('gh',['auth','status','--hostname','github.com']).ok,
-    'Signed in.','Run gh auth login --hostname github.com.',github);
+  let away=false;
+  const ghSignIn=probe('GitHub sign-in',()=>{
+    if(!gh.ok)return false;
+    if(system.run('gh',['auth','status','--hostname','github.com']).ok)return true;
+    // Without a connection gh auth status calls a good token invalid. Any other command names the real cause.
+    const read=system.run('gh',['api','rate_limit','--hostname','github.com']);
+    away=!read.ok&&serviceUnreachable(read.error??'');
+    return false;
+  },'Signed in.','Run gh auth login --hostname github.com.',github);
+  const ghAuth=away?{...ghSignIn,note:unreachableNote('GitHub')}:ghSignIn;
   const boards=azure?azureRows(system,tracker):[];
   return windowsAdmin(system, [...base,
     docker,compose,engine,...(unattended?[unattended]:[]),hc,running,gh,ghAuth,...boards,
@@ -691,10 +708,12 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   }catch(error){
     rows.push(row('Windows helper',false,(error as Error).message));
   }
+  let workerRunning = false;
   const report = (details: Record<string,unknown> = {}) => {
     const paused = readFactoryPause(profile.state);
     // A 'pausing' record (failed or running pause) leaves the worker and dashboard up, so their failures still show.
-    if (paused?.phase === 'paused') pausedDoctorRows(rows, paused);
+    if (paused?.phase === 'paused') pausedDoctorRows(rows, paused, workerRunning);
+    else if (paused) rows.unshift({...row('Crucible pause', false, 'The pause is not complete, so work can go on. Run crucible pause again, or crucible resume.', false), warning: true});
     if (!opts.json) return table(system, 'Crucible doctor', rows) ? 0 : 1;
     let ownerTokens:string[]|undefined;
     try{ownerTokens=nativeOwnerTokens(profile.state);}
@@ -939,21 +958,24 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   const backend = backendRows(system, bindings, Object.fromEntries(found));
   rows.push(...backend);
   const worker=await check('Worker inspection',()=>system.worker(profile),{running:false,canStart:false});
+  workerRunning = worker.running;
   const canStart = worker.canStart && temporal.namespace && configValid && writable && backend.every(item => item.ok) &&
     rows.filter(item => item.name.startsWith('Herdr')).every(item => item.ok);
   let fixed = true;
   // During a pause the worker stays off too, until crucible resume.
-  const repairWorker = opts.fix && !driftDeclined && worker.intake && readFactoryPause(profile.state)?.phase !== 'paused';
+  const pauseRecord = readFactoryPause(profile.state);
+  const repairWorker = opts.fix && !driftDeclined && worker.intake && !pauseRecord;
   if (repairWorker && canStart && !worker.running) {
     fixed=await check('Worker repair',()=>system.fixWorker(profile,true),false);
   }
-  rows.push(row('Worker', worker.running || canStart&&fixed, worker.detail ?? (worker.running ? 'The matching worker is running.' : canStart ?
+  rows.push(row('Worker', worker.running || canStart&&fixed, worker.detail ?? (worker.running ? 'The matching worker is running.' : pauseRecord && canStart ?
+    'Off while Crucible is paused. It starts with crucible resume.' : canStart ?
     !fixed ? 'The worker could not start. Inspect worker.log and the selected project route.' :
     repairWorker ? 'Started the worker for the selected state.' : 'Ready to start at intake. A new state needs its first project route.' :
     'Verify the worker build, installed dependencies and Temporal.')));
   const workerLog=readWorkerLog(profile.state);
   const lastExit=lastWorkerExit(workerLog.events);
-  rows.push(workerLog.reason
+  rows.push(workerLog.reason&&!(workerLog.absent&&!worker.running)
     ? {...row('Worker log',false,'worker log unreadable: '+workerLog.reason,false),warning:true}
     : row('Worker log',!!lastExit,lastExit??'No worker exit is recorded.',false));
   const serving = !!health && samePath(health.state, profile.state);
@@ -1361,7 +1383,9 @@ function setAutostartEnabled(system: InstallerSystem, profile: Installation, sta
 }
 
 function factoryHost(system: InstallerSystem, profile: Installation, states: string[]): FactoryHost {
-  const actor = 'owner';
+  // The pages name who paused: a superagent acting for the owner is not "you".
+  const actor = system.delegatedOwner ?? 'owner';
+  const stoppedBefore = readFactoryPause(profile.state)?.stopped ?? [];
   const queues = states.map(state => queueControls(state, actor));
   const named = (list: (queue: ReturnType<typeof queueControls>) => {name: string; paused: boolean}[]) =>
     [...new Map(queues.flatMap(queue => list(queue)).map(item => [item.name, item])).values()];
@@ -1380,7 +1404,17 @@ function factoryHost(system: InstallerSystem, profile: Installation, states: str
     async startProcesses() {
       const started: string[] = [];
       // The worker first: a goal's pause and resume are workflow updates that only a worker answers.
-      if (!system.worker(profile).running && await system.fixWorker(profile)) started.push('worker');
+      if (!system.worker(profile).running && await system.fixWorker(profile, false, true)) started.push('worker');
+      // Pause stopped the workers of the other states too. A request kept during the pause needs one, also where none ran before.
+      for (const state of states.filter(item => !samePath(item, profile.state))) {
+        const other = {...profile, state};
+        // One state that cannot start must not keep all the others paused.
+        try {
+          if (!stoppedBefore.includes(`worker (${state})`) && !holdsKeptRequest(state) || system.worker(other).running) continue;
+          if (await system.fixWorker(other, false, true)) started.push(`worker (${state})`);
+          else system.print(`The worker of ${state} did not start. Run crucible doctor.`);
+        } catch (error) { system.print(`The worker of ${state} did not start: ${(error as Error).message}`); }
+      }
       if (!matchesDashboard(await system.health(profile.answers.Q9.port), profile)) {
         const {instance} = await system.startDashboard(profile);
         started.push('dashboard');
@@ -1389,6 +1423,13 @@ function factoryHost(system: InstallerSystem, profile: Installation, states: str
       return started;
     },
   };
+}
+
+function holdsKeptRequest(state: string): boolean {
+  const file = join(state, 'factory.sqlite');
+  if (!existsSync(file)) return false;
+  const store = new FactoryStore(file, {readOnly: true});
+  try { return store.intakes().some(isKeptRequest); } finally { store.close(); }
 }
 
 const factoryTimeoutMs = 5 * 60_000;

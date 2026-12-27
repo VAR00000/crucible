@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Invocation} from './herdr.ts';
-import {RoleProcessKilled,roleKilled} from './role-process.ts';
-import type {BackendBinding} from './backend-config.ts';
+import {RoleProcessKilled,roleGone,roleKilled} from './role-process.ts';
+import type {BackendBinding,CliBackend} from './backend-config.ts';
 import {installNativeSkills} from '../contracts/engineering-skills.ts';
 import {prepareMvpHooks} from '../guard/mvp-native-hooks.ts';
 import {processIdentity} from '../platform/process-identity.ts';
@@ -98,6 +98,10 @@ export class ClaudeStream {
  tasks=new Set<string>();
  result:{subtype:string;isError:boolean;text:string}|undefined;
  error:string|undefined;
+ /** Claude Code tries again by itself for about 3 minutes, and says so. The number of failures in a row that the connection or the provider caused. */
+ failures=0;
+ /** A model has answered. The CLI writes its own messages, such as "Not logged in", under the model `<synthetic>`. */
+ answered=false;
  private session:string;
  constructor(session:string){this.session=session;}
  accept(line:string):Normalized[]{
@@ -116,6 +120,11 @@ export class ClaudeStream {
    if(this.tasks.size)this.result=undefined;
    return [];
   }
+  if(event.type==='system'&&event.subtype==='api_retry'){
+   if(event.error_status===null||event.error_status>=500)this.failures=event.attempt;
+   return [];
+  }
+  if(event.type==='assistant'&&event.message?.model!=='<synthetic>'){this.answered=true;this.failures=0;}
   if(event.type==='assistant'&&Array.isArray(event.message?.content)){
    const content=event.message.content as {type:string;text?:string;id?:string;name?:string;input?:unknown}[];
    const text=content.filter(block=>block.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n');
@@ -191,15 +200,15 @@ export function claudeWorkerArgs(invocation:Invocation,plugin:string,options:{re
   '--name',name];
 }
 
-/** Why a role waits for its provider instead of failing: a usage or rate limit, or (`offline`) a provider it cannot reach. */
-export interface ProviderHold {reason:string;resumeAt?:string;offline?:true}
-/** One wait of a role: how long, and its number in the receipts. */
-export interface ProviderWait {hold:ProviderHold;ms:number;attempt:number}
+/** Why a role waits for its provider instead of failing: a usage or rate limit, (`offline`) a provider it cannot reach, or (`signedOut`) a CLI without a sign-in that works. */
+export interface ProviderHold {reason:string;resumeAt?:string;offline?:true;signedOut?:true}
+/** One wait of a role: how long, its number in the receipts, and for a missing sign-in or a lost connection since when it is missing. */
+export interface ProviderWait {hold:ProviderHold;ms:number;attempt:number;since?:string}
 export class ProviderLimit extends Error {
  readonly wait:ProviderWait;
- constructor(wait:ProviderWait){super((wait.hold.offline?'Provider cannot be reached: ':'Provider usage limit: ')+wait.hold.reason);this.wait=wait;}
+ constructor(wait:ProviderWait){super((wait.hold.signedOut?'Provider sign-in is missing: ':wait.hold.offline?'Provider cannot be reached: ':'Provider usage limit: ')+wait.hold.reason);this.wait=wait;}
 }
-/** What another try does not change: a refused request, a sign-in, a certificate, an answer the provider cut off for its content. */
+/** What waiting for the connection does not change: a refused request, a sign-in, a certificate, an answer the provider cut off for its content. */
 const refusedRequest=/^(?:API Error:? *\(?|unexpected status )4\d\d\b|certificate|\bSSL\b|Incomplete response returned|authentication token|not supported/i;
 const lostConnection=[
  // Claude Code 2.1, after its own retries: "API Error: Connection refused … (ECONNREFUSED)", "API Error: 529 …", "API Error: Connection lost mid-response. …", "Request timed out. …".
@@ -208,6 +217,17 @@ const lostConnection=[
  // Codex 0.166 to 0.180: "stream disconnected before completion: …", "unexpected status 503 Service Unavailable: …", and what it says for a 500 and an overload.
  /^(?:stream disconnected before completion|Connection failed: |(?:unexpected|exceeded retry limit, last) status:? 5\d\d\b|Selected model is at capacity)|currently experiencing high demand/i,
 ];
+/**
+ * What a CLI says when its sign-in is missing or has run out. Claude Code 2.1: "Not logged in · Please run /login", "Failed to authenticate. API
+ * Error: 401 …". Codex 0.180: "unexpected status 401 Unauthorized: …", "Your access token could not be refreshed…". A 403 is no such answer.
+ */
+const missingSignIn=/^(?:Not logged in\b|Invalid API key\b|(?:Failed to authenticate\. )?API Error:? *\(?401\b|unexpected status 401\b|(?:stream disconnected before completion: )?Your (?:access token could not be refreshed|authentication token has expired)\b)/i;
+export function providerSignedOut(text:string):ProviderHold|undefined{
+ const said=text.trim();
+ return missingSignIn.test(said)&&!codexAccountChanged(said)?{reason:said.replace(/\s+/g,' ').slice(0,200),signedOut:true}:undefined;
+}
+/** A running Codex takes over a new sign-in to the same account by itself. For another account it needs a new process, so its role runs again. */
+export const codexAccountChanged=(text:string):boolean=>/since logged out or signed in to another account/i.test(text);
 /** Recognizes a lost connection or a provider that is down, by what the CLI says after its own retries. */
 export function providerOffline(text:string):ProviderHold|undefined{
  const said=text.trim();
@@ -257,10 +277,11 @@ function limitHold(text:string,now:number):ProviderHold{
 }
 /** What Copilot CLI's `session.error` says about a failure. Its kind and status decide, so the wording may change. */
 export interface CopilotFailure {errorType?:string;errorCode?:string;statusCode?:number;message?:string}
-/** Recognizes a limit, a lost connection or a provider that is down in Copilot CLI's `session.error`, which follows its own retries. */
+/** Recognizes a limit, a missing sign-in, a lost connection or a provider that is down in Copilot CLI's `session.error`, which follows its own retries. */
 export function copilotHold({errorType,errorCode,statusCode,message}:CopilotFailure,now=Date.now()):ProviderHold|undefined{
  const said=message??'Copilot CLI gave no reason';
  if(errorType==='rate_limit'||errorType==='quota'&&errorCode!=='billing_not_configured')return limitHold(said,now);
+ if(errorType==='authentication')return {reason:said.replace(/\s+/g,' ').slice(0,200),signedOut:true};
  // Every failed request is a `query`. Without a status none was answered: "Could not connect to …", "… retried 5 times … Failed native model HTTP request: …".
  if(errorType!=='query'||(statusCode===undefined?!/^Could not connect to|\bretried \d+ times|HTTP request/i.test(said):statusCode<500))return;
  return {reason:said.replace(/\s+/g,' ').slice(0,200),offline:true};
@@ -268,7 +289,7 @@ export function copilotHold({errorType,errorCode,statusCode,message}:CopilotFail
 const MAX_PROVIDER_WAITS=8,MAX_OFFLINE_WAITS=24;
 const continueTurn='Continue the assigned turn where you stopped and finish with the required JSON result.';
 /** What a role is told when its session goes on after the wait. */
-export const providerContinuePrompt=(hold:ProviderHold)=>(hold.offline?'The connection to the provider is back. ':'The provider usage limit has reset. ')+continueTurn;
+export const providerContinuePrompt=(hold:ProviderHold)=>(hold.signedOut?'The sign-in to the provider works again. ':hold.offline?'The connection to the provider is back. ':'The provider usage limit has reset. ')+continueTurn;
 /** A Temporal-managed worker needs a fresh control read before it sends another provider turn. */
 export async function authorizeProviderRetry(invocation:Pick<Invocation,'id'|'directory'>,attempt:number,record:(name:string,value:unknown)=>void):Promise<void>{
  const {id,directory}=invocation;
@@ -291,39 +312,56 @@ export async function authorizeProviderRetry(invocation:Pick<Invocation,'id'|'di
   await delay(100);
  }
 }
-/** How long the `turn`-th wait of its kind lasts: until the stated reset plus a minute, else a doubling backoff. A lost connection is tried again soon: a try costs no tokens. */
+/** How long the `turn`-th wait of its kind lasts: until the stated reset plus a minute, else a doubling backoff. A lost connection and a missing sign-in are tried again soon: a try costs no tokens. */
 export function providerWaitMs(hold:ProviderHold,turn:number,now=Date.now()):number{
- if(hold.offline)return Math.min(60_000*2**(turn-1),5*60_000);
+ if(hold.offline||hold.signedOut)return Math.min(60_000*2**(turn-1),5*60_000);
  const stated=hold.resumeAt?Date.parse(hold.resumeAt)-now:NaN;
  return Number.isFinite(stated)?Math.min(Math.max(stated,0)+60_000,6*3600_000):Math.min(15*60_000*2**(turn-1),2*3600_000);
 }
 /** The CLI's own retries on a dead connection take about 3 minutes before it says so. */
 const offlineTryMs=3*60_000;
-/** One role's waits. Limits and lost connections have a count and a backoff each; the receipts number them in one sequence. */
+/** One role's waits. Limits and lost connections have a count and a backoff each; the receipts number them in one sequence. A sign-in is waited for until the owner has renewed it. */
 export class ProviderWaits{
- private limits=0;private connections=0;private attempts=0;
+ private limits=0;private connections=0;private attempts=0;private missing?:{since:string;tries:number;offline?:true};
  private readonly role:{waitsForConnection:boolean;deadlineAt?:()=>number|null};
  constructor(role:{waitsForConnection:boolean;deadlineAt?:()=>number|null}){this.role=role;}
  /** The wait that this failure asks for; undefined when it is none, or when the waits are used up. */
  next(failure:string|ProviderHold|undefined,now=Date.now()):ProviderWait|undefined{
-  const {waitsForConnection,deadlineAt}=this.role,hold=typeof failure==='string'?providerLimit(failure,now)??providerOffline(failure):failure;
+  const {waitsForConnection,deadlineAt}=this.role,hold=typeof failure==='string'?providerLimit(failure,now)??providerSignedOut(failure)??providerOffline(failure):failure;
   if(!hold||hold.offline&&!waitsForConnection)return;
+  if(hold.signedOut){
+   if(this.missing?.offline)this.missing=undefined;
+   this.missing??={since:new Date(now).toISOString(),tries:0};
+   return {hold,ms:providerWaitMs(hold,++this.missing.tries),attempt:++this.attempts,since:this.missing.since};
+  }
+  const since=hold.offline&&this.missing?.offline?this.missing.since:new Date(now).toISOString();
+  this.missing=undefined;
   const turn=hold.offline?++this.connections:++this.limits,ms=providerWaitMs(hold,turn,now);
   if(turn>(hold.offline?MAX_OFFLINE_WAITS:MAX_PROVIDER_WAITS))return;
   // The wait itself does not use up the role's time. Another try past its limit would tell the owner of the limit and not of the lost connection.
   const ends=deadlineAt?.();
   if(hold.offline&&typeof ends==='number'&&now+offlineTryMs>=ends)return;
-  return {hold,ms,attempt:++this.attempts};
+  if(hold.offline)this.missing={since,tries:0,offline:true};
+  return {hold,ms,attempt:++this.attempts,...(hold.offline?{since}:{})};
+ }
+ /** The provider answered. Returns the wait that this ends, when it was one for a sign-in or a connection: until then nobody knows whether the new try works. */
+ answered():number|undefined{
+  if(!this.missing)return;
+  this.missing=undefined;
+  return this.attempts;
  }
 }
 /** Every role of a ticket or a goal waits for a lost connection. A planning turn has a person at the prompt, who can retry it. */
 export const waitsForConnection=(invocation:Pick<Invocation,'agent'|'decisionRole'>):boolean=>!!(invocation.agent||invocation.decisionRole);
 
-/** A usage limit or a lost connection is a wait, not a failure: record it for the dashboard, then wait until the role may go on. */
-export async function waitForProvider(invocation:Pick<Invocation,'id'|'directory'>,provider:'claude'|'copilot',{hold,ms,attempt}:ProviderWait,
+/** What the dashboard reads about a wait. */
+export const waitRecord=(id:string|undefined,provider:CliBackend,{hold,ms,attempt,since}:ProviderWait)=>({id,provider,reason:hold.reason,
+ ...(hold.offline?{offline:true}:{}),...(hold.signedOut?{signedOut:true}:{}),...(hold.offline||hold.signedOut?{untilAnswered:true}:{}),since:since??new Date().toISOString(),resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
+/** A usage limit, a missing sign-in or a lost connection is a wait, not a failure: record it for the dashboard, then wait until the role may go on. */
+export async function waitForProvider(invocation:Pick<Invocation,'id'|'directory'>,provider:'claude'|'copilot',wait:ProviderWait,
  record:(name:string,value:unknown)=>void,sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))):Promise<void>{
- record('provider-wait',{id:invocation.id,provider,reason:hold.reason,...(hold.offline?{offline:true}:{}),since:new Date().toISOString(),
-  resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
+ const {ms,attempt}=wait;
+ record('provider-wait',waitRecord(invocation.id,provider,wait));
  await sleep(ms);
  await authorizeProviderRetry(invocation,attempt,record);
  record('provider-wait-ended',{id:invocation.id,provider,at:new Date().toISOString(),attempt});
@@ -419,6 +457,7 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
     writeSync(stdout,JSON.stringify(event)+'\n');
     const text=render(event);if(text)process.stdout.write(text+'\n');
    }
+   observeAnswer(stream);
    if(stream.error){fail(stream.error);continue;}
    if(!wasInitialized&&stream.init){
     try{
@@ -437,23 +476,32 @@ export async function runClaudeWorker(invocation:Invocation,stdout:number,stderr
   child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));
  }).finally(()=>{clearInterval(observer);closeSync(raw);});
  // The end from outside is known before the half line that it leaves.
- const killed=roleKilled(invocation,exit);
+ const killed=roleKilled(invocation,exit),gone=roleGone(invocation,exit,!!stream.init);
  if(partial.trim()&&!killed)try{
   recordUsage(partial);
   for(const event of stream.accept(partial))writeSync(stdout,JSON.stringify(event)+'\n');
- }catch(error){fail(error);}
+ }catch(error){if(!gone)fail(error);}
  try{watch();}catch(error){failure??=error instanceof Error?error:Error(String(error));}
  if(failure)throw failure;
  // While background tasks run, a result is an interim one.
- if((!stream.result||stream.tasks.size)&&!stream.error&&killed)throw new RoleProcessKilled('Claude Code',exit);
+ if((!stream.result||stream.tasks.size)&&!stream.error&&gone)throw new RoleProcessKilled('Claude Code',exit);
  const wait=stream.result?.isError?waits.next(stream.result.text):undefined;
  if(wait)throw new ProviderLimit(wait);
  const answer=stream.completion();
- if(exit.code!==0)throw Error(`Claude worker exited with ${exit.code??exit.signal} after its final answer`);
+ if(exit.code!==0)throw gone?new RoleProcessKilled('Claude Code',exit):Error(`Claude worker exited with ${exit.code??exit.signal} after its final answer`);
  budget?.finish();
  return answer;
  };
  let launches=0;const waits=new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:options.deadlineAt});
+ let silent=false;
+ /** The dashboard says that Claude does not answer from the fourth failure in a row, some 4 seconds after the first, until it does. */
+ const observeAnswer=(stream:ClaudeStream)=>{
+  if(stream.failures>=4&&!silent){silent=true;record('provider-retry',{id:invocation.id,since:new Date().toISOString()});}
+  if(!stream.answered)return;
+  if(silent){silent=false;record('provider-retry',{id:invocation.id,ended:true});}
+  const attempt=waits.answered();
+  if(attempt!==undefined)record('provider-answered',{id:invocation.id,attempt});
+ };
  /** One turn; after a wait for the provider it continues in the same session. */
  const attempt=async(resumeSession:string|undefined,prompt:string):Promise<string>=>{
   for(;;){
