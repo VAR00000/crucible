@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/wordmark-dark.png">
-    <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="420">
+    <img src="docs/images/readme/wordmark-light.png" alt="Crucible" width="372">
   </picture>
 </p>
 
@@ -28,7 +28,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.3" setup
+   npx "github:VAR00000/crucible#v1.5.4" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.

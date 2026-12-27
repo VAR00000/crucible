@@ -29,6 +29,7 @@ const stepNames:Readonly<Record<string,string>>={
   executeInvocation:'Running an agent or a check',stopInvocation:'Stopping an agent or a check',prepareResume:'Resuming an agent',
   deliverCandidate:'Delivering the change',stopPublication:'Stopping a delivery',reconcileAmendedPublication:'Reading back a delivery',
   acquireDispatchSlot:'Waiting for a free slot',acquireGoalSlot:'Waiting for a free slot',prepareGoalOutcome:'Preparing a ticket',
+  settleIntegrationPublication:'Confirming a joint delivery',
 };
 const slotWaits=new Set(['acquireDispatchSlot','acquireGoalSlot']);
 type Time={seconds?:unknown;nanos?:number|null}|null|undefined;

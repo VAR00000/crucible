@@ -28,15 +28,19 @@ import {runTemporalWorker} from '../../src/temporal/worker-host.mjs';
 import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace,
   settleIntegrationPublication} from '../../src/temporal/activities.mjs';
 import {service} from './service.mjs';
+import {fakeTrackerTools} from '../fake-tracker.ts';
+import {ensureTemporalRoute} from '../../src/project/temporal-route.ts';
+import {openTickets} from '../../src/work/tickets.ts';
 
 const publicationWorker=fileURLToPath(new URL('../../src/temporal/publication-worker.mjs',import.meta.url));
 
-async function fixture(t,tier,legacy=false,existingRepo,beforePublication){
+async function fixture(t,tier,legacy=false,existingRepo,beforePublication,verdict={}){
   const root=mkdtempSync(join(tmpdir(),'tier-')),repo=existingRepo??join(root,'repo'),git=new GitDelivery();
   let checkout;
   t.after(async()=>{
     try{if(checkout&&existsSync(repo))await git.removeDetachedWorktree(repo,checkout.path,checkout.owner);}
-    finally{rmSync(root,{recursive:true,force:true});}
+    // A delivery settles its ticket in the background, and Windows keeps the folder until that store is closed.
+    finally{rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:100});}
   });
   const command=(cwd,...args)=>git.command(cwd,...args);
   if(!existingRepo){
@@ -82,7 +86,7 @@ async function fixture(t,tier,legacy=false,existingRepo,beforePublication){
     return {invocation:spec.id,directory:spec.directory,candidate,base,state:'completed',exitCode:0,policyHash:policy.policyHash,
       ...checkLocation(spec),...(spec.checkLogicalCwd?{execution:spec}:{})};
   };
-  retain(verifier,JSON.stringify({candidate,pass:true,findings:[],evidence:['Checked the candidate']}));
+  retain(verifier,JSON.stringify({candidate,pass:true,findings:[],evidence:['Checked the candidate'],...verdict}));
   const verification=await readVerification(verifier,candidate,base);
   assert.ok(verification.pass,JSON.stringify(verification));
   const spec=inCheckCheckout(policy.checks[0],checkout?.path),receipt=retain(spec);
@@ -118,7 +122,7 @@ test('a dirty target releases publication and the same reviewed candidate can de
   const deliver=()=>first.deliver({ticket:{intake:'a',key:'A-1'}},{info:{attempt:1,workflowExecution:execution}});
   const blocked=await deliver();
   assert.equal(blocked.status,'dirty-target');
-  assert.equal(blocked.finding,'Commit or stash "tracked.txt".');
+  assert.equal(blocked.finding.split(' These are changes in your own folder ')[0],'Commit or stash "tracked.txt".');
   assert.equal(await first.target(),first.base);
   using db=new DatabaseSync(join(first.repo,'.git','herdr-factory-owner.sqlite'));
   assert.equal(db.prepare('SELECT document FROM ownership WHERE id=1').get(),undefined);
@@ -128,11 +132,51 @@ test('a dirty target releases publication and the same reviewed candidate can de
   assert.equal(await first.target(),first.candidate);
 });
 
+test('settings that crucible setup saved do not stop a delivery of other files, and where they do the words name their cause',async t=>{
+  const run=await fixture(t,'fast'),git=new GitDelivery(),file=join(run.repo,'tracked.txt'),save=()=>writeFileSync(file,'saved settings');
+  assert.equal(await git.saveSettings(file,'saved settings',save),true);
+  writeFileSync(file,'something else is staged');
+  await git.command(run.repo,'add','tracked.txt');
+  save();
+  const held=await run.deliver();
+  assert.equal(held.status,'dirty-target');
+  assert.match(held.finding,/^Commit or stash "tracked\.txt"\. A crucible setup command, for example one that raised a budget, saved these settings in your own folder .+, and nobody has committed them yet\. /);
+  await git.command(run.repo,'reset');
+  assert.equal((await run.deliver()).status,'delivered');
+  assert.equal(await run.target(),run.candidate);
+  assert.equal(readFileSync(file,'utf8'),'saved settings');
+});
+
+test('a delivery ticks the criteria that the Verifier says an amendment left as they were (#1244)',async t=>{
+  const acceptance=['Keep the header','Keep the footer'],amended=[...acceptance,'The footer may be shorter.'];
+  const run=await fixture(t,'fast',false,undefined,undefined,{criteria:amended.map(()=>({met:true,note:'Read it'})),amendedCriteria:[2]}),state=join(run.root,'factory.sqlite'),tracker=fakeTrackerTools(run.root);
+  for(const key of ['GH_EXECUTABLE','FAKE_TRACKER_LOG']){
+    const previous=process.env[key];process.env[key]=tracker.env[key];
+    t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+  }
+  const project={...run.project,tracker:{type:'github',repo:'acme/widgets'}};
+  const store=new FactoryStore(state);
+  try{
+    store.registerProject(project);
+    const {id}=store.createIntake(project.id,'Export');
+    store.updateIntake(id,store.intake(id).revision,{pending:false,ready:true,brief:{outcome:'Export',acceptance,dependencies:[]}});
+    await openTickets(store,id);
+    ensureTemporalRoute(store,project);
+    const temporalRoute=store.temporalRouteForIntake(id);
+    const delivery=await run.deliver({ticket:{intake:id,key:'outcome'},temporalRoute,team:{acceptance:amended}});
+    assert.equal(delivery.status,'delivered',JSON.stringify(delivery));
+    for(const end=Date.now()+20_000;!store.tickets(id)[0].settlement?.closed&&Date.now()<end;)await delay(50);
+    assert.equal(store.tickets(id)[0].settlement?.closed,true);
+    const body=readFileSync(tracker.env.FAKE_TRACKER_LOG+'.body','utf8');
+    assert.match(body,/- \[x\] Keep the header\n- \[ \] Keep the footer/);
+  }finally{store.close();}
+});
+
 test('tracked edits arriving after the publication preflight produce the same hold',async t=>{
   const run=await fixture(t,'fast',false,undefined,repo=>writeFileSync(join(repo,'tracked.txt'),'late edit'));
   const result=await run.deliver();
   assert.equal(result.status,'dirty-target');
-  assert.equal(result.finding,'Commit or stash "tracked.txt".');
+  assert.equal(result.finding.split(' These are changes in your own folder ')[0],'Commit or stash "tracked.txt".');
   assert.equal(await run.target(),run.base);
   assert.equal(readFileSync(join(run.repo,'tracked.txt'),'utf8'),'late edit');
   using db=new DatabaseSync(join(run.repo,'.git','herdr-factory-owner.sqlite'));

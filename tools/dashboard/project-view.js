@@ -1,5 +1,5 @@
 import {rulesSection} from './rules-view.js';
-import {dashboardGoals,dashboardTickets,duration,queueRow,spendAmount,spendText} from './view.js';
+import {dashboardGoals,dashboardTickets,deliveredOutcome,duration,queueRow,spendAmount,spendText,ticketHistories} from './view.js';
 
 const day = 86_400_000;
 const number = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
@@ -10,22 +10,35 @@ const median = values => {
   return sorted.length ? (sorted[upper]+sorted[Math.floor((sorted.length-1)/2)])/2 : undefined;
 };
 const workKey = ({goal,outcome}) => JSON.stringify([goal.id,outcome?.key]);
+const reviewRounds = ({outcome}) => outcome.reviewRounds??(outcome.reviews?.length?outcome.reviews.filter(row=>row.by==='Verifier'&&!row.contribution).length:undefined);
 
 export function projectStats(snapshot, project, days, now=Date.parse(snapshot.at)) {
   const inWindow = date => Date.parse(date)>now-days*day && Date.parse(date)<=now;
   const tickets = dashboardTickets(snapshot).filter(({goal})=>goal.project===project)
     .map(ticket=>({...ticket,status:queueRow(ticket.goal,ticket.outcome).status}));
-  const delivered = tickets.filter(({outcome,bucket})=>bucket==='delivered'&&inWindow(outcome.deliveredAt??outcome.since));
+  // What happened to a ticket stays when it runs again: deliveries and reviews come from all its runs, and each ticket is listed once.
+  const runs = new Map(ticketHistories(snapshot).map(list=>[workKey(list[0]),list]));
+  const delivered = tickets.flatMap(ticket=>{
+    const all=runs.get(workKey(ticket));
+    const index=all.findIndex(run=>deliveredOutcome(run.outcome)&&inWindow(run.outcome.deliveredAt??run.outcome.since));
+    if(index<0)return [];
+    // The runs that led to this delivery: back to the one that delivered before it.
+    const earlier=all.slice(index+1), before=earlier.findIndex(run=>deliveredOutcome(run.outcome));
+    const run=all[index];
+    return [{...run,status:queueRow(run.goal,run.outcome).status,attempts:[run,...before<0?earlier:earlier.slice(0,before)]}];
+  });
   const terminal = status => tickets.filter(ticket=>ticket.status===status&&inWindow(ticket.goal.endedAt??ticket.outcome.since));
-  const rounds=delivered.filter(({outcome})=>outcome.reviewRounds!==undefined||outcome.reviews?.length)
-    .map(ticket=>({ticket,value:ticket.outcome.reviewRounds??ticket.outcome.reviews.filter(row=>row.by==='Verifier'&&!row.contribution).length}));
+  const rounds=delivered.flatMap(ticket=>{
+    const known=ticket.attempts.map(reviewRounds).filter(value=>value!==undefined);
+    return known.length?[{ticket,value:known.reduce((sum,value)=>sum+value,0)}]:[];
+  });
   const times=delivered.flatMap(ticket=>{
     const {outcome}=ticket;
     const start=Date.parse(outcome.dispatchedAt??outcome.pipeline.find(step=>step.name==='Developer')?.at);
     const elapsed=Date.parse(outcome.deliveredAt??outcome.since)-start;
     return elapsed>=0?[{ticket,value:elapsed}]:[];
   });
-  const rejections=tickets.flatMap(ticket=>(ticket.outcome.reviews??[])
+  const rejections=tickets.flatMap(ticket=>runs.get(workKey(ticket)).flatMap(({outcome})=>outcome.reviews??[])
     .filter(review=>!review.pass&&inWindow(review.end??review.at)).map(review=>({ticket,review})));
   const classes=new Map();
   for(const entry of rejections){
@@ -111,9 +124,9 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
   const {parallelism,budgets,triage,tracker}=setup??{};
   const tests=new Map((coverage?.invariants??[]).flatMap(({proof})=>proof?.kind==='test'?[[proof.record,proof.test]]:[]));
   const proofLink = proof => {
-    if(proof.kind==='test')return h('a',{href:'#contract-test-'+proof.record},'Test tag '+proof.name);
+    if(proof.kind==='test')return h('a',{href:'#contract-test-'+proof.record,'data-desk-focus':'proof:'+proof.record},'Test tag '+proof.name);
     const target={detail:coverage.goal,...(proof.run.outcome?{ticket:proof.run.outcome}:{}),check:proof.name};
-    return h('a',{href:'#'+new URLSearchParams(target),onclick:event=>{
+    return h('a',{href:'#'+new URLSearchParams(target),'data-desk-focus':'proof:'+new URLSearchParams(target),onclick:event=>{
       if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
       event.preventDefault();
       openTicket(target);
@@ -125,7 +138,7 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
   const classes=stats.slice(8);
   const chosen=[...stats,...spend].find(metric=>metric.id===selection);
   const metricRows = metrics => spec(metrics.map(({id,label,value})=>[label,h('a',{href:'#'+new URLSearchParams({metric:id}),
-    'aria-label':label+' '+value,'aria-current':selection===id?'true':undefined,onclick:event=>{
+    'data-desk-focus':'stat:'+id,'aria-label':label+' '+value,'aria-current':selection===id?'true':undefined,onclick:event=>{
       if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
       event.preventDefault();
       selectMetric(id);
@@ -164,7 +177,7 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
         proof?proofLink(proof):detail,
       ])):null,
       tests.size?h('section',null,h('h3',null,'Test results'),[...tests].map(([record,test])=>
-        h('article',{id:'contract-test-'+record,tabIndex:-1},h('h4',null,'Test result '+record),
+        h('article',{id:'contract-test-'+record,tabIndex:-1,'data-desk-focus':'test:'+record},h('h4',null,'Test result '+record),
           spec([['Tags',test.tags.join(', ')],['Result',titleCase(test.status)]])))):null):null,
     h('section',{class:'project-section','aria-labelledby':'project-readiness'},h('h2',{id:'project-readiness'},'Readiness'),
       details?.readiness?.length?list(details.readiness.map(finding=>finding.line)):h('p',{role:'status'},details?.problem?'Readiness is unavailable.':'Reading the repository…')),
@@ -175,17 +188,18 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
       classes.length?metricRows(classes):h('p',{class:'muted'},'No rejections in this window.'),
       h('h3',null,'Spend against budget'),
       spend.length?metricRows(spend):h('p',{class:'muted'},'Usage is unknown.'),
-      chosen?h('section',{class:'project-drilldown',id:'project-metric',tabIndex:-1,'aria-label':'Tickets for '+chosen.label},
+      chosen?h('section',{class:'project-drilldown',id:'project-metric',tabIndex:-1,'data-desk-focus':'drilldown','aria-label':'Tickets for '+chosen.label},
         h('h3',null,chosen.label),
         chosen.tickets.length?list(chosen.tickets.map(({goal,outcome,status})=>{
           const row=queueRow(goal,outcome), hash=new URLSearchParams({detail:goal.id,metric:chosen.id});
           if(outcome)hash.set('ticket',outcome.key);
-          return [h('a',{href:'#'+hash,onclick:event=>{
+          return [h('a',{href:'#'+hash,'data-desk-focus':'drill:'+goal.id+'/'+(outcome?.key??''),onclick:event=>{
             if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
             event.preventDefault();
             openTicket({detail:goal.id,ticket:outcome?.key});
           }},[row.ticket,row.title].filter(Boolean).join(' ')),h('span',{class:'muted'},' · '+status)];
         })):h('p',{class:'muted'},'No matching tickets.')):null),
-    rulesState?rulesSection(h,{rules:details?.rules,state:rulesState,select:selectRules}):null,
+    // A setup that could not be read brings no invariants, and none will follow.
+    rulesState?rulesSection(h,{rules:details?.rules??(details?.problem?{problem:'The invariants could not be read.'}:undefined),state:rulesState,select:selectRules}):null,
   ];
 }

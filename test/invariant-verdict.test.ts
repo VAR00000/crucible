@@ -66,6 +66,20 @@ test('intake may mark the recorded invariants an outcome changes; anything else 
   assert.throws(()=>reply(['2']),/changesDecision/);assert.throws(()=>reply([0]),/changesDecision/);
 });
 
+test('a plan that says a recorded rule changes needs changesDecision before anyone builds it (#1252)',()=>{
+  const reply=(notes:string,extra:object={},acceptance='isEven(4) is true')=>validateIntakeReply({message:'m',notes,ready:true,start:true,
+    brief:{outcome:'Add isEven(n)',acceptance:[acceptance],dependencies:[],...extra}},false);
+  const chosen='The owner chose. The invariant is changed (option B, the recommendation).';
+  assert.throws(()=>reply(chosen),/says "The invariant is changed \(option B, the recommendation\)", but no ticket has changesDecision/);
+  assert.throws(()=>reply('n',{},'MATH-001 in docs/invariants/math.md is changed to allow booleans'),/no ticket has changesDecision/);
+  assert.throws(()=>reply('- Change the recorded rule MATH-001: booleans are allowed'),/no ticket has changesDecision/);
+  assert.deepEqual(reply(chosen,{changesDecision:[2]}).brief!.changesDecision,[2]);
+  for(const kept of ['The invariant is not changed.','MATH-001 stays as it is. The README is changed.','If the invariant is changed later, ask again.',
+    'Do not change the recorded rule MATH-001.','Invariant 2 holds; the parser changes.','The rate in EUR-USD is replaced.',
+    'Replace SHA-256 with BLAKE3.','Change PROJ-123 to use the new parser.','ADR-001 is replaced by ADR-002.'])assert.ok(reply(kept).brief,kept);
+  assert.ok(validateIntakeReply({message:'Which?',notes:chosen,ready:false,start:false},false),'a discussion is no plan yet');
+});
+
 test('an approved rule change follows its rule when the numbers shift, and never passes to another rule (#1048)',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-invariant-shift-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);

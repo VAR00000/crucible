@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
-import type {DashboardView,GoalResult,GoalView} from '../dashboard/dashboard-model.ts';
+import {signInNeedId,type DashboardView,type GoalResult,type GoalView} from '../dashboard/dashboard-model.ts';
+import {cliSignIn,type CliBackend} from '../agents/backend-config.ts';
+import {calledOffBy} from '../contracts/ticket-binding.ts';
 import {stallDefaults,type StallSettings} from '../project/project.ts';
 import type {RemoteWriterInput} from '../agents/remote-writer.ts';
 import type {OwnerRound} from '../work/intake-workflow.ts';
@@ -14,8 +16,8 @@ export const remoteWriterKinds=['remote-writer-request','remote-writer-cancelled
 export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
-type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;
-  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;superagent?:string;grantHolder?:string;checksHash?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;/** Every ticket of the delivered goal passed its checks and Verifier. */verified?:true;
+  schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;/** When a passing warning was first seen, before it lasted long enough to be told. */since?:string;superagent?:string;grantHolder?:string;checksHash?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
   /** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
   route?:string;audience?:'owner';
   remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
@@ -24,6 +26,9 @@ export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 /** The last commit a delivered goal's tickets recorded, when the store has one. */
 const deliveredCommit=(goal:GoalView)=>goal.outcomes.flatMap(outcome=>outcome.commit?.sha?[outcome.commit.sha]:[]).at(-1);
 
+const verifiedDelivery=(goal:GoalView)=>goal.outcomes.length>0&&goal.outcomes.every(outcome=>outcome.state==='delivered'&&!!outcome.commit?.sha&&outcome.step!=='Delivered (not verified)');
+/** An ending that asks nothing of anyone: the goal delivered, or the owner's own cancel or a replacement ended it. */
+export const endingAsksNothing=(event:{kind:EventKind;state?:string})=>event.kind==='goal-ended'&&['delivered','cancelled','superseded'].includes(event.state??'');
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
 export const ownerNoticeKinds="('needs-owner','stalled')";
 export const matchesWatchKind=(kind:string,events:string)=>`(${kind} IN (${events}) OR ${kind}='stalled' AND 'needs-owner' IN (${events}))`;
@@ -56,11 +61,17 @@ export interface WatchCandidate {
   recipient?:string;
   history?:true;
   occurredAt?:string;
+  /** A start or a restart raises and clears this warning within a minute, so it is told only once it lasted `passingWarningMs`. */
+  passing?:true;
 }
+/** As long as the page's bell waits (`warningSettleMs` in tools/dashboard/superagent-view.js). */
+export const passingWarningMs=60_000;
 export interface WatchObservation {
   time:string;
   complete:boolean;
   active:string[];
+  /** Something in Needs you waits for the owner, so Crucible is not idle although nothing runs. */
+  waiting?:boolean;
   uncertain:string[];
   uncertainOutcomes?:Record<string,string[]>;
   candidates:WatchCandidate[];
@@ -71,22 +82,36 @@ export interface WatchObservation {
   uncertainStalls?:string[];
 }
 
+/** What a cost budget wait's event records; what holds it now is read from the page (`costHoldNow`). */
+export const costBudgetReason='A cost budget is used up. Raise it and Re-check, or cancel the goal.';
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
   'worker-recovery':'The Crucible worker cannot restart.','worker-down':'The Crucible worker is down.',
   'chat-unreachable':'A superagent chat is unreachable.','chat-missed':'Events never reached a superagent chat.'};
 /** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
 export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
+/** The recorded failure as the owner reads it: there is no superagent to ask while its chat is gone. */
+export const chatFailureText=(failure:string)=>failure.replace(' Ask the superagent to reconnect its chat.','');
 /** Of those, a session that is gone, so nobody reads what waits for it. One that only shares its name with others gets it all after a rename (#1043). */
 export const chatSessionLost=(failure?:string|null)=>chatSessionMissing(failure)&&!/ open sessions have that name/.test(failure!);
+/**
+ * The short-lived sender made a mistake with one message, such as changing a word of it. That says nothing about the chat, which is only
+ * called unreachable when it keeps happening. The texts come from claudeReceipt in superagent-chat.ts.
+ */
+export const chatSenderSlip=(failure?:string|null)=>!!failure&&/^Claude Code (?:SendMessage (?:text did not match|addressed a different session|lacked a tool call ID)|must make exactly one SendMessage call)/.test(failure);
+export const senderSlipAttempts=3;
+/** The sender ended without a receipt, or sent other words: the message can be in the chat all the same. */
+export const chatMayHaveArrived=(failure?:string|null)=>!!failure&&/did not confirm delivery|text did not match|timed out or stopped/.test(failure);
 /** One warning for the whole chat instead of one pick-up escalation per undelivered event. */
 export const chatUnreachableLine=(name:string,failure:string)=>
-  `Superagent ${name} chat is unreachable. ${failure} Reconnect it from the chat with: crucible superagent connect --as ${name}`;
+  `Superagent ${name} chat is unreachable. ${chatFailureText(failure)} `+(chatSessionLost(failure)?
+    `Open that chat again, or a new one, and let it run: crucible superagent connect --as ${name}. Until then work goes on, and only questions wait for you.`:
+    `Reconnect it from the chat with: crucible superagent connect --as ${name}`);
 /** Subscribed events older than the pick-up time that a connected chat was never sent (public #83), for doctor and the Superagent page. */
 export function chatMissedLine(name:string,events:string[]){
   const shown=events.slice(0,5).join(', ')+(events.length>5?`, and ${events.length-5} more`:'');
   return `Superagent ${name}: ${events.length} event${events.length===1?'':'s'} never reached its chat (${shown}). `+
-    `Read each with crucible superagent brief <event> --as ${name}, or all at once with crucible superagent resume --as ${name}; reading them clears this warning.`;
+    `Read each with crucible superagent brief <event> --as ${name}, or all at once with crucible superagent resume --as ${name}; both only show them, and reading them clears this warning.`;
 }
 export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
 export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
@@ -109,6 +134,9 @@ export function planningQuestionNotice(goal:string,project:string,ticket:string|
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.cancelled)?goal.tickets[0]?.label:undefined;
 
+/** How long nothing may run for a goal with open tickets before it counts as stalled: between two steps nothing runs for some seconds. */
+const strandedMinutes=2;
+
 function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation:WatchObservation) {
   observation.stallGoals![goal.id]={unavailableOutcomes:confirmed.unavailableOutcomes,strandedUnknown:confirmed.strandedUnknown,partial:confirmed.partial};
   const {ciMinutes,resourceMinutes,activityMinutes}={...stallDefaults,...confirmed.thresholds};
@@ -126,8 +154,10 @@ function observeStalls(goal:GoalView,confirmed:StallGoal,time:string,observation
     const stalled=kind==='ci'?timedOut||sample.provider==='absent'&&age>ciMinutes:
       kind==='resource'?age>resourceMinutes:kind==='activity'?age>activityMinutes:
         // A failure can come after the moment this look at the goal began.
-        kind==='failing'||age>=0;
+        kind==='failing'||age>strandedMinutes;
     if(!stalled){
+      // One that is already open stays: a restarted dashboard starts to count again.
+      if(kind==='stranded')observation.uncertainStalls!.push(key);
       if(sample.waitingSince&&now-Date.parse(sample.waitingSince)>resourceMinutes*60_000)observation.uncertainStalls!.push(key);
       continue;
     }
@@ -174,9 +204,12 @@ export function dashboardBanner(line:string):WatchCandidate {
       ?'worker-recovery':'worker-down';
   }
   const warningKey='banner:'+(condition==='generic'?'':condition+':')+identity(line);
-  return {key:warningKey,event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey,...(condition==='generic'?{detail:bannerDetail(line)}:{})}};
+  return {key:warningKey,...(condition==='temporal'||condition==='worker-down'?{passing:true as const}:{}),
+    event:{kind:'banner',project:null,goal:null,ticket:null,reason:bannerReasons[condition],warningKey,...(condition==='generic'?{detail:bannerDetail(line)}:{})}};
 }
 
+/** Who cancelled the goal, in the words of its page. */
+const calledOff=(goal:GoalView)=>{const by=goal.cancelledBy??goal.outcomes[0]?.cancelledBy;return by&&`Cancelled${calledOffBy(by)}.`;};
 const goalReasons:Readonly<Record<GoalResult,string>>={
   delivered:'Goal delivered.',completed:'Goal run completed.',superseded:'Goal superseded.',blocked:'Goal blocked.',cancelled:'Goal cancelled.',terminated:'Goal terminated.',failed:'Goal failed.','timed-out':'Goal timed out.'
 };
@@ -200,6 +233,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
   if(!view)return observation;
   observation.reconcile=!view.temporalDown;
   observation.missing=[];
+  observation.waiting=view.needsYou.length>0;
   if(stalls){
     observation.stallGoals=Object.create(null);
     observation.uncertainStalls=[];
@@ -260,7 +294,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
         notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
       const kind=outcome.parentHold?.kind??(freshProgress?outcome.needsOwner:undefined);
       if(kind) {
-        const reason=kind==='recheck'?(outcome.recheckWithheld?'A ticket needs an owner decision: Re-check would fail the same way.':'A ticket needs a re-check decision.'):
+        const reason=kind==='recheck'?(outcome.recheckWithheld?'A ticket needs an owner decision: Re-check would fail the same way.':outcome.goOn?'A ticket waits for something outside the code. It can go on once that is there.':'A ticket needs a re-check decision.'):
           kind==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
         const hold=outcome.parentHold?.id??outcome.hold;
         const previousKey=identity(outcome.temporal??run,outcome.key,'hold',hold??outcome.since);
@@ -271,8 +305,15 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     }
     if(!goal.stale&&needs.has(goal.id))for(const card of goal.needs??[]){
       if(!card.attention||card.answered||card.outcome&&staleOutcomes.includes(card.outcome))continue;
+      const cli=(Object.keys(cliSignIn) as CliBackend[]).find(cli=>card.id===signInNeedId(cli));
+      if(cli){
+        // One event per CLI, whichever request carries it: it ends with the sign-in, and a sign-in that runs out later is a new one.
+        candidates.push({key:signInNeedId(cli),outcome:card.outcome,event:goalEvent('needs-owner',
+          `${cliSignIn[cli].name} is signed out on the computer that runs Crucible. The owner signs in there with ${cliSignIn[cli].command}. All work that waits for it then goes on by itself.`,card.ticket)});
+        continue;
+      }
       const reason=card.kind==='external-wait'?'Work is waiting for your attention.':
-        card.kind==='cost-budget'?'A cost budget is used up. Raise it and Re-check, or cancel the goal.':
+        card.kind==='cost-budget'?costBudgetReason:
         card.kind==='dependent-continuation'?'Dependent tickets are ready to start.':undefined;
       if(reason)notice(identity(run,card.kind,card.outcome,card.id),reason,card.ticket,true,undefined,undefined,card.outcome);
     }
@@ -286,8 +327,8 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     }
     if(goal.result){
       const {key,legacyKeys}=endingIdentity(goal,run);
-      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goalReasons[goal.result]),state:goal.result,
-        ...(goal.result==='delivered'&&deliveredCommit(goal)?{commit:deliveredCommit(goal)}:{})},
+      candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goal.result==='cancelled'&&calledOff(goal)||goalReasons[goal.result],goal.tickets.length===1&&goal.outcomes.length<2?goal.tickets[0]!.label:undefined),state:goal.result,
+        ...(goal.result==='delivered'&&deliveredCommit(goal)?{commit:deliveredCommit(goal)}:{}),...(goal.result==='delivered'&&verifiedDelivery(goal)?{verified:true as const}:{})},
         stable:true,history:true,occurredAt:goal.endedAt});
     }
   }

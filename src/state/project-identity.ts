@@ -1,7 +1,7 @@
 /**
  * A project is its ID, and one ID is bound to one Git repository (PROJECT-005). Folder names repeat and change, so they only suggest an ID.
  */
-import {existsSync,lstatSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync} from 'node:fs';
 import {basename,join} from 'node:path';
 import type {Project} from '../contracts/project-types.ts';
 import {insidePath,samePath} from '../platform/path-identity.ts';
@@ -52,7 +52,16 @@ export const ticketWorktree=(state:string,folder:string):boolean=>insidePath(sta
 export const missingProjectFolder=(project:Bound):string|undefined=>existsSync(project.repo)?undefined:
   `The folder of project ${project.id}, ${project.repo}, no longer exists. `+(project.targetSource==='checkout'
     ?`Rename it back, or remove the project with crucible project remove ${project.id}.`
-    :'If it was renamed or moved, run crucible setup sync in it.');
+    :'Give it its old name and place back, and running work goes on. To keep the new name, run crucible setup sync in the folder once no work runs: new work then starts there.');
+
+/** The same for the project that a worktree or a planning turn works for: a worktree names its repository in its `.git` file. */
+export function missingFolderOf(cwd:string,projects:readonly Bound[]):{project:Bound;line:string}|undefined{
+  let repository:string|undefined;
+  try{repository=/^gitdir: (.+)$/m.exec(readFileSync(join(cwd,'.git'),'utf8'))?.[1];}catch{/* A main checkout, or no folder at all. */}
+  if(existsSync(repository??cwd))return;
+  const project=projects.find(item=>repository?insidePath(item.repo,repository):samePath(item.repo,cwd)),line=project&&missingProjectFolder(project);
+  return line?{project,line}:undefined;
+}
 
 /** The registered projects with their folders, for a refusal of a name that is not one of their IDs. */
 export function unknownProject(name:string,projects:readonly Bound[]):string{

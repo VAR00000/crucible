@@ -167,3 +167,17 @@ test('a Verifier that replaces one with a lost connection and never starts asks 
   assert.equal(needs.ask.suggestions[0].label,'Run the review again');
   assert.deepEqual([count(after,'verifier'),count(after,'developer')],[1,0]);
 });
+
+const broken={launchFailure:"The file crucible.json of project never-started can't be read: line 1, column 2. Repair it and commit it.",projectProblem:'crucible.json is repaired and committed'};
+test('settings that only the owner can repair are asked about at once, without a word of an interrupted agent',{timeout:120_000},async t=>{
+  for(const role of ['verifier','developer','merge']){
+    const {result,launches,asked}=await run(t,{moved:role==='merge',result:broken,fails:(name,launch)=>name===role&&launch===1});
+    passed(result);
+    assert.equal(asked.length,1);
+    const [{needs}]=asked;
+    assert.equal(needs.reason,broken.launchFailure+(role==='developer'?' The worktree and any work in it are kept.':''));
+    if(role==='verifier')assert.deepEqual([needs.ask.question,needs.ask.suggestions[0].label],['Start the review now?','Start the review'],'no review had run yet');
+    if(role!=='merge')assert.match(needs.ask.suggestions[0].consequence,/^Choose this once crucible\.json is repaired and committed\. /);
+    assert.equal(count(launches,role),2);
+  }
+});

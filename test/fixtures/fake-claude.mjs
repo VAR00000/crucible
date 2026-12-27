@@ -37,9 +37,11 @@ if(scenario==='limit'&&!args.includes('--resume')){
  process.exit(1);
 }
 // Ended by the system in the middle of the turn; Windows reports an access violation.
-if(['killed','killed-waiting','gave-up'].includes(scenario)){
+if(['killed','killed-waiting','gave-up','terminated'].includes(scenario)){
  emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:'Reading the brief.'}]}});row('end_turn');
  if(scenario==='gave-up')process.exit(1);
+ // Claude Code catches SIGTERM and ends with a code, in the middle of a line.
+ if(scenario==='terminated'){await new Promise(resolve=>process.stdout.write('{"type":"assistant","message":{"con',resolve));process.exit(143);}
  // Out of memory while a background task runs, in the middle of a line.
  if(scenario==='killed-waiting'){
   emit({type:'system',subtype:'background_tasks_changed',tasks:[{task_id:'task1'}]});
@@ -49,11 +51,13 @@ if(['killed','killed-waiting','gave-up'].includes(scenario)){
  if(process.platform==='win32')process.exit(-1073741819);
  process.kill(process.pid,'SIGKILL');await new Promise(()=>{setInterval(()=>{},1000);});
 }
-// No connection: 'offline' until the second resume, 'unreachable' for good.
-if(scenario==='unreachable'||scenario==='offline'&&!existsSync(process.env.FAKE_CLAUDE_ARGS+'.tried-again')){
+// No connection: 'offline' until the second resume, 'unreachable' for good. 'signed-out' has no working sign-in until the second resume.
+if(scenario==='unreachable'||['offline','signed-out'].includes(scenario)&&!existsSync(process.env.FAKE_CLAUDE_ARGS+'.tried-again')){
  if(args.includes('--resume'))writeFileSync(process.env.FAKE_CLAUDE_ARGS+'.tried-again','');
- const answer='API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED).';
- emit({type:'assistant',parent_tool_use_id:null,message:{model,content:[{type:'text',text:answer}]}});row('end_turn');
+ const signedOut=scenario==='signed-out',answer=signedOut?'Failed to authenticate. API Error: 401 OAuth token has expired.':'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED).';
+ // As Claude Code 2.1.358 tells its own retries and its own messages.
+ for(let attempt=1;attempt<=(signedOut?2:5);attempt++)emit({type:'system',subtype:'api_retry',attempt,max_retries:10,retry_delay_ms:1,error_status:signedOut?401:null,error:signedOut?'authentication_failed':'unknown'});
+ emit({type:'assistant',parent_tool_use_id:null,message:{model:'<synthetic>',content:[{type:'text',text:answer}]}});row('end_turn');
  emit({type:'result',subtype:'success',is_error:true,result:answer,num_turns:1});
  process.exit(1);
 }

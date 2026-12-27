@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
 import {stoppedTicket} from '../src/superagent/owner-ways.ts';
-import {openTickets,settleObservedTickets,settleTicket} from '../src/work/tickets.ts';
+import {openTickets,settleObservedTickets,settleTicket,shownCloseFailure} from '../src/work/tickets.ts';
 import {retryTicketSettlements} from '../src/work/ticket-retries.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
@@ -41,14 +41,36 @@ for(const tracker of trackers)test(`a close that failed during an outage is trie
       settle:async()=>{tries++;await settleObservedTickets(store,id,observed,{env:down?outage:env});}},waits,undefined,start+minutes*minute);
     await pass(.5);assert.equal(tries,0,'the first try waits a minute');
     await pass(1);assert.equal(tries,1);
-    await pass(2);assert.equal(tries,1,'the gaps grow');
+    await pass(2);assert.equal(tries,1,'the next try waits 2 minutes');
+    assert.equal(settlement().nextTry,new Date(start+3*minute).toISOString(),'the page says when');
     await pass(3);assert.equal(tries,2);
+    assert.match(shownCloseFailure(store.tickets(id).find(item=>item.outcome==='a'))??'',/HTTP 502/);
+    // While a try runs, the last failure stays readable, so the page does not flicker (#69).
+    let during:string|undefined;
+    const claim=store.claimTicketSettlement.bind(store);
+    store.claimTicketSettlement=(...args)=>{const claimed=claim(...args);during=shownCloseFailure(store.tickets(id).find(item=>item.outcome==='a'));return claimed;};
     down=false;
     await pass(8);assert.equal(tries,3);
+    assert.match(during??'',/HTTP 502/);
     assert.equal(settlement().closed,true);
     assert.equal(settlement().error,undefined);
     await pass(500);assert.equal(tries,3,'a closed ticket is left alone');
   }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a service that is away is tried every 2 minutes, and one that refuses at growing gaps (${tracker.type}, portal fault 209)`,async()=>{
+  for(const [failure,expected] of [['HTTP 502',30],['HTTP 422: close rejected',5]] as const){
+    const {store,id,env}=await goal(tracker);
+    try{
+      const observed={status:'RUNNING',outcomeReceipts:[{key:'a',status:'Delivered'}]},options={env:{...env,FAKE_TRACKER_FAIL:failure}};
+      await settleTicket(store,id,'a',{outcome:'Delivered',commit:'abc1234'},options);
+      const waits=new Map(),start=Date.parse(store.tickets(id).find(item=>item.outcome==='a')!.settlement!.at);
+      let tries=0;
+      for(let minutes=1;minutes<=60;minutes++)await retryTicketSettlements(store,{observe:async()=>({active:true}),
+        settle:async()=>{tries++;await settleObservedTickets(store,id,observed,options);}},waits,undefined,start+minutes*minute);
+      assert.equal(tries,expected,failure);
+    }finally{store.close();}
+  }
 });
 
 for(const tracker of trackers)test(`an outage never loses the end of a ticket when its goal is cancelled (${tracker.type}, #1243)`,async()=>{
@@ -75,6 +97,22 @@ for(const tracker of trackers)test(`an outage never loses the end of a ticket wh
     assert.equal(saying(/the goal was cancelled/),1,'only the ticket that was not delivered hears of the cancel');
     await pass(500);
     assert.equal(tries,1,'nothing is left to say');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a close that a power cut interrupted is finished after the restart, while the goal goes on (${tracker.type}, #1243)`,async()=>{
+  const {store,id,env,calls}=await goal(tracker);
+  try{
+    // What the dead worker left: a claimed settlement with the retained comment, and itself as the writer.
+    const at=new Date().toISOString();
+    assert.ok(store.claimTicketSettlement(id,'a',{outcome:'Delivered',closed:false,at,commit:'abc1234',commentMarker:'Crucible settlement cut',
+      closeRetry:{comment:'Delivered by Crucible in commit abc1234.'},owner:{pid:2**30,identity:'gone'}}));
+    const before=calls().length;
+    await retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:()=>settleObservedTickets(store,id,{status:'RUNNING',outcomeReceipts:[{key:'a',status:'Delivered',deliveredCommit:'abc1234'}]},{env})},new Map(),undefined,Date.now()+2*minute);
+    const [a,b]=store.tickets(id);
+    assert.deepEqual([a!.settlement?.outcome,a!.settlement?.commit,a!.settlement?.closed,a!.settlement?.pending,b!.settlement],['Delivered','abc1234',true,undefined,undefined]);
+    assert.equal(calls().slice(before).filter(call=>/Delivered by Crucible in commit abc1234/.test(JSON.stringify(call))).length,1);
   }finally{store.close();}
 });
 

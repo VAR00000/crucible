@@ -105,6 +105,19 @@ export function auditSuperagentCommand(state:string,superagent:string,action:str
 }
 
 /**
+ * A goal command an identity runs, before it runs and with its result: what a successful one ends is its own doing, so its chat is not
+ * told that it is over. `args` is the command line as cli.ts has it.
+ */
+const endsHolds=new Set(['cancel','retry','recheck','amend','intake','delegate','discard','dismiss','continue-dependants','send','run']);
+export function noteChatCommand(state:string,name:string,command:string,args:string[],intake:string|undefined,phase:'started'|'succeeded'|'failed'){
+  const goal=intake??(command==='intake'?args[3]:['delegate','discard','dismiss','continue-dependants','send'].includes(command)?args[1]:undefined);
+  if(!goal||!endsHolds.has(command))return;
+  const outcome=intake===undefined?undefined:['cancel','retry','recheck'].includes(command)?args[3]:command==='amend'?args[6]:undefined;
+  try{existingQueue(state,queue=>queue.superagents.noteChatActed(name,goal,outcome,phase));}
+  catch{/* Without the watcher no chat is told anything. */}
+}
+
+/**
  * Capture the event before submitting an owner action, so a detector refresh cannot hide the overridden claim.
  * `by` names the identity acting with owner authority the owner delegated to it; the audit attributes the action to it (#828).
  */

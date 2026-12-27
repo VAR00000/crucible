@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {dashboardView} from '../src/dashboard/dashboard-model.ts';
 import {writeFileSync} from 'node:fs';
-import {detail,fixture,now,offersInChat,open,overflow,shot,skip,states,tab} from './dashboard-browser-fixture.ts';
+import {base,detail,fixture,nextDashboardPoll,now,offersInChat,open,openNeed,overflow,shot,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 for (const width of [390,1440]) test(`Continue dependent tickets is listed for the superagent chat at ${width}px`,async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -19,7 +19,8 @@ for (const width of [390,1440]) test(`Continue dependent tickets is listed for t
   const page=await open('idle',{width,snapshot});
   try {
     await tab(page,'Needs you');
-    await offersInChat(page.locator('.desk-case').first(),'Continue 2 dependent tickets');
+    assert.equal(await overflow(page),0);
+    await offersInChat(await openNeed(page,page.locator('.desk-request[data-need=dependent-continuation]')),'Continue 2 dependent tickets');
     assert.equal(await overflow(page),0);
   } finally {await page.close();}
 });
@@ -52,7 +53,7 @@ for (const state of ['phone-hold','phone-hold-after-replan'] as const) {
       const row = item;
       assert.doesNotMatch(await item.innerText(),/#42/);
       assert.equal(await row.getByRole('heading',{level:3}).innerText(),'Enforce provider-wide capture limits');
-      await row.getByRole('button',{name:/^View (ticket|goal)$/}).click();
+      await openNeed(page,row);
       assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('ticket'),'capture');
       assert.doesNotMatch(await page.locator('#sheet-title').innerText(),/#42/);
       await offersInChat(page.locator('#sheet'),'Re-check');
@@ -67,7 +68,10 @@ test('phone Needs you keeps two unlabelled holds of the same kind separate',asyn
     await tab(page,'Needs you');
     const items = page.locator('.desk-case');
     assert.equal(await items.count(),2);
-    for (const item of await items.all()) await offersInChat(item,'Re-check');
+    for (const item of await items.all()) {
+      await offersInChat(await openNeed(page,item),'Re-check');
+      await page.keyboard.press('Escape');
+    }
   } finally {await page.close();}
 });
 
@@ -75,20 +79,18 @@ test('phone lists Open terminal on the split ticket card and sheet',async t=>{
   if (skip()) return t.skip(skip() as string);
   const snapshot = structuredClone(states['sibling-approval']!);
   const goal = snapshot.needsYou[0]!, outcome = goal.outcomes[0]!;
-  delete goal.needs;
   delete goal.approval;
   delete outcome.approval;
   delete outcome.need;
   outcome.step = 'Developer waiting at a terminal prompt';
   goal.need = {kind:'approval',outcome:outcome.key,summary:'Answer the prompt in the terminal.',
     suggestions:[{label:'Open terminal',action:'open',primary:true}]};
+  goal.needs = [goal.need];
   const page = await open('sibling-approval',{width:390,snapshot});
   try {
     await tab(page,'Needs you');
     const card = page.locator('.desk-case');
-    await offersInChat(card,'Open terminal');
-    await card.locator('.desk-case-title button').click();
-    await offersInChat(page.locator('#sheet-body'),'Open terminal');
+    await offersInChat(await openNeed(page,card),'Open terminal');
   } finally {await page.close();}
 });
 
@@ -102,6 +104,7 @@ for (const width of [390,1440]) {
     const page=await open('phone-hold',{width,snapshot});
     try{
       await tab(page,'Needs you');
+      const body=await openNeed(page);
       const reason=page.getByText(hold.recheckReason,{exact:true}).first();
       await reason.waitFor({timeout:5000});
       const excess=await overflow(page);
@@ -112,7 +115,7 @@ for (const width of [390,1440]) {
             .slice(0,16).map(({node,rect})=>[node.tagName,node.id,node.getAttribute('class'),rect.right,node.clientWidth,node.scrollWidth,getComputedStyle(node).overflowX])}));
         assert.fail(JSON.stringify({excess,detail}));
       }
-      await offersInChat(page.locator('.desk-case').first(),'Re-check');
+      await offersInChat(body,'Re-check');
     } finally {await page.close();}
   });
 
@@ -132,8 +135,7 @@ for (const width of [390,1440]) {
       assert.equal(await cards.count(),2);
       assert.ok(await cards.nth(1).getByText('Which format?',{exact:true}).first().isVisible());
       assert.equal(await page.getByRole('textbox').count(),0,'the page takes no reply');
-      await cards.first().getByRole('button',{name:/View ticket/}).click();
-      const body = page.locator('#sheet-body');
+      const body = await openNeed(page,cards.first());
       await offersInChat(body,'Re-check');
       assert.ok(await body.getByText('Which format?',{exact:true}).first().isVisible());
       await page.keyboard.press('Escape');
@@ -142,9 +144,9 @@ for (const width of [390,1440]) {
       question.suggestions = [{label:'Use JSON',action:'reply',text:'JSON'}];
       await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
       await page.clock.fastForward(2500);
-      await cards.nth(1).getByText(/Use JSON/).first().waitFor({timeout:5000});
-      assert.equal(await cards.first().locator('.desk-chip').innerText().then(text=>text.trim().endsWith('Needs you')),true);
-      assert.equal(await cards.nth(1).locator('.desk-chip').innerText().then(text=>text.trim().endsWith('Waiting')),true);
+      await cards.nth(1).locator('.desk-request-status',{hasText:'Waiting'}).waitFor({timeout:5000});
+      assert.equal(await cards.first().locator('.desk-request-status').innerText(),'Needs you');
+      await (await openNeed(page,cards.nth(1))).getByText(/Use JSON/).first().waitFor({timeout:5000});
     } finally {await page.close();}
   });
 
@@ -155,8 +157,7 @@ for (const width of [390,1440]) {
     const page = await open('question',{width,snapshot});
     try {
       await tab(page,'Needs you');
-      const card = page.locator('.desk-case').first();
-      await card.locator('.desk-case-title button').click();
+      await openNeed(page);
       await page.locator('#sheet-body .answer-in-chat').first().waitFor({timeout:5000});
       assert.equal(await page.locator('#sheet-body').getByRole('textbox').count(),0);
     } finally {await page.close();}
@@ -169,10 +170,9 @@ test('phone approval row and chip say Needs you until its current step says Wait
   try {
     await tab(page,'Needs you');
     const row = page.locator('.desk-case');
-    assert.match(await row.locator('.desk-chip').innerText(),/Needs you/);
-    await row.getByRole('button',{name:/^View (ticket|goal)$/}).click();
-    const body = page.locator('#sheet-body');
-    assert.match(await body.locator('.desk-chip').first().innerText(),/Needs you/);
+    assert.equal(await row.locator('.desk-request-status').innerText(),'Asks for approval');
+    const body = await openNeed(page,row), state = page.locator('#sheet-state .desk-chip');
+    assert.match(await state.innerText(),/Needs you/);
     assert.match(await body.locator('[aria-current="step"]').innerText(),/Waiting for you/);
     const snapshot = structuredClone(states.approval!);
     for (const goal of [...snapshot.needsYou,...snapshot.running]) {
@@ -182,9 +182,114 @@ test('phone approval row and chip say Needs you until its current step says Wait
     }
     await page.route('**/api/dashboard',route=>route.fulfill({json:{snapshot,signedIn:'session'}}));
     await page.clock.fastForward(2500);
-    await page.waitForFunction(()=>document.querySelector('.desk-case .desk-chip')?.textContent?.endsWith('Waiting'));
-    assert.match(await body.locator('.desk-chip').first().innerText(),/Waiting/);
+    await page.waitForFunction(()=>document.querySelector('.desk-request-status')?.textContent==='Waiting');
+    assert.match(await state.innerText(),/Waiting/);
     assert.match(await body.locator('[aria-current="step"] .desk-step-line strong').innerText(),/^Waiting/);
+  } finally {await page.close();}
+});
+
+test('a ticket page tells an ended run, its findings and its earlier runs apart',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('reruns',{width:1440});
+  const sheet = page.locator('#desk-detail');
+  const visit = async (state:'reruns'|'contribution'|'blocked',hash:string)=>{
+    await page.goto('about:blank');
+    use(state);
+    await page.goto(new URL('#'+hash,base+'/').href);
+    await sheet.waitFor();
+  };
+  try {
+    await visit('reruns','detail=s3-cancel');
+    assert.equal(await sheet.locator('.desk-step[data-marker="running"]').count(),0,'a cancelled goal has nothing running');
+    assert.equal(await sheet.locator('.desk-detail-meta .live, .desk-detail-meta time').count(),0);
+    const last = sheet.locator('.desk-step[aria-current="step"]');
+    assert.equal(await last.getAttribute('data-marker'),'stopped');
+    assert.equal(await last.locator('.desk-step-time').innerText(),'10 min','its time is how long it ran, and does not grow');
+    await visit('reruns','detail=s3');
+    await page.locator('#desk-tab-evidence').click();
+    const earlier = await sheet.getByRole('button',{name:/^Earlier run/}).allInnerTexts();
+    assert.equal(new Set(earlier).size,earlier.length,earlier.join('\n'));
+    assert.match(earlier.join('\n'),/Earlier run · Cancelled · [^·]*\d\d:\d\d · Deliver[\s\S]*|Earlier run · Blocked · [^·]*\d\d:\d\d · Deliver/);
+    const titles = async (state:'contribution'|'blocked',hash:string)=>{
+      await visit(state,hash);
+      await page.locator('#desk-tab-evidence').click();
+      await sheet.locator('.story-item').first().waitFor();
+      return sheet.locator('.story-item .callout-title').allTextContents();
+    };
+    assert.deepEqual(await titles('contribution','detail=b2'),['Findings'],'no repair followed');
+    const blocked = await titles('blocked','detail=b1');
+    assert.equal(blocked[0],'What the Developer received for the repair:');
+    assert.equal(blocked.at(-1),'Findings','the last rejection got no repair');
+  } finally {await page.close();}
+});
+
+test('a change of data keeps the keyboard focus on every control of an open ticket',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states.busy!);
+  const goal = snapshot.running.find(item=>item.outcomes.length>1)!;
+  const page = await open('busy',{width:1440,snapshot});
+  try {
+    let change = 0;
+    for (const hash of ['detail='+goal.id,'detail='+goal.id+'&ticket='+goal.outcomes[0]!.key]) {
+      await page.evaluate(hash=>{location.hash=hash;},hash);
+      await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+      const controls = page.locator('#sheet-body :is(a[href],button,summary,[tabindex="0"]):visible');
+      const count = await controls.count();
+      assert.ok(count>1);
+      for (let index=0;index<count;index++) {
+        const control = controls.nth(index);
+        const words = () => page.evaluate(()=>{const at = document.activeElement!;return [at.localName,at.getAttribute('href'),at.id,at.textContent!.replace(/\d+/g,'')].join('|');});
+        await control.focus();
+        const was = await words(), node = await control.elementHandle();
+        for (const outcome of goal.outcomes) outcome.next = 'Change '+(++change);
+        writeFileSync(fixture,JSON.stringify(snapshot));
+        await nextDashboardPoll(page);
+        await page.waitForFunction(node=>!node!.isConnected,node);
+        assert.equal(await words(),was);
+      }
+    }
+  } finally {await page.close();}
+});
+
+test('folds with a command and earlier CI attempts stay open when the ticket refreshes',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states.repair!);
+  const goal = snapshot.running.find(item=>item.id==='r2')!;
+  const outcome = goal.outcomes[0]!;
+  outcome.tail = {role:'Developer',text:'Run the tests',command:'npm test',at:new Date(now).toISOString()};
+  outcome.activity = [outcome.tail];
+  for (const pipeline of [goal.pipeline,outcome.pipeline])
+    pipeline.find(step=>step.name==='Developer')!.earlierCiRuns = [{note:'failed',url:'https://github.com/a/b/actions/runs/1'}];
+  const page = await open('repair',{width:1440,snapshot});
+  try {
+    await page.evaluate(()=>{location.hash='detail=r2';});
+    const sheet = page.locator('#desk-detail');
+    const command = sheet.locator('.activity-command'), earlier = sheet.locator('details',{has:page.getByText('Earlier CI attempts',{exact:true})});
+    await sheet.getByText('Earlier CI attempts',{exact:true}).click();
+    await command.locator('summary').click();
+    outcome.tail = {...outcome.tail!,text:'Run the tests again'};
+    outcome.activity = [outcome.tail];
+    writeFileSync(fixture,JSON.stringify(snapshot));
+    await nextDashboardPoll(page);
+    await sheet.locator('.activity-latest',{hasText:'Run the tests again'}).waitFor();
+    for (const fold of [command,earlier]) assert.equal(await fold.evaluate(node=>(node as HTMLDetailsElement).open),true);
+  } finally {await page.close();}
+});
+
+test('on a narrow phone the state of a ticket stands beside its number, not over it',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('split-graph',{width:320,height:640,mobile:true});
+  try {
+    await page.evaluate(()=>{location.hash='detail=g7';});
+    await page.locator('#sheet-state .desk-chip').waitFor();
+    const at = await page.evaluate(()=>{
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('#sheet-title')!);
+      const text = range.getBoundingClientRect(), box = (selector:string)=>document.querySelector(selector)!.getBoundingClientRect();
+      return {back:box('#sheet-close').right,from:text.left,to:text.right,state:box('#sheet-state .desk-chip').left};
+    });
+    assert.ok(at.from>=at.back && at.to<=at.state,JSON.stringify(at));
+    assert.equal(await overflow(page),0);
   } finally {await page.close();}
 });
 
@@ -215,8 +320,7 @@ test('phone keeps a removed ticket need as a read-only card of the goal',async t
     assert.equal(await card.getByRole('heading',{level:3}).innerText(),goal.title);
     assert.ok(await card.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
     assert.equal(await card.locator('.answer-in-chat').count(),0);
-    await card.locator('.desk-case-title button').click();
-    const body = page.locator('#sheet-body');
+    const body = await openNeed(page,card);
     assert.ok(await body.getByText('This ticket is no longer in the plan',{exact:true}).isVisible());
     assert.equal(await body.getByRole('button').count(),0);
   } finally {await page.close();}
@@ -345,6 +449,7 @@ for (const width of [1440,390]) {
       await page.clock.fastForward(2500);
       await page.getByRole('heading',{name:'You are signed out'}).waitFor();
       assert.equal(await page.getByText(ruling).count(),0);
+      assert.equal(await page.locator('#as-of').isVisible(),false,'a signed-out page shows no time of a snapshot');
       assert.equal(await page.locator('#desktop').isVisible(),false);
       assert.equal(await page.locator('.desk-case, .row-line, .map-card > *, .map-stage button, #sheet-body > *').count(),0);
     } finally {await page.close();}
@@ -383,11 +488,12 @@ test('round 2: a worker update patches its row without replacing its neighbors',
   } finally {await page.close();}
 });
 
-test('round 2: Needs you keeps the scroll inside an expanded ruling on a worker poll',async t=>{
+test('round 2: a request keeps the scroll inside an expanded ruling on a worker poll',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('desktop-owner',{width:1280});
   try {
     await page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Needs you/}).click();
+    await openNeed(page);
     await page.getByText('Show the full ruling',{exact:true}).click();
     const ruling = page.locator('.full-rule > div');
     const scroll = await ruling.evaluate(node=>{node.scrollTop=180;return node.scrollTop;});
@@ -435,7 +541,7 @@ test('round 2: a three-round phone ticket shows its stopped repairs and ruling p
   try {
     const sheet = await detail(page,/Enforce provider-wide/);
     assert.match(await sheet.innerText(),/Stopped repairing: the same problem came back 3 times\. A proposed ruling is being checked; you may be asked to decide\./);
-    assert.equal(await sheet.locator('.desk-chip').first().innerText(),'Ruling review');
+    assert.equal((await page.locator('#sheet-state .desk-chip').innerText()).trim(),'Ruling review');
     const flow = sheet.getByLabel('Pipeline',{exact:true});
     const names = (marker:string) => flow.locator(`[data-marker="${marker}"] .desk-step-line strong`).allTextContents();
     assert.deepEqual(await flow.getByRole('heading').allTextContents(),['Round 1 · initial attempt','Round 2 · repair 1','Round 3 · repair 2']);
@@ -447,22 +553,23 @@ test('round 2: a three-round phone ticket shows its stopped repairs and ruling p
     assert.equal(await current.getAttribute('data-marker'),'running');
     assert.match(await current.innerText(),/Ruling review/);
     const merged = flow.locator('[data-marker=unreached]',{hasText:'Merged'});
-    assert.equal(await merged.evaluate(node=>getComputedStyle(node,'::before').display),'none');
+    assert.equal(await merged.evaluate(node=>getComputedStyle(node,'::before').content),'none');
     const failed = flow.locator('[data-marker=failed]');
     assert.ok(await failed.count()>=3);
     assert.equal(await failed.locator('summary').count(),await failed.count());
     for (const reason of await failed.locator('summary').allTextContents()) assert.ok(reason.trim().length>12);
+    // One straight line from step to step, which takes the colour of the next one.
     const connectors = await flow.locator('.desk-step:has(+ .connected)').evaluateAll(nodes=>nodes.map(node=>{
-      const sample = document.createElement('span');
-      sample.style.color='var(--pipeline-connector)';
-      node.append(sample);
-      const neutral = getComputedStyle(sample).color;
-      sample.remove();
       const line = getComputedStyle(node,'::before');
-      return {color:line.backgroundColor,image:line.backgroundImage,neutral};
+      return {width:line.width,image:line.backgroundImage,from:getComputedStyle(node).getPropertyValue('--tone').trim(),
+        to:getComputedStyle(node).getPropertyValue('--next').trim(),next:getComputedStyle(node.nextElementSibling!).getPropertyValue('--tone').trim()};
     }));
     assert.ok(connectors.length>0);
-    assert.ok(connectors.every(line=>line.color===line.neutral&&line.image==='none'));
+    for (const line of connectors) {
+      assert.equal(line.width,'1.5px');
+      assert.match(line.image,/^linear-gradient/);
+      assert.equal(line.to,line.next);
+    }
     assert.equal(await overflow(page),0);
     await shot(page,'crucible-phone-three-round-ticket');
   } finally {await page.close();}

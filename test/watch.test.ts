@@ -12,7 +12,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {processIdentity} from '../src/platform/process-identity.ts';
-import {watchKinds,watchObservation,type WatchEvent} from '../src/superagent/watch-events.ts';
+import {dashboardBanner,watchKinds,watchObservation,type WatchEvent} from '../src/superagent/watch-events.ts';
 import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/superagent/watch-security.ts';
 import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
@@ -20,6 +20,9 @@ import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superage
 import {useForeignPowerShellModules} from './fixture-foreign-powershell.ts';
 import {administrators,assertProtectedWatcher,database,goal,hold,now,readWatchAcl,sandboxGroup,selectHookFixtureRoot,snapshot,up,watchAcl,watchCli,watchHookState,watchState as state} from './watch-fixtures.ts';
 import {registerProject} from './superagent-fixture.ts';
+
+/** Temporal went down a minute before, so the next observation tells it. */
+const downSince=(queue:WatchQueue)=>queue.observe({...snapshot([],{...up,temporal:'down'}),time:new Date(Date.now()-61_000).toISOString()});
 
 test('hook fixtures use the first private root in temp, LocalAppData, checkout order',()=>{
   const roots=['temp','local','checkout'] as const;
@@ -360,6 +363,7 @@ test('wait prioritizes escalations by the age of their open hold and honors per-
   try {
     queue.register({name:'reader'});
     queue.register({name:'acknowledged'});
+    downSince(queue);
     queue.observe(snapshot([hold('H1')],{...up,temporal:'down'}));
     const original=queue.wakeEventsAfter(0).events.find(event=>event.kind==='needs-owner')!;
     const observation=snapshot([hold('H1'),{...hold('H2'),id:'second'}]);
@@ -409,6 +413,7 @@ test('a reopened queue delivers a hold before a failed banner without losing the
   let queue=new WatchQueue(directory);
   try {
     queue.register({name:'reader'});
+    downSince(queue);
     queue.observe(snapshot([goal('g','p')],{...up,temporal:'down'}));
     let failed:WatchEvent|undefined;
     await assert.rejects(queue.wait('reader',{timeoutMs:0,write:event=>{
@@ -738,6 +743,7 @@ test('restart reconciles known endings and expired history before emitting idle'
   queue=new WatchQueue(directory);
   try {
     const unreadable=goal('expired','p',{status:undefined,unavailable:true});
+    queue.observe({...snapshot([unreadable],{...up,temporal:'down'}),time:new Date(Date.now()-60_000).toISOString()});
     queue.observe(snapshot([unreadable],{...up,temporal:'down'}));
     assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'banner');
     assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
@@ -832,6 +838,7 @@ test('a durable observation produces each kind once and scopes events to matchin
   queue.register({name:'goal',goal:'other'});
   queue.observe(snapshot([goal('old','p',{status:'CANCELLED',closedAt:'2000-01-01T00:00:00.000Z'})]));
   const active=snapshot([hold('H1'),goal('other','q')],{...up,temporal:'down'});
+  downSince(queue);
   queue.observe(active);
   queue.observe(active);
   queue.close();
@@ -1056,4 +1063,51 @@ test('the log writer reads its own identity before it takes the write lock (#121
   const body=source.slice(source.indexOf('  syncLog() {'),source.indexOf("this.setMeta('log-owner'"));
   assert.ok(body.indexOf('this.logOwner')>0&&body.indexOf('this.logOwner')<body.indexOf('this.transaction('),'a lookup inside the transaction blocks every other writer on Windows');
   assert.doesNotMatch(body.slice(body.indexOf('this.transaction(')),/logOwner|processIdentity/);
+});
+
+test('idle is not told while a request waits for the owner, and an idle notice closes once work goes on (portal faults 52 and 158)',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory);
+  queue.register({name:'reader',events:['idle']});
+  const at=(second:number)=>new Date(Date.now()+second*1000).toISOString();
+  const look=(second:number,active:string[],waiting:boolean)=>queue.observe({time:at(second),complete:true,active,waiting,uncertain:[],candidates:[]});
+  const idle=()=>queue.superagents.snapshot().events.filter(row=>row.event.kind==='idle');
+  try{
+    look(0,['a'],false);
+    look(1,[],true);
+    look(2,['b'],true);
+    look(3,[],true);
+    assert.deepEqual(idle(),[],'two requests wait');
+    look(4,['a'],false);
+    look(5,[],false);
+    assert.deepEqual(idle().map(row=>row.status),['pending']);
+    look(6,[],true);
+    assert.deepEqual(idle().map(row=>row.status),['handled'],'a request waits, so the notice is over');
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
+    look(7,['a'],false);
+    look(8,[],false);
+    assert.equal((await queue.wait('reader',{timeoutMs:0}))?.kind,'idle');
+    const view=snapshot([hold('H1')]);
+    assert.equal(view.waiting,true);
+  }finally{queue.close();}
+});
+
+test('a worker that is down is told once it lasted a minute, whatever its text says meanwhile (portal fault 115)',async t=>{
+  const directory=state(t),queue=new WatchQueue(directory),begin=Date.now();
+  queue.register({name:'reader',events:['banner']});
+  const look=(second:number,text?:string)=>queue.observe({time:new Date(begin+second*1000).toISOString(),complete:true,active:['a'],uncertain:[],
+    candidates:text?[dashboardBanner('No Crucible worker is running for this state. '+text)]:[]});
+  const read=()=>queue.wait('reader',{timeoutMs:0});
+  try{
+    // The first start: down for half a minute, then up. A later stop starts its own minute.
+    look(0,'To start it, run crucible run.');look(30,'Automatically restarting the Crucible worker.');look(40);
+    look(50,'To start it, run crucible run.');look(100,'Automatically restarting the Crucible worker.');
+    assert.equal(await read(),undefined);
+    look(111,'Waiting to retry the Crucible worker restart.');
+    const told=await read();
+    assert.equal(told?.reason,'The Crucible worker is down.');
+    assert.equal(told?.since,new Date(begin+50_000).toISOString());
+    // Restarts that fail do not pass by themselves.
+    look(120);look(121,'Crucible worker restarts are failing. Read worker.log.');
+    assert.equal((await read())?.reason,'The Crucible worker cannot restart.');
+  }finally{queue.close();}
 });

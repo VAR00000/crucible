@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {stripTags} from '../src/project/work-item-text.ts';
-import {existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,trackerFromRemote,trackerLinkHint} from '../src/project/tracker.ts';
+import {existingOutcomeTicket,openTracker,parseTrackerConfig,projectTracker,requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,withIssueTitle,trackerFromRemote,trackerLinkHint} from '../src/project/tracker.ts';
+import {serviceUnreachable} from '../src/platform/unreachable-service.ts';
 import {loadProject} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -181,6 +182,20 @@ test('a missing, signed-out or failing tracker CLI returns one clear sentence in
   const azSignedOut=await openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
     {...env,FAKE_TRACKER_FAIL:"ERROR: Please run 'az login' to setup account."})!.create({title:'t',body:'b'});
   assert.deepEqual(azSignedOut,{ok:false,binding:true,reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'});
+  // What does not exist is no outage, and neither is a repository named like one.
+  for(const said of ['GraphQL: Could not resolve to an issue or pull request with the number of 999. (repository.issue)',
+    "GraphQL: Could not resolve to a Repository with the name 'acme/timeout'. (repository)",'HTTP 404: Not Found (https://api.github.com/repos/acme/timeout/issues/3)']){
+    const refused=await openTracker({type:'github'},root,{...env,FAKE_TRACKER_FAIL:said})!.create({title:'t',body:'b'});
+    assert.match(!refused.ok?refused.reason:'',/^gh issue create failed: /);
+  }
+  for(const said of ['Post "https://api.github.com/graphql": EOF','Post https://api.github.com/graphql: EOF','dial tcp 1.2.3.4:443: i/o timeout','HTTP/1.1 503 Service Unavailable','Could not resolve host: github.com'])
+    assert.ok(serviceUnreachable(said),said);
+  // #195: a service that is away is never called a sign-in problem, and never a broken binding.
+  const away=await openTracker({type:'github'},root,{...env,FAKE_TRACKER_FAIL:'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com'})!.create({title:'t',body:'b'});
+  assert.match(!away.ok?away.reason:'',/^GitHub can't be reached right now\. gh issue create: /);
+  const azAway=await openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
+    {...env,FAKE_TRACKER_FAIL:"ERROR: HTTPSConnectionPool(host='dev.azure.com', port=443): Max retries exceeded (Caused by ProxyError('Proxy Authentication Required')). Please run 'az login'."})!.create({title:'t',body:'b'});
+  assert.equal('binding' in azAway,false);assert.match(!azAway.ok?azAway.reason:'',/^Azure DevOps can't be reached right now\. /);
   const noExtension=await openTracker({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},root,
     {...env,FAKE_TRACKER_FAIL:"ERROR: 'boards' is misspelled or not recognized by the system."})!.create({title:'t',body:'b'});
   assert.deepEqual(noExtension,{ok:false,binding:true,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'});
@@ -225,6 +240,18 @@ test('a request names an existing item: bound through the tracker, or kept as a 
   await assert.rejects(resolveRequestedIssue({repo:repoWithRemote(),tracker:{type:'none'}},'12'),/full https URL/);
 });
 
+test('a request that names an existing item keeps its title, on both trackers, and goes on when it cannot be read',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-title-')),items=join(root,'items.json'),{env:tools}=fakeTrackerTools(root);
+  writeFileSync(items,JSON.stringify([{id:12,title:'Totals are wrong'}]));
+  const env={...tools,FAKE_AZ_ITEMS_FILE:items};
+  for(const [remote,value,title] of [['https://github.com/acme/widgets.git','41','Existing'],['https://dev.azure.com/acme/Shop/_git/widgets','12','Totals are wrong']] as const){
+    const project={repo:repoWithRemote(remote)},issue=await resolveRequestedIssue(project,value,env);
+    assert.deepEqual(await withIssueTitle(project,issue,env),{...issue,title});
+    assert.deepEqual(await withIssueTitle(project,issue,{}),issue,'no tracker CLI');
+  }
+  assert.deepEqual(await withIssueTitle({repo:repoWithRemote()},{url:'https://x.example/1'},env),{url:'https://x.example/1'});
+});
+
 test('a project with tracker none on a repository whose remote has a tracker says the request is not linked and how to configure it',()=>{
   const repo=repoWithRemote('https://dev.azure.com/acme/Shop/_git/widgets');
   const hint=trackerLinkHint({repo,tracker:{type:'none'}})!;
@@ -237,7 +264,7 @@ test('a project with tracker none on a repository whose remote has a tracker say
   assert.match(requestedIssueNotice({repo,tracker:{type:'none'}},{url:'https://x.example/1'})!,/external link.*no comments or state changes.*not linked/s);
   const notice=requestedIssueNotice({repo},{url:'https://dev.azure.com/acme/Shop/_workitems/edit/5',id:'5',tracker:'azure-devops'})!;
   assert.match(notice,/binds the existing work item/);
-  assert.match(notice,/several outcomes.*link/s,'a plan with several outcomes keeps the item as a link, and the notice says so');
+  assert.match(notice,/several tickets.*becomes their parent.*closed when all of them are delivered/s,'the notice says what a plan with several tickets does with the item');
   // The request text tells the Orchestrator which item it plans, and whether it may name it as a ticket.
   assert.match(requestedIssueLine({url:'https://github.com/acme/widgets/issues/7',id:'7',tracker:'github'}),/^Existing issue named for this request: https:\/\/github\.com\/acme\/widgets\/issues\/7\. .*`ticket:\{ref\}`/);
   assert.match(requestedIssueLine({url:'https://x.example/1'}),/^Existing work item named for this request: https:\/\/x\.example\/1 \(a link only.*never use it as a ticket `ref`\)\.$/);

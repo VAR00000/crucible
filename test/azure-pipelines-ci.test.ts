@@ -12,14 +12,15 @@ const secret='fixture-azure-pat';
 const query:CiRunQuery={repository,workflow:'build/ci.yml',branch,candidate};
 const signal=new AbortController().signal;
 const build={id:42,status:'completed',result:'failed',reason:'individualCI',sourceBranch:'refs/heads/'+branch,sourceVersion:candidate,
-  startTime:'2026-12-25T13:17:28.0639304Z',definition:{id:7},validationResults:[]};
+  startTime:'2026-12-25T13:17:28.0639304Z' as string|undefined,definition:{id:7},validationResults:[]};
 const job={id:'job-1',type:'Job',name:'Unit tests',identifier:'tests.__default',state:'completed',result:'failed',log:null,issues:[]};
 const step=(name:string,task:string|null,order:number,result='failed')=>({id:'step-'+order,parentId:'job-1',type:'Task',name,order,
   state:'completed',result,task:task&&{name:task},log:{id:order},issues:[{type:'error',message:'Exited with code 1.'}]});
 
-function service({builds=[build] as object[],records=[] as object[],log='old noise\nAssertionError: got x\n',yaml='/build/ci.yml',paths=[] as string[]}={}) {
+function service({builds=[build] as object[],records=[] as object[],log='old noise\nAssertionError: got x\n',yaml='/build/ci.yml',paths=[] as string[],
+  pool=undefined as object|undefined,agents=undefined as object[]|undefined}={}) {
   const fetcher=async (input:string|URL|Request,init?:RequestInit)=>{
-    const url=new URL(String(input)),path=url.pathname.replace('/acme/My%20shop/_apis/build','');
+    const url=new URL(String(input)),path=url.pathname.replace('/acme/My%20shop/_apis/build','').replace('/acme/My%20shop/_apis','');
     paths.push(path);
     assert.equal(url.origin,'https://dev.azure.com');
     assert.equal(init?.redirect,'manual');
@@ -30,6 +31,9 @@ function service({builds=[build] as object[],records=[] as object[],log='old noi
     }
     if(path==='/builds/42')return Response.json(builds[0]);
     if(path==='/definitions/7')return Response.json({id:7,process:{yamlFilename:yaml,type:2}});
+    if(path==='/distributedtask/queues/9'&&pool)return Response.json({id:9,pool});
+    // The service knows pools under the organization only: the project's address answers 404.
+    if(/^\/acme\/_apis\/distributedtask\/pools\/\d+\/agents$/.test(path)&&agents)return Response.json({count:agents.length,value:agents});
     if(path==='/builds/42/timeline')return Response.json({records});
     if(/^\/builds\/42\/logs\/\d+$/.test(path))return new Headers(init?.headers).get('accept')==='text/plain'?new Response(log):
       Response.json({count:2,value:log.split('\n')});
@@ -81,13 +85,95 @@ test('Azure Pipelines matches the exact push run of the configured pipeline',asy
   assert.equal((await service({builds:[moved]}).inspect(query,known,signal)).status,'unavailable');
 });
 
+test('Azure Pipelines says that the pipeline is switched off when the push starts no build',async()=>{
+  const definition=(id:number,extra:object={})=>({id,name:'Shop build',queueStatus:'disabled',process:{yamlFilename:'build/ci.yml'},repository:{name:'web'},...extra});
+  const inspect=(definitions:object[],workflow='build/ci.yml',builds:object[]=[])=>azurePipelinesCi((async (input:string|URL|Request)=>{
+    const path=new URL(String(input)).pathname;
+    return Response.json(path.endsWith('/builds')?{value:builds}:path.endsWith('/definitions')?{value:definitions}:definitions[0]);
+  }) as typeof fetch,{}).inspect({...query,workflow},undefined,signal);
+  const off={status:'unavailable',switchedOff:true,
+    reason:'The build Shop build is switched off on Azure DevOps. Switch it on (https://dev.azure.com/acme/My%20shop/_build?definitionId=7), then choose Re-check.'};
+  assert.deepEqual(await inspect([definition(8,{repository:{name:'other'},queueStatus:'enabled'}),definition(7)]),off);
+  assert.deepEqual(await inspect([definition(7)],'7'),off);
+  assert.match(JSON.stringify(await inspect([definition(7,{queueStatus:'paused'})])),/The build Shop build is paused on Azure DevOps/);
+  assert.deepEqual(await inspect([definition(7),definition(9,{queueStatus:'enabled'})]),{status:'pending'},'another pipeline of the file still starts');
+  assert.deepEqual(await inspect([definition(7,{queueStatus:'enabled'})]),{status:'pending'});
+  assert.deepEqual(await inspect([]),{status:'pending'});
+  // A paused pipeline takes the build into its queue and leaves it there.
+  const queued=await inspect([definition(7)],'build/ci.yml',[{...build,status:'notStarted',result:undefined,definition:{id:7,name:'Shop build',queueStatus:'paused'}}]);
+  assert.deepEqual([queued.status,'switchedOff' in queued&&queued.switchedOff,queued.run?.id],['unavailable',true,42]);
+});
+
 test('Azure Pipelines tells a queued run from a running one',async()=>{
   for(const [status,github,queued] of [['notStarted','queued',true],['postponed','queued',true],['inProgress','in_progress',undefined],
     ['cancelling','in_progress',undefined]] as const){
-    const found=await service({builds:[{...build,status,result:undefined,startTime:undefined}]}).inspect(query,undefined,signal);
+    const found=await service({builds:[{...build,status,result:undefined,startTime:undefined}],records:[{...job,state:'inProgress',result:null}]}).inspect(query,undefined,signal);
     assert.equal(found.status,'pending');
     assert.deepEqual([found.run?.github,'queued' in found?found.queued:undefined],[{status:github},queued]);
   }
+});
+
+test('a queued Azure build names its pool when none of its build machines is online',async()=>{
+  const queued={...build,status:'notStarted',result:undefined,startTime:undefined,queue:{pool:{id:1,name:'Default'}}};
+  const waiting=[{...job,state:'pending',result:null,queueId:9}],off=[{status:'offline',enabled:true}],pool={id:3,name:'Shop machines',isHosted:false};
+  const machines=async(options:Parameters<typeof service>[0],known?:Parameters<ReturnType<typeof service>['inspect']>[1])=>{
+    const found=await service({builds:[queued],records:waiting,pool,...options}).inspect(query,known,signal);
+    assert.equal(found.status,'pending');
+    return found.run!.github!.noMachine;
+  };
+  const since=(await machines({agents:off}))!;
+  assert.equal(since.pool,'Shop machines','the waiting job names the pool, not the build');
+  assert.ok(Date.parse(since.since)>0);
+  assert.equal((await machines({agents:[]}))?.pool,'Shop machines');
+  assert.equal((await machines({agents:[{status:'online',enabled:false}]}))?.pool,'Shop machines');
+  assert.equal(await machines({agents:[...off,{status:'online',enabled:true}]}),undefined);
+  assert.equal(await machines({agents:off,pool:{...pool,isHosted:true}}),undefined,'a hosted pool starts its machines itself');
+  assert.equal(await machines({agents:off,pool:{...pool,options:'elasticPool'}}),undefined);
+  assert.equal(await machines({agents:undefined}),undefined,'a token that may not read pools says nothing about the machines');
+  assert.equal((await machines({agents:off,records:[]}))?.pool,'Default');
+  // The wait keeps its beginning over the reads, also over one that says nothing, and ends with the first machine.
+  const known={id:42,attempt:1,url:'https://dev.azure.com/acme/My%20shop/_build/results?buildId=42',
+    github:{status:'queued' as const,noMachine:{pool:'Shop machines',since:'2026-12-25T13:00:00.000Z'}}};
+  assert.deepEqual(await machines({agents:off},known),known.github.noMachine);
+  assert.deepEqual(await machines({agents:undefined},known),known.github.noMachine);
+  assert.equal(await machines({agents:[{status:'online'}]},known),undefined);
+});
+
+// The answers of the real service for a pool whose only agent is off: a checkpoint of the stage had passed, so the build "runs".
+const untaken=[{id:'s',type:'Stage',name:'__default',state:'pending',result:null},{id:'c',type:'Checkpoint',name:'Checkpoint',state:'completed',result:'succeeded'},
+  {id:'p',type:'Phase',name:'tests',state:'pending',result:null},{...job,state:'pending',result:null,queueId:9,workerName:null}];
+const shop={id:3,name:'Shop machines',isHosted:false},off=[{status:'offline',enabled:true}];
+type Known=Parameters<ReturnType<typeof service>['inspect']>[1];
+
+test('an Azure build runs only once one of its jobs does, whatever the build says of itself',async()=>{
+  const running={...build,status:'inProgress',result:undefined};
+  const see=async(records:object[],known?:Known,paths:string[]=[])=>service({builds:[running],records,pool:shop,agents:off,paths}).inspect(query,known,signal);
+  const waits=await see(untaken);
+  assert.ok(waits.status==='pending'&&waits.queued);
+  assert.deepEqual([waits.run?.github?.status,waits.run?.github?.noMachine?.pool,waits.run?.github?.startedAt],['queued','Shop machines',undefined]);
+  assert.ok((await see([...untaken,{...job,id:'job-0',result:'skipped'}],waits.run)).run?.github?.noMachine,'a skipped job needed no machine');
+  for(const records of [[...untaken.slice(0,3),{...job,state:'inProgress',result:null,workerName:'shop-1'}],[...untaken,{...job,id:'job-0',result:'succeeded',workerName:'shop-1'}]]){
+    const paths:string[]=[],runs=await see(records,waits.run,paths);
+    assert.deepEqual(['queued' in runs,runs.run?.github],[false,{status:'in_progress',startedAt:build.startTime}]);
+    assert.equal(paths.filter(path=>path.endsWith('/timeline')).length,1);
+    // Once it runs, the job list is not asked for again.
+    paths.length=0;
+    assert.equal((await see(untaken,runs.run,paths)).run?.github?.status,'in_progress');
+    assert.deepEqual(paths,['/builds/42']);
+  }
+});
+
+test('an Azure build that no machine took is given up and names the pool',async()=>{
+  const gone=untaken.map(record=>({...record,state:'completed',result:record.type==='Checkpoint'?'succeeded':record.type==='Job'?'abandoned':'failed'}));
+  const see=async(records:object[],pool:object|undefined=shop)=>service({records,pool}).inspect(query,undefined,signal);
+  const found=await see(gone);
+  assert.ok(found.status==='unavailable'&&found.completed);
+  assert.deepEqual(found.run?.github?.noMachineTook,{pool:'Shop machines'});
+  assert.match(found.reason,/^Azure Pipelines had no agent for the run and gave it up\./);
+  // A machine had one of the jobs, so the run was lost and not left untaken.
+  const lost=await see(gone.map(record=>record.type==='Job'?{...record,workerName:'shop-1'}:record));
+  assert.ok(lost.status==='unavailable'&&/or lost it/.test(lost.reason));
+  assert.equal(lost.run?.github?.noMachineTook,undefined);
 });
 
 test('a failed Azure run returns its failed jobs, steps and masked log tails',async()=>{

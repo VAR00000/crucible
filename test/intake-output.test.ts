@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {failedTurn,intakeReplyText,turnReply,writeIntakeReply} from '../src/work/intake-output.ts';
+import {failedTurn,intakeReplyText,startNotice,turnReply,writeIntakeReply} from '../src/work/intake-output.ts';
 
 test('the file-based intake reply reads as text for a human, with the full JSON kept in a file',()=>{
  const root=mkdtempSync(join(tmpdir(),'hf-intake-output-'));
@@ -22,6 +22,10 @@ test('the file-based intake reply reads as text for a human, with the full JSON 
    started:{tickets:[{outcome:'api',url:'https://github.com/o/r/issues/7'},{outcome:'ui'}]},next:'crucible status --intake goal-1'},file);
   assert.match(started,/^Starting\.\n/);
   assert.match(started,/Ticket for api: https:\/\/github\.com\/o\/r\/issues\/7/);
+  const notice=startNotice({selfStarted:true,started:{status:'started'}},'Build it');
+  assert.equal(notice.startNotice,'Started by itself: the request says what to build, and no question was open. To stop it, say in the superagent chat: cancel "Build it".');
+  assert.ok(intakeReplyText({...document,ready:true,...notice,started:{tickets:[]}},file).includes(notice.startNotice));
+  assert.deepEqual([startNotice({started:{}},'Build it'),startNotice({selfStarted:true,started:{status:'waiting'}},'Build it')],[{},{}]);
   assert.match(started,/Follow it with: crucible status --intake goal-1$/);
   assert.match(intakeReplyText({...document,ready:true,next:'crucible delegate goal-1 3'},file),/Start delivery with: crucible delegate goal-1 3$/);
  }finally{rmSync(root,{recursive:true,force:true});}

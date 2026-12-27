@@ -1,9 +1,10 @@
-import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,graphLayers,graphNode,isLong,ownerCases,primaryOwnerCase,PHASES,projectBlocks,releaseFooter,richText,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,withEarlier,workerOutput,wrapLayers} from '/view.js';
+import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,graphLayers,graphNode,isLong,ownerCases,pausedChats,plainText,stilled,primaryOwnerCase,PHASES,projectBlocks,releaseFooter,requestLabel,richText,sameControl,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,trackerLabelOf,withEarlier,withoutNeeds,workerOutput,wrapLayers} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
 import {closeOpening} from '/opening.js';
-import {dashboardWarnings,renderSuperagentPage,showReachFreshness,superagentDownLine,superagentPanel} from '/superagent-view.js';
+import {usageParams} from '/usage.js';
+import {chatWarning,dashboardWarnings,renderSuperagentPage,showReachFreshness,standstill} from '/superagent-view.js';
 
 const $ = id => document.getElementById(id);
 // Cookie domains ignore ports. This second value stays in browser storage for this exact origin.
@@ -11,12 +12,27 @@ const ownerProof=location.hash.match(/^#owner=([A-Za-z0-9_-]{43})$/)?.[1];
 if (ownerProof) history.replaceState(history.state,'',location.pathname+location.search);
 if (ownerProof) try {localStorage.setItem('hf-owner-origin',ownerProof);} catch {/* This page still has the proof. */}
 // A sign-in link opens the main page; it returns to the page the owner was sent to before signing in (#41).
-if (ownerProof && location.pathname==='/') try {
-  const back = JSON.parse(localStorage.getItem('hf-return')??'null');
-  localStorage.removeItem('hf-return');
-  if (back && Date.now()-back.at<30*60_000 && /^\/(superagent|projects|project|whats-new)(\?[^#]*)?$/.test(back.url??''))
-    history.replaceState(history.state,'',back.url);
-} catch {/* The main page is still fine. */}
+if (ownerProof && location.pathname==='/') comeBack();
+/** Only our own pages, with the parameters they read: what is kept across a sign-in is read back from storage. */
+function keptAddress(text) {
+  let url;
+  try {url = new URL(text,location.origin);} catch {return undefined;}
+  if (url.origin!==location.origin || !/^\/(usage|superagent|projects|project|whats-new)?$/.test(url.pathname)) return undefined;
+  const keep = (from, names) => new URLSearchParams([...from].filter(([name])=>names.includes(name))).toString();
+  const search = keep(url.searchParams,['project','days','decision','event',...usageParams]);
+  const hash = keep(new URLSearchParams(url.hash.slice(1)),['detail','ticket','need','tracker','check','full','metric','rules','rule','delivery','checks']);
+  return url.pathname+(search?'?'+search:'')+(hash?'#'+hash:'');
+}
+/** `here`: the reader signs in on the page itself, so only a ticket that was open on this page may come back. */
+function comeBack(here) {
+  try {
+    const back = JSON.parse(localStorage.getItem('hf-return')??'null');
+    localStorage.removeItem('hf-return');
+    const url = back && Date.now()-back.at<30*60_000 && keptAddress(back.url??'');
+    if (here && url && (url.split('#')[0]!==keptAddress(location.pathname+location.search) || back.section!==(PAGE==='home'?section:undefined))) return;
+    if (url) history.replaceState(back.section?{...history.state,section:back.section}:history.state,'',url);
+  } catch {/* The main page is still fine. */}
+}
 function ownerHeaders() {
   let proof=ownerProof;
   try {proof=localStorage.getItem('hf-owner-origin')??proof;} catch {/* Storage may be disabled. */}
@@ -85,12 +101,19 @@ const HELP = {
 function helpFor(name) {
   if (/^Repair(?: \d+)?$/.test(name)) return 'The same Developer fixes what the step before it rejected. '+HELP.repair;
   if (/^(Waiting for|Not started: waits for) #/.test(name)) return 'This ticket can start after its prerequisite tickets are delivered.';
-  if (/^(Final review w|W)aiting for provider limit\b/.test(name)) return 'Crucible resumes this ticket automatically when the provider limit resets.';
-  if (/^(Final review w|W)aiting for the provider connection\b/.test(name)) return 'The worker could not reach its provider. Crucible tries again by itself and the ticket goes on where it stopped.';
+  if (/^(Final review w|W)aiting for (provider|the (Claude|Codex|Copilot)) limit\b/.test(name)) return 'Crucible resumes this ticket automatically when the usage limit resets.';
+  const away = /^(?:Final review w|W)aiting for (?:the provider connection|(Claude|Codex|Copilot)(?=,|$))/.exec(name);
+  if (away) return `The worker could not reach ${away[1]??'its provider'}. Crucible tries again by itself and the ticket goes on where it stopped.`;
   return HELP[name] ?? '';
 }
 const stepAnchor = (owner, step) => 'step-'+owner+'-'+step.id;
-function story(steps, owner) {
+/** Whether the Developer went on after a rejected step: only then did it receive that step's findings for a repair. */
+function repaired(pipeline, id) {
+  const at = pipeline.findIndex(step=>step.id===id);
+  return at>=0 && pipeline.slice(at+1).some(step=>/^(Developer|Repair( \d+)?)$/.test(step.name)&&step.state!=='todo'&&step.contribution===pipeline[at].contribution);
+}
+const findingsTitle = (failed, pipeline, id) => failed&&repaired(pipeline,id) ? 'What the Developer received for the repair:' : 'Findings';
+function story(steps, owner, pipeline=steps) {
   const told = steps.filter(step=>step.findings?.length || step.verdict);
   if (!told.length) return null;
   return h('ol',{class:'story','aria-label':'What happened'},told.map(step=>{
@@ -102,7 +125,7 @@ function story(steps, owner) {
         h('span',{class:'story-head'},' '+headline),step.end?h('span',{class:'muted small'},' · '+clock(step.end)):null),
       h('div',{class:'story-body'},
         step.verdict?verdictBlock(step.verdict,anchor):null,
-        step.findings?.length?h('div',{class:'callout repair'},h('p',{class:'callout-title'},failed?'What the Developer received for the repair:':'Findings'),
+        step.findings?.length?h('div',{class:'callout repair'},h('p',{class:'callout-title'},findingsTitle(failed,pipeline,step.id)),
           step.findings.map((finding,index)=>message(finding,anchor+':f'+index))):null));
     return h('li',null,item);
   }));
@@ -115,12 +138,12 @@ function verdictBlock(verdict, key) {
     verdict.details.length?kept(key+':method',{class:'method'},h('summary',null,'Details: method, revisions, what was read'),verdict.details.map((item,index)=>message(item,key+':d'+index))):null);
 }
 /** What happened, in order: every verdict and every failure with what the Developer then received. */
-function reviewList(item, owner) {
+function reviewList(item, owner, pipeline=item.pipeline??[]) {
   const reviews = item.reviews;
-  if (!reviews?.length) return story(item.pipeline??[],owner);
+  if (!reviews?.length) return story(item.pipeline??[],owner,pipeline);
   return [
     item.repeated?h('p',{class:'repeated'},h('strong',null,'Same invariant rejected '+item.repeated.times+' times in a row: '),item.repeated.rule+
-      '. Another repair of the same kind is unlikely to help: this ticket probably needs re-planning.'):null,
+      '. Another repair of the same kind is unlikely to help: this ticket probably needs a new plan.'):null,
     h('ol',{class:'story review-list','aria-label':'Reviews'},reviews.map(review=>{
       const anchor = review.anchor ? stepAnchor(owner,{id:review.anchor}) : undefined, key = anchor ?? owner+':r'+review.review;
       const work = review.work ? stepDuration({...review.work,state:'done'}) : '', took = stepDuration({at:review.at,end:review.end,state:'done'});
@@ -136,11 +159,11 @@ function reviewList(item, owner) {
           review.rule?h('p',null,h('strong',null,'Rejected for: '),review.rule):null,
           review.evidence&&review.evidence!==review.summary?h('p',{class:'evidence'},h('strong',null,'Evidence: '),review.evidence):null,
           review.verdict?verdictBlock(review.verdict,key):null,
-          !review.pass&&review.findings?.length?h('div',{class:'callout repair'},h('p',{class:'callout-title'},'What the Developer received for the repair:'),
+          !review.pass&&review.findings?.length?h('div',{class:'callout repair'},h('p',{class:'callout-title'},findingsTitle(true,pipeline,review.anchor)),
             review.findings.map((finding,index)=>message(finding,key+':f'+index))):null));
       return h('li',null,node);
     })),
-    ...(item.rules??[]).map(rule=>kept(owner+':rule:'+rule.index,{class:'method rule'},h('summary',null,'Full text of Invariant '+rule.index+': '+rule.title),h('p',{class:'message'},rule.text)))];
+    ...(item.rules??[]).map(rule=>kept(owner+':rule:'+rule.index,{class:'method rule'},h('summary',null,'Full text of '+(rule.id?'Rule '+rule.id:'Invariant '+rule.index)+': '+rule.title),h('p',{class:'message'},rule.text)))];
 }
 const asOf = at => at ? ' as of the last review ('+clock(at)+')' : '';
 function acceptanceList(list, at) {
@@ -262,6 +285,7 @@ async function signInHere() {
     const result = await response.json().catch(()=>({}));
     if (!response.ok || !result.ok) {toast(result.message??'The dashboard did not sign this browser in.','error');return;}
     try {localStorage.setItem('hf-owner-origin',result.proof);} catch {/* Storage may be disabled. */}
+    comeBack(true);
     location.reload();
   } catch {
     toast('The dashboard did not answer. Is it still running?','error');
@@ -282,26 +306,40 @@ function toast(text, tone, action, ms=6000) {
  * superagent chat, which runs the matching command under owner authority. A rule card leaves out the amendment text its full
  * rule already holds.
  */
-function answerInChat({goal,label,content}, controls, amendments=true) {
+function answerInChat({goal,label,trackerLabel,content,question}, controls, amendments=true) {
   const seen = new Set(), options = controls.filter(item=>!seen.has(item.label)&&seen.add(item.label));
+  const own = ownChoices([content.summary,question].join('\n')), name = trackerLabel ?? shortName(goal.title);
+  const example = content.say ?? (own ? '(a)' : exampleAnswer(options));
   return h('div',{class:'answer-in-chat',role:'group','aria-label':'How to answer'+(label?': '+label:'')},
+    options.length&&own?h('p',{class:'need-choices'},'The question names choices of its own, such as (a) or (b). Answer with one of those, or with one of these instead:'):null,
     options.length?h('ul',{class:'need-options'},options.map(item=>h('li',{class:item.primary?'primary':null},
       h('strong',null,item.label),item.why?' '+item.why:'',amendments&&item.action==='amend'&&item.text?h('span',{class:'action-amendment'},item.text):null))):null,
-    answerWhere(h,content.chats,[goal.projectName??goal.project]));
+    answerWhere(h,content.chats,[goal.projectName??goal.project]),
+    // The whole line to type: without the name the chat has to guess which request a bare "(a)" answers (portal faults 182 and 207).
+    options.length||own?h('p',{class:'muted answer-name'},example?'Write for example ':'Begin your answer with ',
+      h('code',null,name+':'+(example?' '+example:'')),'. ','It waits until you answer; other work goes on.'):null);
 }
+const shortName = title => {const line = plainText(title).split(/\r?\n/)[0].trim();return line.length>60 ? line.slice(0,59).replace(/\s+\S*$/,'')+'…' : line;};
+/** The words an owner would write for the first way that needs none of their own. */
+const exampleAnswer = options => {
+  const first = options.find(item=>!['compose','answer'].includes(item.action));
+  return first&&!['discard','dismiss'].includes(first.action) ? first.label.toLowerCase().replace(/^i /,'I ') : undefined;
+};
+/** Whether a question lists its own choices as (a), (b) and so on, beside the ways out that Crucible offers. */
+const ownChoices = text => /(?:^|\s)\(?a\)\s[\s\S]*\s\(?b\)\s/i.test(text);
 const ownerTarget = card => ({detail:card.goal.id,ticket:card.ticketKey,needKey:card.key});
 /** What happened in one sentence, the latest findings when they matter, and the ways out. */
-function needBlock(entry, inSheet=false) {
+function needBlock(entry) {
   const {content,controls,question,showQuestion,notice,approval} = entry;
   const goal = {...ticketActionScope(entry.goal,entry.outcome),approval};
   const questionBlock = showQuestion ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
-    message(question,'question-'+(inSheet?'sheet-':'card-')+encodeURIComponent(entry.key))) : null;
+    message(question,'question-'+encodeURIComponent(entry.key))) : null;
   // Nothing to answer (a removed ticket's notice) says nothing about the chat.
-  const answer = controls.length||showQuestion ? answerInChat(entry,controls) : null;
+  const answer = !content.noAnswer&&(controls.length||showQuestion) ? answerInChat(entry,controls) : null;
   const handling = content.superagentHandling?h('p',{class:'rule-note'},content.superagentHandling):null;
   const landing = entry.outcome?.handLandingNotice?h('p',{class:'rule-note'},entry.outcome.handLandingNotice):null;
   if (notice) return h('div',{class:'need','data-need':content.kind},handling,h('p',{class:'need-summary'},notice),questionBlock,answer,
-    inSheet?approvalBlock(goal):null);
+    approvalBlock(goal));
   if(content.ruleCard){
     const card=content.ruleCard;
     const ruleKey='rule:'+entry.key;
@@ -314,10 +352,11 @@ function needBlock(entry, inSheet=false) {
       answerInChat(entry,controls,false),h('p',{class:'rule-note'},card.blocked),fullRule,questionBlock);
   }
   return h('div',{class:'need need-'+content.kind,'data-need':content.kind},handling,landing,
-    h('p',{class:'need-summary'},content.summary),
+    content.asksOnly&&questionBlock?null:h('p',{class:'need-summary'},content.summary),
     content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
     content.findings?.length?h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line))):null,
-    questionBlock,answer,inSheet?approvalBlock(goal):null);
+    questionBlock,answer,content.plannerErrors?kept('planner-errors:'+entry.key,{class:'full-rule'},
+      h('summary',null,'What was wrong with the planner’s answer'),h('div',null,rich(content.plannerErrors))):null,approvalBlock(goal));
 }
 // ---------- cards ----------
 function approvalBlock(goal) {
@@ -345,7 +384,7 @@ function memoryUsageLine(usage,byRole) {
   return h('div',{class:'memory-usage'},roles.map(([role,entry])=>h('p',{class:'muted'},role.charAt(0).toUpperCase()+role.slice(1)+' · '+describe(entry))),unused);
 }
 function guardObservationLine(count) {
-  return count?h('p',{class:'muted'},'Guard would have blocked '+count+' '+(count===1?'command':'commands')):null;
+  return count?h('p',{class:'muted'},count+(count===1?' command':' commands')+' went against a working rule for agents. Crucible only writes this down: the work went on, and there is nothing for you to do.'):null;
 }
 const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running (an AI agent works)',repairing:'Repairing','in-progress':'In progress (no agent: Crucible runs a check or merge)',
   blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
@@ -361,8 +400,8 @@ function setRequestView(value) {
 }
 function splitLine(goal) {
   if (!goal.split) return null;
-  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 goal · '+goal.split.count+' tickets'),' · '+splitProgress(goal)+
-    (goal.startedAt?' · '+(goal.endedAt?'took '+duration(Date.parse(goal.endedAt)-Date.parse(goal.startedAt)):'for '+since(goal.startedAt)):'')),
+  return h('div',{class:'split'},h('p',{class:'split-line'},h('strong',null,'1 goal · '+goal.split.count+' tickets'),' · '+splitProgress(goal),
+    goal.startedAt?goal.endedAt?' · took '+duration(Date.parse(goal.endedAt)-Date.parse(goal.startedAt)):live(goal.startedAt,' · for '):null),
     kept('split-method:'+goal.id,{class:'method split-more'},h('summary',null,'How a split goal runs'),
       h('p',null,'The tickets run in dependency order, each with its own Developer, Verifier and checks; tickets with nothing left to wait for run in parallel. A final review checks them together.'+
         (goal.split.route?' Route: '+goal.split.route+'.':''))));
@@ -506,14 +545,15 @@ function reconcile(container, items, keyOf, render, extra='') {
     const old = existing.get(key);
     if (old && old.dataset.signature===signature) return old;
     const focused = old?.contains(document.activeElement) ? document.activeElement : null;
+    const find = focused && sameControl(old,focused);
     old?.querySelectorAll('[data-disclosure-key]').forEach(rememberDisclosure);
     const node = render(item);
     node.dataset.key = key;node.dataset.signature = signature;
-    const focusKey = focused?.dataset.keep;
-    if (focusKey) {
-      const again = node.querySelector(`[data-keep="${CSS.escape(focusKey)}"]`);
-      if (again) queueMicrotask(()=>{again.focus({preventScroll:true});again.setSelectionRange?.(focused.selectionStart,focused.selectionEnd);});
-    }
+    const again = find?.(node);
+    if (again) queueMicrotask(()=>{
+      again.focus({preventScroll:true});
+      if (focused.selectionStart!=null) again.setSelectionRange(focused.selectionStart,focused.selectionEnd);
+    });
     return node;
   });
   if (nodes.length!==container.children.length || nodes.some((node,index)=>container.children[index]!==node))
@@ -533,21 +573,26 @@ const pageHidden = () => document.visibilityState==='hidden';
 const reconnecting = () => performance.now()-resumedAt<resumeGraceMs;
 /** The server has stopped answering: failed polls for 30 s, outside a quiet reconnect. The header and the Superagent page's reach line share it. */
 const serverOffline = () => failedSince!==undefined && Date.now()-(lastUpdate??failedSince)>=30_000 && !reconnecting();
-const expanded = new Set(), opened = new Set(JSON.parse(sessionStorage.getItem('opened')??'[]'));
-addEventListener('pagehide',()=>sessionStorage.setItem('opened',JSON.stringify([...opened])));
+// A browser with site data blocked throws at the mere mention of a storage: name it, and reach for it inside the try.
+const stored = (storage, key) => {try {return window[storage].getItem(key)??undefined;} catch {return undefined;}};
+const storedList = key => {try {const list = JSON.parse(stored('sessionStorage',key)??'[]');return Array.isArray(list)?list:[];} catch {return [];}};
+const expanded = new Set(), opened = new Set(storedList('opened'));
+addEventListener('pagehide',()=>{try {sessionStorage.setItem('opened',JSON.stringify([...opened]));} catch {/* Storage may be disabled. */}});
 const query = () => new URLSearchParams(location.search);
 const pageOfUrl = () => ({'/usage':'usage','/projects':'projects','/project':'project','/whats-new':'whats-new','/superagent':'superagent'})[location.pathname.replace(/\/$/,'')]??'home';
 let PAGE = pageOfUrl(), section;
 const LEGACY = {'#running':'now','#needs':'needs','#history':'history','#start':'now','#drafts':'drafts'};
-function legacy() {
-  const name = LEGACY[location.hash];
-  if (PAGE!=='home' || !name) return;
-  section = name;
-  history.replaceState(history.state,'',location.pathname+location.search);
+// Now, Needs you, History and Drafts share the address "/": each history entry keeps which one it shows, for Back, Forward and reload.
+function placeSection() {
+  if (PAGE!=='home') return;
+  const named = LEGACY[location.hash];
+  section = named ?? history.state?.section ?? section ?? 'now';
+  if (named || history.state?.section!==section)
+    history.replaceState({...history.state,section},'',named?location.pathname+location.search:location.href);
 }
-legacy();
+placeSection();
 
-// ---------- where the page is: the sheet and the full-page graph live in the URL hash, so Back closes them ----------
+// ---------- where the page is: the open ticket and the full-page graph live in the URL hash, so Back closes them ----------
 const hashParams = () => new URLSearchParams(location.hash.slice(1));
 function setHash(params, push) {
   const text = params.toString(), url = location.pathname+location.search+(text?'#'+text:'');
@@ -563,12 +608,16 @@ function leave(names) {
   for (const name of names) params.delete(name);
   setHash(params,false);
 }
-let focusAfter = '', opener;
+/** What names an open ticket in the address. */
+const sheetParams = ['detail','ticket','need','tracker','check'];
+let focusAfter = '', opener, scrolledTo = 0, openedOn = '', openedWide = 0;
+/** The page under an open ticket, so that only a return to it restores its place. */
+const pageUnder = () => JSON.stringify([PAGE,PAGE==='home'?section:'',query().get('project')]);
 /** Opens the sheet on retained work or a queued tracker ticket. */
 function openSheet(target) {
   if ($('sheet').hidden) opener = document.activeElement;
   const params = hashParams();
-  for (const name of ['detail','ticket','need','tracker','check']) params.delete(name);
+  for (const name of sheetParams) params.delete(name);
   if (target.tracker) params.set('tracker',target.tracker);
   else {
     params.set('detail',target.detail);
@@ -579,12 +628,17 @@ function openSheet(target) {
   focusAfter = target.focus ?? '';
   setHash(params,$('sheet').hidden);
 }
-const closeSheet = () => leave(['detail','ticket','need','tracker','check']);
-addEventListener('popstate',route);
+const closeSheet = () => leave(sheetParams);
+addEventListener('popstate',()=>{
+  route();
+  // The report is read again, so the page has no height yet when the browser puts the reader back.
+  if (PAGE==='usage') returnTo(history.state?.place);
+});
 function route() {
   PAGE = pageOfUrl();
+  $('help').open = false;
   syncPageLink();
-  legacy();
+  placeSection();
   const full = PAGE==='projects' && hashParams().get('full')==='1';
   if (!full && fullscreen()) document.exitFullscreen?.().catch(()=>{});
   document.documentElement.classList.toggle('graph-full',full);
@@ -593,8 +647,9 @@ function route() {
 const fullscreen = () => document.fullscreenElement===document.documentElement;
 
 const ACCENTS = 6;
-/** Each project keeps its colour: its place among the registered projects. */
-const accentOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return 'var(--accent-'+((index<0?view.projects.length:index)%ACCENTS)+')';};
+/** Each project keeps its colour and its sign: its place among the registered projects. */
+const placeOf = id => {const index = view?.projects.findIndex(project=>project.id===id) ?? -1;return (index<0?view.projects.length:index)%ACCENTS;};
+const accentOf = id => 'var(--accent-'+placeOf(id)+')';
 /** One decision record in full: its text, what it refuses, how the Verifier judges after it, and the reviewer's answer. */
 function decisionDetail(decision) {
   const impact = decision.impact;
@@ -626,13 +681,13 @@ function activityKind(text) {
   return {kind,rest,code:true};
 }
 /** The first thing in a live ticket's detail: the latest activity in full and the recent ones. */
-function activityBlock(item) {
+function activityBlock(item, owner) {
   const latest = item?.tail, list = item?.activity?.length ? item.activity : latest ? [latest] : [];
   const contributors = item?.team?.filter(member=>member.tail) ?? [];
   if (!latest&&!contributors.length) return null;
   const description = latest&&activityKind(latest.text);
   // A shell command reads as its plain description first; the command as run sits behind a toggle.
-  const command = entry => entry.command ? h('details',{class:'activity-command'},h('summary',null,'Command'),h('code',null,entry.command)) : null;
+  const command = entry => entry.command ? kept(owner+':command',{class:'activity-command'},h('summary',null,'Command'),h('code',null,entry.command)) : null;
   return h('section',{class:'activity','aria-label':'What the worker is doing'},
     description?h('p',{class:'activity-latest'},h('strong',null,latest.role),' ',description.kind?h('span',{class:'tail-kind'},description.kind):null,' ',
       h(description.code&&!latest.command?'code':'span',null,description.rest),latest.at?h('span',{class:'muted'},' · ',live(latest.at,'',' ago')):null):null,
@@ -660,7 +715,14 @@ function setSheetTitle(text, title=text) {
   const heading = $('sheet-title');
   heading.textContent = text;
   heading.title = title;
-  heading.setAttribute('aria-label',title);
+  $('sheet').setAttribute('aria-label',title);
+}
+/** The top row of an open ticket: the way back by the name of the page it came from, and the ticket's state. */
+function setSheetBar(chip) {
+  const back = '‹ '+desktop.pageName(), box = $('sheet-state');
+  if ($('sheet-close').textContent!==back) $('sheet-close').textContent = back;
+  if (!chip) box.replaceChildren();
+  else if (!box.firstChild?.isEqualNode(chip)) box.replaceChildren(chip);
 }
 function renderSheet() {
   const params = hashParams(), sheet = $('sheet');
@@ -681,16 +743,27 @@ function renderSheet() {
   const open = !!goal || staleTicket || missing || !!checkProof || !!queued;
   if (!open) {
     if (!sheet.hidden) {
+      const lost = document.activeElement===document.body||sheet.contains(document.activeElement);
       sheet.hidden = true;document.documentElement.classList.remove('sheet-open');$('sheet-body').replaceChildren();
-      if (opener?.isConnected && opener.getClientRects().length) opener.focus({preventScroll:true});
-      else (desktop.focusedRow()??$('main')).focus({preventScroll:true});
+      if (openedOn!==pageUnder()) {
+        scrollTo(0,0);
+        if (lost) $('main').focus({preventScroll:true});
+        return;
+      }
+      const row = opener?.isConnected && opener.getClientRects().length ? opener : desktop.focusedRow();
+      (row??$('main')).focus({preventScroll:true});
+      // A turned phone lays the list out anew, so the old offset shows another part of it: bring the row itself into view.
+      // One frame later: the browser puts its own old offset back after Back.
+      if (innerWidth!==openedWide && row) requestAnimationFrame(()=>row.scrollIntoView({block:'center'}));
+      else scrollTo(0,scrolledTo);
     }
     return;
   }
+  setSheetBar(queued?desktop.chip(queued.chip):goal&&!staleTicket&&!goal.detailsUnavailable?desktop.ticketChip(goal,outcome,card):undefined);
   const targetKey = JSON.stringify([detail,ticketKey,queued?.id,check,checkProof?.run.id]);
   const changedTarget = sheet.hidden||sheet.dataset.target!==targetKey;
   sheet.dataset.target = targetKey;
-  sheet.dataset.detail = 'true';
+  if (sheet.hidden) {scrolledTo = scrollY;openedOn = pageUnder();openedWide = innerWidth;}
   sheet.hidden = false;document.documentElement.classList.add('sheet-open');
   if (checkProof && (!goal || staleTicket || goal.detailsUnavailable)) {
     setSheetTitle(ticketKey ? 'Ticket '+ticketKey : 'Check results');
@@ -698,7 +771,7 @@ function renderSheet() {
   } else if ((staleTicket || goal?.detailsUnavailable) && cases.length) {
     setSheetTitle(goal.title);
     reconcile($('sheet-body'),[{goal,ticketKey,needKey}],()=>JSON.stringify([detail,ticketKey,needKey]),
-      ()=>h('div',{class:'sheet-detail'},cases.map(entry=>needBlock(entry,true))));
+      ()=>h('div',{class:'sheet-detail'},cases.map(entry=>needBlock(entry))));
   } else if (staleTicket || goal?.detailsUnavailable) {
     setSheetTitle(staleTicket ? 'Ticket '+ticketKey : goal.projectName);
     reconcile($('sheet-body'),[{detail,ticketKey,staleTicket}],()=>JSON.stringify([detail,ticketKey,'unavailable']),
@@ -706,20 +779,23 @@ function renderSheet() {
   } else if (goal) {
     const scoped = ticketActionScope(goal,outcome);
     const activeTab = desktop.selectDetail(goal,outcome);
-    setSheetTitle(goal.projectName+' · '+(outcome ? ticketLabel(outcome) : goal.title),scoped.title);
+    setSheetTitle(goal.projectName+' · '+(trackerLabelOf(outcome??(goal.outcomes.length===1?goal.outcomes[0]:undefined))??(outcome?ticketLabel(outcome):requestLabel(goal)??'Goal')),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
-      '|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth+'|'+openAttempts:'')+'|'+JSON.stringify(checkProof));
+      (still?.idle?'|still':'')+'|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth+'|'+openAttempts:'')+'|'+JSON.stringify(checkProof));
   } else if (missing) {
-    setSheetTitle('Goal not found');
-    reconcile($('sheet-body'),[{detail}],()=>JSON.stringify([detail,'missing']),
-      ()=>empty('This goal is not on the dashboard. Ask your superagent chat about it.'));
+    const closed = view.gone?.find(item=>item.id===detail);
+    setSheetTitle(closed?.title??'Goal not found');
+    reconcile($('sheet-body'),[{detail,...closed}],item=>JSON.stringify([item.detail,item.replacedBy?.id,closed?'closed':'missing']),
+      ()=>closed ? empty(closed.replacedBy?'This request is closed: a later request took it over.':'This request is closed. Nothing more happens with it.',
+        closed.replacedBy?h('button',{type:'button',class:'desk-link',onclick:()=>openSheet({detail:closed.replacedBy.id})},'Open '+closed.replacedBy.title):null)
+        : empty('This goal is not on the dashboard. Ask your superagent chat about it.'));
   } else {
     setSheetTitle(queued.ticket+' · '+queued.title,queued.title);
     reconcile($('sheet-body'),[queued],item=>item.id,()=>desktop.queuedDetail(queued));
   }
   if (changedTarget || focusAfter) {
-    if (changedTarget) $('sheet-body').scrollTop = 0;
+    if (changedTarget) scrollTo(0,0);
     queueMicrotask(()=>{
       const target = focusAfter==='approval' ? $('sheet-body').querySelector('.approval .callout-title')
         : checkProof ? $('contract-check-run') : $('sheet-close');
@@ -736,80 +812,39 @@ function renderSheet() {
   }
 }
 $('sheet-close').addEventListener('click',closeSheet);
-// Pull down to close: the handle and the header follow the finger; so does the content once it is scrolled to its top, and only
-// then, so the pull never fights scrolling. Past a quarter of the sheet, or with a downward fling, it closes; otherwise it springs back.
-(()=>{
-  const panel = document.querySelector('.sheet-panel'), body = $('sheet-body');
-  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let start, dy = 0, began = 0, pulling = false, fromContent = false;
-  const begin = (y, content) => {start = y;dy = 0;began = performance.now();pulling = !content;fromContent = content;panel.style.transition = 'none';};
-  const move = y => {
-    if (start===undefined) return false;
-    if (fromContent && !pulling) {
-      if (y-start>6 && body.scrollTop<=0) {pulling = true;start = y;}
-      else if (y-start<-2 || body.scrollTop>0) {start = undefined;return false;}
-      else return false;
-    }
-    dy = Math.max(0,y-start);
-    panel.style.transform = 'translateY('+dy+'px)';
-    return true;
-  };
-  const end = () => {
-    if (start===undefined) return;
-    const was = pulling;start = undefined;pulling = false;
-    if (!was) {panel.style.transition = '';return;}
-    const height = panel.getBoundingClientRect().height, speed = dy/Math.max(1,performance.now()-began);
-    const close = dy>height*.25 || (speed>.8 && dy>40);
-    panel.style.transition = reduced() ? 'none' : 'transform .2s ease';
-    if (close) {
-      panel.style.transform = 'translateY('+height+'px)';
-      setTimeout(()=>{panel.style.transform = '';panel.style.transition = '';closeSheet();},reduced()?0:200);
-    } else {panel.style.transform = '';setTimeout(()=>{panel.style.transition = '';},reduced()?0:220);}
-  };
-  const startAt = (target, y) => {
-    if (target.closest('.sheet-bar')) {if (!target.closest('button')) begin(y,false);}
-    else if (target.closest('.sheet-body') && body.scrollTop<=0) begin(y,true);
-  };
-  panel.addEventListener('pointerdown',event=>{if (event.pointerType!=='touch') startAt(event.target,event.clientY);});
-  addEventListener('pointermove',event=>{if (event.pointerType!=='touch') move(event.clientY);});
-  addEventListener('pointerup',event=>{if (event.pointerType!=='touch') end();});
-  // Touch drives the pull through touch events, so a pull can stop the page or the content from scrolling.
-  panel.addEventListener('touchstart',event=>startAt(event.target,event.touches[0].clientY),{passive:true});
-  panel.addEventListener('touchmove',event=>{if (move(event.touches[0].clientY)) event.preventDefault();},{passive:false});
-  panel.addEventListener('touchend',end);panel.addEventListener('touchcancel',end);
-})();
-// iOS can leave a fixed layer's hit areas where they were before the phone turned: after a turn the sheet is laid out again
-// and the page scrolled to its top, so Close, the scrim and the sheet keep answering taps in the new orientation.
-let turned;
-addEventListener('resize',()=>{
-  if ($('sheet').hidden) return;
-  clearTimeout(turned);
-  turned = setTimeout(()=>{
-    const sheet = $('sheet'), focused = document.activeElement;
-    scrollTo(0,0);
-    sheet.style.display = 'none';void sheet.offsetHeight;sheet.style.display = '';
-    if (sheet.contains(focused)) focused.focus({preventScroll:true});
-  },120);
+// A ticket named on the Superagent page opens over that page, so closing it leads back there.
+$('superagent-page').addEventListener('click',event=>{
+  const link = event.target.closest?.('a[href^="#detail="]');
+  if (!link||event.ctrlKey||event.metaKey||event.shiftKey) return;
+  event.preventDefault();
+  const target = new URLSearchParams(link.hash.slice(1));
+  openSheet({detail:target.get('detail'),ticket:target.get('ticket')??undefined});
 });
-$('sheet').querySelector('.sheet-backdrop').addEventListener('click',closeSheet);
-// The sheet keeps focus inside while it is open; Esc closes it, or the full-page graph under it.
+// The help closes on Escape, on a click beside it and on a change of page (route). It takes the height left under the header.
+const help = $('help');
+function fitHelp() {
+  if (help.open) help.style.setProperty('--help-top',help.querySelector('.help-panel').getBoundingClientRect().top+'px');
+}
+help.addEventListener('toggle',fitHelp);
+addEventListener('resize',fitHelp);
+document.addEventListener('click',event=>{if (!help.contains(event.target)) help.open = false;},true);
+// Esc closes the help, or else the ticket, or the full-page graph under it.
 addEventListener('keydown',event=>{
-  if (event.key==='Escape') {
+  if (event.key==='Escape'&&!document.querySelector('dialog[open]')) {
+    if (help.open) {event.preventDefault();help.open = false;help.querySelector('summary').focus();return;}
     if (!$('sheet').hidden) {event.preventDefault();closeSheet();return;}
     if (document.documentElement.classList.contains('graph-full')) {event.preventDefault();exitFull();}
-    return;
   }
-  if (event.key!=='Tab' || $('sheet').hidden) return;
-  const focusable = [...$('sheet').querySelectorAll('button,a[href],textarea,select,input,summary,[tabindex]:not([tabindex="-1"])')]
-    .filter(item=>!item.disabled && item.getClientRects().length);
-  if (!focusable.length) return;
-  const first = focusable[0], last = focusable.at(-1);
-  if (!$('sheet').contains(document.activeElement)) {event.preventDefault();first.focus();}
-  else if (event.shiftKey && document.activeElement===first) {event.preventDefault();last.focus();}
-  else if (!event.shiftKey && document.activeElement===last) {event.preventDefault();first.focus();}
 });
 // Links to a step inside a detail scroll to it; they never change the address, which holds the open sheet.
 $('sheet-body').addEventListener('click',event=>{const link = event.target.closest?.('a[href^="#"]');if (link) event.preventDefault();},true);
+
+// Skipping to the content must not change the address, which holds the open ticket.
+document.querySelector('.skip').addEventListener('click',event=>{
+  event.preventDefault();
+  $('main').scrollIntoView();
+  ($('sheet').hidden?$('main'):$('sheet-close')).focus({preventScroll:true});
+});
 
 // ---------- full screen of the Projects page's graph ----------
 function enterFull() {
@@ -841,6 +876,17 @@ function booted() {
   document.documentElement.classList.remove('booting','boot-failed','refreshing');
   underBoot(false);
   clearTimeout(slowBoot);
+  giveFocusBack();
+}
+/** What had the focus when a return to the tab hid the page: hiding drops it, so it gets it back, with the caret. */
+let held;
+function giveFocusBack() {
+  const {element,find,selection} = held??{};
+  held = undefined;
+  if (!element || document.activeElement!==document.body && document.activeElement!==element) return;
+  const again = element.isConnected ? element : find(document.body);
+  again?.focus({preventScroll:true});
+  if (again && selection[0]!=null) again.setSelectionRange(...selection);
 }
 const booting = () => document.documentElement.classList.contains('booting') || document.documentElement.classList.contains('boot-failed');
 // A first load that takes long says so; one that fails says so and offers Retry, instead of a skeleton that never resolves.
@@ -860,12 +906,20 @@ $('boot-retry').addEventListener('click',()=>{
   lastBody = '';void poll(true);
 });
 const refreshing = () => document.documentElement.classList.contains('refreshing');
+// Only the return to a tab hides what is there (resume); a failed poll never does.
 function showLoading() {
-  if (!view || !$('signedout').hidden || refreshing()) return;
+  // A pause also stops the server: the page keeps what it last knew, under the card that says so.
+  // So it does while the server stays silent.
+  if (!view || view.factoryPause || serverOffline() || !$('signedout').hidden || refreshing()) return;
   $('boot-status').textContent = 'Loading…';
   $('boot-retry').hidden = true;
+  const element = document.activeElement;
+  held = element&&element!==document.body ? {element,find:sameControl(document.body,element),
+    selection:[element.selectionStart,element.selectionEnd,element.selectionDirection??undefined]} : undefined;
   document.documentElement.classList.add('refreshing');
 }
+/** The refresh after a return failed: what the page showed before comes back; the header says that it is not current. */
+const showLastContent = () => {if (view && refreshing()) booted();};
 // Back from the background: show the shell and refresh at once.
 function resume() {
   if (!view) return;
@@ -899,8 +953,15 @@ function renderWhatsNew() {
     route();
     $('main').focus();
   };
-  const items = lines => h('ul',null,lines.map(line=>h('li',null,
-    line.split(/(`[^`]+`)/g).map(part=>part.startsWith('`')?h('code',null,part.slice(1,-1)):part))));
+  /** The Markdown of a release note: code, bold and web links, as nodes and never as HTML. Any other link keeps only its text. */
+  const markdown = text => text.split(/(`[^`]+`|\*\*(?=\S).+?(?<=\S)\*\*|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g).map(part=>{
+    if (/^`[^`]+`$/.test(part)) return h('code',null,part.slice(1,-1));
+    if (/^\*\*.+\*\*$/.test(part)) return h('strong',null,markdown(part.slice(2,-2)));
+    const [,label,url] = /^\[([^\]]+)\]\((.+)\)$/.exec(part)??[];
+    // Without a base address a relative link is no address, so `external` leaves it out.
+    return label ? external(markdown(label),url)??markdown(label) : part;
+  });
+  const items = lines => h('ul',null,lines.map(line=>h('li',null,markdown(line))));
   page.replaceChildren(
     h('div',{class:'card-head'},h('h2',{id:'whats-new-title',class:'title'},"What's new"),
       notes?h('button',{type:'button',class:'secondary',onclick:dismiss},'Dismiss'):null),
@@ -914,27 +975,23 @@ function renderWhatsNew() {
 function render() {
   if (!view) return;
   if (!$('signedout').hidden) return;
-  const shared = PAGE==='home'||PAGE==='projects'||PAGE==='project'||PAGE==='usage';
-  $('desktop').hidden = !shared;
+  $('desktop').hidden = false;
   $('whats-new-page').hidden = PAGE!=='whats-new';
   $('superagent-page').hidden = PAGE!=='superagent';
-  if (!shared) desktop.unmount();
   // The header takes its final height first: it can wrap on a phone, and a page restores its scroll position below it.
   showAsOf();
+  if (view.factoryPause&&still?.idle) stilled(view);
   $('whats-new-link').hidden = !whatsNew() || PAGE==='whats-new';
+  if (PAGE==='home') section ??= 'now';
+  const shown = withoutNeeds(view,still?.covers);
+  desktop.render({...shown,standstill:!!still?.idle,stop:still},PAGE==='home'?section:PAGE,projectBlocks(shown,Date.now(),showArchived));
   if (PAGE==='whats-new') renderWhatsNew();
   else if(PAGE==='superagent')renderSuperagentPage($('superagent-page'),view.superagent,superagentOwner,
-    {decision:query().get('decision'),event:query().get('event')},{h,kept,fetchLog,freshness:reachClock,
+    {decision:query().get('decision'),event:query().get('event')},{h,kept,view,fetchLog,freshness:reachClock,
       projects:(view.projects??[]).map(project=>project.id)});
-  else {
-    const blocks = projectBlocks(view,Date.now(),showArchived);
-    if (PAGE==='home') section ??= 'now';
-    desktop.render(view,PAGE==='home'?section:PAGE,blocks);
-  }
   looked();
   renderSheet();
   $('state').textContent = 'State '+view.state+' · '+releaseFooter(view.release,view.versionLabel,view.updateAvailable,view.releaseChannel);
-  renderSuperagentDown();
   warnings();
 }
 /**
@@ -942,7 +999,8 @@ function render() {
  * page and the superagent read the same record and the owner sees how old it is.
  */
 function showAsOf() {
-  const box = $('as-of'), at = view.at;
+  // An unchanged snapshot keeps its time, and the server says when it last read everything again.
+  const box = $('as-of'), read = Date.parse(refreshedAt??''), at = read>Date.parse(view.at)&&read<=Date.now()+60_000 ? refreshedAt : view.at;
   const shown = clock(at);
   box.hidden = !shown;
   if (box.dataset.at===at) return;
@@ -952,13 +1010,19 @@ function showAsOf() {
   box.replaceChildren(h('span',{class:'as-of-word'},'as of '),
     h('time',{datetime:at,title:new Date(at).toLocaleString()},day?h('span',{class:'as-of-word'},day):null,shown.slice(-5)));
 }
-/** No superagent connected, or none seen recently: the Superagent panel's one line moves to the top of every page (#978). */
-function renderSuperagentDown() {
-  const box=$('superagent-down'),down=PAGE==='superagent'?'':superagentPanel(view.superagent)?.down??'';
-  box.hidden=!down;
-  if(box.dataset.key===down)return;
-  box.dataset.key=down;
-  box.replaceChildren(...down?[superagentDownLine(h,view.superagent)]:[]);
+/** The first card under Needs you: what stops the work, a pause, or how a new owner begins (superagent-view.js `standstill`). */
+let still;
+/** The header's word leads to that card, from every page. */
+function showStop() {
+  if (PAGE!=='home'||!['now','needs'].includes(section)) navigateDesktop('now');
+  else if (!$('sheet').hidden) {
+    const params = hashParams();
+    for (const name of sheetParams) params.delete(name);
+    setHash(params,false);
+  }
+  const card = $('desktop').querySelector('.stop-card');
+  card?.scrollIntoView({block:'center'});
+  card?.focus({preventScroll:true});
 }
 /**
  * Since you last looked (#980): this browser keeps the snapshot time it last showed while visible (local storage). The feed reads
@@ -966,19 +1030,18 @@ function renderSuperagentDown() {
  * when the page comes back from another tab or app. Nothing is recorded on the Factory.
  */
 const LOOKED_KEY = 'hf-last-looked', VISIT_KEY = 'hf-looked-since';
-const stored = (storage, key) => {try {return storage.getItem(key)??undefined;} catch {return undefined;}};
 // A first visit (no earlier look) is stored as FIRST_LOOK so a reload keeps its 24-hour feed.
-const FIRST_LOOK = 'first', visit = stored(sessionStorage,VISIT_KEY);
+const FIRST_LOOK = 'first', visit = stored('sessionStorage',VISIT_KEY);
 let lookedSince = visit===FIRST_LOOK ? undefined : visit, leftPage = false;
 function startLook() {
-  lookedSince = stored(localStorage,LOOKED_KEY);
+  lookedSince = stored('localStorage',LOOKED_KEY);
   try {sessionStorage.setItem(VISIT_KEY,lookedSince??FIRST_LOOK);} catch {/* Storage may be disabled; the visit lasts for this page. */}
 }
 if (!visit) startLook();
 addEventListener('pagehide',()=>{leftPage = true;});
 addEventListener('pageshow',event=>{if (event.persisted) setTimeout(()=>{leftPage = false;});});
 function looked() {
-  if (document.visibilityState!=='visible' || !(Date.parse(view.at)>(Date.parse(stored(localStorage,LOOKED_KEY)??'')||0))) return;
+  if (document.visibilityState!=='visible' || !(Date.parse(view.at)>(Date.parse(stored('localStorage',LOOKED_KEY)??'')||0))) return;
   try {localStorage.setItem(LOOKED_KEY,view.at);} catch {/* Storage may be disabled; the feed then reads the last 24 hours. */}
 }
 function showReadOnly(result) {
@@ -1000,31 +1063,36 @@ function showReadOnly(result) {
   }
   box.hidden = false;
 }
-/** The header's words for a serious state, from the last look at the warnings. */
-let trouble = '';
+/** The serious state from the last look at the warnings, since when it lasts, and whether one is still being checked. */
+let trouble = '', troubleSince, checking = false;
 // Read out once per visit: a reload and the way to the Superagent page and back do not repeat what is known.
 const ANNOUNCED_KEY = 'hf-announced-warnings';
-let announced = JSON.parse(stored(sessionStorage,ANNOUNCED_KEY)??'[]');
+let announced = storedList(ANNOUNCED_KEY);
 function warnings() {
   // While reconnecting after the background, the snapshot's age and failed polls are expected: no offline or stale-state line.
   const quiet = reconnecting(), list = $('warnings');
   const focused = document.activeElement, row = focused?.closest?.('#warnings > li')?.dataset.warning;
-  showBell(dashboardWarnings(list,h,view,{problem,offline:quiet?'':offline,refreshedAt:quiet?new Date().toISOString():refreshedAt,quiet,
+  showBell(dashboardWarnings(list,h,view,{problem,offline:quiet?'':offline,refreshedAt:quiet?new Date().toISOString():refreshedAt,quiet,chat:chatWarning(view),
     hidden:left=>{showBell(left);(list.querySelector('button')??$('notification-close')).focus();}}));
   // A changed list draws its rows again: the keyboard stays on the warning it was on.
   if (row!==undefined && !focused.isConnected)
     ([...list.children].find(item=>item.dataset.warning===row)?.querySelector(focused.localName)??$('notification-close')).focus();
+  // The rows and the card under Needs you follow, and go back by themselves; the next look finds them in step.
+  const next = standstill(view,{trouble,since:troubleSince,offline:serverOffline(),lastUpdate});
+  if (JSON.stringify(next)!==JSON.stringify(still)) {still = next;render();}
 }
 /** The bell counts the listed warnings (#1104); a new one is read out, because the list itself opens only on request. */
-function showBell({listed,serious,trouble:words}) {
-  trouble = words;
+function showBell({listed,serious,...state}) {
+  ({trouble,since:troubleSince,checking} = state);
   const bell = $('bell'), count = $('bell-count'), number = listed.length, panel = $('notifications');
   bell.hidden = !$('signedout').hidden;
   if (bell.hidden && panel.open) panel.close();
   count.hidden = !number;
   count.textContent = number>9 ? '9+' : String(number);
   count.dataset.serious = String(serious);
-  bell.setAttribute('aria-label','Notifications'+(number?', '+number+(number===1?' warning':' warnings'):''));
+  // Its number counts warnings, not what waits under Needs you, so a pointer reads it too.
+  bell.title = 'Notifications'+(number?', '+number+(number===1?' warning':' warnings'):'');
+  bell.setAttribute('aria-label',bell.title);
   $('no-warnings').hidden = !!number;
   const fresh = listed.filter(({key})=>!announced.includes(key));
   // The open panel is modal: only what lies in it is read out then.
@@ -1037,23 +1105,43 @@ function showBell({listed,serious,trouble:words}) {
     try {sessionStorage.setItem(ANNOUNCED_KEY,JSON.stringify(announced));} catch {/* Storage may be disabled; a reload then reads them out again. */}
   }
 }
+let drawnMinute;
 function tick() {
+  // Ages count from now, so a new minute redraws them although nothing else changed. An open ticket covers the page; closing it redraws.
+  const minute = Math.floor(Date.now()/60_000);
+  if (minute!==drawnMinute) {drawnMinute = minute;if ($('sheet').hidden) desktop.minute();}
+  if (view && refreshing() && serverOffline()) booted();
   for (const element of document.querySelectorAll('[data-since]')) {
     const value = since(element.dataset.since,Date.now(),element.dataset.compact==='true');
     if (value) element.textContent = element.dataset.prefix+value+element.dataset.suffix;
   }
   warnings();
-  const indicator = $('updated');
+  const indicator = $('updated'), alarm = still?.word && !still.calm;
   const state = !$('signedout').hidden ? 'signed-out'
+    : view?.factoryPause ? 'paused'
     : serverOffline() ? 'offline'
-    : failedSince!==undefined || refreshing() || lastUpdate===undefined ? 'connecting' : trouble ? 'trouble' : 'online';
-  if (indicator.dataset.state!==state || state==='trouble' && indicator.textContent!==trouble) {
-    indicator.dataset.state = state;
-    const labels = {connecting:'Connecting…',online:'Online','signed-out':'Signed out',trouble,offline:'Offline'};
-    indicator.textContent = labels[state];
-    if (state==='offline' && lastUpdate!==undefined) indicator.append(h('span',null,': last update '+new Date(lastUpdate).toTimeString().slice(0,5)));
+    : failedSince!==undefined || refreshing() || lastUpdate===undefined ? 'connecting' : alarm ? 'trouble' : checking ? 'checking' : 'online';
+  const word = {connecting:'Connecting…',checking:'Checking…',online:'Online','signed-out':'Signed out',offline:'Offline'}[state];
+  const stop = ['paused','offline','trouble'].includes(state) && still?.word ? still : undefined, key = stop ? stop.word : word;
+  if (indicator.dataset.state!==state || indicator.dataset.word!==key) {
+    indicator.dataset.state = state;indicator.dataset.word = key;
+    const focused = indicator.contains(document.activeElement);
+    indicator.replaceChildren(stop ? h('button',{type:'button',title:'Show what happened',onclick:showStop},
+      stop.short ? [h('span',{class:'status-long'},stop.word),h('span',{class:'status-short'},stop.short)] : stop.word) : word);
+    if (focused) (indicator.querySelector('button')??$('bell')).focus();
   }
   if (PAGE==='superagent' && view?.superagent) showReachFreshness($('superagent-page'),view.superagent,reachClock);
+}
+/** Keeps the page the owner is sent away from: its address with the project and the open ticket. */
+function keepReturn(home) {
+  let url = keptAddress(location.pathname+location.search+location.hash);
+  if (!url || url==='/' && !(home&&home!=='now')) return;
+  try {
+    // Signing out takes the ticket out of the address: a reload or a later answer must not forget the one kept before.
+    const before = JSON.parse(localStorage.getItem('hf-return')??'null');
+    if (!url.includes('#') && before?.url?.split('#')[0]===url && Date.now()-before.at<30*60_000) url = before.url;
+    localStorage.setItem('hf-return',JSON.stringify({url,section:home,at:Date.now()}));
+  } catch {/* Storage may be disabled, or hold something else. */}
 }
 /** Signed out: say so plainly, why, and the way back in from this device, instead of empty sections. */
 function signedOut(result) {
@@ -1061,12 +1149,14 @@ function signedOut(result) {
   box.hidden = !out;
   if (out) {
     notifications.setOwner(false);
-    if (location.pathname!=='/') try {localStorage.setItem('hf-return',JSON.stringify({url:location.pathname+location.search,at:Date.now()}));} catch {/* Storage may be disabled. */}
+    const home = PAGE==='home'?section:undefined;
+    keepReturn(home);
     view = undefined;
     superagentOwner = false;
+    $('as-of').hidden = true;
     $('superagent-page').replaceChildren();delete $('superagent-page').dataset.key;
     desktop.unmount(true);
-    for (const id of ['desktop','superagent-page','whats-new-page','superagent-down']) $(id).hidden = true;
+    for (const id of ['desktop','superagent-page','whats-new-page']) $(id).hidden = true;
     opened.clear();expanded.clear();
     focusAfter = '';
     $('state').textContent = '';$('updated').removeAttribute('title');
@@ -1078,7 +1168,7 @@ function signedOut(result) {
     if (fullscreen()) document.exitFullscreen?.().catch(()=>{});
     const params = hashParams();
     for (const name of ['detail','ticket','tracker','full']) params.delete(name);
-    history.replaceState(null,'',location.pathname+location.search+(params.size?'#'+params:''));
+    history.replaceState(history.state,'',location.pathname+location.search+(params.size?'#'+params:''));
   }
   if (!out) return;
   $('whats-new-link').hidden = true;
@@ -1105,7 +1195,7 @@ function signedOut(result) {
 function expireSession(result) {
   appliedPoll = ++pollSequence;
   signedOut(result);
-  $('signout').hidden = true;
+  for (const node of signOuts) node.hidden = true;
   problem = '';offline = '';
   booted();tick();
 }
@@ -1124,10 +1214,12 @@ async function signOut() {
   }
 }
 let signingOut = false;
-$('signout').addEventListener('click',async()=>{
+/** The button in the header, and the one that a phone has in the help menu, where its header has no room for it. */
+const signOuts = [$('signout'),$('signout-menu')];
+for (const node of signOuts) node.addEventListener('click',async()=>{
   if (signingOut) return;
-  signingOut = true;$('signout').disabled = true;
-  try {await signOut();} finally {signingOut = false;$('signout').disabled = false;}
+  signingOut = true;signOuts.forEach(item=>{item.disabled = true;});
+  try {await signOut();} finally {signingOut = false;signOuts.forEach(item=>{item.disabled = false;});}
 });
 const notifications=notificationSettings(ownerHeaders);
 /**
@@ -1154,7 +1246,7 @@ async function poll(once=false) {
       const result = JSON.parse(text);
       if (result.signedOut || response.ok) {
         signedOut(result.signedOut ? result : undefined);
-        $('signout').hidden = result.signedIn!=='session';
+        for (const node of signOuts) node.hidden = result.signedIn!=='session';
         showReadOnly(result.signedOut||result.signedIn!=='loopback' ? undefined : result);
         superagentOwner = ['session','tailscale','owner'].includes(result.signedIn);
         notifications.setOwner(result.notificationSettings!==false&&superagentOwner);
@@ -1163,7 +1255,7 @@ async function poll(once=false) {
       if (result.signedOut) booted();
       else if (response.ok && result.snapshot) {
         refreshedAt = result.refreshedAt;
-        view = dashboardSnapshot(result.snapshot);
+        view = pausedChats(dashboardSnapshot(result.snapshot));
         render();
         if (booting() || refreshing()) booted();
       }
@@ -1173,7 +1265,7 @@ async function poll(once=false) {
     if (response.ok || (response.status===401 && !$('signedout').hidden)) failedSince = undefined;
     else if (!pageHidden() && sequence>resumeSequence) {
       failedSince ??= Date.now();
-      showLoading();
+      showLastContent();
       if (response.status!==401) bootFailed();
     }
     if (response.ok) {
@@ -1186,7 +1278,7 @@ async function poll(once=false) {
     // A hidden page's requests fail when the browser suspends it, and so can one sent before it came back; that is not the server.
     if (pageHidden() || sequence<=resumeSequence) return;
     failedSince ??= Date.now();
-    showLoading();
+    showLastContent();
     bootFailed();
     offline = 'The dashboard server is not answering. It starts again with the next Crucible command, or run crucible dashboard.';
   } finally {
@@ -1195,8 +1287,6 @@ async function poll(once=false) {
   }
 }
 function syncPageLink() {
-  const link = $('nav-page');
-  link.hidden = PAGE==='home'||PAGE==='projects'||PAGE==='project'||PAGE==='usage';
   for(const page of ['superagent','usage']){
     if(PAGE===page)$(page+'-link').setAttribute('aria-current','page');
     else $(page+'-link').removeAttribute('aria-current');
@@ -1204,8 +1294,11 @@ function syncPageLink() {
   document.documentElement.dataset.page = PAGE;
 }
 function navigateDesktop(name, project) {
-  const next = PAGE==='usage'||name==='usage'?new URLSearchParams():query();
-  if (name!==(PAGE==='home'?section:PAGE)||PAGE==='project'&&project!==next.get('project')) scrollTo(0,0);
+  const params = hashParams(), next = PAGE==='usage'||name==='usage'?new URLSearchParams():query();
+  // An open ticket covers the page it came from: the menu's entry for that page is the way back to it, any other one leaves the ticket.
+  if (!$('sheet').hidden && name===(PAGE==='home'?section:PAGE) && (project===undefined||project===next.get('project'))) {closeSheet();return;}
+  for (const key of sheetParams) params.delete(key);
+  const fromTop = name!==(PAGE==='home'?section:PAGE)||PAGE==='project'&&project!==next.get('project');
   if(PAGE==='project'&&(name!=='project'||project!==next.get('project')))next.delete('days');
   if (name==='projects'||name==='project') {
     if (project!==undefined) next.set('project',project);
@@ -1215,13 +1308,43 @@ function navigateDesktop(name, project) {
   }
   const path = name==='projects'||name==='project'||name==='usage'?'/'+name:'/';
   const url = path+(next.size?'?'+next:'');
-  if (path!==location.pathname||name==='project'&&project!==query().get('project')) history.pushState(null,'',url);
-  else if (url!==location.pathname+location.search) history.replaceState(history.state,'',url);
+  const entry = path==='/'?{section}:{};
+  // The reader moves on, so what a sign-out kept is out of date.
+  try {localStorage.removeItem('hf-return');} catch {/* Storage may be disabled. */}
+  if (path!==location.pathname||name==='project'&&project!==query().get('project')) {keepPlace();history.pushState(entry,'',url);}
+  else history.replaceState({...history.state,...entry},'',url+(params.size?'#'+params:''));
+  // After the new entry: the browser keeps for the page that was left the place it was at, and Back returns to it.
+  if (fromTop) scrollTo(0,0);
   route();
 }
+// A page that is loaded or read anew has no height at first: its history entry keeps the reader's place, and Back or a reload
+// goes there once the page is drawn, which can take a moment. What the reader does first wins.
+function keepPlace() {history.replaceState({...history.state,place:scrollY},'');}
+addEventListener('pagehide',keepPlace);
+function returnTo(place) {
+  if (!(place>0)) return;
+  const done = new AbortController();
+  const tall = new ResizeObserver(()=>{
+    if (!view || booting()) return;
+    scrollTo(0,place);
+    if (Math.abs(scrollY-place)<2) done.abort();
+  });
+  done.signal.addEventListener('abort',()=>tall.disconnect());
+  for (const name of ['wheel','touchstart','pointerdown','keydown']) addEventListener(name,()=>done.abort(),{signal:done.signal,passive:true});
+  setTimeout(()=>done.abort(),10_000);
+  tall.observe(document.body);
+}
+if (['back_forward','reload'].includes(performance.getEntriesByType('navigation')[0]?.type)) returnTo(history.state?.place);
 const desktop = desktopDashboard($('desktop'),{
-  h,empty,external,needBlock,ownerTarget,decidedLine,accentOf,archivedLink,openSheet,attemptItems,enterFull,exitFull,hashParams,query,
+  h,empty,external,needBlock,ownerTarget,decidedLine,placeOf,accentOf,archivedLink,openSheet,attemptItems,enterFull,exitFull,hashParams,query,
   archived:()=>showArchived,lookedSince:()=>lookedSince,render,navigate:navigateDesktop,activityBlock,requestTickets,splitLine,helpFor,
+  /** Another project chosen on the page: the address stops naming the one it came with. */
+  dropProject() {
+    const next=query(),params=hashParams();
+    if(!next.has('project'))return;
+    next.delete('project');
+    history.replaceState(history.state,'',location.pathname+(next.size?'?'+next:'')+(params.size?'#'+params:''));
+  },
   statsWindow(days) {
     const next=query(),params=hashParams();
     next.set('days',days);
@@ -1242,6 +1365,12 @@ const desktop = desktopDashboard($('desktop'),{
     for(const [key,value] of Object.entries(change))value?params.set(key,value):params.delete(key);
     if(params.get('rules')==='rules')params.delete('rules');
     if(params.toString()!==hashParams().toString())setHash(params,false);
+    // On a narrow screen the invariant's page stands below the grids: the reader's choice brings it into view.
+    const chosen = change.rule && document.querySelector('.rules-page'), name = chosen?.querySelector('h3');
+    if (!name) return;
+    const box = name.getBoundingClientRect();
+    if (!chosen.contains(document.elementFromPoint(box.left+2,box.top+box.height/2)))
+      chosen.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
   },
   async loadUsage(path,params,signal) {
     const response=await fetch('/api/usage'+path+'?'+params,{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});

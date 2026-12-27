@@ -3,7 +3,7 @@ import type {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from './te
 import type {TicketNeedCheck,TicketSatisfaction} from './ticket-need.ts';
 export interface TicketRef {tracker:'github'|'azure-devops'; id:string; url:string}
 /** An existing item a request names (`--issue`): bound to the tracker's own item, or kept as a plain link when the project has no tracker. */
-export interface RequestedIssue {url:string; id?:string; tracker?:TicketRef['tracker']}
+export interface RequestedIssue {url:string; id?:string; tracker?:TicketRef['tracker']; /** The item's own title when the request came in, as far as it could be read. */ title?:string}
 export const itemId=(id:string)=>id.replace(/^0+(?=\d)/,'');
 export const githubIssueUrl=/^https:\/\/(?:github\.com\/|api\.github\.com\/repos\/)([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/?(?:[?#].*)?$/i;
 export function azureAddress(text:string):{scope:string;path:string}|undefined{
@@ -35,15 +35,27 @@ export function boundTicketIdentity(ref:TicketRef):string|undefined{
     :item.path.slice(0,item.path.lastIndexOf('/'));
   return JSON.stringify([ref.tracker,item.scope,organization,item.id]);
 }
+/** Who called work off, in words for the owner. Work is only called off on the owner's word, so an identity passed it on (portal fault 305). */
+export const calledOffBy=(by?:string)=>!by?'':by==='owner'?' by you':` by you, passed on by ${by}`;
 export interface TicketOwner {pid:number;identity:string}
 export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
+  /** Who cancelled it: `owner`, or the name of the superagent that did it. */
+  by?:string;
   deliveredCommits?:string[];
+  /** The target already had everything the ticket asks for: nothing was merged. */
+  unchanged?:true;
   /** The ticket's text was changed after the work started; the delivery follows the earlier text. */
   descriptionChanged?:true;
+  /** When the worker tries again to tell the tracker, after a failure. */
+  nextTry?:string;
   error?:string;pending?:true;alreadySatisfied?:true;checks?:string[];replacement?:string;closeRetry?:{comment?:string};
   owner?:TicketOwner;commentMarker?:string;
+  /** On the item a request named (#1238): the outcomes its goal left undelivered. Without it no later goal can complete the item, because the review of the whole did not pass. */
+  missing?:string[];
 }
+/** The key that keeps the item a request named (`--issue`) when no outcome of the goal is bound to it (#1238). It is not one of the goal's tickets. */
+export const requestedOutcome='@requested';
 /** One goal outcome's tracker ticket. Without `ticket` the brief stayed local for `reason`. */
 export interface TicketBinding {
   intake:string; outcome:string; title:string;
@@ -56,6 +68,8 @@ export interface TicketBinding {
   needChecks?:TicketNeedCheck[];
   checkSuggestions?:string[];
   settlement?:TicketSettlement;
+  /** A later goal works for the item that this goal was asked for (#1238). Its own binding has no ticket and only records how it ended. */
+  requestedBy?:string;
 }
 export interface GoalOutcomeReceipt {
   key: string;
@@ -74,6 +88,8 @@ export interface GoalOutcomeReceipt {
   /** The commits in the published range, retained independently of its base. */
   deliveredCommits?:string[];
   verifiedCandidate?:string;
+  /** The target already had everything the ticket asks for: nothing was merged. */
+  unchanged?:true;
   blockedBy?: string[];
   unconfirmedVerifierStop?: true;
   failureCode?: typeof TEMPORAL_ISSUE_SOURCE_UNAVAILABLE|typeof CRUCIBLE_GUARD_DENIED;

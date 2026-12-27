@@ -1,12 +1,19 @@
 import type {DatabaseSync} from 'node:sqlite';
 
+/** The tables come in one step, so that another process never opens a new store with a part of them (portal fault 427). */
 export function initializeFactorySchema(db:DatabaseSync) {
+  try{createFactorySchema(db);}
+  catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
+}
+
+function createFactorySchema(db:DatabaseSync) {
   // Release schema hashes include the whitespace SQLite stores in table definitions.
   db.exec(`
       PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       PRAGMA foreign_keys=ON;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS intakes (id TEXT PRIMARY KEY, document TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS runner_lock (id INTEGER PRIMARY KEY CHECK(id = 1), owner TEXT NOT NULL);
@@ -29,4 +36,5 @@ export function initializeFactorySchema(db:DatabaseSync) {
   if (!columns.some(column => column.name === 'details')) {
     db.exec("ALTER TABLE events ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
   }
+  db.exec('COMMIT');
 }

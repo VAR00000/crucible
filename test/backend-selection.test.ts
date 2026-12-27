@@ -31,6 +31,16 @@ test('requested and effective startup selections survive SQLite reopen and a sam
   assert.deepEqual(store.requestSelection(project).requestedBackend,changed,'Ordinary selection cannot erase a pending startup');
   store.close();store=new FactoryStore(file);
   store.completeSelection(store.selection().revision,project.id);assert.deepEqual(store.selection().backend,changed);
+  // Another command opens a request for another project between the two steps: this one starts over by itself (#150).
+  const other={...project,id:'other'},request=store.requestSelection.bind(store);
+  let between=1;
+  store.requestSelection=((...args:Parameters<typeof request>)=>{const mine=request(...args);if(between-->0){const theirs=request(other,initial);store.completeSelection(theirs.revision,other.id);}return mine;}) as typeof request;
+  store.select(project,initial);
+  assert.deepEqual([store.selection().active,store.selection().requested,store.selection().backend],[project.id,undefined,initial]);
+  between=Infinity;
+  assert.throws(()=>store.select(project,changed),/Another request came in at the same moment.*Try again/);
+  store.requestSelection=request;
+  store.select(project,changed);
   const legacy=store.requestSelection(project,{commands:{}});
   store.completeSelection(legacy.revision,project.id);
   assert.deepEqual(store.selection().backend,{commands:{}},'Removing global config explicitly restores legacy selection');

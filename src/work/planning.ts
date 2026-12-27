@@ -3,10 +3,29 @@ import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
 import {validPrototype} from '../project/prototype-delivery.ts';
 import {contractFile,parseProjectContract} from '../project/project-contract.ts';
-import {validSecurity} from '../checks/review-obligations.ts';
+import {securityShape,validSecurity} from '../checks/review-obligations.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSize,TicketSpec } from '../store.ts';
 import type {IntakeReply} from '../state/intake-reply.ts';
+import {withoutCaseBlocks} from '../contracts/case-blocks.ts';
 import {validatePlan} from '../state/plan-validation.ts';
+
+const trackerLink=/https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/issues|(?:dev\.azure\.com\/[^\s/"'<>()]+|[\w-]+\.visualstudio\.com)\/[^\s/"'<>()]+\/_workitems\/edit)\/(\d+)/gi;
+/**
+ * The planner's words with the tracker links the request itself has: a model copies an address by hand and can mistype the project (portal
+ * fault 401). A link to the same number becomes the request's own. When Crucible could not read the request's item, the planner has seen
+ * no other, so every link it writes is meant to be that one. Any other link stays: it can name another ticket.
+ */
+export function ownTrackerLinks(message:string,intake:Pick<Intake,'messages'|'sources'|'requestedIssue'>):string{
+  const found=(text:string)=>[...text.matchAll(trackerLink)].map(match=>({url:match[0],number:match[1]!}));
+  const own=[...new Map([...(intake.requestedIssue?[intake.requestedIssue.url]:[]),...(intake.sources??[]).map(source=>source.url),
+    ...intake.messages.filter(item=>item.role==='user').map(item=>item.content)].flatMap(found).map(item=>[item.url.toLowerCase(),item])).values()];
+  const last=intake.sources?.at(-1),unread=own.length===1&&last?.status==='unavailable';
+  return message.replace(trackerLink,(url,number:string)=>{
+    if(own.some(item=>item.url.toLowerCase()===url.toLowerCase()))return url;
+    const same=unread?own:own.filter(item=>item.number===number);
+    return same.length===1?same[0]!.url:url;
+  });
+}
 export {validatePlan} from '../state/plan-validation.ts';
 export {isGoAhead} from '../state/intake-question.ts';
 
@@ -85,8 +104,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     ||!Array.isArray(brief.dependencies)||brief.dependencies.some(item=>typeof item!=='string')))
     throw Error('Settled intake needs an outcome, acceptance and dependencies');
   // A planner told to record the security pass must record it on a settled brief (#576).
-  const missing=ready&&securityRequired&&!security?
-    'A settled brief needs brief.security: {signals:[{kind,where}],deployment,review,reason}, with review "required" or "not-required" and the reason.':'';
+  const missing=ready&&securityRequired&&!security?securityShape:'';
   // A plan's tickets carry their own prototype flag; a brief-level one would be ignored and its code delivered.
   if(prototype&&plan!==undefined)throw Error('With a plan, set prototype:true on the prototype ticket, not on the brief');
   // Keys first, so the plan's own shape is judged before the reasons of its dependencies.
@@ -107,6 +125,12 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if(ready||caseQuestion){
     const obligation=[...brief?.acceptance??[],...(keyed??[]).flatMap(item=>item.acceptance)].find(factoryObligation);
     if(obligation!==undefined)throw Error(factoryObligationFinding(obligation));
+    // The notes reach the Developer as the ticket's context, so a change that only they name would be built and then refused (#1252).
+    const items=[...brief?[brief]:[],...keyed??[]];
+    const unrecorded=items.some(item=>item.changesDecision?.length)?undefined:statedRuleChange([notes,
+      ...items.flatMap(item=>[item.outcome,...item.acceptance,(item.ticket&&'body' in item.ticket?item.ticket.body:'')??''])]);
+    if(unrecorded!==undefined)throw Error(`The plan says "${unrecorded.trim()}", but no ticket has changesDecision, so the review would refuse that change. `
+      +'Set changesDecision to the number or ID of the recorded rule on the ticket that changes it. If no recorded rule changes, say so in other words.');
   }
   if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner};
   const planned=plan===undefined?undefined:reasonedDependencies(plan,version);
@@ -232,6 +256,12 @@ export function validChangesDecision(value:unknown):number[]|undefined{
   return [...new Set(value.map(item=>typeof item==='string'?namedInvariantIndex(item.trim()):item as number))];
 }
 
+const RECORDED_RULE=String.raw`(?:recorded (?:rule|decision)|invariant|(?!ADR-)[A-Z][A-Z0-9]*-0\d{2})\b`,CHANGED='(?:changed|relaxed|replaced|amended|redefined)';
+const RULE_CHANGES=new RegExp(String.raw`\b${RECORDED_RULE}.{0,60}\b(?:is|are|gets|(?:will|must|has) be(?:en)?) ${CHANGED}\b|^[\s*-]*(?:[Cc]hange|[Rr]elax|[Rr]eplace|[Aa]mend|[Rr]edefine)s? (?:the )?(?:recorded )?${RECORDED_RULE}`);
+/** The first sentence that says this work changes a recorded rule (#1252). Sentences with a condition or a "not" never count. */
+const statedRuleChange=(texts:readonly string[])=>texts.flatMap(text=>text.split(/[.;](?=\s|$)|\n/))
+  .find(text=>RULE_CHANGES.test(text)&&!/\b(?:not|never|no|without|unless|if|when)\b|n't\b/i.test(text));
+
 /** Agreed documents: relative paths inside the repository with their complete text. */
 export function validDocuments(value:unknown):AgreedDocument[]|undefined{
   if(value===undefined||value===null)return;
@@ -259,4 +289,10 @@ function validTicket(value:unknown):TicketSpec|undefined{
     ||Object.values(ticket).some(item=>typeof item!=='string'||!item.trim()))
     throw Error('ticket needs non-empty title/body text or a ref to an existing ticket');
   return ticket as TicketSpec;
+}
+
+/** Tells the Developer and the Verifier which planned work never comes, so neither waits for it nor builds it (#1246). */
+export function builtWithoutText(outcomes: string[]): string {
+  return outcomes.length ? ['The owner cancelled this work, which the ticket was planned to build on:', ...outcomes.map(outcome => '- ' + withoutCaseBlocks(outcome)),
+    'Build the ticket on the current target without it. Do not build the cancelled work; where a criterion needs it, use the smallest thing that meets the criterion and say so in your report.'].join('\n') : '';
 }

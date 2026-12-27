@@ -6,12 +6,14 @@ import {dirname} from 'node:path';
 import {promisify} from 'node:util';
 import {setImmediate as nextTurn,setTimeout as delay} from 'node:timers/promises';
 import {GitDelivery} from '../project/git.ts';
-import {ciBranch,keptCiBranch,parseCiCheck,slowCiReason,type CiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiRequest,type CiRun} from './ci-check.ts';
+import {ciBranch,keptCiBranch,parseCiCheck,slowCiReason,SWITCHED_OFF_CI,type CiCheck,type CiExportResult,type CiExportScope,type CiDestination,type CiInspection,type CiJobEvidence,type CiRequest,type CiRun} from './ci-check.ts';
 import {CiExportSetupError,buildCiExport,ciGit,inCiExportScratch,scanCiExport} from './ci-export.ts';
 import {ciExportLockWait,withCiExportLock,type ExportLock} from './ci-export-lock.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
 import {FactoryStore} from '../store.ts';
+import {maskedLog} from './ci-log.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 
 export interface CiRunQuery {
@@ -28,7 +30,9 @@ export interface CiProvider {
   inspect(query:CiRunQuery,run:CiRun|undefined,signal:AbortSignal):Promise<CiInspection>;
 }
 
-type ObserveExportRun = (run:CiRun)=>void;
+/** The provider ended the run without a result that counts. Only a cancelled public export is final. */
+const awaitsNewAttempt=(observation:CiInspection)=>observation.status==='unavailable'&&!!observation.completed&&observation.conclusion!=='cancelled';
+type ObserveExportRun = (run:CiRun,ended?:boolean)=>void;
 type ObserveExportWait = (reason?:string)=>void;
 
 const execute=promisify(execFile);
@@ -43,6 +47,31 @@ function checkedBranch(request:CiRequest) {
     throw Error('Invalid CI branch or candidate');
   return branch;
 }
+
+const signInRefused=/Authentication failed|could not read (?:Username|Password)|terminal prompts disabled|Invalid (?:username|credentials)|Permission denied \(|returned error: 401/i;
+const ruleRefused=/protected branch|rule violations|\bGH0\d\d\b|TF40245\d|push declined|hook declined/i;
+const accessRefused=/\bdenied\b|returned error: 403|not permitted|not (?:have|allowed)|\bTF40\d{4}\b|\bneed the Git\b|\bnot found\b|refusing to allow/i;
+
+/** What the repository host answered to the push, in words for the owner. The dashboard reads how each begins (`beforeBuild` in its model). */
+export function pushProblem(error:unknown,{repository}:Pick<CiDestination,'repository'>,prefix:string):string {
+  const {stderr,killed}=error as {stderr?:string|Buffer;killed?:boolean};
+  const service=repository.split('/').length===3?'Azure DevOps':'GitHub', named=decodeURIComponent(repository);
+  const lines=maskedLog(String(stderr??''),process.env).split('\n').map(line=>line.trim().replace(/^(?:remote|fatal|error):\s*/i,'')).filter(Boolean);
+  // A repository may be called after a time-out, so its name and address say nothing about the cause.
+  const said=lines.map(line=>line.replace(/https?:\/\/\S+/g,'').replaceAll(named,''));
+  if(killed||said.some(serviceUnreachable))return `Can't push to ${service}, because it can't be reached.`;
+  const refused=[
+    [signInRefused,'the Git sign-in on the computer that runs Crucible is missing or no longer valid. Sign in to Git again there'],
+    [ruleRefused,`a rule of the repository does not allow it. Allow the account that Crucible pushes with to create branches that begin with ${prefix}/`],
+    [accessRefused,`the account that Crucible pushes with may not write to ${named}. Give that account the right to write there`],
+  ] as const;
+  for(const [pattern,cause] of refused){
+    const index=said.findIndex(line=>pattern.test(line));
+    if(index>=0)return `${service} refuses the push: ${cause}. ${service} said: ${lines[index]!.slice(0,240)}`;
+  }
+  return 'Could not push the locally verified candidate to the configured CI remote.'+(lines.length?` Git said: ${lines.at(-1)!.slice(0,240)}`:'');
+}
+class CiRemoteError extends CiExportSetupError {code?:unknown}
 
 function exportDestination(repository:string):CiDestination {
   const parts=repository.split('/');
@@ -80,7 +109,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     }
   }
 
-  async function transport({repo}:Pick<CiRequest,'repo'>,destination:CiDestination,signal:AbortSignal,scratch?:string) {
+  async function transport({repo,prefix}:{repo:string;prefix:string},destination:CiDestination,signal:AbortSignal,scratch?:string) {
     if (provider.repository(destination.url)!==destination.repository) throw Error('Invalid CI destination');
     const url=(scratch&&fixtures.exportUrl?.(destination.url))??destination.url;
     const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GCM_TRACE/i.test(key)));
@@ -90,7 +119,10 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       const {stdout}=await execute(installedGit(repo),['--no-replace-objects','-c','core.longpaths=true',
         '-c',`core.hooksPath=${devNull}`,'-c','http.followRedirects=false',...args],{cwd:scratch??repo,
         signal:mutation&&scratch?undefined:signal,windowsHide:true,
-        maxBuffer:256*1024,timeout:15_000,env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never'})});
+        maxBuffer:256*1024,timeout:15_000,env:projectGitEnvironment(env,{GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never',LC_ALL:'C'})}).catch(error=>{
+        signal.throwIfAborted();
+        throw Object.assign(new CiRemoteError(pushProblem(error,destination,prefix)),{code:error.code});
+      });
       signal.throwIfAborted();
       return stdout.trim();
     };
@@ -124,7 +156,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
 
   async function sweep(repo:string,{repository,branchPrefix}:CiExportScope,signal:AbortSignal,fix:boolean,scratch:string,
     assertHeld:ExportLock['assertHeld']):Promise<string[]> {
-    const remote=await transport({repo},exportDestination(repository),signal,scratch);
+    const remote=await transport({repo,prefix:branchPrefix},exportDestination(repository),signal,scratch);
     const prefix=`refs/heads/${branchPrefix}/`;
     const list=async ()=>(await remote.list(prefix+'*')).filter(({ref})=>ref.startsWith(prefix));
     let branches=await list();
@@ -206,7 +238,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       }
       catch{if(signal.aborted)break;observation={status:'unavailable',reason:'The CI service did not respond.'};}
       if(observeRun&&observation.run?.github&&(observation.status!=='unavailable'||observation.completed)){
-        try{observeRun(observation.run);}
+        try{observeRun(observation.run,!signal.aborted&&awaitsNewAttempt(observation));}
         catch{/* Presentation evidence cannot affect the check. */}
       }
       if(observation.run){
@@ -224,6 +256,8 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       }
       if(observation.status==='passed'||observation.status==='failed')
         return {...observation,...(jobs.size?{jobs:[...jobs.values()]}:{})};
+      if(observation.status==='unavailable'&&observation.switchedOff)
+        return {status:'unavailable',conclusion:SWITCHED_OFF_CI,reason:observation.reason,...(observation.run?{run:observation.run}:{})};
       if(observation.status==='unavailable'&&observation.conclusion==='cancelled')
         return {...observation,conclusion:'cancelled',...(jobs.size?{jobs:[...jobs.values()]}:{})};
       await delay(interval,undefined,{signal}).catch(error=>{if(!signal.aborted)throw error;});
@@ -291,7 +325,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
                   }
                   if(previousBranchesRemain)throw Error('Previous CI branches remain');
                 }finally{sweepStore.close();}
-                const remote=await transport(request,destination,publishSignal,scratch);
+                const remote=await transport({repo:request.repo,prefix:branchPrefix},destination,publishSignal,scratch);
                 const candidate=await buildCiExport(publication,exported,scratch,remote.url,git);
                 const store=new FactoryStore(state);
                 try{store.rememberCiExportScope(scope);}
@@ -338,14 +372,14 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       if ('reason' in current||current.url!==destination.url) return 'The configured CI remote changed before publication.';
       if (await new GitDelivery().candidate(request.cwd)!==request.candidate) return 'The locally verified candidate changed before CI publication.';
       if(request.state)await retryCleanup(request.state,request,current,signal);
-      const git=await transport(request,destination,signal);
+      const git=await transport({repo:request.repo,prefix:request.check.branchPrefix},destination,signal);
       const existing=await git.read(ref);
       if (existing===request.candidate) return; // The activity may have lost the acknowledgement of its own push.
       if (existing) return 'The temporary CI branch is owned by another revision.';
       await git.push([{ref,sha:'',candidate:request.candidate}]);
-    } catch {
+    } catch(error) {
       signal.throwIfAborted();
-      return 'Could not push the locally verified candidate to the configured CI remote.';
+      return error instanceof CiRemoteError?error.message:'Could not push the locally verified candidate to the configured CI remote.';
     }
   }
 
@@ -353,7 +387,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
     try {
       const ref=`refs/heads/${checkedBranch(request)}`;
       assertEligible(request);
-      const git=await transport(request,destination,signal);
+      const git=await transport({repo:request.repo,prefix:request.check.branchPrefix},destination,signal);
       const existing=await git.read(ref);
       if (!existing) return;
       if (existing!==request.candidate) return 'The temporary CI branch now points to another revision. Its owner must review it.';

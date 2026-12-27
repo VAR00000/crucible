@@ -497,7 +497,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
         }
         if(roundCap){
           assert.equal(result.verification?.status,'unavailable',JSON.stringify(result));
-          assert.match(result.verification.findings[0],/Stopped after 2 repair rounds/);
+          assert.match(result.verification.findings[0],/^Stopped after 1 repair round;/);
           assert.deepEqual(result.verification.findings.slice(1),['Usage example incomplete']);
           assert.equal(readFileSync(join(root,'reviews'),'utf8'),'review\nreview\n');
           assert.equal(await git.target(project),base);

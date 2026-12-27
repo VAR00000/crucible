@@ -1,7 +1,8 @@
 import {CancellationScope,condition,isCancellation,proxyActivities,sleep,uuid4} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
-import {ciBranch,DEFAULT_CI_TIMEOUT_MS,keptCiBranch,slowCiReason,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
+import {ciBranch,DEFAULT_CI_TIMEOUT_MS,keptCiBranch,slowCiReason,SWITCHED_OFF_CI,type CiDestination,type CiExportResult,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../checks/ci-check.ts';
 import type {Review} from './invocation-types.ts';
+import type {CiWaitState} from '../contracts/ci.ts';
 import {suffixedArtifactDirectory} from '../work/temporal-planning-artifact.ts';
 
 export interface CiTicket {state:string; intake:string; key:string}
@@ -48,7 +49,7 @@ export async function retainRemoteCheck(receipt:CiReceipt,verifierDirectory:stri
 }
 
 export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,ticket:CiTicket|undefined,ownerTimeoutMs:number,
-  onWait:(reason:string,run?:CiRun,attempt?:Pick<CiRequest,'identity'|'directory'>)=>void,boundary?:()=>Promise<void>,decided?:Pick<Review,'livePatches'>):Promise<CiReceipt> {
+  onWait:(reason:string,run?:CiRun,attempt?:Pick<CiRequest,'identity'|'directory'>,state?:CiWaitState)=>void,boundary?:()=>Promise<void>,decided?:Pick<Review,'livePatches'>):Promise<CiReceipt> {
   const {check,candidate,base,policyHash,directory,identity}=request;
   const outcomes=!!decided?.livePatches?.includes('hosted-ci-outcomes');
   const started=Date.now(),startedAt=new Date(started).toISOString();
@@ -56,7 +57,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
   let deadline=Math.min(started+waitMs,ownerDeadline);
   const branch=ciBranch(check,identity);
   if(check.export){
-    onWait('Waiting for the public CI export and matching push run.');
+    onWait('Waiting for the public CI export and matching push run.',undefined,undefined,'starting');
     const first=await runExport(request,deadline,boundary,ticket);
     let result=first;
     let attempt=request;
@@ -67,7 +68,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       const suffix=`-ci-${identity}`;
       const ownerDirectory=directory.endsWith(suffix)?directory.slice(0,-suffix.length):directory;
       attempt={...request,identity:retryIdentity,directory:suffixedArtifactDirectory(ownerDirectory,`-ci-${retryIdentity}`)};
-      onWait('Retrying public CI once on the same candidate after a setup failure.',undefined,attempt);
+      onWait('Retrying public CI once on the same candidate after a setup failure.',undefined,attempt,'starting');
       // Temporal records the first result before scheduling the retry. Replays use that same activity.
       // An unconfirmed activity must not publish again.
       result=await runExport(attempt,deadline,boundary,ticket);
@@ -81,11 +82,11 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
   let observation:CiInspection={status:'unavailable',reason:'Waiting for the configured CI remote.'};
   let cleanup: string|undefined;
   let displayed:string|undefined;
-  const display=(reason:string)=>{
+  const display=(reason:string,state?:CiWaitState)=>{
     const key=JSON.stringify([reason,run?.url]);
-    if (displayed!==key) { displayed=key; onWait(reason,run); }
+    if (displayed!==key) { displayed=key; onWait(reason,run,undefined,state); }
   };
-  display('Waiting for the configured CI remote.');
+  display('Waiting for the configured CI remote.','starting');
   try {
     for (let delay=1000;Date.now()<deadline;delay=Math.min(delay*2,30_000)) {
       await boundary?.();
@@ -111,11 +112,13 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
       if (destination&&pushed&&Date.now()<deadline) {
         observation=await retryable(activities.inspectRemoteCi(request,destination,run),{status:'unavailable',reason:'The CI service did not respond.'});
         run=observation.run??run;
-        if (observation.status==='passed'||observation.status==='failed') break;
+        // Only the activity's recorded answer says so, so an earlier history replays as before.
+        if (observation.status==='passed'||observation.status==='failed'||observation.status==='unavailable'&&observation.switchedOff) break;
       }
-      display(observation.status==='unavailable'?observation.reason:
-        observation.status==='pending'&&observation.queued?'The configured pipeline is waiting for a runner.':
-        run?'The configured pipeline is running.':'Waiting for the matching push run.');
+      if(observation.status==='unavailable')display(observation.reason,observation.completed?'ended':undefined);
+      else if(observation.status==='pending'&&observation.queued)display('The configured pipeline is waiting for a runner.','queued');
+      else if(run)display('The configured pipeline is running.','running');
+      else display('Waiting for the matching push run.','pushed');
       const remaining=deadline-Date.now();
       if (remaining>0) await sleep(Math.min(delay,remaining));
     }
@@ -144,7 +147,7 @@ export async function runRemoteCheck(request:CiRequest,verifierDirectory:string,
     :observation.status==='pending'&&run
     ?outcomes?{status:'unavailable' as const,conclusion:'timed_out',reason:slowCiReason(check)}
       :{status:'failed' as const,conclusion:'timed_out',reason:'The pipeline exceeded its configured wait deadline.'}
-    :{status:'unavailable' as const,conclusion:'unavailable',reason:observation.status==='unavailable'?observation.reason:
+    :{status:'unavailable' as const,conclusion:observation.status==='unavailable'&&observation.switchedOff?SWITCHED_OFF_CI:'unavailable',reason:observation.status==='unavailable'?observation.reason:
       'No matching push run appeared before the wait deadline. Check the workflow trigger for the configured branch prefix.'};
   const result=observation.status==='passed'||observation.status==='failed'?observation:
     {...deadlineResult,...(observation.status==='unavailable'&&observation.jobs?{jobs:observation.jobs}:{})};

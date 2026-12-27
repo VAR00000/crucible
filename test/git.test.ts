@@ -149,6 +149,66 @@ test('verified local integration preserves a dirty user workspace and reconciles
   assert.equal(await git(repo, 'rev-parse', 'main'), work.base);
 });
 
+test('settings that only crucible setup saved stop no delivery that leaves their file alone, and are never lost',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-saved-settings-')),repo=join(directory,'repo'),file=join(repo,'crucible.json');
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  mkdirSync(repo);
+  await git(repo,'init','-b','main');
+  await git(repo,'config','user.name','Factory Test');
+  await git(repo,'config','user.email','factory@example.invalid');
+  writeFileSync(file,'{"day":1}\n');
+  writeFileSync(join(repo,'output.txt'),'0');
+  await git(repo,'add','.');await git(repo,'commit','-m','initial');
+  const adapter=new GitDelivery(),project={repo,target:'main'};
+  const save=(text:string)=>adapter.saveSettings(file,text,()=>writeFileSync(file,text));
+  let number=0;
+  const candidate=async (name:string)=>{
+    const work=await adapter.create(project,'job-'+ ++number,join(directory,'work-'+number));
+    writeFileSync(join(work.path,name),'delivered '+number);
+    await git(work.path,'commit','-am','change '+name);
+    return {candidate:await adapter.candidate(work.path),base:work.base};
+  };
+  // Two savings in a row, then a delivery of other files: it lands, and the settings stay as they were saved.
+  assert.equal(await save('{"day":2}\n'),true);
+  assert.equal(await save('{"day":3}\n'),true);
+  const other=await candidate('output.txt');
+  assert.deepEqual(await adapter.targetChanges(project,other),[]);
+  await adapter.publish(project,other.candidate,other.base);
+  assert.deepEqual([await git(repo,'rev-parse','main'),readFileSync(file,'utf8'),readFileSync(join(repo,'output.txt'),'utf8')],
+    [other.candidate,'{"day":3}\n','delivered 1']);
+  assert.equal(await git(repo,'status','--porcelain'),'M crucible.json');
+  // Staged alone they still stop nothing. Once setup saves over a staged version, that version can be the owner's own, so it stops.
+  const staged=await candidate('output.txt');
+  await git(repo,'add','crucible.json');
+  assert.deepEqual(await adapter.targetChanges(project,staged),[]);
+  assert.equal(await save('{"day":4}\n'),true);
+  assert.deepEqual(await adapter.targetChanges(project,staged),['crucible.json']);
+  await assert.rejects(adapter.publish(project,staged.candidate,staged.base),/dirty/);
+  assert.equal(await git(repo,'show',':crucible.json'),'{"day":3}');
+  await git(repo,'reset','-q','--','crucible.json');
+  assert.equal(await save('{"day":3}\n'),true);
+  assert.deepEqual(await adapter.targetChanges(project,staged),[]);
+  // A delivery that changes the settings file itself stops.
+  const same=await candidate('crucible.json');
+  assert.deepEqual(await adapter.targetChanges(project,same),['crucible.json']);
+  await assert.rejects(adapter.publish(project,same.candidate,same.base),/dirty/);
+  assert.equal((await adapter.savedSettings(repo))?.path,'crucible.json');
+  // Any edit of the owner makes the file theirs, also when a setup command saves on top of it.
+  const next=await candidate('output.txt');
+  writeFileSync(file,'{"day":3,"own":true}\n');
+  assert.deepEqual(await adapter.targetChanges(project,next),['crucible.json']);
+  assert.equal(await save('{"day":4,"own":true}\n'),false);
+  assert.deepEqual(await adapter.targetChanges(project,next),['crucible.json']);
+  assert.equal(await adapter.savedSettings(repo),undefined);
+  await assert.rejects(adapter.publish(project,next.candidate,next.base),/dirty/);
+  assert.equal(readFileSync(file,'utf8'),'{"day":4,"own":true}\n');
+  // Another file of the owner still stops it, and is the only one named.
+  await git(repo,'checkout','--','crucible.json');
+  assert.equal(await save('{"day":5}\n'),true);
+  writeFileSync(join(repo,'output.txt'),'unfinished user edit');
+  assert.deepEqual(await adapter.targetChanges(project,next),['output.txt']);
+});
+
 test('recovering a lost workspace-creation result preserves its reserved base and unfinished edits', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'hf-workspace-recovery-'));
   const repo = join(directory, 'repo');

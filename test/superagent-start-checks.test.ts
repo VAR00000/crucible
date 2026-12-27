@@ -290,6 +290,8 @@ test('a self-approval may remove or weaken checks, and the log names them; the o
   const f=selfApprovalFixture(t);
   f.enable();
   f.configure({checks:[selfCheck('test'),selfCheck('lint')],concurrency:1});
+  // Portal fault 179: "worker permissions" alone did not say which project setting made the grant stale.
+  assert.match(f.run(['setup','status','sample']).stdout,/worker permissions \(concurrency\)/);
   assert.equal(f.reapprove().status,0);
   assert.match(f.queue.superagents.log().find(item=>item.action==='self-approve start')!.decision!,/worker permissions changed/);
 });
@@ -394,6 +396,7 @@ test('an owner-round planning hold takes a superagent answer only with the owner
   assert.equal(accepted.status,0,accepted.stderr);
   const reply=f.store.intakes().filter(item=>item.id===held.id||item.continuationOf===held.id).flatMap(item=>item.messages)
     .findLast(message=>message.role==='user')!;
+  assert.equal(reply.superagentReason,'The owner answered each question in the chat.','the reason goes along (portal fault 220)');
   assert.match(reply.content,/^The owner's own decisions[^\n]*relayed by superagent lookout/);
   for(const line of ['Q1: No, leave archived rows out.','Q2: CSV.','Q3: Yes, the list toolbar.'])assert.ok(reply.content.includes(line),reply.content);
   // A round that is also the acceptance question stays the owner's after the turn of its answer failed (#1196).

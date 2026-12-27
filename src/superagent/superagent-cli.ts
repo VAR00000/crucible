@@ -1,7 +1,8 @@
 import {superagentSees} from '../contracts/superagent-scope.ts';
+import {pausedNote,readFactoryPause} from '../work/factory-pause.ts';
 import {isWaitingReceipt,type WaitingReceipt} from '../work/goal-dependencies.ts';
-import {completeResumeDigest} from './superagent-resume-sources.ts';
-import {renderResume} from './superagent-resume.ts';
+import {completeResumeDigest,nameEvent,nameWaiting,type EventHold} from './superagent-resume-sources.ts';
+import {renderAsked,renderResume,renderWaiting,statusFirst} from './superagent-resume.ts';
 import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
@@ -22,15 +23,18 @@ import {answeredQuestion,askedMessageIndex,goAfterStart,intakeProject,openIntake
   failedPlanningAnswers,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
 import {splitList,unknownListItem} from '../platform/option-list.ts';
 import {reportOutput} from '../platform/report-output.ts';
-import {grantProjectStart,holdsAdmittingStartGrant,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
+import {grantProjectStart,holdsAdmittingStartGrant,neitherPassageChanges,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from '../store.ts';
 import {loadProject} from '../project/project.ts';
 import {samePath} from '../platform/path-identity.ts';
+import {registeredProjects} from '../dashboard/dashboard-project.ts';
+import {selectProject} from '../project/project-selection.ts';
 import {unknownProject} from '../state/project-identity.ts';
 import {assertRegisteredScope} from './registered-scope.ts';
-import {failedPlanningHold,planningWatchHold,type WatchKind} from './watch-events.ts';
+import {isStartWord} from '../state/intake-question.ts';
+import {costBudgetReason,failedPlanningHold,planningWatchHold,type WatchKind} from './watch-events.ts';
 import {chatIdentities,chatIdentityLine,WatchQueue} from './watch-queue.ts';
 import {chatProcessRuns,openChat} from './chat-reopen.ts';
 import {chatTabName,markChatTab,releaseChatTab} from './chat-tab.ts';
@@ -135,6 +139,8 @@ function commandProject(state:string,queue:WatchQueue,command:string,positional:
     else if(command==='superagent release')projects.add((()=>{try{return queue.superagents.event(positional[0]!).event.project??undefined;}catch{return undefined;}})());
     else if(command==='project archive'||command==='project unarchive'||command==='project remove')
       projects.add(store.projects().some(item=>item.id===positional[0])?positional[0]:undefined);
+    else if(command==='setup budget')
+      try{projects.add(selectProject(state,registeredProjects(state),fields.get('project')).registered?.id);}catch{projects.add(undefined);}
     return projects.size===1?[...projects][0]:undefined;
   }finally{store.close();}
 }
@@ -299,7 +305,7 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     const round=roundGoal!==undefined?openOwnerRound(state,roundGoal):undefined;
     if(round){
       const hold=queue.superagents.answerableHold(name,roundGoal!);
-      queue.superagents.refuse(name,command,`${ownerRoundShape(round)} Answer it through its hold: crucible superagent answer ${hold?.id??'<event>'} <decision.json> --as ${name}.`,hold?.id);
+      queue.superagents.refuse(name,command,`${ownerRoundShape(round)} Answer it through its hold: ${hold?'':`crucible superagent resume --as ${name} names its event. Then `}crucible superagent answer ${hold?.id??'<event>'} <decision.json> --as ${name}.`,hold?.id);
     }
     if(!grant){
       if(asOwner())return delegated();
@@ -328,7 +334,7 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
         const goal=operands[1],hold=goal?queue.superagents.answerableHold(name,goal):undefined;
         queue.superagents.refuse(name,command,'The start grant opens a fresh intake. '+(hold
           ?`Answer the hold instead: ${hold.reason?hold.reason+' ':''}Run crucible superagent answer ${hold.id} <decision.json> --as ${name}.`
-          :'Ask the owner to continue or retry an existing request.'),hold?.id);
+          :`When that request asks something, crucible superagent resume --as ${name} names the event to answer (it only lists). Otherwise ask the owner to continue or retry it.`),hold?.id);
       }
     }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event,Date.now(),authorityRefusal(command));
     const watcher=queue.list().find(item=>item.name===name)!;
@@ -366,6 +372,16 @@ export function recordOwnerAct(state:string,context:SuperagentInvocation,command
       reason:context.owner===allProjects&&!queue.superagents.get(context.actor.name).ownerProjects?.includes(allProjects)?
         `Projects ${queue.superagents.get(context.actor.name).ownerProjects?.join(', ')||'none'}`:context.owner===allProjects?'All projects':`Project ${context.owner}`,
       decision:['crucible',command,...named,...options].join(' ')});
+  }finally{queue.close();}
+}
+
+/** What the owner called off through an identity, with its title: a discarded request is on no page afterwards, so its name is kept here. */
+export function recordCalledOff(state:string,context:SuperagentInvocation,command:string,goal:string,title:string,outcome?:string,ticket?:string){
+  if(!existsSync(join(state,'watcher','queue.sqlite')))return;
+  const queue=new WatchQueue(state,{busyMs:2000}),name=`“${title.length>120?title.slice(0,119)+'…':title}”`;
+  try{
+    queue.superagents.record({superagent:context.actor.name,action:command,authority:'owner',goal,...outcome?{outcome}:{},result:'ok',
+      decision:command==='cancel'?`Cancelled ${ticket?`${ticket} of `:outcome&&outcome!=='outcome'?`ticket ${outcome} of `:''}${name}.`:command==='discard'?`Discarded ${name} before it started. Nothing was built.`:`Dismissed ${name}.`});
   }finally{queue.close();}
 }
 
@@ -442,7 +458,7 @@ function permissionList(value:string|undefined){
 const waitingOf=(receipt:unknown)=>isWaitingReceipt(receipt)?receipt:undefined;
 
 async function applyPlanningDecision(state:string,store:FactoryStore,id:string,hold:string|undefined,key:string,decision:Decision,fence:()=>void,
-  canStart:(intake:Intake)=>boolean,capped:boolean,planOnly:(intake:Intake)=>string|undefined,relayed=capped):Promise<WaitingReceipt|void>{
+  canStart:(intake:Intake)=>boolean,capped:boolean,planOnly:(intake:Intake)=>string|undefined,ownerStarts:(intake:Intake)=>boolean,relayed=capped):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('../work/temporal-delegation.ts');
   assertIntakeTarget(store,id);
   const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
@@ -478,11 +494,18 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     // A planning turn that failed takes a decision on its own event, whether or not a question came before it (#1197).
     const open=planningFailed(parent)?failedPlanningHold(id,parent.revision):question?.role==='assistant'&&question.ownerPending!==false?planningWatchHold(id,index,question.content):undefined;
     const kept=!continuing&&parent.ready?planOnly(parent):undefined;
-    if(kept)throw new SuperagentDecisionRefused(kept);
+    // Passed on by an identity with owner authority, "start" is what `crucible delegate --as` does: no second command (portal fault 211).
+    const startsKept=kept!==undefined&&decision.answer===undefined&&isStartWord(decision.decision)&&ownerStarts(parent);
+    if(kept&&!startsKept)throw new SuperagentDecisionRefused(kept);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
     if(decision.answer!==undefined||!continuing&&parent.pending||!hold||open!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
+    if(startsKept){
+      fence();
+      const {delegateSelectedTemporalIntake}=await import('../work/temporal-delegation.ts');
+      return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision,undefined,false,true));
+    }
     // An owner round takes the owner's own decision for each question. A superagent relays them, with or without owner authority;
     // the owner's own answer needs none, and is checked only when it names questions itself (public #77).
     const round=ownerRound(parent),refusal=round&&(relayed||decision.ownerDecisions)?ownerRoundRefusal(round,decision.ownerDecisions):undefined;
@@ -506,7 +529,8 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     catch(error){throw new SuperagentDecisionRefused((error as Error).message);}
     const backend=await planningBackend(parent);
     fence();
-    const superagent={key,start};
+    // The owner's words often stand in the reason, so the planner reads it too (portal fault 220). Only the decision is an answer or a go-ahead.
+    const superagent={key,start,reason:decision.reason};
     intake=continuing?store.continueIntakePlanning(id,parent.revision,decision.decision,intakeProject(store,parent),backend,superagent):
       store.requestIntakeMessage(id,decision.decision,{revision:parent.revision,backend,superagent});
     if(!containsDecision(intake))throw new SuperagentDecisionRefused('The owner already replied to this question.');
@@ -539,13 +563,17 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
  */
 async function answerOwnerWay(queue:WatchQueue,state:string,id:string,actor:SuperagentActor|undefined,by:string|undefined,
   way:Exclude<OwnerWay,'recheck'>,reason:string,scope?:{project?:string;goal?:string}){
-  const name=way==='retry'?'Run again':'Continue',project=queue.superagents.event(id,actor).event.project;
+  const name={retry:'Run again','continue-dependants':'Continue','not-now':'Not now'}[way],project=queue.superagents.event(id,actor).event.project;
   if(actor&&!ownerRuling(queue.superagents,actor,project))
     throw new Error(`${name} is the owner's. Missing owner authority for project ${project}: the owner can run crucible superagent permissions ${actor.name} --grant owner --project ${project}.`);
-  const event=queue.superagents.beginOwnerWay(id,actor);
+  const event=queue.superagents.beginOwnerWay(id,actor,Date.now(),way);
   const brief=await superagentBrief(state,queue.superagents,id,actor,scope);
   const offered=brief.ways.find(item=>item.answer===way);
   if(!offered)throw new Error(`${name} is not offered on this event. Read a fresh brief before choosing.`);
+  if(way==='not-now'){
+    const {until}=queue.superagents.defer(id,actor!,{reason,until:Date.now()+7*86_400_000,notNow:true});
+    return {event:id,status:'deferred',answer:way,until,message:'Nothing starts. The plan waits under Drafts, and the owner can order it at any time.'};
+  }
   const store=new FactoryStore(join(state,'factory.sqlite'));
   let message:string;
   try{
@@ -562,6 +590,12 @@ async function answerOwnerWay(queue:WatchQueue,state:string,id:string,actor:Supe
   }finally{store.close();}
   queue.superagents.finishOwnerWay(id,actor?.name??by??'owner',way,reason,!!actor||!!by);
   return {event:id,status:'handled',answer:way,message};
+}
+
+/** What an event was raised for; an escalation speaks of the event it escalates. */
+function eventHold(superagents:WatchQueue['superagents'],id:string):EventHold{
+  const {event,hold,holdType,outcome}=superagents.event(id);
+  return event.kind==='escalation'&&event.relatedEvent?eventHold(superagents,event.relatedEvent):{type:holdType,id:hold,outcome};
 }
 
 /** Whether a superagent's free-form ticket ruling applies under owner authority the owner delegated over the event's project. */
@@ -602,11 +636,27 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
         // Read the grants at each check: delivery is admitted after the planning turn, which can outlive them.
         return await applyPlanningDecision(state,store,event.goal,hold,key,input,fence,
           intake=>!actor||!planOnlyRefusal(store,actor,intake)&&(holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,context?.scope)||
-            ownsProject(queue.superagents,actor.name,intake.project)),!!actor,intake=>planOnlyRefusal(store,actor,intake));
+            ownsProject(queue.superagents,actor.name,intake.project)),!!actor,intake=>planOnlyRefusal(store,actor,intake,ownerRuling(queue.superagents,actor,intake.project)),
+          intake=>{
+            if(!ownerRuling(queue.superagents,actor,intake.project))return false;
+            queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${intake.project}`,decision:'As owner',result:'requested',authority:'owner'});
+            return true;
+          });
+      }
+      // A budget wait has no hold of its own: Re-check starts the turn that the budget held (portal faults 318 and 418).
+      if(input.action==='recheck'&&event.reason===costBudgetReason){
+        const {requestTemporalRecheck}=await import('../work/temporal-assignment-status.ts');
+        fence();
+        const result=await requestTemporalRecheck(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
+        if(result.status==='not-applicable')throw new SuperagentDecisionRefused(result.reason);
+        return;
       }
       if(!hold||holdType==='ticket'&&!outcome||input.action==='answer'&&holdType!=='ticket'&&!(holdType==='final-review'&&input.answer!==undefined)||
         input.action==='recheck'&&holdType!=='ticket'&&holdType!=='final-review')
         throw new SuperagentDecisionRefused('This event has no matching ticket or final review hold for that action.');
+      // A paused goal takes no ticket or final review answer, and no worker is there to apply it.
+      if(readFactoryPause(state)&&!store.runnerIsAlive())
+        throw new SuperagentDecisionRefused('Crucible is paused, so this answer cannot be taken now. Send it again after crucible resume.');
       const {requestTemporalSuperagentDecision}=await import('../work/temporal-assignment-status.ts');
       // A ticket already satisfied or superseded on the tracker closes only on the owner's answer, which owner authority for the project gives (#929).
       if(/^(supersession|satisfaction)-/.test(hold)&&outcome!==undefined&&actor&&ownerRuling(queue.superagents,actor,event.project)&&input.action==='answer'&&input.answer!==undefined){
@@ -621,7 +671,8 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
       const asOwner=input.action==='answer'&&input.answer===undefined&&holdType==='ticket'&&ownerRuling(queue.superagents,actor,event.project);
       if(asOwner)queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,
         decision:'As owner',result:'requested',authority:'owner'});
-      await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor&&!asOwner,fence);
+      await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor&&!asOwner,fence,
+        actor&&neitherPassageChanges(queue.superagents,actor,{project:event.project,event:id,goal:event.goal,outcome}));
     }finally{store.close();}
   });
 }
@@ -750,13 +801,14 @@ export async function superagentCommand(command:string,state:string,root:string,
           ...(extension?{extension:extension.path}:{}),...(warning?{warning}:{})},
           `Connected ${result.name} to ${label} session ${result.session}`+
           (result.sessionId?` (session ID ${result.sessionId}).`:'.')+
+          '\n'+statusFirst(result.name)+
           (inbound?.changed?`\nSet crossSessionInbound to accept in ${inbound.path}, so Crucible messages arrive without approval.`:'')+
           (warning?'\n'+warning:''));
         break;
       }
       case 'list': {
         if(actor)superagents.record({superagent:actor.name,action:'list',result:'ok'});
-        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];checkChanges?:string[];fix:string};unverified?:string};
+        type ListedGrant=ProjectStartGrant&{stale?:{changes:string[];checkChanges?:string[];permissionChanges?:string[];fix:string};unverified?:string};
         // A grant whose pinned target, checks or worker permissions moved refuses the next intake.
         const checkGrants=(name:string,grants:ProjectStartGrant[])=>Promise.all(grants.map(async(grant):Promise<ListedGrant>=>{
           const freshness=await startGrantFreshness(state,name,grant);
@@ -779,7 +831,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           (item.lastHeartbeat?`, last heartbeat ${item.lastHeartbeat}`:'')+
           (item.noProjects?`\n  no projects: its ${item.removedProject?`project ${item.removedProject} is not registered (removed, or never registered)`:`goal ${item.removedGoal} no longer exists`}, so it hears nothing. Scope it again with crucible superagent scope ${item.name} ${item.removedGoal?'--goal <id> (or --any-goal)':'--project <id>'}.`:'')+
           ownerScope(item.ownerProjects).map(line=>'\n  '+line).join('')+
-          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges)}. `+
+          ((item.startGrants??[]) as ListedGrant[]).map(grant=>grant.stale?`\n  start for ${grant.project} is stale: ${staleChangeText(grant.stale.changes,grant.stale.checkChanges,grant.stale.permissionChanges)}. `+
             grant.stale.fix:`\n  start for ${grant.project}`+(grant.unverified?` (not verified: ${grant.unverified})`:'')).join('')).join('\n')||'No superagents installed.'));
         break;
       }
@@ -839,15 +891,20 @@ export async function superagentCommand(command:string,state:string,root:string,
         if(!args.length){
           // The catch-up digest a connect sends once, on demand: read-only and chat-safe (public #55).
           if(!actor)throw Error('Use --as <name> for the catch-up digest, or name the listener to resume.');
-          const digest=await completeResumeDigest(state,queue.resumeDigest(actor.name),superagents.get(actor.name).startGrants);
+          const {ownerProjects,startGrants}=superagents.get(actor.name),sight={scope:context?.scope??{},ownerProjects};
+          const digest=await nameWaiting(state,await completeResumeDigest(state,queue.resumeDigest(actor.name),startGrants,ownerProjects),
+            event=>eventHold(superagents,event),goal=>superagentSees(sight,goal));
           // Events the chat never got are listed here; having read them, the identity's missed-chat warning clears (public #83).
           const missed=superagents.missedChatEvents(Date.now(),Number.MAX_SAFE_INTEGER).get(actor.name)??[];
           if(missed.length)digest.missed=missed.map(({event,kind,goal})=>({event,kind,goal}));
           superagents.record({superagent:actor.name,action:'resume digest',result:'ok'});
+          // What is listed here the chat has heard of; what ended is not listed, so it needs no message.
+          queue.superagents.forgetChatTold(actor.name,Object.values(queue.superagents.chatOver(actor.name)).flat().map(item=>item.seq));
+          superagents.chatTold(actor.name,[...digest.decisions,...digest.waiting].map(item=>item.event));
           // The identity has read the catch-up, so the chat is not sent it again.
           superagents.clearResumePending(actor.name,Date.parse(digest.at));
           superagents.settleChatReminders(actor.name);
-          print(digest,renderResume(digest));
+          print(digest,`${renderResume(digest)}\n\n${renderWaiting(digest)}`);
           if(missed.length)queue.clearMissedChatEvents(actor.name,'Shown by crucible superagent resume.',Date.now(),missed.map(item=>item.event));
           break;
         }
@@ -921,7 +978,8 @@ export async function superagentCommand(command:string,state:string,root:string,
       }
       case 'claim': {
         const claim=superagents.claim(name,actor!);
-        print({event:name,...claim},`Claimed ${name} until ${claim.until}.`);
+        const asked=await nameEvent(state,superagents.event(name,actor).event,eventHold(superagents,name));
+        print({event:name,...claim,...asked},`Claimed ${name} until ${claim.until}.${renderAsked(asked)}`);
         break;
       }
       case 'release':
@@ -956,6 +1014,7 @@ export async function superagentCommand(command:string,state:string,root:string,
       case 'brief': {
         const brief=await superagentBrief(state,superagents,name,actor,context?.scope);
         if(actor)superagents.record({superagent:actor.name,action:'brief',event:name,result:'ok'});
+        if(actor)superagents.chatTold(actor.name,[name]);
         // A brief of an event the chat never got clears it from the missed-chat warning (public #83).
         if(actor)queue.clearMissedChatEvents(actor.name,'Read with crucible superagent brief.',Date.now(),[name]);
         // An owner round leads the text brief, so it is read before the JSON (public #77).
@@ -969,10 +1028,13 @@ export async function superagentCommand(command:string,state:string,root:string,
         // Run again, Continue and Dispatch as is are the owner's, or a superagent's under owner authority for the project.
         // Authorization read the file once to pick the permission; the answer it carries now must still need that permission.
         if(actor)superagents.require(actor.name,input.answer==='recheck'?'recheck':'answer','superagent answer',name);
+        // Read before the answer takes the question away.
+        const asks=()=>nameEvent(state,superagents.event(name,actor).event,eventHold(superagents,name));
         if(isOwnerWay(input.answer)){
+          const asked=await asks();
           const result=input.answer==='recheck'?await superagentRecheck(queue,state,name,context,input.reason)
             :await answerOwnerWay(queue,state,name,actor,owner,input.answer,superagentText(input.reason,'The reason',context?.token),context?.scope);
-          print(result,`${name} ${result.status}.`);
+          print({...result,...asked},`${name} ${result.status}.${renderAsked(asked)}`);
           break;
         }
         const target=superagents.event(name,actor);
@@ -1007,9 +1069,12 @@ export async function superagentCommand(command:string,state:string,root:string,
         }
         // An offered answer with no amendment (Run the review again) is recorded by its label: the workflow applies it by its id.
         const decision=superagentText(chosen,'The decision',context?.token,64*1024);
+        const asked=await asks();
         const result=await respondToSuperagentEvent(queue,state,name,context,{action:'answer',answer:input.answer,decision,reason:input.reason,
           ...input.ownerDecisions?{ownerDecisions:input.ownerDecisions}:{}});
-        print(result,result.status==='waiting'?`${name} waiting on goal ${result.goal}. ${result.message}`:`${name} ${result.status}.`);
+        // The title of a wait belongs to the goal it names, so it stays above the title of the request that was answered.
+        print({...asked,...result},(result.status==='waiting'?`${name} waiting on goal ${result.goal}. ${result.message}`:
+          `${name} ${result.status}.${readFactoryPause(state)?' '+pausedNote:''}`)+renderAsked(asked));
         break;
       }
     }

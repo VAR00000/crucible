@@ -2,15 +2,17 @@ import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {existsSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
 import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {coverlet} from '../coverlet-report.ts';
 import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
-import {brief,goAsk,scenario,withWorker} from './prod-harness.mjs';
+import {brief,goAsk,scenario,src,withWorker} from './prod-harness.mjs';
+import {watchPlanningTurns} from '../../src/temporal/planning-recovery.ts';
+import {clearFactoryPause,writeFactoryPause} from '../../src/work/factory-pause.ts';
 import {stuckNote} from './prod-stuck-note.mjs';
 
 // Production scenarios, split from prod-scenarios-3.test.mjs, which came near the per-file time limit (15 min on Windows CI).
@@ -128,6 +130,38 @@ test('prod scenario: the owner removes a retired project with delivered goals an
   await s.superagent(['project','remove','sample','--confirm','sample']);
   assert.deepEqual(s.store.projects(),[]);
   assert.ok(s.queue.superagents.log(s.name).some(row=>row.action==='project remove'&&row.authority==='owner'&&row.result==='ok'));
+  });
+});
+
+// Rehearsal fault 88: the owner paused Crucible and then filed a request, which started a worker and was delivered while the page said
+// "Paused". Here the CLI has the real worker start. The pause record is what `crucible pause` leaves, removing it is the last step of
+// `crucible resume`, and the watch is the one the resumed worker runs.
+test('prod scenario: a request filed while Crucible is paused is kept and starts no worker, and starts by itself after resume',{timeout:600_000},async t=>{
+  const real=`export * from ${src('temporal/worker-startup.mjs')};`;
+  const s=await scenario(t,{modules:Object.fromEntries(['temporal/console-turn.mjs','temporal/delegate-intake.mjs']
+    .map(parent=>[parent+'|./worker-startup.mjs',real]))});
+  const submitted=join(s.state,'brief.json');
+  writeFileSync(submitted,JSON.stringify({...brief,outcome:'Also answer in JSON.\n\n'+brief.outcome}));
+  await withWorker(s,async()=>{
+    writeFactoryPause(s.state,{version:1,since:new Date().toISOString(),by:'owner',phase:'paused',goals:[],schedules:[],listeners:[],
+      stopped:[],autostart:[],states:[s.state]});
+    const note=/Crucible is paused\. This is kept and starts after crucible resume\./;
+    const filed=await s.owner(['intake',s.config,s.request]);
+    assert.match(filed.stdout,note);
+    assert.match((await s.owner(['submit',s.config,submitted])).stdout,note);
+    assert.equal(s.store.runnerOwner(),undefined,'no worker was started');
+    assert.deepEqual([s.prompts.length,s.roles.length,s.store.intakes().map(item=>item.waitsForResume)],[0,0,[true,true]]);
+    const view=await s.poll();
+    assert.deepEqual(view.running.map(goal=>goal.step),['Waits for crucible resume','Waits for crucible resume']);
+
+    s.replies.push({message:'Starting.',notes:'Use JSON.',brief,ready:true,start:true});
+    clearFactoryPause(s.state);
+    const stop=new AbortController(),watch=watchPlanningTurns(s.store,s.state,s.client,s.binding,stop.signal);
+    try{
+      await s.waitFor('both requests to start',()=>s.store.intakes().every(item=>item.temporalAdmission?.runId)||undefined,120_000);
+      await s.waitFor('a Developer to start',()=>s.roles.length>0||undefined);
+    }finally{stop.abort();await watch;}
+    assert.equal(s.prompts.length,1,'the kept request was planned once');
   });
 });
 
@@ -344,5 +378,92 @@ test('prod scenario: setup status --verify-checks runs the mutation check with H
     assert.match(surviving.reason,/mutation failed: Mutation check found 2 surviving mutants \(maximum 1\)/);
     configure(['a.js:3 flipped'],1);
     assert.notEqual((await verify()).status,'failing');
+  });
+});
+
+// Portal faults 68 and 95: the chat went on naming holds that had been answered elsewhere, and answered "is anything wrong?" from memory.
+test('prod scenario: a question the chat was told about goes away elsewhere and the chat hears once that it is over',{timeout:300_000},async t=>{
+  const s=await scenario(t);
+  const {chatMessage}=await import('../../src/superagent/superagent-chat.ts');
+  await withWorker(s,async()=>{
+    s.queue.superagents.heartbeat({name:s.name});
+    s.queue.connectSuperagentChat({name:s.name},'owner-chat',Date.now(),'another-chat');
+    s.replies.push({message:'Which format?',notes:'',ready:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    const [goal]=s.store.intakes();
+    const send=()=>{
+      const claim=s.queue.reserveChatSend(s.name,Date.now(),5_000);
+      if(claim)s.queue.settleChatSend(claim,undefined,0);
+      return claim&&chatMessage(claim);
+    };
+    await s.waitFor('the question to reach the chat',async()=>{await s.poll();return /^Crucible: needs-owner/.test(send()??'')||undefined;},120_000);
+    await s.owner(['discard',goal.id]);
+    const sent=[];
+    await s.waitFor('the chat to hear that it is over',async()=>{
+      await s.poll();
+      const text=send();
+      if(text)sent.push(text);
+      return sent.some(item=>/^Crucible: over \(1\)/.test(item))||undefined;
+    },60_000);
+    await s.poll();
+    for(let text=send();text;text=send())sent.push(text);
+    assert.equal(sent.filter(item=>/^Crucible: over/.test(item)).length,1);
+    assert.doesNotMatch(sent.join('\n'),/Which format/);
+    const status=JSON.parse((await s.superagent(['status','--json'])).stdout);
+    assert.deepEqual(status.troubles,[]);
+    assert.match(status.troublesNote,/whether something is wrong is not known/,'no dashboard process runs here');
+  });
+});
+
+// Portal round 9: with only the default permissions a superagent let a ticket that contradicts itself go on, and the Developer was told that the
+// owner had said so. A re-check of a request whose worker waits at its terminal said that it goes on.
+test('prod scenario: a superagent passes on that a contradiction stays as written only with the owner\'s authority, and a worker at its terminal is no work that goes on',{timeout:300_000},async t=>{
+  const s=await scenario(t),repo=dirname(s.config);
+  mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+  writeFileSync(join(repo,'docs/invariants/text.md'),'# Text\n\n## TEXT-001\nEvery response is plain text.\n');
+  s.git('add','docs');s.git('commit','-m','Record the rule');
+  s.deliver.push(invocation=>{
+    const candidate=execFileSync('git',['rev-parse','HEAD'],{cwd:invocation.cwd,encoding:'utf8'}).trim();
+    for(const [name,value] of [['invocation.json',invocation],['stdout.log',{candidate,waiting:{kind:'requirements',reason:'The list of names lacks it.',resumeCondition:'One side changes.',
+      conflicts:['The response is JSON.','TEXT-001'],evidence:['seen']}}],['result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0}]])
+      writeFileSync(join(invocation.directory,name),JSON.stringify(value));
+    return {state:'completed',directory:invocation.directory,exitCode:0};
+  });
+  await withWorker(s,async()=>{
+    s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    await s.owner(['intake',s.config,s.request,'--json']);
+    const [goal]=s.store.intakes(),why='The list is right now.';
+    await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
+    const {inspectTemporalGoalReports}=await import('../../src/work/temporal-assignment-status.ts');
+    const {key}=await s.waitFor('the contradiction',async()=>(await inspectTemporalGoalReports(s.store,goal.id,s.binding.address).catch(()=>undefined))
+      ?.progress?.find(item=>item.needs?.conflicts?.length===2&&item.needs.goOn),120_000);
+    // Nobody has looked yet, so the hold has no event: the command itself is refused.
+    const refused=async args=>{
+      const {status,stdout,stderr}=await s.run.async(args,s.name);
+      assert.notEqual(status,0,stdout);
+      assert.match(stdout+stderr,/neither passage has to change is the owner's decision/);
+    };
+    await refused(['recheck','--intake',goal.id,key,'--reason',why]);
+    const event=await s.waitFor('the event',async()=>{await s.poll();return s.planningEvent(goal.id);});
+    await refused(['recheck','--intake',goal.id,key,'--reason',why]);
+    await s.superagent(['superagent','claim',event]);
+    await refused(['superagent','answer',event,s.wayFile('recheck',why)]);
+    assert.equal(s.roles.length,1,'the Developer did not go on');
+    await s.owner(['superagent','permissions',s.name,'--grant','amend']);
+    await s.superagent(['superagent','claim',event]);
+    await s.superagent(['superagent','answer',event,s.wayFile('recheck',why)]);
+    const developer=await s.waitFor('the Developer to go on',()=>s.roles[1],120_000);
+    assert.match(readInvocationInput(developer),/The owner says that neither passage has to change/);
+    const logged=s.queue.superagents.log(s.name).filter(row=>row.authority==='owner').map(row=>[row.action,row.decision,row.goal,row.outcome]);
+    assert.deepEqual(logged,[['recheck','Neither passage of the ticket has to change.',goal.id,key]]);
+
+    const again=async(...ticket)=>s.run.async(['recheck','--intake',goal.id,...ticket]);
+    for(const ticket of [[],[key]])assert.equal(JSON.parse((await again(...ticket)).stdout).status,'running');
+    writeFileSync(join(developer.directory,'terminal-prompt.json'),JSON.stringify({state:'blocked',kind:'prompt'}));
+    for(const ticket of [[],[key]]){
+      const {status,stderr}=await again(...ticket);
+      assert.equal(status,1);
+      assert.match(stderr,/A worker of this request waits for you/);
+    }
   });
 });

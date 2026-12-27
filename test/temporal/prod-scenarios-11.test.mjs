@@ -6,7 +6,6 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import * as activities from '../../src/temporal/activities.mjs';
-import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
 import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {DatabaseSync} from 'node:sqlite';
@@ -83,8 +82,8 @@ test('prod scenario: a go answered after a settled plan that did not start reach
   });
 });
 
-// Live run: after the answer to "What observable result should count as acceptance...?" the hold became "The Orchestrator could
-// not write a case list after your answer", and the owner's reply and the superagent's answer were both refused with that text.
+// Live run: after the answer to the acceptance question the hold became "The Orchestrator could
+// not turn your answer into results it can check", and the owner's reply and the superagent's answer were both refused with that text.
 test('prod scenario: a case-list hold the Orchestrator could not settle takes another answer from the owner and from a superagent',{timeout:300_000},async t=>{
   const s=await scenario(t);
   await withWorker(s,async()=>{
@@ -98,30 +97,30 @@ test('prod scenario: a case-list hold the Orchestrator could not settle takes an
       await s.superagent(['superagent','claim',event]);
       return event;
     };
-    const planned={notes:'Add divide.',brief:vague,ready:true,start:true,ownerPending:true};
-    s.replies.push({message:'Starting the change.',...planned});
+    const planned={message:'What must be true when “Add divide(a, b)” is done?',notes:'Add divide.',brief:vague,ready:false,start:false,ownerPending:true,caseQuestion:'outcome'};
+    s.replies.push(planned);
     await s.decide(route,'proceed');
-    const asked=await holdEvent(/What observable result should count as acceptance/);
-    // The Orchestrator still writes no case list after the first answer: the hold is exhausted.
-    s.replies.push({message:'Starting the change.',...planned});
+    const asked=await holdEvent(/What must be true when/);
+    // The Orchestrator still cannot settle it after the first answer: the hold is exhausted.
+    s.replies.push(planned);
     await s.decide(asked,'divide(a, b) returns the quotient.');
-    const exhausted=await holdEvent(/could not write a case list after your answer/);
+    const exhausted=await holdEvent(/could not turn your answer for/);
     const dashboard=s.goalOf(await s.poll(),current().id);
     assert.ok(dashboard.actions.includes('reply'),JSON.stringify(dashboard.actions));
     // The owner answers again from the dashboard's reply command: it issues a new planning turn, and fails the same way.
     const text=join(s.state,'again.txt');
     writeFileSync(text,'divide(6, 3) returns 2.');
-    s.replies.push({message:'Starting the change.',...planned});
+    s.replies.push(planned);
     await s.owner(['intake',s.config,text,current().id]);
     await s.waitFor('the retried planning turn',()=>!current().pending);
-    const again=await holdEvent(/could not write a case list after your answer/);
+    const again=await holdEvent(/could not turn your answer for/);
     assert.notEqual(again,exhausted);
-    // The superagent answers the same hold: the Orchestrator now writes the case list and the plan settles.
-    s.replies.push({message:goAsk,notes:'Add divide.',brief:{outcome:'Add divide(a, b)\n\n'+formatCaseBlock(
-      [{id:'quotient',text:'divide(6, 3) returns 2.'}]),acceptance:['divide(6, 3) returns 2.'],dependencies:[]},ready:true,start:false,ownerPending:true});
+    // The superagent answers the same hold: the Orchestrator now settles the plan, whose acceptance is the case list.
+    s.replies.push({message:goAsk,notes:'Add divide.',brief:{outcome:'Add divide(a, b)',acceptance:['divide(6, 3) returns 2.'],dependencies:[]},ready:true,start:false,ownerPending:true});
     await s.decide(again,'divide(6, 3) returns 2 and divide(1, 0) throws.');
     const settled=current();
     assert.equal(settled.caseHold,undefined);
+    assert.match(settled.brief.outcome,/"text":\s*"divide\(6, 3\) returns 2\."/);
     assert.equal(settled.ready,true);
     assert.equal(s.goalOf(await s.poll(),settled.id)?.step,'Plan settled; waiting for your go');
   });

@@ -1,12 +1,13 @@
-/* Titles are set in Source Serif 4 (SIL Open Font License, fonts/LICENSE); the second file loads only for letters such as ő. */
-@font-face { font-family:"Source Serif 4"; font-weight:200 900; font-display:swap; src:url(/fonts/source-serif-4-latin-ext.woff2) format("woff2");
-  unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
-@font-face { font-family:"Source Serif 4"; font-weight:200 900; font-display:swap; src:url(/fonts/source-serif-4-latin.woff2) format("woff2");
-  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
-:root { --title:"Source Serif 4",Georgia,"Times New Roman",serif; }
+/* Astra's typography (#1267): titles in Lora, everything else in Inter. Both are served from fonts/, with their licences (SIL Open Font License);
+   until they are there, and where they fail to load, the system's own fonts stand in. */
+@font-face { font-family:Lora; font-weight:400; font-display:swap; src:url(/fonts/lora-400.ttf) format("truetype"); }
+@font-face { font-family:Inter; font-weight:100 900; font-display:swap; src:url(/fonts/inter.woff2) format("woff2"); }
+:root { --title:Lora,Georgia,serif; --title-ink:#f8f3eb; --title-tracking:-.039em; --ui:Inter,system-ui,sans-serif; --body:470; --label:580; --figure:690; }
 
 * { box-sizing:border-box; }
-html { font:15.5px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif; color:#eef0f8; background:#101117; color-scheme:dark; }
+/* Without geometricPrecision, Linux rounds every letter to whole pixels, which spaces Inter unevenly and wider than the map measures it. */
+html { font:var(--body) 15.5px/1.5 var(--ui); letter-spacing:-.009em; text-rendering:geometricPrecision; color:#eef0f8; background:#101117; color-scheme:dark; }
+button, input, select, textarea { text-rendering:inherit; }
 body { margin:0; }
 .desk-help { display:none; }
 @media (min-width:1024px) { .desk-help { display:block; } }
@@ -30,7 +31,16 @@ textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
 .updated { color:var(--muted); font-size:.86rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .updated::before { content:''; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:currentColor; vertical-align:.12em; }
 .updated[data-state=online] { color:var(--done); }
-.updated:is([data-state=offline],[data-state=trouble]) { color:var(--blocked); font-weight:600; }
+.updated:is([data-state=offline],[data-state=trouble]) { --tone:var(--blocked); --tone-bg:var(--blocked-bg); }
+/* A pause is somebody's choice, not a fault. */
+.updated[data-state=paused] { --tone:var(--waiting); --tone-bg:var(--waiting-bg); }
+/* What stops the work, or a pause: a button that leads to the card under Needs you. */
+.updated:has(button)::before { display:none; }
+.updated button { position:relative; min-height:0; padding:5px 11px; border:1px solid color-mix(in srgb,var(--tone) 55%,transparent); border-radius:999px; background:var(--tone-bg); color:var(--tone); font:inherit; font-weight:600; white-space:nowrap; }
+.updated button::before { content:''; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:currentColor; vertical-align:.12em; }
+.updated button::after { content:''; position:absolute; inset:-9px -4px; }
+.updated button:hover { border-color:var(--tone); }
+.status-short { display:none; }
 /* The snapshot's time (#977), beside the connection status. */
 .as-of { color:var(--muted); font-size:.86rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .answer-where code { overflow-wrap:anywhere; white-space:normal; }
@@ -69,8 +79,9 @@ textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
 
 main { max-width:1180px; margin:0 auto; padding:20px 24px 48px; outline:none; }
 section { margin-bottom:34px; scroll-margin-top:72px; }
-h1, h2 { font-family:var(--title); font-weight:460; letter-spacing:-.012em; }
-h2 { font-size:1.35rem; line-height:1.25; margin:0 0 12px; }
+h1, h2, #whats-new-title, :is(.superagent-section,.superagent-selected) > h3, .superagent-log h3, .desk-request h3 { font-family:var(--title); font-weight:400; line-height:1.19; letter-spacing:var(--title-tracking);
+  color:var(--title-ink); -webkit-text-stroke:.34px currentColor; }
+h2 { font-size:1.35rem; margin:0 0 12px; }
 h3 { margin:0; }
 .stack { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
 .count { display:inline-block; min-width:1.6em; text-align:center; padding:0 7px; border-radius:999px; background:var(--quiet-bg); color:var(--quiet); font-size:.85rem; }
@@ -79,7 +90,6 @@ h3 { margin:0; }
 .card { background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:18px 20px; }
 .card-head { display:flex; align-items:center; gap:10px 12px; flex-wrap:wrap; }
 .card-head .title { font-size:1.14rem; font-weight:650; display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; flex:1 1 320px; min-width:0; overflow-wrap:anywhere; }
-#whats-new-title { font-weight:460; }
 .elapsed { color:var(--muted); font-variant-numeric:tabular-nums; }
 .reason { margin:8px 0; }
 /* Long commands, paths and URLs wrap instead of widening the page. */
@@ -135,17 +145,25 @@ button.ghost:hover { color:var(--text); }
 .whats-new-release :is(h3,h4) { margin:0 0 8px; }
 .whats-new-release ul { margin:0 0 18px; padding-left:22px; }
 .whats-new-release :is(ul,p):last-child { margin-bottom:0; }
-.superagent-page { max-width:1100px; margin:auto; padding:16px max(12px,env(safe-area-inset-right)) 20px max(12px,env(safe-area-inset-left)); overflow-wrap:anywhere; }
-.superagent-heading { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0 12px; margin-bottom:12px; }
-.superagent-heading :is(h2,p) { margin:0; }
-.superagent-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:0 18px; }
-.superagent-section, .superagent-page > .superagent-selected { padding:14px 16px; margin:0 0 14px; }
-.superagent-section h3, .superagent-selected h3 { margin:0 0 8px; font:460 1.35rem/1.25 var(--title); letter-spacing:-.01em; }
+.superagent-page { overflow-wrap:anywhere; }
+.superagent-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:4px; }
+.superagent-page > .superagent-selected { margin:0 0 16px; }
+.superagent-more-data > summary { color:var(--muted); font-size:.92em; cursor:pointer; }
+/* A listener or a decision opens on a tap anywhere on it, and says what it is. */
+.superagent-open > summary { position:relative; padding-right:22px; cursor:pointer; list-style:none; }
+.superagent-open > summary::-webkit-details-marker { display:none; }
+.superagent-open > summary::after { content:"›"; position:absolute; top:0; right:2px; color:var(--muted); font-size:18px; line-height:1.4; transition:transform .16s; }
+.superagent-open[open] > summary::after { transform:rotate(90deg); }
+.superagent-open > summary:hover strong { text-decoration:underline; }
+.superagent-story { margin:10px 0; }
+.superagent-story dt { color:var(--muted); font-size:.88rem; }
+.superagent-story dd { margin:0 0 9px; white-space:pre-wrap; }
+@media (prefers-reduced-motion:reduce) { .superagent-open > summary::after { transition:none; } }
+.superagent-section h3, .superagent-selected h3 { margin:0 0 8px; font-size:22px; }
 .superagent-items { list-style:none; margin:0; padding:0; }
-.superagent-items > li { border-top:1px solid var(--line); padding:10px 0; }
-.superagent-items > li:last-child { padding-bottom:0; }
+.superagent-items > li:not(.desk-step) { border-top:1px solid var(--line); padding:10px 0; }
 .superagent-item-title { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; }
-.superagent-state { color:var(--muted); font-size:.88rem; font-weight:650; }
+.superagent-state { color:var(--muted); font-size:.88rem; font-weight:var(--label); }
 .superagent-state.listening, .superagent-state.handled { color:var(--done); }
 .superagent-state.unhandled, .superagent-escalated { color:var(--blocked); }
 .superagent-data { margin:7px 0; font-size:.9rem; }
@@ -157,11 +175,6 @@ button.ghost:hover { color:var(--text); }
 
 .superagent-action-detail pre { margin:8px 0; padding:8px; background:var(--surface-2); white-space:pre-wrap; }
 .superagent-attribution { margin:4px 0 8px; color:var(--muted); font-size:.88rem; }
-@media (min-width:1024px) {
-  .superagent-page { padding:24px; }
-  .superagent-grid { grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); }
-}
-
 @media (max-width:760px) {
   html { font-size:15px; }
   .top-inner, main { padding-left:14px; padding-right:14px; }
@@ -214,8 +227,8 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .help { position:relative; }
 .help > summary { cursor:pointer; color:var(--live); font-size:.9rem; font-weight:600; list-style:none; }
 .help > summary::-webkit-details-marker { display:none; }
-.help-symbol { display:none; }
-.help-panel { position:absolute; right:0; top:28px; width:min(92vw,460px); z-index:6; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; padding:14px 16px; box-shadow:0 8px 24px rgba(0,0,0,.18); }
+.help-panel { position:absolute; right:0; top:28px; width:min(92vw,460px); z-index:6; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; padding:14px 16px; box-shadow:0 8px 24px rgba(0,0,0,.18);
+  max-height:calc(100dvh - var(--help-top,64px) - var(--bottom-nav,0px) - 8px); overflow:auto; overscroll-behavior:contain; }
 .help-panel dt { font-weight:650; margin-top:8px; }
 .help-panel dd { margin:2px 0 0; color:var(--muted); }
 
@@ -239,7 +252,7 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
   .top-tools { flex-wrap:wrap; gap:8px 14px; }
   .help > summary { white-space:nowrap; }
   .help-panel { position:fixed; left:max(12px,env(safe-area-inset-left)); right:max(12px,env(safe-area-inset-right));
-    top:auto; width:auto; max-height:70vh; overflow:auto; }
+    top:auto; width:auto; }
   .card { padding:12px; }
   .card-head .title { flex-basis:100%; font-size:1.06rem; }
   .small,.order,.updated,.mode,.hint,details.method > summary,.who,.tail,.split { font-size:15px; }
@@ -267,16 +280,16 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .graph.down { flex-direction:column; gap:36px; padding-left:12px; padding-right:12px; }
 .graph-edges { position:absolute; left:0; top:0; pointer-events:none; overflow:visible; }
 .graph-edge { fill:none; stroke-width:1.8; }
-.graph-edge.met { stroke:var(--muted); }
-.graph-edge.open { stroke:var(--muted); stroke-dasharray:6 4; }
-.graph-head { fill:var(--muted); }
+.graph-edge.met { stroke:var(--dim); }
+.graph-edge.open { stroke:var(--dim); stroke-dasharray:6 4; }
+.graph-head { fill:var(--dim); }
 .graph-layer { position:relative; z-index:1; display:flex; }
 .graph.across .graph-layer { flex-direction:column; gap:18px; }
 .graph.down .graph-layer { justify-content:center; align-items:stretch; gap:8px; }
 .graph.down .graph-layer.wrapped { margin-top:-12px; }
 .graph-node { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:1px; min-height:44px; text-align:left;
   padding:8px 10px; border-radius:10px; border:2px solid var(--line-strong); background:var(--surface); color:var(--text);
-  font-size:15px; font-weight:400; line-height:1.3; overflow-wrap:anywhere; }
+  font-size:15px; font-weight:var(--body); line-height:1.3; overflow-wrap:anywhere; }
 .graph.across .graph-node { width:200px; }
 .graph.down .graph-node { flex:1 1 0; min-width:0; max-width:220px; padding:7px 8px; }
 .graph-node:hover { background:var(--surface-2); }
@@ -308,7 +321,7 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .graph-node.blocked .graph-state { color:var(--blocked); }
 .graph-node.needs-owner, .legend-item.needs-owner .legend-swatch { border:4px solid var(--attention); background:var(--attention-bg); }
 .graph-node.needs-owner .graph-icon, .graph-node.needs-owner .graph-state, .legend-item.needs-owner .legend-swatch { color:var(--attention); }
-.graph-node.waits-for-ticket, .legend-item.waits-for-ticket .legend-swatch { border:2px dashed var(--muted); }
+.graph-node.waits-for-ticket, .legend-item.waits-for-ticket .legend-swatch { border:2px dashed var(--dim); }
 .graph-node.not-started, .legend-item.not-started .legend-swatch { border:2px dashed var(--line-strong); background:var(--surface-2); }
 .graph-node.open, .graph-node.tracker-queued, .legend-item.open .legend-swatch, .legend-item.tracker-queued .legend-swatch {
   border:2px dashed var(--line-strong); text-decoration:none; }
@@ -338,9 +351,9 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .answer-in-chat strong { color:var(--text); }
 .need-options { margin:6px 0 0; padding-left:18px; font-size:1rem; }
 .need-options li { margin:2px 0; }
-.action-amendment { display:block; margin-top:4px; color:var(--muted); font-weight:400; white-space:pre-wrap; overflow-wrap:anywhere; }
+.action-amendment { display:block; margin-top:4px; color:var(--muted); font-weight:var(--body); white-space:pre-wrap; overflow-wrap:anywhere; }
 .need-findings { margin:6px 0 0; padding-left:18px; color:var(--muted); font-size:1rem; }
-.need-findings li { overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+.need-findings li { overflow-wrap:anywhere; }
 .need-rule { min-width:0; }
 
 .need-rule .rule-note { margin:8px 0; color:var(--muted); }
@@ -350,23 +363,16 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 
 /* ---------- One action area everywhere: one primary, equal secondary buttons, rare ones behind More ---------- */
 
-/* Dialog shell for ticket detail. */
-.sheet { position:fixed; inset:0; z-index:50; }
-.sheet-backdrop { position:absolute; inset:0; background:rgba(0,0,0,.42); }
-.sheet-panel { position:absolute; left:0; right:0; bottom:0; height:90vh; height:90dvh; display:flex; flex-direction:column; background:var(--bg);
-  border-radius:18px 18px 0 0; box-shadow:0 -8px 30px rgba(0,0,0,.25); }
-.sheet-bar { position:relative; display:flex; align-items:center; gap:10px; padding:16px 12px 10px; border-bottom:1px solid var(--line); }
-.sheet-title { flex:1; margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:inherit; font-size:1.06rem; font-weight:650; }
-.sheet-body { overflow:auto; padding:12px 12px calc(24px + env(safe-area-inset-bottom)); overscroll-behavior:contain; }
-html.sheet-open { overflow:hidden; }
+/* An open ticket is a page of its own beside the menu. The page it came from keeps its place and its size, unseen, under it. */
+html.sheet-open #desktop > :is(.desk-content,.desk-page) { visibility:hidden; height:0; min-height:0; padding-block:0; overflow:hidden; }
+.sheet-bar { display:grid; grid-template-columns:minmax(min-content,1fr) auto minmax(min-content,1fr); align-items:center; gap:10px; }
+.sheet-bar > :first-child { justify-self:start; }
+#sheet-state { justify-self:end; }
+.sheet-title { min-width:0; overflow-wrap:anywhere; text-align:center; }
 .in-request { margin:0 0 10px; }
 
-@media (min-width:1000px) {
-  .sheet-panel { left:auto; top:0; width:min(760px,62vw); height:auto; border-radius:18px 0 0 18px; }
-}
-
 /* Full page: the graph alone over the whole screen, with Exit always in reach. */
-html.graph-full { overflow:hidden; }
+html.graph-full:not(.sheet-open) { overflow:hidden; }
 html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { display:none; }
 
 @media (max-width:760px) {
@@ -380,6 +386,28 @@ html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { dis
 .callout.approval .command { max-height:none; overflow:visible; font-size:1rem; }
 .callout.approval .callout-title:focus { outline:none; }
 
+/* Paper is white: dark text, no header, menus or floating bars, and nothing hidden in a box that would scroll on a screen. */
+@media print {
+  html { color-scheme:light; }
+  html, html *, html *::before, html *::after { color:#111 !important; background:transparent !important; box-shadow:none !important;
+    text-shadow:none !important; filter:none !important; max-height:none !important; overflow:visible !important; text-overflow:clip !important; }
+  html, body { background:#fff !important; }
+  .sticky-top, .desk-rail, .sheet-bar > button, .skip, .toast, .boot, .opening, canvas:not(.map-stage canvas) { display:none !important; }
+  /* A chart's words take their colour from the fill. */
+  svg text { fill:#111 !important; }
+  html .ur-stream-name { stroke:#fff !important; }
+  /* The colours that say which series, project or state is meant stay, also when the printer leaves backgrounds out. */
+  .ur-dot, .ur-bars em, .map-dot, .map-key i { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  html .ur-dot, html .ur-bars em { color:var(--series) !important; background:var(--series) !important; }
+  html .map-dot:not(.next,.queued,.stopped,.unknown,.over), html .map-dot.stopped { background:var(--tone) !important; }
+  html .map-key .done { background:var(--done) !important; }
+  html .map-key .now { background:var(--live) !important; }
+  /* The project map stays in its box, and its names keep their few lines. */
+  html .map-stage, html .map-stage b, html .map-stage .map-name { overflow:hidden !important; }
+  #desktop:not([hidden]) { display:block !important; }
+  .desk-ticket, .desk-ticket *, .desk-table *, .now-board * { white-space:normal !important; }
+}
+
 /* A toast that can be undone takes taps. */
 .toast.actionable.show { pointer-events:auto; display:flex; align-items:center; gap:12px; }
 .toast-action { min-height:44px; background:transparent; color:inherit; border:1px solid currentColor; font-size:1rem; }
@@ -390,7 +418,7 @@ html.refreshing :is(main,#sheet,#toast,#state,.updated:not([data-state=offline])
 .boot { position:fixed; inset:0; z-index:80; display:none; place-content:center; justify-items:center; padding:0 24px 6vh; text-align:center; pointer-events:none; }
 html:is(.booting,.boot-failed,.refreshing) .boot { display:grid; }
 html:is(.booting,.boot-failed) .boot { background-color:var(--bg); pointer-events:auto; }
-.boot-status { margin:0; font:460 21px/1.3 var(--title); letter-spacing:-.01em; color:var(--soft); text-wrap:balance; }
+.boot-status { margin:0; font:400 21px/1.3 var(--title); letter-spacing:-.01em; color:var(--soft); text-wrap:balance; }
 html.boot-failed .boot-status { color:var(--text); }
 #boot-retry { min-height:44px; min-width:120px; margin-top:20px; }
 /* The opening (#1234): the loom flows down through the crucible while a cold start loads, and fades into the page. `opening.js` draws it. */
@@ -409,13 +437,6 @@ html.show-opening .opening { opacity:1; visibility:visible; pointer-events:auto;
 /* A pinned app draws under the status bar: the header keeps clear of it. */
 .top { padding-top:env(safe-area-inset-top); }
 
-/* Why a ticket waits, on its node; the arrow from what it waits for stands out. */
-.node-reason { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
-.node-reason.waits { color:var(--attention); font-weight:650; text-decoration:underline dotted; text-underline-offset:3px; }
-.node-reason.holds { color:var(--blocked); font-weight:650; }
-.project-edge.blocking { stroke:var(--attention); stroke-width:3; stroke-dasharray:9 5; }
-.project-edges .project-head.blocking { fill:var(--attention); }
-.legend-blocking .legend-swatch { color:var(--attention); font-weight:800; }
 /* A team ticket's contributors and what the Orchestrator decided on a ticket. */
 .decided-line { display: flex; gap: .75em; align-items: baseline; padding: .25em 0 .5em 2.5em; font-size: .9em; }
 .decided-line details { flex: 1; min-width:0; overflow-wrap:anywhere; }
@@ -432,14 +453,9 @@ html.show-opening .opening { opacity:1; visibility:visible; pointer-events:auto;
 .activity-list { list-style:none; margin:0; padding:0; max-height:13em; overflow:auto; display:grid; gap:4px; font-size:1rem; color:var(--muted); }
 .activity-at { font-variant-numeric:tabular-nums; }
 
-/* The header tracks the pull-to-close gesture. */
-.sheet-bar { touch-action:none; cursor:grab; user-select:none; -webkit-user-select:none; }
-.sheet-panel { overscroll-behavior:contain; will-change:transform; }
-.sheet-backdrop { touch-action:none; }
-html.sheet-open, html.sheet-open body { overflow:hidden; overscroll-behavior:none; }
 .superagent-items > li.superagent-selected { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; border-radius:6px; }
 .superagent-decision:focus { outline:2px solid var(--accent-0,currentColor); }
-.superagent-events > ul > li:first-of-type { border-top:0; }
+.superagent-items > li:first-of-type { border-top:0; }
 .superagent-handled, .superagent-log { margin-top:8px; }
 .superagent-handled > summary, .superagent-log > summary, .superagent-handled-event summary, .superagent-log-entry summary { cursor:pointer; }
 .superagent-log > summary > h3 { display:inline; margin:0; }
@@ -452,9 +468,7 @@ html.sheet-open, html.sheet-open body { overflow:hidden; overscroll-behavior:non
 .superagent-state.stale { color:var(--muted); font-style:italic; }
 .superagent-reach-age { margin:.1rem 0 0; }
 .superagent-reach-age.stale { color:var(--blocked); font-weight:650; }
-/* The Superagent panel (#978): its one line moves to the top of every page while no superagent is connected or none was seen recently. */
-.superagent-down-top { margin:12px 0 0; padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left)); }
+/* The Superagent page's own line: no superagent is connected or was seen recently, and why (#978). */
 .superagent-down { margin:0 0 8px; color:var(--blocked); font-weight:650; overflow-wrap:anywhere; }
+.superagent-down.calm { color:var(--text); font-weight:500; }
 .superagent-down a { color:inherit; }
-.superagent-up { margin:0 0 8px; color:var(--done); font-weight:650; }
-.superagent-actions { margin:0; padding-left:1.1em; }

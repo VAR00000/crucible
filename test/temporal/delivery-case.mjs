@@ -238,7 +238,7 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
           await setTimeout(100);
         }
         assert.equal(hold?.kind,'recheck');
-        assert.equal(hold.reason,'Commit or stash "README.md".');
+        assert.match(hold.reason,/^Commit or stash "README\.md"\. These are changes in your own folder .+ that were never committed\./);
         assert.equal(await git.target(project),base);
         assert.equal(readFileSync(join(repo,'README.md'),'utf8'),'Preserve unfinished tracked edits');
         writeFileSync(join(repo,'README.md'),'Baseline');

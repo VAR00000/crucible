@@ -23,6 +23,8 @@ async function dependentPlan64(s){
   await s.waitFor('the Developer to start',()=>s.roles.length>0);
   await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
   s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
+  // The same words would be refused as a repeat of the running goal.
+  writeFileSync(s.request,'Then use JSON in the export too.');
   await s.superagent(['intake',s.config,s.request,'--json']);
   const request=s.store.intakes().find(item=>item.id!==running.id);
   await s.poll();

@@ -1,17 +1,23 @@
 import {join} from 'node:path';
-import {FactoryStore,type Intake} from '../store.ts';
+import {FactoryStore,isKeptRequest,type Intake} from '../store.ts';
 
 const checkEvery=60_000;
 export const unissuedAfter=5*60_000;
 export const unissuedTurnFailure='The planning turn for the last message never started: the command that sent it was refused or stopped. Reply again to go on, or discard the request.';
 
-/** A stored message waits for a planning turn that nothing issued: only the command that stored it would have. The worker settles an issued turn without a receipt. */
+/**
+ * A stored message waits for a planning turn that nothing issued: only the command that stored it would have. The worker settles an
+ * issued turn without a receipt, and starts a turn that a pause kept.
+ */
 const unissued=(intake:Intake)=>intake.pending&&!intake.temporalTurn?.startIssued&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation&&
-  !intake.job&&!intake.jobs?.length&&!intake.dashboardDismissedAt;
+  !intake.job&&!intake.jobs?.length&&!intake.dashboardDismissedAt&&!isKeptRequest(intake);
 
-export function failUnissuedTurn(store:FactoryStore,intake:Intake):void{
+/** `cause`: why the worker could not start a turn that was kept during a pause. */
+export function failUnissuedTurn(store:FactoryStore,intake:Intake,cause?:string):void{
   store.updateIntake(intake.id,intake.revision,{pending:false,ready:false,start:false,temporalTurn:undefined,temporalTurnInvocation:undefined,
-    temporalTurnIssue:undefined,lastError:unissuedTurnFailure,planningReadbackFailureRevision:intake.revision+1});
+    temporalTurnIssue:undefined,
+    lastError:cause?`The planning turn could not start after crucible resume: ${cause} Reply again to go on, or discard the request.`:unissuedTurnFailure,
+    planningReadbackFailureRevision:intake.revision+1});
 }
 
 /**

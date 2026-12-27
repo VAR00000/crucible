@@ -1,6 +1,6 @@
 import {Context} from '@temporalio/activity';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
@@ -24,12 +24,15 @@ async function observe(operation){
 
 export const resolveRemoteCi=request=>observe(()=>ci.resolve(request));
 export const pushRemoteCi=(request,destination)=>observe(signal=>ci.push(request,destination,signal));
+function retainedProgress(path){
+  try{return JSON.parse(readFileSync(path,'utf8'));}catch{return;}
+}
 function progressWriter(request){
   const {identity,candidate,base,check,directory}=request;
   const path=join(directory,'ci-progress.json');
   let published;
-  return (run,lockWait)=>{
-    const key=JSON.stringify([run,lockWait]);
+  return (run,ended,lockWait)=>{
+    const key=JSON.stringify([run,ended,lockWait]);
     if(key===published)return;
     if(!run&&!lockWait){
       if(published)rmSync(path,{force:true});
@@ -39,8 +42,11 @@ function progressWriter(request){
     const temporary=path+'.'+randomUUID()+'.tmp';
     try{
       mkdirSync(directory,{recursive:true});
+      // A build that still waits keeps the time it began to wait, whatever else is learnt about it.
+      const before=run?.github?.status==='queued'?retainedProgress(path):undefined;
+      const since=before?.identity===identity&&before.url===run.url&&before.github?.status==='queued'?before.at:undefined;
       /** @type {import('../checks/ci-check.ts').CiRunProgress} */
-      const progress={identity,candidate,base,name:check.name,url:run?.url,github:run?.github,lockWait,at:new Date().toISOString()};
+      const progress={identity,candidate,base,name:check.name,url:run?.url,github:run?.github,...(ended?{ended:true}:{}),lockWait,at:since??new Date().toISOString()};
       writeFileSync(temporary,JSON.stringify(progress),{flag:'wx',flush:true});
       renameSync(temporary,path);
       published=key;
@@ -60,7 +66,7 @@ export const runRemoteCiExport=(request,deadline,ticket)=>observe(signal=>{
   }
   const write=progressWriter(request);
   return ci.runExport({...request,ticket:label},deadline,signal,write,reason=>{
-    try{write(undefined,reason);}catch{/* Presentation evidence cannot affect the check. */}
+    try{write(undefined,false,reason);}catch{/* Presentation evidence cannot affect the check. */}
   });
 });
 export const inspectRemoteCi=(request,destination,run)=>observe(async signal=>{

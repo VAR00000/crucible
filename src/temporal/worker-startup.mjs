@@ -19,6 +19,7 @@ import { activationInProgress, assertWorkerOwner, assertWorkerState, lockWorkerS
 import { recordMissingWorkerExit, workerEvents, workerLogger, workerTerminalExit } from '../runtime/worker-log.ts';
 import { samePath } from '../platform/path-identity.ts';
 import {directAddress} from '../platform/temporal-address.ts';
+import {FactoryPausedError, readFactoryPause} from '../work/factory-pause.ts';
 
 function compatibleWorkerBinding(owner) {
   const binding = owner?.temporal;
@@ -56,7 +57,7 @@ export function ensureStateWorker(store,state,{intake='',...options}={}) {
   return ensureTemporalWorker(store,state,intake,{...options,onlyIfMissing:true,startOnly:true,stateRestart:true});
 }
 
-async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, startOnly, stateRestart, binding, diagnose = false, skipDashboardStart = false, environment = process.env }) {
+async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onlyIfMissing, startOnly, stateRestart, binding, diagnose = false, skipDashboardStart = false, resuming = false, environment = process.env }) {
   if (activationInProgress()) throw Error('Crucible activation is in progress');
   const route = intake ? store.temporalRouteForIntake(intake) : undefined;
   if (intake && (!route || !samePath(route.state,store.filename))) throw new Error('Temporal startup needs a selected repository route in this state');
@@ -75,6 +76,9 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const running = store.runnerIsAlive();
   const initialOwner = store.runnerOwner();
   const activeWorker = running ? initialOwner?.temporal : undefined;
+  // The gate of an installation-wide pause, for every start: a worker that still runs keeps serving, and none is started or replaced.
+  const paused = () => !resuming && !!readFactoryPause(state);
+  if (paused() && !running) throw new FactoryPausedError();
   if (running && !activeWorker) {
     throw new Error('The legacy Runner still owns this Crucible state');
   }
@@ -88,7 +92,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   }
   const staleEnvironment = activeWorker && nativeLaunchMismatch(initialOwner, environment);
   const environmentRefresh = staleEnvironment && replaceStaleEnvironment === true;
-  const replaceWorker = activeWorker && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
+  const replaceWorker = activeWorker && !paused() && ((initialOwner.protocol ?? 0) < TEMPORAL_WORKER_PROTOCOL || environmentRefresh);
   if (replaceWorker || (!running && initialOwner?.temporal?.identity && initialOwner.installation)) assertWorkerOwner(state, initialOwner);
   if (startOnly && replaceWorker) throw Error('The live worker needs an authorized restart.');
   if (replaceWorker && ((process.platform !== 'win32' && process.platform !== 'linux') ||
@@ -129,6 +133,8 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
       assertSelectedRoute();
     }
     if (!store.runnerIsAlive()) {
+      // A pause can begin while this start connects.
+      if (paused()) throw new FactoryPausedError();
       await recordMissingWorkerExit(state, store.runnerOwner());
       if (activationInProgress()) throw Error('Crucible activation is in progress');
       const entry = fileURLToPath(new URL('./run-worker.mjs', import.meta.url));
@@ -186,7 +192,7 @@ export async function replaceStaleTemporalWorker(store, state) {
 }
 
 async function replaceStaleWorker(store, state) {
-  if (!store.runnerIsAlive()) return false;
+  if (!store.runnerIsAlive() || readFactoryPause(state)) return false;
   const owner = store.runnerOwner();
   if (!owner?.temporal) return false;
   const mismatch = nativeLaunchMismatch(owner);

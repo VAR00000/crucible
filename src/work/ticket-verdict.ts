@@ -43,9 +43,17 @@ export function retainedTicketReports(state:string):Record<string,{value:Tempora
   }catch{return {};}
 }
 
-interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criteria?:TicketCriterionEvidence[];notes?:string[]}
+interface TicketVerdict {commit:string;met?:boolean[];acceptance:string[];criteria?:TicketCriterionEvidence[];notes?:string[];amended?:number[]}
 const candidateMarker='\n\nVerification candidate:\n';
-const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
+export const amendmentMarker='\n\nAccepted assignment amendments (later corrections supersede conflicting earlier requirements):\n';
+
+/** The Verifier says which criteria an amendment changed, so the others keep their own result (#1244). */
+export const amendedCriteriaGuidance='This ticket has accepted amendments. Add `amendedCriteria` to your verdict: the positions, counted from 1, of the acceptance criteria whose own requirement an amendment changed or dropped, or [] when each still holds as written. '+
+  'An amendment that only answers a question, reports that something is available again or says how to work changes no criterion. Judge a changed criterion by its amended form.';
+
+export function amendedCriteria(value:unknown,count:number):number[]|undefined{
+  return Array.isArray(value)&&value.every(item=>Number.isSafeInteger(item)&&item>=1&&item<=count)?value as number[]:undefined;
+}
 
 function verificationScope(input:string|undefined){
   const start=input?.lastIndexOf(candidateMarker)??-1;
@@ -128,7 +136,8 @@ function readVerdict(directory:string,commit:string|undefined,decisions:Decision
     const met=Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')
       ?verdict.criteria.map(item=>item.met):undefined;
     const criteria=verdict.candidate===candidate?ticketCriterionEvidence(verdict.criteria,acceptance.length):undefined;
-    return {commit:candidate,met,acceptance,...(criteria?{criteria}:{}),...(notes.length?{notes}:{})};
+    const amended=amendedCriteria((verdict as {amendedCriteria?:unknown}).amendedCriteria,acceptance.length);
+    return {commit:candidate,met,acceptance,...(amended?{amended}:{}),...(criteria?{criteria}:{}),...(notes.length?{notes}:{})};
   }catch{return;}
 }
 

@@ -1,4 +1,5 @@
 import type {Intake,TicketSpec} from '../store.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {execFileSync,spawn} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {existsSync,mkdtempDisposableSync,writeFileSync} from 'node:fs';
@@ -78,8 +79,11 @@ export interface Tracker {
   repositoryVisibility?(pushUrl:string):Promise<TrackerResult<'private'|'public'|'internal'>>;
   /**
    * Files a ticket and returns its text as `read` gives it. `dependsOn` and `related` are URLs of tickets its body names: GitHub links those itself, a work item gets a link of that kind.
+   * `parent` is the item the ticket is a part of; a tracker that refuses that link still files the ticket.
    */
-  create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number;dependsOn?:string[];related?:string[]}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number;body?:string}>>;
+  create(ticket:{title:string;body:string;acceptance?:string[];acceptanceOffset?:number;dependsOn?:string[];related?:string[];parent?:TicketRef}):Promise<TrackerResult<TicketRef & {acceptanceHash?:string;acceptanceOffset?:number;body?:string}>>;
+  /** Puts an existing ticket below the item it is a part of: a sub-issue on GitHub, a child in Azure DevOps. A ticket that has a parent keeps it. */
+  adopt(parent:TicketRef,ref:TicketRef):Promise<TrackerResult<void>>;
   /** Checks that tickets can be created (the CLI, the sign-in, the work item type and the permission) without creating one; a success names the type. */
   checkBinding?():Promise<TrackerResult<{type:string;closedState:string}>>;
   /** Finds an exact body line on a ticket filed by the current account. */
@@ -216,17 +220,31 @@ export async function resolveRequestedIssue(project:{repo:string;tracker?:Tracke
   return {url:url.href};
 }
 
+/** Adds the item's own title, so the dashboard names the request by it from the start. An item that cannot be read keeps the request going without one. */
+export async function withIssueTitle(project:{repo:string;tracker?:TrackerConfig},issue:RequestedIssue,env:NodeJS.ProcessEnv=process.env):Promise<RequestedIssue>{
+  const {tracker,id,url}=issue;
+  if(!tracker||!id)return issue;
+  const read=await openTracker(projectTracker(project),project.repo,env)?.read({tracker,id,url}).catch(()=>undefined);
+  const title=read?.ok?read.value.title.trim():'';
+  return title?{...issue,title}:issue;
+}
+
 /** The line a fresh request adds for the Orchestrator, so it plans the named item's work (and can name it as an outcome's ticket). */
 export function requestedIssueLine(issue:RequestedIssue):string{
   return `Existing ${issue.tracker==='github'?'issue':'work item'} named for this request: ${issue.url}`+(issue.tracker
-    ?'. A goal with one outcome binds it; in a plan with several, set `ticket:{ref}` to this URL on the outcome it covers.'
+    ?'. A goal with one outcome binds it. In a plan with several, set `ticket:{ref}` to this URL only on an outcome that is all the item asks for; otherwise leave it out, and Crucible keeps the item up to date as the parent of the plan\'s tickets.'
     :' (a link only: this project has no tracker, so never use it as a ticket `ref`).');
+}
+
+/** The request in the sender's own words, without that line. */
+export function withoutRequestedIssueLine(request:string):string{
+  return request.replace(/(?:^|\n\n)Existing (?:issue|work item) named for this request: https:\/\/\S+(?:\. A goal| \(a link only)[^\n]*$/,'');
 }
 
 /** What a fresh request tells the owner about its tracker link. */
 export function requestedIssueNotice(project:{repo:string;tracker?:TrackerConfig},issue:RequestedIssue|undefined):string|undefined{
   if(issue?.tracker)return `The goal binds the existing ${issue.tracker==='github'?'issue':'work item'} ${issue.url} to its outcome. `+
-    'If the plan has several outcomes and none names it, the goal shows it as a link only.';
+    'If the plan has several tickets and none is that item, it becomes their parent: it names them, and it is closed when all of them are delivered and the review of the whole goal passed.';
   if(issue)return `${issue.url} is recorded as an external link on the goal. Crucible only stores and shows it: no comments or state changes. ${trackerLinkHint(project)??''}`.trim();
   return trackerLinkHint(project);
 }
@@ -296,6 +314,8 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     const result=await run(executable,args,cwd,env,stdin,timeoutMs);
     if(result.missing||missingCmd(result))return {ok:false,reason:'GitHub CLI (gh) is not installed or not on PATH.'};
     if(result.code===0)return {ok:true,value:result.stdout};
+    if(serviceUnreachable(result.stderr))
+      return {ok:false,reason:`GitHub can't be reached right now. gh ${args.slice(0,2).join(' ')}: ${lastLine(result.stderr)}`};
     if(/gh auth login|not logged in|HTTP 401|bad credentials|authentication required/i.test(result.stderr))
       return {ok:false,reason:'GitHub CLI is not signed in; run gh auth login.'};
     return {ok:false,reason:`gh ${args.slice(0,2).join(' ')} failed: ${lastLine(result.stderr||result.stdout)}`};
@@ -395,11 +415,23 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       }
       return unusable&&!issues.length?{ok:false,reason:'GitHub returned no usable issue records.'}:{ok:true,value:issues};
     },
-    async create({title,body,acceptance,acceptanceOffset}){
+    async adopt(parent,ref){
+      // GitHub names the sub-issue by its database id, and refuses one that already has a parent.
+      const child=await gh(['api',`repos/${githubIssueUrl.exec(ref.url)?.[1]}/issues/${ref.id}`,'--hostname','github.com','--method','GET']);
+      if(!child.ok)return child;
+      let id:unknown;
+      try{id=JSON.parse(child.value)?.id;}catch{/* It names no id. */}
+      if(!Number.isSafeInteger(id))return {ok:false,reason:'GitHub did not return the issue id.'};
+      const added=await gh(['api',`repos/${githubIssueUrl.exec(parent.url)?.[1]}/issues/${parent.id}/sub_issues`,
+        '--hostname','github.com','--method','POST','-F','sub_issue_id='+id]);
+      return added.ok?{ok:true,value:undefined}:added;
+    },
+    async create({title,body,acceptance,acceptanceOffset,parent}){
       const created=await gh(['issue','create',...(config.repo?['--repo',config.repo]:[]),'--title',title,'--body-file','-'],body);
       if(!created.ok)return created;
       const ref=parseRef(/https:\/\/github\.com\/\S+\/issues\/\d+/.exec(created.value)?.[0]??'');
       const written=acceptance&&acceptanceOffset!==undefined?ticketAcceptanceRegistration(this,body,acceptance,acceptanceOffset):{};
+      if(ref&&parent)await this.adopt(parent,ref);
       return ref?{ok:true,value:{...ref,...written,body}}
         :{ok:false,reason:'gh issue create did not return an issue URL.'};
     },
@@ -516,7 +548,7 @@ export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd
   return async(args:string[],label?:string):Promise<TrackerResult<any>>=>{
     let result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
     // A token refresh can fail once; a second failure is a sign-in the owner has to fix.
-    if(result.code!==0&&!result.timedOut&&signInWords.test(result.stderr))result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
+    if(result.code!==0&&!result.timedOut&&!serviceUnreachable(result.stderr)&&signInWords.test(result.stderr))result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
     const query=args[0]==='boards'&&args[1]==='query';
     const command=label??'az '+args.slice(0,args[0]==='boards'&&!query?3:2).join(' ');
     if(result.timedOut)return {ok:false,reason:`${command} timed out after ${Math.round((timeoutMs??TRACKER_CALL_TIMEOUT_MS)/1000)} s.`};
@@ -524,6 +556,7 @@ export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd
     if(/misspelled or not recognized|is not in the 'az' command group/i.test(result.stderr))
       return {ok:false,binding:true,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
     if(result.code!==0){
+      if(serviceUnreachable(result.stderr))return {ok:false,reason:`Azure DevOps can't be reached right now. ${command}: ${lastLine(result.stderr)}`};
       if(signInWords.test(result.stderr))
         return {ok:false,...(signedOut.test(result.stderr)?{binding:true as const}:{}),reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
       return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout)}`};
@@ -711,6 +744,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     ...(areaPath?[{op:'add' as const,path:'/fields/System.AreaPath',value:areaPath}]:[]),
     ...(joins?.kind==='tag'?[{op:'add' as const,path:'/fields/System.Tags',value:joins.value}]:[]),
     ...(acceptance?[{op:'add' as const,path:'/fields/'+azureAcceptanceField,value:acceptance}]:[])];
+  const hierarchy='Hierarchy-Reverse';
   const relations=(rel:string,urls:string[]=[]):PatchOperation[]=>[...new Set(urls.flatMap(url=>parseRef(url)?.id??[]))].map(id=>
     ({op:'add',path:'/relations/-',value:{rel:'System.LinkTypes.'+rel,url:`${config.organization}/_apis/wit/workItems/${id}`}}));
   /**
@@ -804,7 +838,13 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       }
       return unusable&&!issues.length?{ok:false,reason:'Azure DevOps returned no usable work item records.'}:{ok:true,value:issues};
     },
-    async create({title,body,acceptance,acceptanceOffset,dependsOn,related}){
+    async adopt(parent,ref){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      if(current.value.fields['System.Parent'])return {ok:false,reason:`AB#${ref.id} already has a parent.`};
+      const linked=await patchWorkItem(invoke,ref.id,relations(hierarchy,[parent.url]));
+      return linked.ok?{ok:true,value:undefined}:linked;
+    },
+    async create({title,body,acceptance,acceptanceOffset,dependsOn,related,parent}){
       const type=await resolveType();if(!type.ok)return type;
       const types=await readTypes();if(!types.ok)return types;
       const route=['project='+config.project,'type='+type.value];
@@ -812,7 +852,9 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       // The list is shown once, where Crucible ticks it: in the field for it, else in the description.
       const section=list?acceptanceSection(acceptance!):'',found=section?body.indexOf(section,acceptanceOffset):-1,at=found<0?body.length:found;
       const before=html(body.slice(0,at)),after=html(body.slice(at+section.length));
-      const linked=[...relations('Dependency-Reverse',dependsOn),...relations('Related',related),...relations('Hierarchy-Reverse',joins?.kind==='parent'?[joins.value]:[])];
+      const linked=[...relations('Dependency-Reverse',dependsOn),...relations('Related',related),
+        // A work item has one parent: the item this ticket is a part of comes before the scope's.
+        ...relations(hierarchy,parent?[parent.url]:joins?.kind==='parent'?[joins.value]:[])];
       let inField=!!list&&!types.value.withoutAcceptance.has(type.value);
       const send=(extra:PatchOperation[])=>createWorkItem(route,[...createOperations(title,
         inField||!list?before+after:`${before}${acceptanceTitle}${list}${after}`,inField?list:undefined),...extra]);
@@ -825,7 +867,9 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       for(let left=linked;!created.ok&&left.length&&/TF401232|TF201\d{3}/.test(created.reason);created=await send(left)){
         const missing=/TF401232: Work item (\d+)/.exec(created.reason)?.[1];
         const others=left.filter(({value})=>!(value as {url:string}).url.endsWith('/'+missing));
-        left=others.length<left.length?others:[];
+        // Azure DevOps does not always say which link it refuses. A parent is the likeliest: it has rules of its own.
+        const flat=left.filter(({value})=>!(value as {rel:string}).rel.endsWith(hierarchy));
+        left=others.length<left.length?others:flat.length<left.length?flat:[];
       }
       if(!created.ok)return createFailure(created,type.value);
       const id=String(created.value?.id??''),fields=created.value?.fields;

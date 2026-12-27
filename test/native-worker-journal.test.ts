@@ -13,7 +13,7 @@ test('the Copilot probe journal enforces cumulative usage before accepting a fin
   const home=mkdtempSync(join(tmpdir(),'hf-probe-journal-')),previous=process.env.COPILOT_HOME,session='probe';
   const directory=join(home,'session-state',session);mkdirSync(directory,{recursive:true});
   const output=openSync(join(home,'captured.jsonl'),'w');process.env.COPILOT_HOME=home;
-  const journal=new NativeWorkerJournal(session,output,{budget:new TicketCheckTokenBudget(32)});
+  const journal=new NativeWorkerJournal(session,output,{budget:new TicketCheckTokenBudget(28)});
   const event=(type:string,data:Record<string,unknown>={})=>{
     appendFileSync(join(directory,'events.jsonl'),JSON.stringify({type,data})+'\n');journal.capture();
   };

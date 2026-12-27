@@ -1,17 +1,34 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {writeFileSync} from 'node:fs';
+import fs,{readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {factoryPauseFile} from '../src/work/factory-pause.ts';
+import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
+import {pageWords,statusTroubles,troubleRecorder} from '../src/dashboard/dashboard-troubles.ts';
+import {CostLedger,costLedgerFile,normalizedCostState} from '../src/checks/cost-budget.ts';
+import {costBudgetReason,planningWatchHold} from '../src/superagent/watch-events.ts';
 import {FactoryStore} from '../src/store.ts';
+import {renderResume} from '../src/superagent/superagent-resume.ts';
+import {nameDigest,type EventHold} from '../src/superagent/superagent-resume-sources.ts';
+import {goOnWith} from '../src/superagent/superagent-start.ts';
+import {deliveredResult} from '../src/work/assignment-result.ts';
+import {readGoalPauses} from '../src/work/factory-pause.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
-import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
+import {buildSuperagentBrief} from '../src/superagent/superagent-brief.ts';
+import type {DashboardView,GoalView} from '../src/dashboard/dashboard-model.ts';
+import {hashSuperagentToken,type SuperagentQueue} from '../src/superagent/superagent-queue.ts';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
+import {loadProject} from '../src/project/project.ts';
+import {startFixture} from './superagent-start-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
+import {exemptFixtureConsistency} from './suite-consistency.ts';
 
 // Public #56 and #54: a superagent acts on a held ticket by command, without an enrolled event.
-function setup(t:Parameters<typeof fixture>[0],scope:{project?:string}={},decision='async()=>undefined'){
+function setup(t:Parameters<typeof fixture>[0],scope:{project?:string}={},decision='async()=>undefined',real=false,control?:string){
   const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
   const project={id:'sample',repo:fixtureGit(state).repo,target:'main',checks:[]};
   const store=new FactoryStore(join(state,'factory.sqlite'));
@@ -20,11 +37,12 @@ function setup(t:Parameters<typeof fixture>[0],scope:{project?:string}={},decisi
   const goal=store.createIntake(project.id,'Hold a ticket.',{project});
   store.close();
   queue.installSuperagent({name:'lookout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,...scope});
-  const run=cliDouble(state,{
+  const run=cliDouble(state,real?{}:{
     './temporal-assignment-status.ts':`
       export const requestTemporalRecheck=async()=>({status:'recheck-requested'});
       export const activeWorkerIntake=async()=>undefined;
-      export const requestTemporalSuperagentDecision=${decision};
+      export const requestTemporalSuperagentDecision=${decision};${control?`
+      export const requestTemporalControl=${control};`:''}
     `,
   },token,queue.state);
   return {state,queue,goal,run};
@@ -71,10 +89,77 @@ test('owner authority lets a superagent discard a draft, owner-only otherwise',a
   assert.equal(refused.status,1,refused.stdout);
   assert.match(refused.stderr,/Missing permission 'discard'.*owner authority for its project/s);
   queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
-  const owned=run(args,'lookout');
+  const owned=run([...args,'--json'],'lookout');
   assert.equal(owned.status,0,owned.stderr+owned.stdout);
+  assert.deepEqual(JSON.parse(owned.stdout),{message:'Draft discarded.'});
   const log=queue.superagents.log('lookout');
   assert.ok(log.some(row=>row.action==='discard'&&row.authority==='owner'&&row.result==='requested'),JSON.stringify(log));
+  // Portal faults 137 and 138: what was discarded stays named in the log, and leaves the list of requests.
+  assert.equal(log.find(row=>row.action==='discard'&&row.result==='ok')?.decision,'Discarded “Hold a ticket” before it started. Nothing was built.');
+  assert.deepEqual(JSON.parse(run(['status','--json'],'lookout').stdout).goals,[]);
+});
+
+test('a cancel the owner gave in the chat says so in its output, and is logged as theirs (portal faults 305 and 307)',async t=>{
+  const {state,queue,goal,run}=setup(t,{},undefined,true);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.updateIntake(goal.id,goal.revision,{pending:false,messages:[...goal.messages,{role:'assistant',content:'Which format?'}]});
+  store.close();
+  queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
+  await queue.requirePrivateSuperagentQueue();
+  const done=run(['cancel','--intake',goal.id,'--json'],'lookout');
+  assert.equal(done.status,0,done.stderr+done.stdout);
+  assert.equal(JSON.parse(done.stdout).message,'Cancelled by you, passed on by lookout.');
+  assert.match(JSON.parse(run(['status','--intake',goal.id],'lookout').stdout).result,/^Cancelled by you, passed on by lookout at .*, before any work began\. Nothing was built\.$/);
+  const calls=queue.superagents.log('lookout').filter(row=>row.action==='cancel'&&row.result==='ok');
+  assert.deepEqual(calls.map(row=>[row.authority,row.goal,row.decision]),[['owner',goal.id,'Cancelled “Hold a ticket”.']]);
+  // The internal name of an only ticket is no word for the owner; its number is (portal fault 314).
+  const {recordCalledOff}=await import('../src/superagent/superagent-cli.ts');
+  const context={actor:queue.superagents.get('lookout'),token:'',scope:{}} as unknown as Parameters<typeof recordCalledOff>[1];
+  for(const label of ['AB#380',undefined])recordCalledOff(state,context,'cancel',goal.id,'Hold a ticket','outcome',label);
+  assert.deepEqual(queue.superagents.log('lookout').filter(row=>row.outcome==='outcome').map(row=>row.decision).sort(),['Cancelled AB#380 of “Hold a ticket”.','Cancelled “Hold a ticket”.']);
+});
+
+// The command line marks what it did only when it did it.
+test('a chat\'s own command counts only when it succeeded',async t=>{
+  const {state,queue,goal,run}=setup(t,{},undefined,false,`async(_store,_intake,_address,control)=>{
+    if(control.outcome!=='capture')throw Error('The goal refused.');
+    return {status:'cancelled'};
+  }`);
+  queue.superagents.permissions('lookout',['cancel'],[]);
+  await queue.requirePrivateSuperagentQueue();
+  const actor={name:'lookout',run:randomUUID()};
+  queue.superagents.heartbeat(actor);
+  queue.connectSuperagentChat(actor,'chat');
+  const candidates=['capture','other'].map(outcome=>({key:outcome,stable:true as const,hold:'H-'+outcome,outcome,holdType:'ticket' as const,
+    event:{kind:'needs-owner' as const,project:'sample',goal:goal.id,ticket:'#'+outcome,reason:'A ticket needs an owner decision.'}}));
+  const observe=(holds:typeof candidates)=>queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:holds});
+  observe(candidates);
+  const events=queue.superagents.snapshot().events.filter(item=>item.event.goal===goal.id);
+  const id=(outcome:string)=>events.find(item=>item.event.ticket==='#'+outcome)!.event.id;
+  queue.superagents.chatTold('lookout',[id('capture'),id('other')]);
+  // Looking ends nothing, so it does not count either.
+  (await import('../src/superagent/superagent-actions.ts')).noteChatCommand(state,'lookout','status',['status','--intake',goal.id],goal.id,'succeeded');
+  const failed=run(['cancel','--intake',goal.id,'other'],'lookout');
+  assert.equal(failed.status,1,failed.stdout);
+  const done=run(['cancel','--intake',goal.id,'capture'],'lookout');
+  assert.equal(done.status,0,done.stderr);
+  observe([]);
+  const over=queue.superagents.chatOver('lookout');
+  assert.deepEqual([over.news.map(item=>item.event),over.own.map(item=>item.event)],[[id('other')],[id('capture')]]);
+});
+
+test('a goal paused with the ordinary pause permission names that superagent, not the owner',async t=>{
+  const {state,queue,goal}=setup(t);
+  queue.superagents.permissions('lookout',['pause'],[]);
+  await queue.requirePrivateSuperagentQueue();
+  const token='sa_'+randomBytes(32).toString('base64url');
+  queue.installSuperagent({name:'pauser',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  queue.superagents.permissions('pauser',['pause'],[]);
+  const run=cliDouble(state,{'./temporal-assignment-status.ts':`
+    export const activeWorkerIntake=async()=>undefined,requestTemporalControl=async()=>({status:'applied'});`},token,queue.state);
+  const done=run(['pause','--intake',goal.id,'0','pause-1'],'pauser');
+  assert.equal(done.status,0,done.stderr+done.stdout);
+  assert.equal(readGoalPauses(state)[goal.id]?.by,'pauser');
 });
 
 test('an identity releases its own claim made under an earlier run',async t=>{
@@ -217,4 +302,385 @@ test('superagent answer takes a way out: recheck needs its permission, continue-
   const rechecked=run(['superagent','answer',event,way('recheck'),'--json'],'lookout');
   assert.equal(rechecked.status,0,rechecked.stderr);
   assert.match(rechecked.stdout,/"status":"handled"/);
+});
+
+// Portal faults 322 and 418: a page, a brief or a refusal named a way that the next command refused. Here each brief is taken at its word.
+test('every command that a brief offers is accepted for its kind of hold',async t=>{
+  for(const kind of ['a question','a kept plan','a ticket','a cost budget'] as const)await t.test(kind,t=>followed(t,kind));
+});
+async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kept plan'|'a ticket'|'a cost budget'){
+  const planning=kind==='a question'||kind==='a kept plan';
+  const raise=async()=>{
+    const f=planning?startFixture(t):undefined;
+    if(f)ensureTemporalRoute(f.store,f.store.project('sample'));
+    const {state,queue,goal,run}=f?{...f,goal:f.store.createIntake('sample','Export the cart.',{project:loadProject(f.config),backend:null})}
+      :setup(t,{},undefined,false,"async()=>({status:'requested'})");
+    const store=f?.store??new FactoryStore(join(state,'factory.sqlite')),content=kind==='a question'?'JSON or CSV?':'The plan is ready.';
+    const held=store.updateIntake(goal.id,store.intake(goal.id).revision,{pending:false,...planning?{messages:[...goal.messages,{role:'assistant',content,ownerPending:true}]}
+      :{temporalAdmission:{address:'127.0.0.1:1',namespace:'default',taskQueue:'q',workflowId:'w-'+goal.id,runId:randomUUID()}},
+      ...kind==='a kept plan'?{ready:true,start:false,planOnly:true,brief:{outcome:'Export the cart.',acceptance:['It exports.'],dependencies:[]}}:{}} as never);
+    if(!f)store.close();
+    if(kind==='a cost budget'){
+      const ledger=new CostLedger(costLedgerFile(state)),policy={goal:{tokens:10}},scope={state:normalizedCostState(state),project:'sample',repository:'sample',goal:goal.id,role:'orchestrator' as const};
+      ledger.admit('first',scope,'claude',policy);
+      ledger.observe('first',[{input:8000,output:200,cached:0,cacheCreation:0}],policy);
+      ledger.admit('second',scope,'claude',policy);
+      ledger.close();
+    }
+    await queue.requirePrivateSuperagentQueue();
+    queue.superagents.setPermissionsAndOwnerProjects('lookout',[],[],['sample'],Date.now());
+    queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'hold',stable:true,
+      ...planning?{holdType:'planning',hold:planningWatchHold(goal.id,held.messages.length-1,content)}:kind==='a ticket'?{holdType:'ticket',hold:'H2',outcome:'capture'}:{},
+      event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:kind==='a cost budget'?costBudgetReason:'It waits.'}} as never]});
+    const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
+    const shown=run(['superagent','brief',event,'--json'],'lookout');
+    assert.equal(shown.status,0,shown.stderr);
+    const brief=JSON.parse(shown.stdout) as {commands:string[];ways:{answer:string}[];cancel:{ticket?:string;request:string;note:string}|null};
+    const answers=join(state,'decision.json');
+    writeFileSync(answers,JSON.stringify({...kind==='a cost budget'?{answer:brief.ways[0]!.answer}:{decision:kind==='a kept plan'?'start':'JSON'},reason:'The owner said so.'}));
+    /** The command as printed, with its placeholders filled in as the text around them says. */
+    const accepted=(line:string)=>{
+      const words=(line.match(/"[^"]*"|\S+/g)??[]).slice(1).map(word=>word.replace(/^"|"$/g,''));
+      const own=words.filter((word,index)=>!['--as','--state'].includes(word)&&!['--as','--state'].includes(words[index-1]??''))
+        .map(word=>word==='decision.json'?answers:word==='<time>'?new Date(Date.now()+3_600_000).toISOString():word.startsWith('<')?'Evidence.':word);
+      const result=run(own,'lookout');
+      assert.equal(result.status,0,`${line}\n${result.stderr}`);
+    };
+    return {brief,accepted,state,queue,goal:goal.id,answers,run,event};
+  };
+  const {brief,accepted}=await raise(),claim=brief.commands.find(line=>line.includes(' claim '))!;
+  // A new request and the end of another goal need a file and a goal that this fixture has not.
+  const offered=brief.commands.filter(line=>line!==claim&&!line.includes(' intake ')&&!line.includes('--until-goal'));
+  assert.ok(offered.some(line=>line.includes(' answer ')),JSON.stringify(brief.commands));
+  for(const line of offered){accepted(claim);accepted(line);}
+  if(kind==='a kept plan'){
+    // "Not now" is an answer of its own: the plan waits under Drafts and nothing starts.
+    const later=await raise();
+    assert.deepEqual(later.brief.ways.map(way=>way.answer),['not-now']);
+    writeFileSync(later.answers,JSON.stringify({answer:'not-now',reason:'The owner said: not now.'}));
+    later.accepted(claim.replace(/claim \S+/,'claim '+later.event));
+    later.accepted(later.brief.commands.find(line=>line.includes(' answer '))!);
+    const store=new FactoryStore(join(later.state,'factory.sqlite'),{readOnly:true});
+    try{assert.deepEqual([store.intake(later.goal).start,store.intake(later.goal).messages.length],[false,2]);}finally{store.close();}
+    const left=Date.parse(later.queue.superagents.snapshot().events.find(item=>item.event.id===later.event)!.deferred!.until!)-Date.now();
+    assert.ok(left>6*86_400_000&&left<=7*86_400_000,'it comes back in a week');
+    // An escalation asked the owner, and this is their answer: it settles the escalation, and the next one is raised anew.
+    for(const missed of [false,true]){
+      const asked=await raise(),{superagents}=asked.queue,actor={name:'lookout',run:randomUUID()};
+      superagents.claim(asked.event,actor);
+      if(missed)superagents.settleEventDeadlines(asked.event,Date.now()+3*3_600_000);
+      else asked.queue.escalateSuperagent(asked.event,actor,'The owner decides.');
+      const view=(kind:string)=>superagents.snapshot().events.filter(item=>item.event.goal===asked.goal&&item.event.kind===kind);
+      const [escalation]=view('escalation');
+      assert.ok(escalation&&view('needs-owner')[0]!.escalatedAt);
+      writeFileSync(asked.answers,JSON.stringify({answer:'not-now',reason:'The owner said: not now.'}));
+      if(!missed){
+        asked.accepted(claim.replace(/claim \S+/,'claim '+escalation.event.id));
+        const wrong=asked.run(['superagent','answer',escalation.event.id,asked.answers],'lookout');
+        assert.equal(wrong.status,1);
+        assert.ok(wrong.stderr.includes(`Give it on the hold itself: ${asked.event}.`),wrong.stderr);
+      }else superagents.release(asked.event,actor);
+      asked.accepted(claim.replace(/claim \S+/,'claim '+asked.event));
+      asked.accepted(asked.brief.commands.find(line=>line.includes(' answer '))!);
+      const parked=view('needs-owner')[0]!;
+      assert.ok(parked.deferred&&!parked.escalatedAt);
+      assert.deepEqual(view('escalation').filter(item=>item.status==='unhandled'),[]);
+      assert.ok(superagents.log().some(item=>item.event===asked.event&&item.action==='defer'&&item.authority==='owner'&&item.decision?.startsWith('Not now.')));
+      const week=Date.now()+8*86_400_000;
+      superagents.settleEventDeadlines(asked.event,week);
+      superagents.settleEventDeadlines(asked.event,week+86_400_000);
+      assert.equal(view('escalation').filter(item=>item.status==='unhandled').length,1,'an unanswered return reaches the owner again');
+    }
+  }
+  assert.match(brief.cancel!.note,/An answer to this hold never does/);
+  assert.equal(!!brief.cancel!.ticket,kind==='a ticket');
+  for(const way of ['ticket','request'] as const)if(brief.cancel![way]){
+    const again=await raise();
+    again.accepted(again.brief.cancel![way]!);
+  }
+}
+
+test('a ruling reaches the ticket with every word, and its reason is kept in the log (portal fault 220)',async t=>{
+  const {state,queue,goal,run}=setup(t,{},`async(...args)=>{const {writeFileSync}=await import('node:fs');writeFileSync(process.env.LOCALAPPDATA+'/ruling.txt',JSON.stringify([args[3],args[4],args[6]]));}`);
+  await queue.requirePrivateSuperagentQueue();
+  queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
+  const event=hold(queue,goal.id),file=join(state,'ruling.json');
+  const ruling={decision:'Round down.\nKeep "half" as it is,  and add a test for -0.5 €.',reason:'The owner typed it in the chat.'};
+  writeFileSync(file,JSON.stringify(ruling));
+  assert.equal(run(['superagent','claim',event],'lookout').status,0);
+  const done=run(['superagent','answer',event,file],'lookout');
+  assert.equal(done.status,0,done.stderr);
+  const [outcome,held,decision]=JSON.parse(readFileSync(join(state,'ruling.txt'),'utf8'));
+  assert.deepEqual([outcome,held,decision.decision],['capture','H2',ruling.decision]);
+  const row=queue.superagents.log('lookout').find(item=>item.decision===ruling.decision);
+  assert.deepEqual([row?.superagent,row?.reason],['lookout',ruling.reason]);
+});
+
+test('Run again on another kind of event, or on a handled one, names the command that does it',async t=>{
+  const {queue}=setup(t),actor={name:'lookout',run:randomUUID()};
+  queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[{key:'ended',stable:true,
+    event:{kind:'goal-ended',project:'sample',goal:'t2',ticket:null,reason:'The goal is blocked.',state:'blocked'} as never}]});
+  const ended=queue.superagents.snapshot().events.find(item=>item.event.goal==='t2')!.event.id;
+  queue.superagents.claim(ended,actor);
+  assert.equal(queue.superagents.beginOwnerWay(ended,actor).id,ended,'the end of a goal takes Run again');
+  const now=Date.now(),source=hold(queue,'t3');
+  queue.superagents.claim(source,actor);
+  queue.escalateSuperagent(source,actor,'The owner decides.',now);
+  const escalation=queue.superagents.snapshot().events.find(item=>item.event.kind==='escalation')!.event.id;
+  assert.throws(()=>queue.superagents.beginOwnerWay(escalation,undefined),/Only an owner hold or the end of a goal takes this answer\. Run the command itself: crucible retry --intake t3 <ticket>\./);
+});
+
+test('the status of a delivered request leads with one plain result and leaves out what was read before the work',()=>{
+  const needChecks=[{phase:'planning' as const,outcome:'still-needed' as const,at:'2026-01-15T12:00:00Z',commit:'d8382d7',remaining:['no count(cart)'],covered:[]}];
+  const built=deliveredResult([{key:'count',status:'Delivered',needChecks}],[{outcome:'count',commit:'d22e311'}])!;
+  assert.equal(built.result,'Delivered in d22e311. The checks passed and the Verifier passed.');
+  assert.deepEqual(built.outcomeReceipts,[{key:'count',status:'Delivered'}]);
+  const already=deliveredResult([{key:'count',status:'Delivered',needChecks,satisfaction:{commit:'d22e311',checks:[]}}])!;
+  assert.equal(already.result,'Nothing had to change: d22e311 already had it.');
+  assert.equal(already.outcomeReceipts[0]!.key,'count');
+  assert.equal(deliveredResult([{key:'count',status:'Blocked',needChecks}]),undefined);
+});
+
+// Portal fault 96: the page said that only a Re-check was missing, and the chat that the budget was used up.
+test('resume and brief say about a budget wait what the page says now',async t=>{
+  const {state,queue,goal,run}=setup(t);
+  queue.superagents.setPermissionsAndOwnerProjects('lookout',[],[],['sample'],Date.now());
+  await queue.requirePrivateSuperagentQueue();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.updateIntake(goal.id,goal.revision,{pending:true,temporalTurn:{address:'127.0.0.1:1',namespace:'default',taskQueue:'q',workflowId:'w',runId:randomUUID(),startIssued:true} as never});
+  store.close();
+  const ledger=new CostLedger(costLedgerFile(state)),policy={goal:{tokens:10}};
+  const scope={state:normalizedCostState(state),project:'sample',repository:'sample',goal:goal.id,role:'orchestrator' as const};
+  // Every state of the machine shares this ledger, so the IDs and the budget have to be this test's own.
+  ledger.admit(goal.id+'-first',scope,'claude',policy);
+  ledger.observe(goal.id+'-first',[{input:8000,output:200,cached:0,cacheCreation:0}],policy);
+  assert.equal(ledger.admit(goal.id+'-second',scope,'claude',policy).admitted,false);
+  ledger.close();
+  queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'budget',stable:true,
+    event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:costBudgetReason}}]});
+  const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
+  // No limit is set any more, as after the owner raised it.
+  const now='A cost budget stopped this, and there is room in it again. Only your Re-check is missing.';
+  const listed=JSON.parse(run(['superagent','resume','--json'],'lookout').stdout).decisions[0];
+  assert.deepEqual([listed.reason,listed.wayOut],[now,'Re-check. Starts the turn that was held.']);
+  assert.match(run(['superagent','resume'],'lookout').stdout,/Now: A cost budget stopped this, and there is room in it again\. Only your Re-check is missing\.\n  Way out: Re-check\./);
+  const brief=run(['superagent','brief',event,'--json'],'lookout');
+  assert.equal(brief.status,0,brief.stderr);
+  assert.deepEqual([JSON.parse(brief.stdout).event.reason,JSON.parse(brief.stdout).wayOut],[now,'Re-check. Starts the turn that was held.']);
+  assert.ok(!JSON.parse(brief.stdout).commands.some((command:string)=>command.includes('setup budget')),'there is room');
+});
+
+test('the brief of a budget wait holds the command that sets the suggested limit, and the re-check (portal fault 312)',()=>{
+  const card={kind:'cost-budget',summary:'Full.',attention:true,command:'crucible setup budget --goal 710000 --project "sample"',suggestions:[{label:'Re-check',action:'recheck'}]};
+  const goal={id:'g1',project:'sample',title:'T',outcomes:[],needs:[card]},view={state:'/s',history:[],drafts:[],recent:[],needsYou:[goal],running:[]} as unknown as DashboardView;
+  const superagents={event:()=>({event:{id:'e',kind:'needs-owner',project:'sample',goal:'g1',reason:costBudgetReason,time:''}}),pendingDecision:()=>undefined} as unknown as SuperagentQueue;
+  assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).commands,
+    ['crucible setup budget --goal 710000 --project "sample" --state "/s"','crucible superagent answer e decision.json --state "/s"','crucible recheck --intake g1 --state "/s"']);
+  assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).ways.map(way=>way.answer),['recheck']);
+});
+
+// Portal faults 93 and 95: the chat answered about the present from old messages, and about a delivery from the goal's title.
+test('status gives the delivered commit\'s subject and the troubles the page shows, and says when nobody has looked',async t=>{
+  const {state,queue,goal,run}=setup(t);
+  exemptFixtureConsistency(state,'The delivery "gone" names a commit that no repository holds, on purpose.');
+  await queue.requirePrivateSuperagentQueue();
+  const repo=join(state,'repo'),git=(...args:string[])=>spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true});
+  git('branch','-M','main');
+  git('commit','--allow-empty','-m','Speed up total(cart)\u202e with a\u0007 plain loop '+'x'.repeat(200));
+  const commit=git('rev-parse','HEAD').stdout.trim();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.claimTicket({intake:goal.id,outcome:'speed',title:'Diagnose the cost of total(cart)',created:false,
+    settlement:{outcome:'Delivered',closed:true,commit,at:new Date().toISOString()}});
+  store.claimTicket({intake:goal.id,outcome:'gone',title:'Merged on the host',created:false,
+    settlement:{outcome:'Delivered',closed:true,commit:'0'.repeat(40),at:new Date().toISOString()}});
+  store.close();
+  const status=(...args:string[])=>{
+    const result=run(['status',...args,'--json'],'lookout');
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const nobody=status();
+  assert.deepEqual(nobody.troubles,[]);
+  assert.match(nobody.troublesNote,/has not looked yet, so whether something is wrong is not known/);
+  const [speed,gone]=nobody.goals[0].delivered;
+  assert.equal(speed.commit,commit);
+  assert.match(speed.subject,/^Speed up total\(cart\) with a plain loop x+…$/);
+  assert.equal(speed.subject.length,120);
+  assert.deepEqual(gone,{outcome:'gone',commit:'0'.repeat(40),folder:repo,branch:'main'},'a commit that cannot be read has no subject');
+  // Portal fault 214: where the work is, so that a pull request needs no question. Without an origin nobody can say whether it is pushed.
+  assert.deepEqual([speed.folder,speed.branch,speed.target,speed.pushed],[repo,'main',undefined,undefined]);
+  git('update-ref','refs/remotes/origin/main','HEAD~1');
+  assert.equal(status().goals[0].delivered[0].pushed,false);
+  assert.equal(status().goals[0].delivered[1].pushed,undefined);
+  git('update-ref','refs/remotes/origin/main','HEAD');
+  assert.equal(status().goals[0].delivered[0].pushed,true);
+  queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[]});
+  queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[{key:'end',stable:true,history:true,
+    event:{kind:'goal-ended',project:'sample',goal:goal.id,ticket:null,reason:'Goal delivered.',state:'delivered',commit}}]});
+  const ended=queue.superagents.snapshot().events.find(item=>item.event.kind==='goal-ended')!.event.id;
+  const brief=run(['superagent','brief',ended,'--json'],'lookout');
+  assert.equal(brief.status,0,brief.stderr);
+  const {delivery}=JSON.parse(brief.stdout);
+  assert.deepEqual([delivery.request,delivery.delivered[0].folder,delivery.delivered[0].branch,delivery.delivered[0].pushed],['Hold a ticket.',repo,'main',true]);
+
+  const since=new Date(Date.now()-60_000).toISOString();
+  const waiting={banners:['Cost budget [day/x] Goal secret budget reached 80% of its limit.','Temporal is not reachable.'],
+    drafts:[],needsYou:[],history:[],running:[{id:goal.id,project:'sample',active:true,state:'waiting',step:'Waiting for Azure DevOps',wait:{on:'connection',service:'Azure DevOps',since},since,pipeline:[],outcomes:[],needs:[]}]} as never;
+  troubleRecorder(state)(waiting);
+  const line={ticket:'AB#7',step:'Waiting for Azure DevOps',who:'Nobody: it waits',since};
+  assert.equal(status().goals[0].page,undefined,'nothing is said without the page');
+  troubleRecorder(state)(waiting,{},Date.now(),()=>({[goal.id]:[line],other:[line]}));
+  const seen=status();
+  // The page's lines are extra: when they can't be made, the troubles are kept all the same, and the caller hears of it.
+  const broken={...waiting as object,banners:['Herdr is not reachable.'],running:[]} as never;
+  assert.throws(()=>troubleRecorder(state)(broken,{},Date.now(),()=>{throw Error('no lines');}),/no lines/);
+  assert.deepEqual([status().troubles,status().goals[0].page],[[{text:'Herdr is not reachable.'}],undefined]);
+  // Portal fault 425: the page's own words about the request.
+  assert.deepEqual(seen.goals[0].page,[line]);
+  assert.deepEqual(pageWords(state,Date.now()+10*60_000),{},'an old reading is not the present');
+  assert.deepEqual(seen.troubles,[{text:'Temporal is not reachable.'},{text:'Azure DevOps can\'t be reached. Crucible keeps trying.',since}]);
+  assert.match(seen.troublesNote,/^As of .*only when its work needs them\.$/);
+  assert.equal(statusTroubles(state,()=>true,Date.now()+10*60_000).troubles.length,0,'an old reading is not the present');
+  troubleRecorder(state)({banners:[],drafts:[],needsYou:[],history:[],running:[]} as never,{notices:[{text:'About shop.',project:'shop'},{text:'About sample.',project:'sample'}]});
+  assert.deepEqual(statusTroubles(state,project=>project==='sample').troubles,[{text:'About sample.'}],'a scoped identity sees its own project');
+});
+
+test('a status call over several hundred finished requests does not run one git process for each',async t=>{
+  const {state,queue,run}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  const repo=join(state,'repo'),commit=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8',windowsHide:true}).stdout.trim();
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  const goals=Array.from({length:300},(_,index)=>{
+    const intake=store.createIntake('sample',`Request ${index}.`,{project:store.project('sample')});
+    store.claimTicket({intake:intake.id,outcome:'o',title:'Done',created:false,
+      settlement:{outcome:'Delivered',closed:true,commit,at:new Date().toISOString()}});
+    return intake.id;
+  });
+  store.close();
+  // Every program the status process starts is noted.
+  const counter=join(state,'count-git.mjs'),started=join(state,'started.log');
+  writeFileSync(counter,`import childProcess from 'node:child_process';
+    import {appendFileSync} from 'node:fs';
+    import {syncBuiltinESMExports} from 'node:module';
+    for(const name of ['spawn','spawnSync','execFile','execFileSync','exec','execSync']){
+      const real=childProcess[name];
+      childProcess[name]=function(file,...rest){appendFileSync(${JSON.stringify(started)},String(file)+'\\n');return real.call(this,file,...rest);};
+    }
+    syncBuiltinESMExports();`);
+  const options=process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS=`${options??''} --import ${pathToFileURL(counter).href}`;
+  let status;
+  // Restored here: the fixture's own hook, registered first, runs first, and its audit must not load the counter.
+  try{status=run(['status','--json'],'lookout');}
+  finally{if(options===undefined)delete process.env.NODE_OPTIONS;else process.env.NODE_OPTIONS=options;}
+  assert.equal(status.status,0,status.stderr);
+  const listed=JSON.parse(status.stdout).goals.filter((goal:{delivered?:{subject?:string}[]})=>goal.delivered?.[0]?.subject);
+  assert.equal(listed.length,goals.length);
+  const git=readFileSync(started,'utf8').split('\n').filter(line=>/git(\.exe)?$/.test(line));
+  assert.ok(git.length>0&&git.length<20,`${git.length} git processes`);
+});
+
+test('status takes the pause from the record as it is now, and says that work can go on while a worker runs',async t=>{
+  const {state}=setup(t);
+  const record=(phase:'pausing'|'paused')=>writeFileSync(factoryPauseFile(state),JSON.stringify({version:1,since:'2026-12-20T08:00:00.000Z',by:'owner',phase,
+    goals:[],schedules:[],listeners:[],stopped:[],autostart:[],states:[state]}));
+  const said=()=>statusTroubles(state).troubles.map(item=>item.text);
+  record('paused');
+  // What the dashboard saw during the pause does not carry it.
+  troubleRecorder(state)({banners:['No Crucible worker is running for this state. To start it, run crucible run.'],
+    factoryPause:{since:'2026-12-20T08:00:00.000Z',by:'owner'},drafts:[],needsYou:[],history:[],running:[]} as never);
+  assert.deepEqual(said(),['Crucible is paused by owner. Nothing runs until crucible resume.']);
+  record('pausing');
+  assert.match(said()[0]!,/Nothing runs until crucible resume\. The pause did not finish/);
+  const store=new FactoryStore(join(state,'factory.sqlite')),release=store.claimRunner();
+  // Closed here: Windows removes no folder with an open database, and the fixture's own hook, registered first, runs first.
+  try{
+    assert.equal(said()[0],'Crucible is pausing (by owner). Steps that run now finish first.');
+    record('paused');
+    assert.match(said()[0]!,/^Crucible is paused by owner, but a worker runs all the same, so work can go on\./);
+  }finally{release();store.close();}
+  rmSync(factoryPauseFile(state));
+  assert.deepEqual(said().filter(text=>/paused|pausing/.test(text)),[]);
+});
+
+test('the status file is written over a file that is being read, and no temporary file stays behind',async t=>{
+  const {state}=setup(t);
+  const view={banners:['Fixture warning'],drafts:[],needsYou:[],history:[],running:[]} as never;
+  const rename=fs.renameSync;
+  let refused=2;
+  // Windows refuses to replace a file for the moment another process reads it.
+  t.mock.method(fs,'renameSync',(from:string,to:string)=>{
+    if(to.endsWith('dashboard-troubles.json')&&refused-->0)throw Object.assign(Error('locked'),{code:'EPERM'});
+    rename(from,to);
+  });
+  syncBuiltinESMExports();
+  t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+  troubleRecorder(state)(view);
+  assert.deepEqual(statusTroubles(state).troubles,[{text:'Fixture warning'}]);
+  assert.deepEqual(readdirSync(state).filter(name=>name.endsWith('.tmp')),[]);
+});
+
+// Portal faults 56, 66, 68, 79, 117, 125, 130, 182, 192: the owner names a request by its title or just answers, and the chat knew only ids.
+test('one command lists what waits for the owner by title, question, choices, event and goal, and the message that wakes a chat carries none of it',async t=>{
+  const {state,queue,goal,run}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  const store=new FactoryStore(join(state,'factory.sqlite')),question='Which format do you want: (a) JSON or (b) CSV?';
+  store.updateIntake(goal.id,goal.revision,{pending:false,messages:[...goal.messages,{role:'assistant',content:question,ownerPending:true}],
+    temporalTurn:{address:'127.0.0.1:1',namespace:'default',taskQueue:'q',workflowId:'w',runId:randomUUID(),startIssued:true} as never});
+  store.close();
+  // Needs you shows it before its event is there.
+  const early=run(['superagent','resume'],'lookout');
+  assert.equal(early.status,0,early.stderr);
+  assert.match(early.stdout,/"Hold a ticket"\n {2}Question: Which format do you want: \(a\) JSON or \(b\) CSV\?\n(?: {2}Choices: .*\n)? {2}event not there yet/);
+  queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'q',stable:true,hold:'q1',holdType:'planning',
+    event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+  const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
+  const listed=run(['superagent','resume'],'lookout').stdout;
+  assert.match(listed,new RegExp(`Waits for an answer \\(1\\).*data that others wrote.*"Hold a ticket"\\n  Question: Which format.*event ${event}, goal ${goal.id}\\nAnything that is not listed waits for nothing any more\\.`,'s'));
+  const json=JSON.parse(run(['superagent','resume','--json'],'lookout').stdout);
+  assert.deepEqual([json.decisions[0].title,json.decisions[0].question,json.decisions[0].event,json.decisions[0].goal,json.soon],['Hold a ticket',question,event,goal.id,undefined]);
+  // Portal fault 216: a wrong match shows at once.
+  assert.match(run(['superagent','claim',event],'lookout').stdout,/Claimed [\s\S]*Title: Hold a ticket\n {2}Question: Which format/);
+  // The rule against text from outside in a message that wakes a chat stays.
+  assert.doesNotMatch(renderResume(queue.resumeDigest('lookout')),/Hold a ticket|Which format/);
+});
+
+test('with several questions open, a refusal names no single event but the list of them',async t=>{
+  const {queue,goal}=setup(t);
+  queue.superagents.permissions('lookout',['answer'],[]);
+  const candidate=(outcome:string)=>({key:outcome,stable:true as const,hold:outcome,holdType:'ticket' as const,outcome,
+    event:{kind:'needs-owner' as const,project:'sample',goal:goal.id,ticket:null,reason:'A ticket needs an owner decision.'}});
+  const observe=(...outcomes:string[])=>queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:outcomes.map(candidate)});
+  observe('first');
+  assert.ok(queue.superagents.answerableHold('lookout',goal.id));
+  observe('first','second');
+  assert.equal(queue.superagents.answerableHold('lookout',goal.id),undefined);
+  assert.match(goOnWith(queue.state,goal,'lookout'),/when it asks something, crucible superagent resume --as lookout names the event to answer/);
+});
+
+// Two stopped tickets and an open planning question of one goal: the planning event was listed with the first ticket's text.
+test('each event shows its own question, and every open need that no event covers is listed too',()=>{
+  const need=(kind:string,summary:string,outcome?:string,id?:string)=>({kind,summary,outcome,id,attention:true,suggestions:[{label:'Re-check',action:'recheck'}]});
+  const goal={id:'g',project:'sample',title:'Cart',openPlanningQuestion:'JSON or CSV?',outcomes:[{key:'first',title:'Sum'},{key:'second',title:'Count'}],
+    needs:[need('re-check','First stopped.','first','h1'),need('re-check','Second stopped.','second','h2'),need('question','The planner asks.')]} as unknown as GoalView;
+  const holds:Record<string,EventHold>={planning:{type:'planning',id:'q'},first:{type:'ticket',id:'h1',outcome:'first'},second:{type:'ticket',id:'h2',outcome:'second'},old:{type:'ticket',id:'h0',outcome:'second'}};
+  const list=(...events:string[])=>{
+    const {decisions,soon}=nameDigest({waiting:[],decisions:events.map(event=>({event,goal:'g',project:'sample',ticket:null,reason:'A ticket needs a re-check decision.',time:'',claim:''}))},
+      {goals:new Map([['g',goal]]),asking:[goal],recorded:new Map()},event=>holds[event]!,()=>true);
+    return {listed:decisions.map(item=>[item.title,item.question,item.choices]),soon:(soon??[]).map(item=>item.question)};
+  };
+  assert.deepEqual(list('planning'),{listed:[['Cart','JSON or CSV?',['Re-check']]],soon:['First stopped.','Second stopped.']});
+  assert.deepEqual(list('second'),{listed:[['Cart: Count','Second stopped.',['Re-check']]],soon:['First stopped.','JSON or CSV?']});
+  assert.deepEqual(list('old'),{listed:[['Cart: Count',undefined,undefined]],soon:['First stopped.','Second stopped.','JSON or CSV?']});
+  assert.deepEqual(list('planning','second').soon,['First stopped.']);
+  // Whatever set of events is open, each open need stands in the list exactly once.
+  const all=['First stopped.','JSON or CSV?','Second stopped.'],events=['planning','first','second'];
+  for(let set=0;set<8;set++){
+    const chosen=events.filter((_,index)=>set&1<<index),{listed,soon}=list(...chosen);
+    assert.equal(listed.length,chosen.length);
+    assert.deepEqual([...listed.map(item=>item[1]),...soon].sort(),all,chosen.join());
+  }
+  // Every choice of the page is listed, also one the owner only says, such as "Not now" (portal faults 325, 432 and 433).
+  goal.needs![1]!.suggestions.unshift({label:'Let Crucible repair main first',action:'compose',request:'Repair it.'},{label:'Not now',action:'compose'},{label:'Answer',action:'answer'});
+  assert.deepEqual(list('second').listed[0]![2],['Let Crucible repair main first','Not now','Re-check']);
 });

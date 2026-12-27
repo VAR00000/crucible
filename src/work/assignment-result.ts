@@ -1,7 +1,9 @@
-export type {GoalOutcomeReceipt} from '../contracts/ticket-binding.ts';
+import type {GoalOutcomeReceipt} from '../contracts/ticket-binding.ts';
+export type {GoalOutcomeReceipt};
 import type {AssignmentResult,AssignmentWait} from '../state/verified-result.ts';
 export type {AssignmentResult,AssignmentWait} from '../state/verified-result.ts';
 import {evidenceStrings} from '../state/verified-result.ts';
+import type {Invariant} from '../checks/invariant-verdict.ts';
 export {evidenceStrings,resultVerdictMatches,verifiedResult} from '../state/verified-result.ts';
 
 export type AssignmentResultReference = Pick<AssignmentResult, 'candidate' | 'briefRevision' | 'fingerprint' | 'invocation' | 'directory'> & {
@@ -9,6 +11,8 @@ export type AssignmentResultReference = Pick<AssignmentResult, 'candidate' | 'br
 };
 
 const plain=(text:string)=>text.replace(/\s+/g,' ').trim();
+/** A rule is written with bold marks that a quotation often leaves out. */
+const bare=(text:string)=>plain(text.replaceAll('**',''));
 const sentence=(text:string)=>text.replace(/[^.!?…]$/,'$&.');
 /** Whether the passage stands in the text as whole words: a piece of a word is no quotation. Only scripts that put spaces between words can tell. */
 function holdsWords(text:string,item:string){
@@ -21,9 +25,10 @@ function holdsWords(text:string,item:string){
 
 /**
  * `requirements` are the brief's outcome and criteria. The two sides of a contradiction can stand in one criterion, so a conflict is any
- * passage quoted from them, not a whole criterion (#1097). A refusal repeats the reason: the owner may be the next one to read it.
+ * passage quoted from them, not a whole criterion (#1097). One side can also stand in a recorded invariant (`rules`), quoted or named by its ID.
+ * A refusal repeats the reason: the owner may be the next one to read it.
  */
-export function assignmentWait(value:unknown,requirements:readonly string[]):AssignmentWait {
+export function assignmentWait(value:unknown,requirements:readonly string[],rules:readonly Pick<Invariant,'index'|'id'|'rule'>[]=[]):AssignmentWait {
   const wait=value as Partial<AssignmentWait>|undefined;
   if(!wait||!['requirements','external'].includes(wait.kind??'')||typeof wait.reason!=='string'||!wait.reason.trim()
     ||typeof wait.resumeCondition!=='string'||!wait.resumeCondition.trim()||!evidenceStrings(wait.evidence)){
@@ -32,13 +37,38 @@ export function assignmentWait(value:unknown,requirements:readonly string[]):Ass
   }
   if(wait.kind==='requirements'){
     // A passage is a whole requirement or enough of one to mean something. A part of another passage is not a second side, unless it is a requirement itself.
-    const brief=requirements.map(plain),quoted=(item:string)=>brief.includes(item)||(item.length>=10||item.includes(' '))&&brief.some(text=>holdsWords(text,item));
+    const quotedFrom=(texts:string[],item:string)=>texts.includes(item)||(item.length>=10||item.includes(' '))&&texts.some(text=>holdsWords(text,item));
+    const brief=requirements.map(plain),inBrief=(item:string)=>quotedFrom(brief,item);
+    const ruleOf=(item:string)=>{
+      const rule=inBrief(item)?undefined:rules.find(({id,rule})=>quotedFrom([bare(rule),...(id?[id,bare(rule).replace(id,id+':')]:[])],bare(item)));
+      return rule&&(rule.id??String(rule.index));
+    };
     const passages=Array.isArray(wait.conflicts)?[...new Set(wait.conflicts.map(item=>typeof item==='string'?plain(item):''))]:[];
-    if(!Array.isArray(wait.conflicts)||passages.filter(item=>brief.includes(item)||!passages.some(other=>other!==item&&other.includes(item))).length<2||!passages.every(quoted)){
-      throw Error('Requirements waiting needs at least two different passages in conflicts, each quoted exactly from the outcome or a criterion of the brief: a whole one, or two or more words of it. '+
+    if(!Array.isArray(wait.conflicts)||passages.filter(item=>brief.includes(item)||!passages.some(other=>other!==item&&other.includes(item))).length<2||!passages.some(inBrief)||!passages.every(item=>inBrief(item)||ruleOf(item))){
+      throw Error('Requirements waiting needs at least two different passages in conflicts, each quoted exactly from the outcome, a criterion of the brief or, for one side, a recorded invariant: a whole one, or two or more words of it. '+
         `The reported contradiction: ${sentence(plain(wait.reason).slice(0,600))} It can go on when: ${sentence(plain(wait.resumeCondition).slice(0,300))}`);
     }
-    return {kind:wait.kind,reason:wait.reason,resumeCondition:wait.resumeCondition,conflicts:wait.conflicts,evidence:wait.evidence};
+    const conflictRules=Object.fromEntries(wait.conflicts.flatMap(item=>{const rule=ruleOf(plain(item));return rule?[[item,rule]]:[];}));
+    return {kind:wait.kind,reason:wait.reason,resumeCondition:wait.resumeCondition,conflicts:wait.conflicts,...(Object.keys(conflictRules).length?{conflictRules}:{}),evidence:wait.evidence};
   }
   return {kind:'external',reason:wait.reason,resumeCondition:wait.resumeCondition,conflicts:[],evidence:wait.evidence};
+}
+
+/**
+ * A finished request in one plain sentence, which `crucible status --intake` says first. What was read before the work started
+ * described the old code, so it is left out for delivered work: read later, it looked like a missing result (portal fault 186).
+ */
+export function deliveredResult<T extends Pick<GoalOutcomeReceipt,'key'|'status'|'deliveredCommit'|'verifiedCandidate'|'satisfaction'|'needChecks'>>(receipts:T[],
+  tickets:readonly {outcome?:string;commit?:string}[]=[]):{result:string;outcomeReceipts:Omit<T,'needChecks'>[]}|undefined{
+  const work=receipts.filter(receipt=>receipt.status!=='Superseded');
+  if(!work.length||work.some(receipt=>receipt.status!=='Delivered'))return;
+  const built=work.filter(receipt=>!receipt.satisfaction),commits=[...new Set(built.flatMap(receipt=>
+    receipt.deliveredCommit??tickets.find(ticket=>ticket.outcome===receipt.key)?.commit??receipt.verifiedCandidate??[]))];
+  const result=[built.length?`Delivered${commits.length?` in ${commits.join(' and ')}`:''}. The checks passed and the Verifier passed.`:'',
+    ...work.flatMap(receipt=>receipt.satisfaction?[`${built.length?receipt.key+': nothing':'Nothing'} had to change: ${receipt.satisfaction.commit} already had it.`]:[])].filter(Boolean).join(' ');
+  return {result,outcomeReceipts:receipts.map(receipt=>{
+    if(receipt.status!=='Delivered'||receipt.satisfaction)return receipt;
+    const {needChecks:_,...rest}=receipt;
+    return rest;
+  })};
 }

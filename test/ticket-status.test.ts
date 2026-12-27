@@ -22,7 +22,7 @@ test('a running ticket names its step and who is working', () => {
   assert.deepEqual(ticketStatus({ events: [event('Working')], paused: false, target: 'main' }),
     { state: 'running', step: 'Developer working', since: '2026-12-20T10:00:00.000Z', waitingOn: 'agent' });
   const repair = [event('Working'), event('Rejected'), event('Working', { directory: '/a/developer-repair-1' })];
-  assert.equal(ticketStatus({ events: repair, paused: false, target: 'main' }).step, 'Developer repairing (round 1)');
+  assert.equal(ticketStatus({ events: repair, paused: false, target: 'main' }).step, 'Developer repairing (repair 1)');
   assert.deepEqual(ticketStatus({ events: [event('Integrating')], paused: false, target: 'dev' }),
     { state: 'running', step: 'Integrating into dev', since: '2026-12-20T10:00:00.000Z', waitingOn: 'crucible' });
   assert.equal(ticketStatus({ events: [event('Waiting', { detail: 'Ticket first must deliver.' })], paused: false, target: 'main' }).waitingOn, 'goal');
@@ -35,19 +35,22 @@ test('a running ticket names its step and who is working', () => {
 test('a Developer that takes over from an interrupted run repairs only what was sent back (#1124)', () => {
   const step = (...events: StepEvent[]) => ticketStatus({ events, paused: false, target: 'main' }).step;
   const again = event('Working', { directory: '/a/developer-resume-1-0b2d' }), twice = event('Working', { directory: '/a/developer-resume-1-0b2d-resume-2-77aa' });
-  assert.equal(step(event('Working'), again), 'Developer working');
-  assert.equal(step(event('Working'), again, twice), 'Developer working');
+  assert.equal(step(event('Working'), again), 'Developer goes on');
+  assert.equal(step(event('Working'), again, twice), 'Developer goes on');
   // Interrupted too often, it holds for the owner. The answer runs it again, and still nothing was rejected.
-  assert.equal(step(event('Working'), event('NeedsOwner'), again), 'Developer working');
+  assert.equal(step(event('Working'), event('NeedsOwner'), again), 'Developer goes on');
+  // Go on after a missing folder or program has a name of its own, and an answer starts from the first name again (portal fault 317).
+  assert.equal(step(event('Working'), event('Submitted'), event('NeedsOwner'), event('Working', { directory: '/a/developer-go-on-1' })), 'Developer goes on');
+  assert.equal(step(event('Working'), again, event('NeedsOwner'), event('Working', { directory: '/a/developer-resume-2-77aa' })), 'Developer goes on');
   // An interrupted repair stays that repair, and the next rejection makes the next one.
   const repair = event('Working', { directory: '/a/developer-repair-1' }), repairAgain = event('Working', { directory: '/a/developer-repair-1-resume-1-0b2d' });
-  assert.equal(step(event('Working'), event('Rejected'), repair, repairAgain), 'Developer repairing (round 1)');
+  assert.equal(step(event('Working'), event('Rejected'), repair, repairAgain), 'Developer repairing (repair 1)');
   assert.equal(step(event('Working'), event('Rejected'), repair, repairAgain, event('CheckFailed'), event('Working', { directory: '/a/developer-repair-2-resume-1' })),
-    'Developer repairing (round 2)');
+    'Developer repairing (repair 2)');
   // Sent back first and stopped then: the run after it repairs, whatever its directory is called.
-  assert.equal(step(event('Working'), event('Rejected'), event('NeedsOwner'), again), 'Developer repairing (round 1)');
+  assert.equal(step(event('Working'), event('Rejected'), event('NeedsOwner'), again), 'Developer repairing (repair 1)');
   // A submission returned without an event of its own is a repair by its name.
-  assert.equal(step(event('Working'), repair), 'Developer repairing (round 1)');
+  assert.equal(step(event('Working'), repair), 'Developer repairing (repair 1)');
 });
 
 test('a check start observed outside the workflow updates the record the readers share', async () => {

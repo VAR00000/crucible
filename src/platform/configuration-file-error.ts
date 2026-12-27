@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {basename} from 'node:path';
 import {visit} from 'jsonc-parser';
 
@@ -33,6 +34,20 @@ export function parseConfigurationJson(file:string,text:string,context?:string){
     }},{disallowComments:true});
     throw new ConfigurationFileError(file,error,context,location);
   }
+}
+
+/** What the owner reads when a settings file is no valid JSON; undefined for another failure. */
+export function brokenSettings(error:unknown,project?:string):string|undefined{
+  if(!(error instanceof ConfigurationFileError)||!error.location)return;
+  const {line,column}=error.location;
+  // It begins with a word that may take a capital: the name of the file may not.
+  return `The file ${basename(error.file)}${project?` of project ${project}`:''} can't be read: line ${line}, column ${column}. Repair it${project?' and commit it':''}.`;
+}
+
+/** The same for a project file that another reader refused. */
+export function brokenProjectFile(file:string,project:string):string|undefined{
+  try{parseConfigurationJson(file,readFileSync(file,'utf8'));}
+  catch(error){return brokenSettings(error,project);}
 }
 
 export function configurationFileProblem(error:unknown,fallbackFile:string):string{

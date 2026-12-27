@@ -109,7 +109,7 @@ The three earlier runs passed all 4,171.
 
 ## What went wrong
 
-The run found 20 problems in Crucible. By the next day, 17 of them were fixed: 12 in version 1.5.3 and five for version 1.5.4. The last three are being built: cancelling a ticket that others wait for, a way to say "go on" after the cause of a stop is gone, and closing the original of a split work item. The list below describes what happened during the run, before the fixes.
+The run found 20 problems in Crucible. By the next day, all of them were fixed: 12 in version 1.5.3 and eight for version 1.5.4. The list below describes what happened during the run, before the fixes.
 
 **The owner was not told, or was told the wrong thing**
 

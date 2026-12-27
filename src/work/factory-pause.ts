@@ -32,6 +32,40 @@ export interface FactoryPauseRecord {
 
 export const factoryPauseFile = (state:string) => join(state,'factory-pause.json');
 
+/** What every command says that keeps a request while Crucible is paused. */
+export const pausedNote='Crucible is paused. This is kept and starts after crucible resume.';
+
+/** Nothing but `crucible resume` starts a worker while a pause record is there. */
+export class FactoryPausedError extends Error {
+  override name='FactoryPausedError';
+  constructor(){super('Crucible is paused, so no worker starts. Run crucible resume to go on.');}
+}
+
+/** The answer for a start that is kept until `crucible resume`. */
+export interface PausedReceipt {engine:'temporal';status:'paused';intake:string;message:string}
+export const pausedReceipt=(intake:string):PausedReceipt=>({engine:'temporal',status:'paused',intake,message:pausedNote});
+export const isPausedReceipt=(value:unknown):value is PausedReceipt=>!!value&&typeof value==='object'&&(value as {status?:unknown}).status==='paused';
+
+/** Who paused one goal and when (`crucible pause --intake`), so its page can say it. */
+export interface GoalPauseNote {by:string;at:string}
+const goalPauseFile=(state:string)=>join(state,'goal-pauses.json');
+export function readGoalPauses(state:string):Record<string,GoalPauseNote> {
+  try{return JSON.parse(readFileSync(goalPauseFile(state),'utf8')) as Record<string,GoalPauseNote>;}
+  catch{return {};}
+}
+/** Keeps the first pause of a goal; `undefined` forgets it on resume. */
+export function noteGoalPause(state:string,intake:string,by:string|undefined,now=new Date()):void {
+  const notes=readGoalPauses(state);
+  if(by===undefined)delete notes[intake];
+  else notes[intake]??={by,at:now.toISOString()};
+  const temp=`${goalPauseFile(state)}.${process.pid}.tmp`;
+  // Only the page's words: the goal is paused or resumed by now, so a full disk or a locked file does not report that as failed.
+  try{
+    writeFileSync(temp,JSON.stringify(notes,null,2)+'\n',{flush:true});
+    renameSync(temp,goalPauseFile(state));
+  }catch(error){console.warn(`Could not record who paused ${intake}: ${(error as Error).message}`);}
+}
+
 export function readFactoryPause(state:string):FactoryPauseRecord|undefined {
   let text:string;
   try{text=readFileSync(factoryPauseFile(state),'utf8');}
@@ -220,13 +254,15 @@ const pausedChecks=/^(Superagent listeners|Worker|Worker log|Dashboard|Dashboard
  * Doctor while paused: the rows a pause switches off report the pause instead of failing, and a line leads with who paused and since when.
  * The rows are changed in place; Temporal and every other check still count.
  */
-export function pausedDoctorRows<R extends {name:string;ok:boolean;note:string;required:boolean;info?:true;warning?:true}>(rows:R[],record:Pick<FactoryPauseRecord,'since'|'by'>):R[] {
+export function pausedDoctorRows<R extends {name:string;ok:boolean;note:string;required:boolean;info?:true;warning?:true}>(rows:R[],record:Pick<FactoryPauseRecord,'since'|'by'>,workerRunning=false):R[] {
   const line=factoryPausedLine(record);
   for(const row of rows){
     if(!pausedChecks.test(row.name)||row.ok)continue;
     row.ok=true;row.required=false;row.info=true;delete row.warning;
     row.note=`${line}. ${row.note}`;
   }
-  rows.unshift({name:'Crucible pause',ok:true,note:line+'. Resume with crucible resume.',required:false,info:true} as R);
+  rows.unshift({name:'Crucible pause',ok:true,note:line+(workerRunning
+    ?'. A worker is still running, so work can go on. Run crucible pause again to stop it, or crucible resume to go on.'
+    :'. Resume with crucible resume.'),required:false,info:true,...(workerRunning?{warning:true}:{})} as R);
   return rows;
 }

@@ -18,6 +18,7 @@ import {loadProject} from '../src/project/project.ts';
 import {FactoryStore} from '../src/store.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {cliDouble, fixtureGit} from './superagent-fixture.ts';
+import {commandAuthority} from '../src/superagent/superagent-authority.ts';
 
 const cli = new URL('../src/cli.ts', import.meta.url);
 
@@ -359,6 +360,16 @@ test('CLI preflights help and malformed arguments for every command in its usage
     await run([...args, '--help', '--', '--other'], 'help', usage);
     await run(['-h', ...command, '--unknown-option'], 'help', usage);
     await run([...args, '--unknown-option',...tail], 'error', usage);
+    // The refusal names the option, and the usage shows what an identity may add (portal faults 307 and 402).
+    assert.ok(stderr.startsWith(`Unknown option --unknown-option for crucible ${name}.`), stderr);
+    if (Object.hasOwn(commandAuthority, name)) {
+      assert.match(stderr, /--as /, name);
+      if (name !== 'uninstall') {
+        assert.match(stderr, /--json/, name);
+        await run([...args, '--json', '--unknown-option', ...tail], 'error', usage);
+        assert.ok(stderr.startsWith('Unknown option --unknown-option'), stderr);
+      }
+    }
     const valueFlag = ['setup', 'doctor', 'update', 'uninstall'].includes(name) ? '--install' : '--state';
     await run([...args, valueFlag,...tail], 'error', usage);
     await run([...args, 'unexpected-operand',...tail], 'error', usage);
@@ -368,6 +379,9 @@ test('CLI preflights help and malformed arguments for every command in its usage
       await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
+    await run(['cancel','--intake','goal','--as','scout','--other=1'],'error','Usage: crucible cancel --intake <intake-id> [<outcome> [--dependents <build|cancel>]] [--as scout] [--json]');
+    assert.match(stderr,/^Unknown option --other for crucible cancel\./);
+    assert.match(await run(['superagent','resume','--help'],'help','Usage: crucible superagent resume'),/only lists what waits: it answers, claims and changes no request/);
     assert.match(await run(['cleanup','--scratch','--help'],'help','Usage: crucible cleanup'),/--scratch/);
     await run(['cleanup','--scratch','project.json'],'error','Usage: crucible cleanup');
     await run(['cleanup','--scratch=true'],'error','Usage: crucible cleanup');

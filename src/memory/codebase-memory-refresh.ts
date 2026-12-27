@@ -39,9 +39,9 @@ export function readRefreshState(directory:string):RefreshState|undefined{
 }
 
 /** Write a named receipt atomically; the same shape the hook and worker use for their other graph records. */
-export function writeInvocationRecord(directory:string,name:string,value:unknown):void{
+export function writeInvocationRecord(directory:string,name:string,value:unknown,mode?:number):void{
  const temporary=join(directory,name+'-'+randomUUID()+'.tmp');
- writeFileSync(temporary,JSON.stringify(value),{flag:'wx'});
+ writeFileSync(temporary,JSON.stringify(value),{flag:'wx',...mode===undefined?{}:{mode}});
  // Windows refuses to replace a file another process is reading at that moment (the worker polls the refresh state): retry for up to 2 s.
  for(let attempt=0;;attempt++){
   try{renameSync(temporary,join(directory,name+'.json'));return;}

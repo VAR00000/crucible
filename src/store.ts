@@ -26,6 +26,7 @@ import {assertProjectFolder} from './state/project-identity.ts';
 import {deliveryState} from './state/delivery-state.ts';
 import {isGoAhead,isStartWord,openIntakeQuestion} from './state/intake-question.ts';
 import {goalReview,type GoalReview} from './state/goal-review.ts';
+import {requestedOutcome} from './contracts/ticket-binding.ts';
 import {RepositoryOwnership} from './state/repository-ownership.ts';
 import {verifiedResult,type AssignmentResult,type AssignmentWait} from './state/verified-result.ts';
 
@@ -131,10 +132,12 @@ export interface TemporalAdmission {
   runId?: string;
   startIssued?: boolean;
   cancelStartRequested?: true;
+  /** On a planning turn: why the last try to start its settled plan failed. No command comes back for it, so the worker starts it. */
+  startProblem?: string;
 }
 
 /** A planning reply recorded from a superagent decision. `start` marks a reply under the start grant that admitted the request. */
-export type SuperagentReply={key:string;start:boolean};
+export type SuperagentReply={key:string;start:boolean;reason?:string};
 /** What a new message makes of a plan asked for without its execution (#1125). Only the owner's go-ahead on the settled plan starts it. */
 function planOnlyAfter({planOnly,ready}:Intake,message:string,owner:boolean):Pick<Intake,'planOnly'>{
   if(planOnly===undefined)return {};
@@ -143,7 +146,7 @@ function planOnlyAfter({planOnly,ready}:Intake,message:string,owner:boolean):Pic
   return {planOnly:isStartWord(message)?false:'answered'};
 }
 const superagentReplyFields=(reply:SuperagentReply|undefined)=>
-  !reply?{}:reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key};
+  !reply?{}:{...reply.start?{superagentStart:reply.key}:{superagentDecision:reply.key},...reply.reason?.trim()?{superagentReason:reply.reason}:{}};
 
 export interface Intake {
   release?: string;
@@ -162,6 +165,8 @@ export interface Intake {
   temporalForeground?: string;
   /** The owner discarded this draft or dismissed this finished goal. */
   dashboardDismissedAt?: string;
+  /** Called off before any work began: when, and by whom (`owner`, or the superagent that passed it on). */
+  withdrawn?: {at:string;by?:string};
   temporalBackend?: import('./contracts/backend-selection.ts').BackendSelection | null;
   temporalTurn?: TemporalAdmission;
   temporalTurnHistory?: TemporalAdmission[];
@@ -181,7 +186,9 @@ export interface Intake {
     /** Key of a superagent reply without start authority: the planner asks the owner to start. */
     superagentDecision?:string;
     /** Key of a reply from the superagent whose start grant admitted the request: it may start the work like the owner. */
-    superagentStart?:string }[];
+    superagentStart?:string;
+    /** The reason given with that reply, often the owner's own words. It informs the plan; only `content` is the answer. */
+    superagentReason?:string }[];
   notes: string;
   sources?: IssueSource[];
   brief?: Omit<Brief, 'project' | 'context'> & { ticket?: TicketSpec; documents?: AgreedDocument[]; inputs?: InputForm[];
@@ -202,8 +209,16 @@ export interface Intake {
    * false, or 'answered' after a bare "yes" or "skip", which may answer another question.
    */
   planOnly?: boolean|'answered';
+  /** The work started with the reply to the request itself, without another word from anyone. */
+  selfStarted?: true;
   /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
   ownerStart?: 'command'|'reply';
+  /** Accepted during an installation-wide pause: the worker plans or starts it after `crucible resume`. */
+  waitsForResume?: true;
+  /** The worker permissions (`--yolo`, `--no-yolo`) named with a start that a pause kept: its later start uses them. */
+  keptYolo?: boolean;
+  /** When the worker took up a request kept during a pause: the normal waiting limits count from then. */
+  resumedAt?: number;
   deliveryStartAt?: number;
   /** The approved start was refused because the plan depends on another goal that has not landed (public #58). */
   startWait?: {goal:string;title:string;since:string;ownerStart?:true;landed?:true};
@@ -244,6 +259,15 @@ export function unansweredPlannerChat(intake:Intake):boolean {
     !intake.temporalTurn?.startIssued&&!intake.temporalTurn?.runId;
 }
 
+/**
+ * A request kept during an installation-wide pause that only the worker still starts: a planning turn that nothing issued, or an
+ * approved start that has no admission yet. No command comes back for it.
+ */
+export function isKeptRequest(intake:Intake):boolean {
+  if(!intake.waitsForResume&&!intake.resumedAt||intake.dashboardDismissedAt||intake.temporalAdmission)return false;
+  return intake.pending?!intake.temporalTurn?.startIssued&&!intake.temporalTurn?.runId:intake.ready&&!!intake.start&&!intake.deliveryStartFailure;
+}
+
 export interface PlannedOutcome {
   size?:TicketSize;
   /** Factory-owned prerequisite for a goal admitted without configured checks. */
@@ -277,7 +301,7 @@ export interface TicketSpec { title?: string; body?: string; ref?: string }
 export type ControlRequest = { kind: 'pause' | 'resume' | 'cancel' }
   | { kind: 'amend'; outcome: string; acceptance: string[]; execution?: 'pause' | 'resume'; dependencies?: string[] };
 export interface GoalStatus {
-  phase: 'Intake' | 'Unfinished' | 'Delivered' | 'Completed';
+  phase: 'Intake' | 'Unfinished' | 'Delivered' | 'Completed' | 'Cancelled';
   delivered: number;
   completed:number;
   total: number;
@@ -377,6 +401,10 @@ export interface TemporalWorkerBinding {
 export interface RunnerOwner extends LaunchIdentity {
   pid:number; identity:string; protocol?:number; temporal?:TemporalWorkerBinding;
   installation?:string; terminal?:string; stopped?:boolean;
+}
+
+class SelectionChanged extends Error {
+  constructor(){super('Another request came in at the same moment. Nothing was changed by this one. Try again.');}
 }
 
 export class FactoryStore {
@@ -504,7 +532,8 @@ export class FactoryStore {
       if(!draft){this.database.exec('COMMIT');return;}
       const {source,project,brief,plan,notes,sources,tickets}=draft;
       validatePlan(plan,brief.acceptance);
-      const intake=this.createIntake(rerun.project,`Continue dependent tickets after ${rerun.id} delivered.`,{
+      const intake=this.createIntake(rerun.project,source===rerun.id?`Continue the tickets of ${rerun.id} without its cancelled ones.`:
+        `Continue dependent tickets after ${rerun.id} delivered.`,{
         project,brief,backend:rerun.temporalBackend,projectConfigFile:rerun.projectConfigFile,
         continuation:{continuedDependantsOf:source,plan,notes,sources},
       },this.intake(source).temporalProject?.delivery);
@@ -586,10 +615,18 @@ export class FactoryStore {
     }
   }
 
+  /** The item the request named, kept when the goal's tickets work on it and none is bound to it (#1238). */
+  requestedTicket(intake:string):import('./contracts/ticket-binding.ts').TicketBinding|undefined{
+    try{
+      const row=this.database.prepare('SELECT document FROM tickets WHERE intake = ? AND outcome = ?').get(intake,requestedOutcome);
+      return row&&JSON.parse(String(row.document));
+    }catch(error){if(/no such table/.test(String(error)))return;throw error;}
+  }
+
   /** Tracker tickets bound to a goal's outcomes, in creation order. */
   tickets(intake: string): import('./contracts/ticket-binding.ts').TicketBinding[] {
     try {
-      return this.database.prepare('SELECT document FROM tickets WHERE intake = ? ORDER BY rowid').all(intake)
+      return this.database.prepare('SELECT document FROM tickets WHERE intake = ? AND outcome <> ? ORDER BY rowid').all(intake,requestedOutcome)
         .map(row => JSON.parse(String(row.document)));
     } catch (error) { if (/no such table/.test(String(error))) return []; throw error; } // A read-only older store.
   }
@@ -598,7 +635,7 @@ export class FactoryStore {
   dashboardTickets(): Map<string,import('./contracts/ticket-binding.ts').TicketBinding[]> {
     const groups=new Map<string,import('./contracts/ticket-binding.ts').TicketBinding[]>();
     try {
-      for(const row of this.database.prepare('SELECT intake, document FROM tickets ORDER BY rowid').iterate()){
+      for(const row of this.database.prepare('SELECT intake, document FROM tickets WHERE outcome <> ? ORDER BY rowid').iterate(requestedOutcome)){
         const id=String(row.intake),binding=JSON.parse(String(row.document)) as import('./contracts/ticket-binding.ts').TicketBinding;
         const group=groups.get(id);
         if(group)group.push(binding);
@@ -629,6 +666,21 @@ export class FactoryStore {
   claimTicket(binding: import('./contracts/ticket-binding.ts').TicketBinding): boolean {
     return Number(this.database.prepare('INSERT OR IGNORE INTO tickets VALUES (?, ?, ?)')
       .run(binding.intake, binding.outcome, JSON.stringify(binding)).changes) === 1;
+  }
+
+  /**
+   * Notes the existing tickets a plan takes, unless another goal still works on one: the check and the claim are one transaction, so of
+   * two plans that start at once only the first gets it (portal fault 142). Returns the ticket that is `taken`.
+   */
+  reserveTickets(bindings:import('./contracts/ticket-binding.ts').TicketBinding[],taken:(binding:import('./contracts/ticket-binding.ts').TicketBinding)=>boolean):import('./contracts/ticket-binding.ts').TicketBinding|undefined{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{
+      const held=this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL
+        AND json_extract(document,'$.settlement') IS NULL ORDER BY rowid`).all().map(row=>JSON.parse(String(row.document)) as import('./contracts/ticket-binding.ts').TicketBinding).find(taken);
+      if(!held)for(const binding of bindings)this.claimTicket(binding);
+      this.database.exec('COMMIT');
+      return held;
+    }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
 
   reclaimTicket(binding:import('./contracts/ticket-binding.ts').TicketBinding,owner:NonNullable<import('./contracts/ticket-binding.ts').TicketBinding['owner']>):boolean{
@@ -707,10 +759,10 @@ export class FactoryStore {
       .run(JSON.stringify(checks),intake,outcome).changes===1;
   }
 
-  /** Tickets on a tracker without a recorded end, or with one the tracker did not confirm. */
+  /** Tickets on a tracker, and goals that work for a requested item, without a recorded end, or with one the tracker did not confirm. */
   unsettledTickets():import('./contracts/ticket-binding.ts').TicketBinding[]{
-    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL
-      AND json_extract(document,'$.pending') IS NULL AND (json_extract(document,'$.settlement') IS NULL
+    return this.database.prepare(`SELECT document FROM tickets WHERE (json_extract(document,'$.ticket') IS NOT NULL
+      OR json_extract(document,'$.requestedBy') IS NOT NULL) AND json_extract(document,'$.pending') IS NULL AND (json_extract(document,'$.settlement') IS NULL
         OR json_extract(document,'$.settlement.pending')=1 OR json_extract(document,'$.settlement.error') IS NOT NULL) ORDER BY rowid`)
       .all().map(row=>JSON.parse(String(row.document)));
   }
@@ -733,6 +785,13 @@ export class FactoryStore {
     this.database.prepare(`UPDATE tickets SET document=${settlement?"json_set(document,'$.settlement',json(?))":"json_remove(document,'$.settlement')"}
       WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement.pending')=1 AND json_extract(document,'$.settlement.at')=?`)
       .run(...(settlement?[JSON.stringify(settlement)]:[]),intake,outcome,at);
+  }
+
+  /** When a failed end is tried again; not while a try runs or after a newer one. */
+  recordTicketRetry(intake:string,outcome:string,at:string,nextTry:string):void{
+    this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement.nextTry',?)
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement.pending') IS NULL AND json_extract(document,'$.settlement.at')=?`)
+      .run(nextTry,intake,outcome,at);
   }
 
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
@@ -796,7 +855,7 @@ export class FactoryStore {
       const current = this.intake(id);
       if (current.revision !== revision) throw new Error('Stale intake revision');
       if(discard&&(current.temporalAdmission||current.job||current.jobs?.length||current.glassboxFollowups?.length||
-        current.pending&&!unansweredPlannerChat(current)||current.invocation||current.start))
+        current.pending&&!unansweredPlannerChat(current)&&!isKeptRequest(current)||current.invocation||current.start))
         throw Error('Only an unanswered plan or a settled conversation can be discarded.');
       if (changes.temporalBackend?.admitted && current.temporalAdmission) throw new Error('The admitted Temporal backend is retained');
       if (changes.temporalProject) {
@@ -817,8 +876,13 @@ export class FactoryStore {
       const turn = current.temporalTurn;
       const archive = turn && (turn.startIssued || turn.runId) && Object.hasOwn(changes, 'temporalTurn') && !changes.temporalTurn;
       // Wherever a start is reset, the wait for a goal ends with it: a waiting plan never starts unapproved (public #58).
-      const next = { ...current, ...changes, revision: revision + 1,
+      const next = { ...current,
+        // A planning turn that begins or ends is no longer the one kept during a pause.
+        ...(changes.pending !== undefined && (current.waitsForResume || current.resumedAt) ? { waitsForResume: undefined, resumedAt: undefined } : {}),
+        ...changes, revision: revision + 1,
         ...(changes.start === false && !Object.hasOwn(changes, 'startWait') ? { startWait: undefined } : {}),
+        // A start that came back is no longer one that happened by itself, or that the owner gave.
+        ...(changes.start === false ? { selfStarted: undefined, ownerStart: undefined, keptYolo: undefined } : {}),
         ...(archive ? { temporalTurnHistory: [...(current.temporalTurnHistory ?? []), turn] } : {}) };
       this.database.prepare('UPDATE intakes SET document = ? WHERE id = ?').run(JSON.stringify(next), id);
       this.database.exec('COMMIT'); return next;
@@ -843,15 +907,21 @@ export class FactoryStore {
   settleUnstartedDelivery(intake:Intake,attempt:string,reason:string):boolean {
     const route=this.temporalRouteForIntake(intake.id),state=deliveryState(intake);
     if(route?.attempt!==attempt||state.kind==='running'||state.kind==='ended'||state.kind==='idle'||state.kind==='waiting')return false;
-    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,selfStarted:undefined,
       deliveryStartAt:undefined,deliveryStartFailure:reason,
       deliveryStartWasIssued:state.kind==='queued'?undefined:true,
       temporalAdmission:undefined,temporalGoalManifest:undefined});
   }
 
+  /** Notes on the planning turn why its plan could not be started, or clears it. It advances no revision, since the turn may still be read back. */
+  noteStartProblem(id:string,startProblem?:string):void {
+    const intake=this.intake(id),turn=intake.temporalTurn;
+    if(turn&&turn.startProblem!==startProblem)this.replaceIntakeRecord(intake,{...intake,temporalTurn:{...turn,startProblem}});
+  }
+
   /** Gives a start back to the owner with a question. A request that changed meanwhile keeps its start: issuing one does not advance the revision. */
   returnStart(intake:Intake,question:string):boolean {
-    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,
+    return this.replaceIntakeRecord(intake,{...intake,revision:intake.revision+1,start:false,ownerStart:undefined,selfStarted:undefined,startWait:undefined,deliveryStartAt:undefined,
       // An admission that never issued its start names the old revision: the owner's own start makes a new one.
       temporalAdmission:undefined,temporalGoalManifest:undefined,messages:[...intake.messages,{role:'assistant',content:question,ownerPending:true}]});
   }
@@ -862,7 +932,7 @@ export class FactoryStore {
     if(current.dashboardDismissedAt)throw Error('This conversation has been closed. Start a new intake.');
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     if (current.pending || current.invocation) throw new Error('Wait for the current intake turn before replying');
-    return this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
+    const next = this.updateIntake(id, current.revision, { messages: [...current.messages, { role: 'user', content: message,
       ...superagentReplyFields(temporal?.superagent) }],
       ...(temporal ? { temporalBackend: temporal.backend, ...(temporal.project ? { temporalProject: temporal.project,
         projectConfigFile: current.projectConfigFile??temporal.project.configFile } : {}) } : {}),
@@ -871,6 +941,10 @@ export class FactoryStore {
       start:false,ownerStart:undefined,startWait:undefined,deliveryStartAt:undefined,deliveryStartFailure:undefined,deliveryStartWasIssued:undefined,deliveryStartReissued:undefined,
       intentRevision: current.job ? (this.get(current.job).controlRevision ?? 0) : undefined,
       intentRevisions: Object.fromEntries(this.conversationAssignments(current).map(job => [job.id, job.controlRevision ?? 0])) });
+    // The plan is made again and may drop a ticket that was reserved for it. Its start reserves them anew.
+    if (!next.temporalAdmission) this.database.prepare(`DELETE FROM tickets WHERE intake=? AND json_extract(document,'$.ticket') IS NOT NULL
+      AND json_extract(document,'$.pending')=1`).run(id);
+    return next;
   }
 
   conversationJobs(intake: Intake): Job[] {
@@ -878,7 +952,9 @@ export class FactoryStore {
   }
 
   goalStatus(id: string): GoalStatus {
-    const jobs = this.conversationJobs(this.intake(id)), delivered = jobs.filter(job => job.phase === 'Delivered').length;
+    const intake = this.intake(id);
+    if (intake.withdrawn) return { phase: 'Cancelled', delivered: 0, completed: 0, total: 0 };
+    const jobs = this.conversationJobs(intake), delivered = jobs.filter(job => job.phase === 'Delivered').length;
     const completed=jobs.filter(verifiedResult),results=completed.map(job=>({job:job.id,report:job.result!,verification:job.verification!}));
     const status: GoalStatus = { phase: jobs.length ? 'Unfinished' : 'Intake', delivered,completed:completed.length,total: jobs.length,...(results.length?{results}:{}) };
     if (!jobs.length || delivered+completed.length !== jobs.length) return status;
@@ -1115,11 +1191,21 @@ export class FactoryStore {
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const current = this.selection();
-      if (current.revision !== revision || current.requested !== project) throw new Error('Selection request changed during reconciliation');
+      if (current.revision !== revision || current.requested !== project) throw new SelectionChanged();
       this.database.prepare('UPDATE selection SET document = ? WHERE id = 1')
         .run(JSON.stringify({ active: project, revision: revision + 1,backend:current.requestedBackend??current.backend }));
       this.database.exec('COMMIT');
     } catch (error) { this.database.exec('ROLLBACK'); throw error; }
+  }
+
+  /** Requests and completes a selection. A request for another project at the same moment can come in between: then it starts over. */
+  select(project: Project, backend: import('./contracts/backend-selection.ts').BackendSelection): void {
+    for (let attempt = 1;; attempt++) {
+      const request = this.requestSelection(project, backend);
+      if (request.requested !== project.id) return;
+      try { this.completeSelection(request.revision, project.id); return; }
+      catch (error) { if (!(error instanceof SelectionChanged) || attempt >= 20) throw error; }
+    }
   }
 
   update(id: string, revision: number, event: string, changes: Partial<Omit<Job, 'id' | 'revision'>>): Job {

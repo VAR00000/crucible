@@ -51,6 +51,8 @@ export async function day(t){
 
   // Delivery roles. A goal in `finish` completes its roles; any other goal's Developer and Verifier keep working, as a long run does.
   const finish=new Set(),heldReviews=new Set(),omitReviews=new Set(),lostReviews=new Set(),edits=new Map(),log=[],graphRuns=[];
+  // Goals whose next Developer run finds a program missing (#1244), and goals that had one of their tickets cancelled (#1246).
+  const missing=new Set(),cut=new Set();
   // A power-off kills the running role: its next runs end `interrupted` with no result file and no failure, as the restarted
   // worker reports them. A count of 1 is retried by itself; three Developer runs, or four Verifier runs (Copilot resumes in place once per run and the ticket reruns once), hold for the owner.
   const vanishDeveloper=new Map(),vanishVerifier=new Map();
@@ -75,7 +77,9 @@ export async function day(t){
     }
     const write=(name,value)=>writeFileSync(join(invocation.directory,name),typeof value==='string'?value:JSON.stringify(value));
     write('invocation.json',invocation);
-    if(role==='developer'){
+    if(role==='developer'&&missing.delete(goal))
+      write('stdout.log',{waiting:{kind:'external',reason:'The program shelf-lint is not installed.',resumeCondition:'shelf-lint runs.',evidence:['shelf-lint: not found']}});
+    else if(role==='developer'){
       writeFileSync(join(invocation.cwd,'part-'+randomUUID().slice(0,8)+'.txt'),'part');
       edits.get(goal)?.(invocation.cwd);
       // #71: the worker started with a ready graph; its commit is followed by a graph refresh (one that succeeds, one that runs out of time,
@@ -132,7 +136,7 @@ export async function day(t){
   t.after(()=>attention.close());
   const tick=async()=>{
     const view=await s.data.refresh();
-    for(const goal of view.history)if(goal.state==='delivered')delivered.add(goal.id);
+    for(const goal of view.history)if(goal.state==='delivered'||cut.has(goal.id)&&goal.state==='finished')delivered.add(goal.id);
     const chatLines=s.queue.chatUnreachableLines();
     const observed=chatLines.length?{...view,banners:[...view.banners,...chatLines]}:view;
     s.queue.reportDetector(now());
@@ -254,11 +258,17 @@ export async function day(t){
     writeFileSync(file,JSON.stringify({decision,reason:'The person asked for it in the chat.'}));
     return s.run.async(['superagent','answer',event,file,'--json'],s.name);
   };
+  let requests=0;
+  /** The next request's file. Its words are its own: the same ones again are refused as a repeat of a request that runs. */
+  const newRequest=()=>{
+    writeFileSync(s.request,`Use JSON for part ${++requests} of the export.`);
+    return s.request;
+  };
   /** The superagent opens a request, answers the route question with proceed, and the goal starts. Returns the goal id. */
   const request=async(label,{plan}={})=>{
     const before=new Set(s.store.intakes().map(item=>item.id));
     s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
-    await s.superagent(['intake',s.config,s.request,'--json']);
+    await s.superagent(['intake',s.config,newRequest(),'--json']);
     const opened=s.store.intakes().find(item=>!before.has(item.id));
     const route=await waitFor(label+'\'s route question',()=>s.planningEvent(opened.id));
     await s.superagent(['superagent','claim',route]);
@@ -300,6 +310,9 @@ export async function day(t){
     // The owner's clicks from a terminal (#76) draw from a generator of their own too, so a seed's other draws stay as they were.
     let clicking=(seed^0xc11c4ed5)>>>0;
     const click=()=>{clicking=(clicking+0x6D2B79F5)>>>0;let x=clicking;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
+    // What the owner meets since #1244 and #1246 draws from a third generator, for the same reason.
+    let meeting=(seed^0x60a11e55)>>>0;
+    const meet=()=>{meeting=(meeting+0x6D2B79F5)>>>0;let x=meeting;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
     /** Runs `args` as the owner, or as the superagent under owner authority the owner grants for it (`--project` when named) and revokes after (#76). */
     const asOwner=async(bySuperagent,args,project)=>{
       if(!bySuperagent)return s.run.async(args);
@@ -471,6 +484,18 @@ export async function day(t){
       }
       return undefined;
     };
+    // The owner cancels the first ticket of a running split. The second waits for it, so the cancel names it and asks (#1246).
+    const cancelPart=async bySuperagent=>{
+      const root=live().find(item=>goals.get(item).split&&admitted(item)&&!finish.has(admitted(item))&&!cut.has(admitted(item)));
+      if(!root||meet()<0.5)return undefined;
+      const id=admitted(root),first=['cancel','--intake',id,'first'],asked=await asOwner(bySuperagent,first,'sample');
+      if(asked.status===0||!/second.*nothing was cancelled yet|nothing was cancelled yet.*second/s.test(asked.stderr))
+        findings.push(`${at('walk '+seed)}: a cancel of ${id}/first did not name the ticket that waits for it: ${asked.status} ${asked.stderr.trim().slice(0,300)}`);
+      const done=await asOwner(bySuperagent,[...first,'--dependents','build'],'sample');
+      if(done.status!==0)findings.push(`${at('walk '+seed)}: cancelling ${id}/first with --dependents build was refused: ${done.stderr.trim().slice(0,300)}`);
+      cut.add(id);
+      return `cancels the first ticket of ${id} and has the second built without it`;
+    };
     const actions={
       open:async()=>{
         await freshGrant();
@@ -478,7 +503,7 @@ export async function day(t){
         if(depends){
           const before=new Set(s.store.intakes().map(item=>item.id));
           s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
-          await s.superagent(['intake',s.config,s.request,'--json']);
+          await s.superagent(['intake',s.config,newRequest(),'--json']);
           const opened=s.store.intakes().find(item=>!before.has(item.id));
           const route=await waitFor('the route question',()=>s.planningEvent(opened.id));
           await s.superagent(['superagent','claim',route]);
@@ -497,8 +522,9 @@ export async function day(t){
         if(!waiting.length)return 'nothing to finish';
         const root=pick(waiting),id=admitted(root);
         if(goals.get(root).split){const coin=random();if(coin<0.3)heldReviews.add(id);else if(coin<0.55)omitReviews.add(id);}
+        if(meet()<0.3)missing.add(id);
         finish.add(id);
-        return `${id} finishes${heldReviews.has(id)?' (reviewer unavailable)':omitReviews.has(id)?' (reviewer omits its evidence)':''}`;
+        return `${id} finishes${missing.has(id)?' (a program is missing)':''}${heldReviews.has(id)?' (reviewer unavailable)':omitReviews.has(id)?' (reviewer omits its evidence)':''}`;
       },
       exit:exitAction,
       // The machine loses power with a goal's roles running: its Developer vanishes (once, or three times in a row, which holds), or
@@ -517,7 +543,7 @@ export async function day(t){
         await freshGrant();
         const before=new Set(s.store.intakes().map(item=>item.id));
         s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
-        await s.superagent(['intake',s.config,s.request,'--json']);
+        await s.superagent(['intake',s.config,newRequest(),'--json']);
         const opened=s.store.intakes().find(item=>!before.has(item.id));
         goals.set(opened.id,{});
         const event=()=>s.planningEvent(current(opened.id).id)??s.planningEvent(opened.id);
@@ -551,7 +577,7 @@ export async function day(t){
       grilling:async()=>{
         await freshGrant();
         const before=new Set(s.store.intakes().map(item=>item.id)),request=join(s.state,'grill.txt');
-        writeFileSync(request,'Use JSON, designed through the grill-with-docs route.');
+        writeFileSync(request,`Use JSON for part ${++requests}, designed through the grill-with-docs route.`);
         s.replies.push({message:'Route: grill-with-docs.\n\n1. JSON or YAML? Recommended: JSON.\n\n2. Pretty-printed? Recommended: no.',notes:'Round 1.',ready:false,ownerPending:true});
         await s.superagent(['intake',s.config,request,'--json']);
         const opened=s.store.intakes().find(item=>!before.has(item.id));
@@ -696,7 +722,9 @@ export async function day(t){
         if(s.queue.superagents.schedules().find(item=>item.name==='daily').paused===paused)findings.push(`${at('walk '+seed)}: schedule ${paused?'resume':'pause'} left the schedule as it was`);
         done.push(`${paused?'resumes':'pauses'} the daily schedule`);
         // Override of a ticket's decision (#76, #934), on the same coin. It draws nothing itself, but it changes the state that later steps draw their choices from (exitAction's open holds), so a seed that revokes replays a different walk after it.
-        const overridden=await revokeDecision(bySuperagent);
+        const cancelled=await cancelPart(bySuperagent);
+        if(cancelled)done.push(cancelled);
+        const overridden=cancelled?undefined:await revokeDecision(bySuperagent);
         if(overridden)done.push(overridden);
         return `${who} ${done.join(', ')}`;
       },

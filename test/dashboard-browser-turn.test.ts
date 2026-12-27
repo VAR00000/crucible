@@ -58,9 +58,9 @@ for (const [[width,height],[across,down]] of [[[440,746],[832,304]],[[390,844],[
       }
       assert.equal(await page.evaluate(()=>[...document.querySelectorAll('.map-request')].every(node=>(node as HTMLElement & {kept?:boolean}).kept)),true,'without building the graph again');
       // A place further down is still there after a look at the phone on its side.
-      const stage = (await graph.locator('.map-stage').boundingBox())!, end = (await graph.locator('.map-line').last().boundingBox())!, longer = end.y+end.height>stage.y+stage.height-20;
-      await page.mouse.move(stage.x+stage.width-20,stage.y+stage.height*.7);await page.mouse.down();
-      await page.mouse.move(stage.x+stage.width-20,stage.y+stage.height*.7-90,{steps:6});await page.waitForTimeout(150);await page.mouse.up();
+      const stage = (await graph.locator('.map-stage').boundingBox())!, end = (await graph.locator('.map-line').last().boundingBox())!, longer = end.y+end.height>stage.y+stage.height+40;
+      await page.mouse.move(stage.x+stage.width-20,stage.y+stage.height*.55);await page.mouse.down();
+      await page.mouse.move(stage.x+stage.width-20,stage.y+stage.height*.55-90,{steps:6});await page.waitForTimeout(150);await page.mouse.up();
       const moved = await rested(graph);
       assert.ok(!longer || Math.abs(moved[1]!-opened[1]!)>40,'moved down: '+JSON.stringify([opened,moved]));
       await turn(true);
@@ -83,8 +83,11 @@ for (const [[width,height],[across,down]] of [[[440,746],[832,304]],[[390,844],[
       assert.equal(await card.isVisible(),true);
       await card.getByRole('button',{name:'Open full ticket'}).tap();
       await page.locator('#sheet:not([hidden])').waitFor();
-      await turn(true);await turn(false);
-      await page.locator('#sheet').getByRole('button',{name:'Close'}).tap();
+      for (const [wide,tall] of full ? [] : [[across,down],[width,height]] as const) {
+        await page.setViewportSize({width:wide,height:tall});
+        await page.clock.runFor(700);
+      }
+      await page.locator('#sheet-close').tap();
       await page.locator('#sheet').waitFor({state:'hidden'});
       await card.getByRole('button',{name:'Close'}).tap();
       await graph.locator('.map-counts [data-kind=repairing]').tap();

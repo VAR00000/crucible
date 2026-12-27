@@ -18,7 +18,11 @@ export interface SecurityReview {
 /** New records use the tracker or goal outcome identity as their key. */
 export interface CaseHold {key:string;question:string;exhausted?:true;
   /** The question asked about an open contract ambiguity, so only an answer to it exhausts that ambiguity. */
-  ambiguity?:true}
+  ambiguity?:true;
+  /** The work is a ticket that already exists, so its own text can stand for the answer. */
+  ticket?:true;
+  /** One result the plan already names, shown as an example of an answer. */
+  example?:string}
 export interface CaseAnswer {identity:string;answer?:string;ambiguity?:true}
 export interface CaseOverride {key:string;at:string;brief:string}
 export interface TaggedTestResult {

@@ -47,6 +47,8 @@ test('day in the life: an owner and a superagent across three days of one instal
 
       // Goal C: the superagent asks for follow-up work that builds on goal B, so its settled plan waits for B to land.
       s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
+      // The same words would be refused as a repeat of the running goal.
+      writeFileSync(s.request,'Then use JSON in the export too.');
       await s.superagent(['intake',s.config,s.request,'--json']);
       const requestC=s.store.intakes().find(item=>![requestA.id,requestB.id,goalA,goalB].includes(item.id)&&!item.continuationOf);
       const routeC=await d.waitFor('goal C\'s route question',()=>s.planningEvent(requestC.id));

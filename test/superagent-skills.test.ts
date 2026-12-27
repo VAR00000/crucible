@@ -6,7 +6,7 @@ import {dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {readSetupStatus} from '../src/install/setup-status.ts';
-import {installSuperagent,removeSuperagent,replaceSuperagentSkill} from '../src/superagent/superagent-install.ts';
+import {installSuperagent,removeSuperagent,replaceSuperagentSkill,refreshInstalledSuperagentSkills} from '../src/superagent/superagent-install.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import type {GoalResult,GoalState,OutcomeState} from '../src/dashboard/dashboard-model.ts';
 import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
@@ -98,7 +98,7 @@ test('install and refresh ship the short skills and every router target',t=>{
   assert.match(read('crucible-intake'),/always.*--as <identity>/i);
   // #865: after submitting, the agent reports and stops; Crucible messages the chat, `crucible status` is the one check.
   assert.match(read('crucible'),/After you submit a request[^.]*stop\. Crucible messages this chat[^.]*do not poll the intake, worker terminals, Herdr Core or Temporal/);
-  assert.match(read('crucible'),/`crucible status`[^.]*is the one supported check/);
+  assert.match(read('crucible'),/A question about now or about a request is the order to look\.\*\* Run `crucible status --as <name>`/);
   assert.match(read('crucible-intake'),/turn failed \(the reply starts with `The planning turn failed:` and the command exits non-zero\), retry the intake named by `Planning turn retained as intake <id>`/);
   assert.match(read('crucible-operate'),/never kill Crucible processes by hand/);
   assert.match(readFileSync(join(skills,'crucible-superagent','references','commands.md'),'utf8'),/crucible update --dry-run/);
@@ -182,7 +182,8 @@ test('Claude installs the routing rules without replacing personal memory',t=>{
     const description=skill.split('\n').find(line=>line.startsWith('description:'))!;
     for(const trigger of ['start a new project','build me','add … to …','fix …'])assert.ok(description.includes(trigger),trigger);
   }
-  assert.match(router,/# Crucible\s+The superagent never edits product code or tests/);
+  // What waits comes first, before the rule on code and tests (portal fault 207).
+  assert.match(router,/# Crucible\s+\*\*Match the owner's words first, before anything else\.\*\*[^\n]*It only lists: it answers, claims and changes no request\.[^\n]*\s+The superagent never edits product code or tests/);
   assert.match(router,/no command lines, flags or JSON keys/i);
   // The chat's own name is a label, never the identity, and connect finds the chat without it (#1043).
   assert.match(router,/Your identity is the superagent that Crucible connected to this chat, never the chat's own name\. `crucible superagent list` opens with "This chat is superagent …"/);
@@ -214,9 +215,25 @@ test('Codex and Copilot get the same standing instructions as Claude Code, and a
     // Crucible's own workers on that CLI read the same file, so the block steps aside for them.
     assert.match(rules,/a session Crucible launched with a role or task assignment ignores them/,tool);
     assert.equal(rules.split('<!-- Crucible superagent -->').length,2,tool);
+    // What waits for the owner comes first: "(a) Update the expected value" was taken as an order to edit (portal fault 207).
+    assert.match(rules,/<!-- Crucible superagent -->\nWhen the owner writes[^\n]*first look at what waits for them[^\n]*`crucible superagent resume --as <name>`\. It only lists: it answers, claims and changes no request\./,tool);
+    // Portal faults 95 and 411: a question is the order to look, never an occasion to offer it.
+    assert.match(rules,/their question is the order to look: run `crucible status --as <name>`[^\n]*Never offer to look/,tool);
   }
   assert.match(readFileSync(files.copilot,'utf8'),/^Personal Copilot instructions/);
   assert.match(readFileSync(files.claude,'utf8'),/^Mine\n/);
+  // An update refreshes the block of an earlier release in place, for each tool, and gives a file without one none.
+  const current=readFileSync(files.codex,'utf8'),before=current.replace(/When the owner asks[^\n]*\n/,''),earlier=before.replace(/When the owner writes[^\n]*\n/,'');
+  for(const old of [before,earlier]){
+    assert.notEqual(old,current);
+    for(const file of Object.values(files))writeFileSync(file,readFileSync(file,'utf8').replace(current,()=>old));
+    refreshInstalledSuperagentSkills(root,env,()=>undefined);
+    for(const file of Object.values(files))assert.ok(readFileSync(file,'utf8').endsWith(current),file);
+  }
+  writeFileSync(files.codex,'Only mine\n');
+  refreshInstalledSuperagentSkills(root,env,()=>undefined);
+  assert.equal(readFileSync(files.codex,'utf8'),'Only mine\n');
+  writeFileSync(files.codex,earlier);
   for(const tool of ['codex','copilot','claude'] as const)removeSuperagent(queue,state,tool+'-agent',env);
   assert.equal(existsSync(files.codex),false);
   assert.equal(readFileSync(files.copilot,'utf8'),'Personal Copilot instructions\n');
@@ -301,6 +318,16 @@ test('the glossary defines every dashboard status, goal result, status value, ev
   const view=readFileSync(join(root,'tools','dashboard','view.js'),'utf8');
   const expressions=[...view.matchAll(/\{label:(.+?),icon:/g),...view.matchAll(/chip:[^{}]*\{[^}]*?label:(.+?),tone:/g)].map(match=>match[1]!);
   const literals=expressions.flatMap(expression=>[...expression.matchAll(/(===|\()?'([^']+)'/g)].filter(([,compared])=>!compared).map(([,,text])=>text!));
+  // A word can also come from a table, such as RUN_ENDS[item.result]: every word of that table (or of the field read from it).
+  const tabled=expressions.flatMap(expression=>[...expression.matchAll(/\b([A-Z][A-Z_]+)\[[^\]]*\](?:\.(\w+))?/g)]).flatMap(([,name,field])=>{
+    const table=view.match(new RegExp('const '+name+' = \\{([\\s\\S]*?)\\};'));
+    assert.ok(table,'table '+name);
+    const words=[...table[1]!.matchAll(new RegExp((field??'')+":'([^']+)'",'g'))].map(match=>match[1]!);
+    assert.ok(words.length,'words in table '+name);
+    return words;
+  });
+  assert.ok(tabled.includes('Timed out'),'table words found: '+tabled.join(', '));
+  literals.push(...tabled);
   assert.ok(literals.length>=25,'view labels found: '+literals.length);
   for(const label of literals)shown.add(label);
   for(const label of shown)assert.ok(labels.has(label),'label '+label);

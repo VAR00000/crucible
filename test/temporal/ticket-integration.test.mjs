@@ -339,7 +339,8 @@ for(const [mode,name] of Object.entries(cases))test(name,
         const recheck=id=>requestTemporalRecheck(store,intake.id,server.address,undefined,id);
         if(mode==='collision'){
           const previousId=hold.id;
-          assert.equal((await recheck(previousId)).status,'recheck-requested');
+          // Naming one of its tickets reaches the joint hold too, instead of saying that the work goes on.
+          assert.equal((await requestTemporalRecheck(store,intake.id,server.address,keys[0])).status,'recheck-requested');
           hold=await openHold(previousId);
           assert.ok(hold.reason.includes(JSON.stringify(blockedPath)));
           assert.equal((await recheck(previousId)).status,'not-applicable');
@@ -378,7 +379,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
           writeFileSync(join(repo,blockedPath),'baseline\n');
         }
         else unlinkSync(join(repo,blockedPath));
-        assert.equal((await recheck(hold.id)).status,'recheck-requested');
+        assert.equal((await recheck(mode==='collision'?undefined:hold.id)).status,'recheck-requested');
         await eventually(()=>publications.some(item=>item.commit===candidate),'the verified joint candidate did not publish');
       }
       return await server.connection.withDeadline(Date.now()+75_000,()=>goal.result());

@@ -2,7 +2,7 @@ import type {ProviderUsage} from './provider-usage.ts';
 import {existsSync,writeSync} from 'node:fs';
 import type {Invocation} from './herdr.ts';
 import {openCodexSession,type CodexSessionEnd} from './codex-session.ts';
-import {RoleProcessKilled,roleKilled} from './role-process.ts';
+import {ROLE_PROCESS_KILLED,RoleProcessKilled,roleGone} from './role-process.ts';
 import {auditCodexResultReceipts} from './codex-receipts.ts';
 import {readCodexFamily} from './codex-family.ts';
 import {CodexRoleEvents} from './codex-role-events.ts';
@@ -18,7 +18,7 @@ import {observeCodexWorkerModel} from './codex-worker-model.ts';
 import {prepareMvpHooks} from '../guard/mvp-native-hooks.ts';
 import {NativeCommandApprovals} from '../guard/native-command-approvals.ts';
 import {roleReminder} from '../checks/role-result.ts';
-import {authorizeProviderRetry,ProviderWaits,providerContinuePrompt,waitsForConnection} from './claude-worker.ts';
+import {authorizeProviderRetry,codexAccountChanged,ProviderWaits,providerContinuePrompt,waitRecord,waitsForConnection} from './claude-worker.ts';
 import {TicketCheckTokenBudget} from '../contracts/ticket-need-budget.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProviderArgs,codebaseMemoryRuntimeStatus,codebaseMemoryStartupDisposition,nativeMcpStartupStatus,type NativeMcpStartupObservation} from '../memory/codebase-memory.ts';
 
@@ -56,6 +56,7 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
  const mvp=prepareMvpHooks(invocation);
  const approvals=new NativeCommandApprovals(invocation,record);
  const mcpStartup:NativeMcpStartupObservation[]=[];
+ const waits=new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:options.deadlineAt});
  const session=await openCodexSession({id:invocation.id,command:codexRoleCommand(invocation),
   backgroundViewer:!invocation.codexViewerRequired,
   ...(mvp?{mvpHooks:mvp.codexHooks,mvpHookCommand:mvp.command}:{}),
@@ -76,6 +77,10 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
       ...(typeof params.failureReason==='string'&&params.failureReason?{reason:params.failureReason}:{})});
    }
    const memory=codebaseMemoryRuntimeStatus(event);if(memory)record('codebase-memory-runtime',{provider:'codex',workspace:invocation.cwd,...memory});
+   if(event.method==='item/completed'&&!['userMessage','error'].includes((event.params as {item?:{type?:string}}|undefined)?.item?.type??'error')){
+    const attempt=waits.answered();
+    if(attempt!==undefined)record('provider-answered',{id:invocation.id,attempt});
+   }
    events?.accept(event);
   }});
  const modelObservation=new AbortController();
@@ -115,22 +120,25 @@ export async function runCodexWorker(invocation:Invocation,stdout:number,stderr:
   if(invocation.instructions)events.observeResources({invocation:invocation.id,snapshot:invocation.instructions});
   if(!source)throw Error('Native Codex role instruction source is unavailable');
   await Promise.race([collectCodexRole(session.connection,session.thread,invocation.backend,events,record,{id:invocation.id,prompt:rolePrompt,source,resumed:!!resuming},
-   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,waits:new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:options.deadlineAt}),admitFollowUp:options.admitFollowUp&&(()=>options.admitFollowUp!(modelObservation.signal)),authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
+   {input:invocation.stdin,decisionRole:invocation.decisionRole,singleTurn:!!budget,waits,admitFollowUp:options.admitFollowUp&&(()=>options.admitFollowUp!(modelObservation.signal)),authorizeRetry:attempt=>authorizeProviderRetry(invocation,attempt,record)}),
    observeCodexWorkerModel(session.connection,session.thread,invocation.directory,record,modelObservation.signal),
    codexRoleEnd(invocation,session.closed,session.connection.ended)]);
- }catch(error){throw budget?.failure??error;}
+ }catch(error){
+  const failure=budget?.failure??error;
+  throw invocation.agent&&codexAccountChanged(String((failure as Error)?.message))?Object.assign(Error((failure as Error).message),{code:ROLE_PROCESS_KILLED}):failure;
+ }
  finally{modelObservation.abort();session.close();}
 }
 
 
-const codexEnd=(invocation:Pick<Invocation,'agent'>,end:CodexSessionEnd,before:string):Error=>
- end.error??(roleKilled(invocation,end)?new RoleProcessKilled('Codex',end):Error(`Native Codex ${end.component} exited before ${before} (${end.code})`));
+const codexEnd=(invocation:Pick<Invocation,'agent'|'decisionRole'>,end:CodexSessionEnd,before:string):Error=>
+ end.error??(roleGone(invocation,end,true)?new RoleProcessKilled('Codex',end):Error(`Native Codex ${end.component} exited before ${before} (${end.code})`));
 
 /** Rejects when the app-server or its connection ends first. A killed server loses its connection before its exit is known. */
-export async function codexRoleEnd(invocation:Pick<Invocation,'agent'>,closed:Promise<CodexSessionEnd>,ended:Promise<{reason:Error}>,exitMs=2_000):Promise<never>{
+export async function codexRoleEnd(invocation:Pick<Invocation,'agent'|'decisionRole'>,closed:Promise<CodexSessionEnd>,ended:Promise<{reason:Error}>,exitMs=2_000):Promise<never>{
  const first=await Promise.race([closed.then(end=>({end})),ended.then(({reason})=>({reason}))]);
  const end='end' in first?first.end:await Promise.race([closed,new Promise<undefined>(resolve=>setTimeout(resolve,exitMs,undefined).unref())]);
- if('reason' in first&&!(end&&!end.error&&roleKilled(invocation,end)))throw first.reason;
+ if('reason' in first&&!(end&&!end.error&&roleGone(invocation,end,true)))throw first.reason;
  throw codexEnd(invocation,end!,'role completion');
 }
 
@@ -189,12 +197,11 @@ export async function collectCodexRole(connection:Pick<CodexConnection,'request'
   first=false;events.bindTurn(turn.turn?.id);observe(turn.turn.id);observedTurn=turn.turn.id;await events.settled;
   if(events.error){
    if(followUp.singleTurn)throw Error(events.error);
-   // A usage limit or a lost connection is a wait, not a failure: the same thread continues afterwards.
+   // A usage limit, a missing sign-in or a lost connection is a wait, not a failure: the same thread continues afterwards.
    const wait=waits.next(events.error);
    if(!wait)throw Error(events.error);
    const {hold,ms,attempt}=wait;
-   record('provider-wait',{id:instructions?.id,provider:'codex',reason:hold.reason,...(hold.offline?{offline:true}:{}),since:new Date().toISOString(),
-    resumeAt:new Date(Date.now()+ms).toISOString(),attempt});
+   record('provider-wait',waitRecord(instructions?.id,'codex',wait));
    await (followUp.sleep??(ms=>new Promise<void>(resolve=>setTimeout(resolve,ms))))(ms);
    await followUp.authorizeRetry?.(attempt);
    record('provider-wait-ended',{id:instructions?.id,provider:'codex',at:new Date().toISOString(),attempt});

@@ -178,7 +178,7 @@ test('a proposal refused again after its correction is read as an owner question
   assert.deepEqual([first.kind,first.finding,first.previousAnswer],['invalid','unbounded',answer]);
   const second=await readOrchestratorTriage(directory,{...ctx,previousError:first.finding,previousAnswer:first.previousAnswer});
   assert.equal(second.kind,'ask-owner');
-  assert.match(second.question,/my ruling "Imported reports" could not be offered \(it leaves the inputs it covers open-ended\)\?$/);
+  assert.equal(second.question,'Reports stopped. What should hold here?');
   assert.equal(second.suggestions.length,1);
 });
 

@@ -28,6 +28,8 @@ function stateStore(path:string){
 }
 
 type StateStore=NonNullable<ReturnType<typeof stateStore>>;
+/** Chromium keeps its own databases locked in the profile that Playwright creates in the shared folder; none is a Crucible store. */
+const browserProfile=/^playwright_\w+_profile-/;
 /** Another test file of the run may remove its scratch while this one audits the shared folder. It audits its own stores first (#1165). */
 const isGone=(error:unknown)=>(error as NodeJS.ErrnoException).code==='ENOENT';
 const entries=(folder:string)=>{
@@ -37,7 +39,7 @@ const entries=(folder:string)=>{
 function* directoryStores(root:string):Generator<StateStore>{
   for(const entry of entries(root)){
     const path=join(root,entry.name);
-    if(entry.isDirectory()&&entry.name!=='node_modules')yield* directoryStores(path);
+    if(entry.isDirectory()&&entry.name!=='node_modules'&&!browserProfile.test(entry.name))yield* directoryStores(path);
     if(entry.isFile()){
       const store=stateStore(path);
       if(store)yield store;

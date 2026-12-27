@@ -81,7 +81,9 @@ export interface Suggestion {id:string; label:string; consequence:string; recomm
   /** The answer to a Verifier that vanished twice: only the review runs again (the Developer result is kept). */
   rerunReview?:true}
 export type {OwnerRuleCard};
-export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard}
+export interface AskOwner {kind:'ask-owner'; question:string; suggestions:Suggestion[]; why:string;ruleCard?:OwnerRuleCard;
+  /** What to put right outside the ticket, when no change in it can pass. */ outside?:string;
+  /** That is a file of this repository on the target branch, so a request of its own can repair it. Unset: elsewhere or unknown. */ inRepository?:true}
 /** How the Developer goes on under the unchanged acceptance. It is advice, never an amendment. */
 export interface Approach {kind:'approach';approach:string;why:string}
 export type TriageDecision = {kind:'recheck';why:string}|Approach|{kind:'decline-narrowing';why:string}|Ruling|Split|AskOwner|
@@ -112,13 +114,16 @@ export const approachNote = ({approach,why}:Approach) => `Repairs stopped making
 /** At most this many Orchestrator decisions per ticket, across reruns; then the owner is asked. */
 export const MAX_ORCHESTRATOR_RULINGS = 2;
 
-const clip = (text:string, length:number) => text.replace(/\s+/g,' ').trim().slice(0,length);
-const text = (value:unknown, length=600) => typeof value==='string' && value.trim() ? clip(value,length) : undefined;
+/** For lines that repeat a text kept whole elsewhere. A cut always shows. */
+const clip = (text:string, length:number) => {const line=text.replace(/\s+/g,' ').trim();return line.length>length?line.slice(0,length-1)+'…':line;};
+/** A field of a role's answer as one line. It is kept whole: the owner decides on it, and a cut end could be the last option. */
+const text = (value:unknown) => typeof value==='string' && value.trim() ? value.replace(/\s+/g,' ').trim() : undefined;
 const normal = (line:string) => line.replace(/\s+/g,' ').trim().toLowerCase();
 const wholeLines = (value:unknown) => Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'&&!!item.trim()).map(item=>item.trim()):[];
-const legacyLines = (value:unknown) => Array.isArray(value)?value.flatMap(item=>text(item,500)??[]):[];
+const legacyLines = (value:unknown) => Array.isArray(value)?value.flatMap(item=>text(item)??[]):[];
 const unboundedCorrection='the rule is unbounded: scope needs outOfScope as one text, risk, complete forms or a test with domain and predicate, residualRisk unless risk is ordinary, and no open-ended wording such as "any encoding"';
-const ownerQuestionContract='Use a narrowing proposal to defer acceptance. An owner question takes only question and why.';
+const shortQuestion='Keep the owner question under 400 characters, with every option written out in full. Put the background in why.';
+const ownerQuestionContract='Use a narrowing proposal to defer acceptance. An owner question takes only question, why, outside and inRepository.';
 
 export function triagePrompt(context:TriageContext):string {
   const scoped=context.canNarrow!==undefined;
@@ -137,6 +142,7 @@ export function triagePrompt(context:TriageContext):string {
     'If useful, add offByDefault as an observable acceptance criterion describing the switch and its default behavior. Keep the existing released behavior, invariants and required checks.',
     scoped?'If the findings cannot be separated safely, return decision:"ask-owner" with question and why. Crucible supplies the answer that continues repairs under current acceptance.'
       :'If the findings cannot be separated safely, return decision:"ask-owner", question, and 2 to 4 suggestions with label, consequence, recommended, why and amendment.',
+    shortQuestion,
     ...(context.previousError?[`Correct the previous answer. ${context.previousError}`,context.previousAnswer??'']:[]),
     ...material(context),
     context.reason,
@@ -176,16 +182,22 @@ export function triagePrompt(context:TriageContext):string {
         '  Copy every original obligation verbatim into exactly one part. State what is deferred in loss and verify both parts independently.',
       ]:['  Keep all current acceptance. Deferring a requirement needs a tracker-bound follow-up.']),
       '- "split" {title, acceptance, remainder:{outcome, acceptance}, separable}: separate work while retaining every current obligation in this ticket.',
-      '- "ask-owner" {question, why}: ask one question. Crucible supplies the answer that continues work under current acceptance.',
+      '- "ask-owner" {question, why, outside?, inRepository?}: ask one question. Crucible supplies the answer that continues work under current acceptance.',
+      '  When no change in this ticket can pass, because the target branch fails too or the cause lies outside the code, give outside: one sentence on what to put right and where,',
+      '  such as "Repair test/cart.test.mjs on main." Add inRepository: true only when all of it is files of this repository; leave it out for a file elsewhere, a program or a service.',
+      '  Ask for that. Never offer to leave the failure alone: the required check still has to pass.',
+      `  ${shortQuestion}`,
     ]:[
       '- "split" or "narrow" {title, acceptance, remainder:{outcome, acceptance}, separable}: this ticket keeps `acceptance`, the remainder becomes a',
       context.bounded?'  new ticket; only when the remainder is separable (say why). Keep every current obligation in at least one of the two.'
         :'  new ticket; only when the remainder is separable (say why). Every current acceptance line stays in one of the two.',
       '- "ask-owner" {question, suggestions:[{label, consequence, recommended, why, amendment}]}: exactly one question, 2 to 4 concrete answers,',
-      '  one recommended with why; amendment is the exact text applied when the owner picks it.',
+      '  one recommended with why; amendment is the exact text applied when the owner picks it, ready to build: name the value or rule, leave no further choice in it.',
+      `  ${shortQuestion}`,
     ]),
     ...(context.checkSetup?['Use "ask-owner" for missing check prerequisites. Name the failed check and suggest restoring its tool or adding an install step to the project check. Ask the owner to correct the setup before Re-check. Preserve the required checks and acceptance.']:[]),
-    'Prefer "rule" when the class exists because an input format, state model or boundary was never decided.',
+    'Prefer "rule" when the class exists because an input format, state model or boundary was never decided. '+
+      'When a rule or question changes an agreed behaviour, search for every test that pins the old one and name them all, or allow "any test that pins the old <behaviour>", unless the owner forbade it. Never add a limit on tests that the owner did not state.',
     ...(context.bounded?[
       'For a rule also return scope:{forms:[],test:{domain,predicate},outOfScope,risk,residualRisk}, changesPublicBehavior (boolean), problemSummary and proposalSummary. outOfScope is one text.',
       'List the complete supported forms in forms, or give a decidable test with its input domain and true/false predicate. State which cases are out of scope and not findings.',
@@ -239,13 +251,13 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
   const closed=caseList?{caseList}:{};
   if (kind==='recheck') return {kind:'recheck',why:text(value.why) ?? 'environmental'};
   if (kind==='approach') {
-    const [approach,why]=[text(value.approach,2000),text(value.why)].map(part=>part?.replace(hiddenFormatting,''));
+    const [approach,why]=[text(value.approach),text(value.why)].map(part=>part?.replace(hiddenFormatting,''));
     return approach&&why?{kind:'approach',approach,why}:invalid('A different approach needs approach (what the Developer does differently) and why');
   }
   if (kind==='rule') {
     const fields = ['title','mechanism','rule','readingPoint','test','verifier','narrows','verifierScope'] as const;
-    const read = Object.fromEntries(fields.map(field=>[field,field==='title'||field==='mechanism'?text(value[field],160)
-      :bounded?wholeLines([value[field]])[0]:text(value[field],900)]));
+    const read = Object.fromEntries(fields.map(field=>[field,field==='title'||field==='mechanism'?text(value[field])
+      :bounded?wholeLines([value[field]])[0]:text(value[field])]));
     const missing = fields.filter(field=>!read[field]);
     if (missing.length) return invalid(`The ruling lacks ${missing.join(', ')}`);
     const impact = ['nowRejected','nowAccepted','acceptanceLinesTouched','invariantsTouched'] as const;
@@ -255,11 +267,11 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
     // Models often answer outOfScope as a list like forms (#1005): its lines are read as one text.
     const excluded=rawScope?.outOfScope,excludedLines=wholeLines(excluded);
     const forms=wholeLines(rawScope?.forms),outOfScope=text(Array.isArray(excluded)
-      ?excludedLines.length===excluded.length?excludedLines.map(line=>line.replace(/[.;]+$/,'')).join('; '):undefined:excluded,2000);
+      ?excludedLines.length===excluded.length?excludedLines.map(line=>line.replace(/[.;]+$/,'')).join('; '):undefined:excluded);
     const rawTest=rawScope?.test as Record<string,unknown>|undefined;
-    const domain=text(rawTest?.domain,1000),predicate=text(rawTest?.predicate,2000);
+    const domain=text(rawTest?.domain),predicate=text(rawTest?.predicate);
     const test=domain&&predicate?{domain,predicate}:undefined;
-    const risk=rawScope?.risk,residualRisk=text(rawScope?.residualRisk,2000);
+    const risk=rawScope?.risk,residualRisk=text(rawScope?.residualRisk);
     const scope:RuleScope|undefined=(risk==='ordinary'||risk==='security'||risk==='robustness')&&outOfScope&&
       (rawScope?.forms===undefined||Array.isArray(rawScope.forms)&&rawScope.forms.length===forms.length)
       ?{outOfScope,risk,...(forms.length?{forms}:{}),...(test?{test}:{}),...(residualRisk?{residualRisk}:{})}:undefined;
@@ -271,7 +283,7 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
       ...Object.fromEntries(impact.map(field=>[field,(bounded?wholeLines:legacyLines)(value[field])])) as Record<typeof impact[number],string[]>,
       ...(bounded?{...(scope?{scope}:{}),...(value.scopeDecision===true?{scopeDecision:true as const}:{}),
         ...(typeof value.changesPublicBehavior==='boolean'?{changesPublicBehavior:value.changesPublicBehavior}:{}),
-        problemSummary:text(value.problemSummary,160),proposalSummary:text(value.proposalSummary,160)}:{}),
+        problemSummary:text(value.problemSummary),proposalSummary:text(value.proposalSummary)}:{}),
       ...(amends.length?{amendsAcceptance:amends}:{})};
   }
   if (kind==='split' || kind==='narrow') {
@@ -279,8 +291,8 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
       return invalid('Use decision "narrow" to state what is deferred and the optional switch criterion');
     const remainder = value.remainder as Record<string,unknown>|undefined;
     const list=bounded?wholeLines:legacyLines;
-    const title = text(value.title,160), separable = text(value.separable), acceptance = list(value.acceptance);
-    const outcome = text(remainder?.outcome,800), rest = list(remainder?.acceptance);
+    const title = text(value.title), separable = text(value.separable), acceptance = list(value.acceptance);
+    const outcome = text(remainder?.outcome), rest = list(remainder?.acceptance);
     if (!title || !separable || !acceptance.length || !outcome || !rest.length) return invalid('The split needs a title, kept acceptance, a remainder with its own acceptance and why it is separable');
     if(kind==='narrow'&&(narrowing||canNarrow!==undefined)){
       const loss=text(value.loss),offByDefault=text(value.offByDefault);
@@ -291,15 +303,16 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
     return {kind,title,acceptance,remainder:{outcome,acceptance:rest},separable,...closed};
   }
   if (kind==='ask-owner') {
-    const question = text(value.question,400);
+    const question = text(value.question);
     if(canNarrow!==undefined){
       if(value.suggestions!==undefined)return invalid(ownerQuestionContract);
       if(!question)return invalid('The owner question is missing');
-      return {kind:'ask-owner',question,suggestions:[],why:text(value.why)??'The Orchestrator asks the owner.'};
+      const outside=text(value.outside)?.replace(hiddenFormatting,'');
+      return {kind:'ask-owner',question,suggestions:[],why:text(value.why)??'The Orchestrator asks the owner.',...(outside&&!claimedAuthority.test(outside)?{outside,...(value.inRepository===true?{inRepository:true as const}:{})}:{})};
     }
     const suggestions = (Array.isArray(value.suggestions) ? value.suggestions : []).slice(0,4).flatMap(item=>{
-      const entry = item as Record<string,unknown>, label = text(entry?.label,60), consequence = text(entry?.consequence,200), amendment = text(entry?.amendment,2000);
-      return label && consequence && amendment ? [{id:'',label,consequence,amendment,...(entry.recommended===true?{recommended:true as const}:{}),...(text(entry.why,200)?{why:text(entry.why,200)!}:{})}] : [];
+      const entry = item as Record<string,unknown>, label = text(entry?.label), consequence = text(entry?.consequence), amendment = text(entry?.amendment);
+      return label && consequence && amendment ? [{id:'',label,consequence,amendment,...(entry.recommended===true?{recommended:true as const}:{}),...(text(entry.why)?{why:text(entry.why)!}:{})}] : [];
     });
     if (!question || suggestions.length<2) return invalid('The owner question needs 2 to 4 concrete answers');
     return {kind:'ask-owner',question,suggestions:answers(suggestions),why:'The Orchestrator asks the owner.'};
@@ -386,24 +399,24 @@ const plainRefusals:[RegExp,string][]=[
 ];
 
 /**
- * A proposal still refused after its one correction goes to the owner as a question that names it and the refusal (#1005),
- * instead of vanishing into a hold with no offered answer. The offered answer continues under the current acceptance.
+ * A proposal still refused after its one correction goes to the owner as the open conflict itself (#1005), instead of vanishing into a
+ * hold with no offered answer. That a proposal failed is the Orchestrator's business and stands only in `why`.
  */
 export function refusedProposalQuestion(raw:unknown,finding:string,context:TriageContext):AskOwner|undefined {
   const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw as Record<string,unknown>:undefined;
   const kind=value?.decision;
   if(!context.previousError||context.stop==='recheck'||context.checkSetup||context.narrowingRequest||(kind!=='rule'&&kind!=='split'&&kind!=='narrow'))return;
   // The refused title is shown, never applied; one that claims authority is left out.
-  const title=text(value!.title,160)?.replace(hiddenFormatting,''),named=title&&!claimedAuthority.test(title)?title:undefined;
+  const title=text(value!.title)?.replace(hiddenFormatting,''),named=title&&!claimedAuthority.test(title)?title:undefined;
   const noun=kind==='rule'?'ruling':kind==='split'?'split':'narrowing';
   const plain=plainRefusals.find(([pattern])=>pattern.test(finding))?.[1]??finding.charAt(0).toLowerCase()+finding.slice(1);
   const refusal=plain.charAt(0).toUpperCase()+plain.slice(1)+(/[.!?]$/.test(plain)?'':'.');
-  // The dashboard shows the question's first sentence, so the question is one sentence that names the proposal and the refusal.
-  const inline=(part:string,length:number)=>clip(part,length).replace(/[.!?]+$/,'').replace(/[.!?]+(?=\s)/g,';');
+  const problem=text(value!.problemSummary)?.replace(hiddenFormatting,'');
+  const conflict=(problem&&!claimedAuthority.test(problem)?problem:undefined)??text(context.verdicts.at(-1))??text(context.reason)??'The same problem came back.';
   const {recommended:_,why:__,...keep}=continueAcceptance(!!context.narrowing);
   return {kind:'ask-owner',
-    question:`Keep the acceptance as written, since my ${noun}${named?` "${inline(named,50)}"`:''} could not be offered (${inline(plain,90)})?`,
-    why:`Crucible refused the Orchestrator's corrected proposal, a ${noun}${named?` ("${named}")`:''}: ${clip(refusal,300)}`,
+    question:`${clip(conflict,340)}${/[.!?]$/.test(clip(conflict,340))?'':'.'} What should hold here?`,
+    why:`Crucible refused the Orchestrator's corrected proposal, a ${noun}${named?` ("${named}")`:''}: ${refusal}`,
     suggestions:[{...keep,id:'A1'}]};
 }
 
@@ -448,7 +461,7 @@ export function askAbout(decision:Ruling|Split, context:TriageContext, problem:s
     question:`${decision.title}: ${decision.kind==='rule'?`settle "${decision.mechanism}" this way`:`${decision.kind} this ticket`}?`,
     suggestions:answers([{...proposal,...(recommend?{recommended:true as const}:{}),why:bounded?'Gives the work a concrete ruling to follow.':`The Orchestrator proposes it; it was not applied because ${problem}.`},
       {id:'',label:bounded?'Keep trying under the current wording':'Keep the acceptance',...(recommend?{}:{recommended:true as const}),
-        consequence:bounded?'Work may stop on the same problem again.':'Repair continues under the current acceptance; the class may stop the ticket again.',
+        consequence:bounded?'Work may stop on the same problem again.':'The Developer goes on with the repairs, and what the ticket asks for stays the same. The same problem may stop the ticket again.',
         ...(bounded&&!recommend?{why:'Preserves the current requirements while the proposal is unresolved.'}:{}),
         amendment:context.narrowing||context.canNarrow&&decision.kind==='narrow'?'Owner: keep the current acceptance. Continue the repairs with the latest findings.'
           :'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'}])};
@@ -464,7 +477,7 @@ export function triageOwnerReason(context:TriageContext,decision?:Ruling|Split):
 }
 
 const continueAcceptance=(narrowing:boolean):Suggestion=>({id:'',label:'Keep the acceptance',recommended:true,
-  consequence:'Repairs continue under the current acceptance.',why:'Preserves the current requirements while the proposal is unresolved.',
+  consequence:'The Developer goes on with the repairs, and what the ticket asks for stays the same.',why:'Preserves the current requirements while the proposal is unresolved.',
   amendment:narrowing?'Owner: keep the current acceptance. Continue the repairs with the latest findings.'
     :'Owner: keep the acceptance as written. Continue the repairs with the latest findings.'});
 
@@ -514,7 +527,10 @@ export function settleTriage(decision:TriageDecision, context:TriageContext):Tri
     if(decision.suggestions.length)return {kind:'invalid',finding:ownerQuestionContract};
     // The Orchestrator's own question is open: continuing under the current acceptance is offered, never the recommended answer.
     const {recommended:_,why:__,...keep}=continueAcceptance(!!context.narrowing);
-    return {...decision,suggestions:[{...keep,id:'A1'}]};
+    // More repairs cannot settle a cause outside the ticket: the answer says that it is put right.
+    return {...decision,suggestions:[{...keep,id:'A1',...(decision.outside?{label:'Go on, it is put right',
+      consequence:`Only once this is done: ${decision.outside} The same work then goes on, and what the ticket asks for stays the same.`,
+      amendment:`Owner: this is put right outside the ticket: ${decision.outside} Keep the acceptance as written and go on with the work.`}:{})}]};
   }
   if(context.checkSetup)return {kind:'invalid',finding:'Ask the owner to restore the prerequisite or correct the project check before rechecking.'};
   if(context.requireCaseList&&decision.kind!=='recheck'&&!decision.caseList)
@@ -680,8 +696,8 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
     value.citations===undefined||Array.isArray(value.citations)&&value.citations.every(nonEmpty)?'':'citations',
   ].find(Boolean):undefined;
   const stated = (Array.isArray(value.conflicts)?value.conflicts:[]).flatMap(item=>{
-    const entry = item as Record<string,unknown>, line = context.bounded?wholeLines([entry?.line])[0]:text(entry?.line,500);
-    const why = text(entry?.why,500), source = text(entry?.source,context.bounded?200:20)?.toLowerCase();
+    const entry = item as Record<string,unknown>, line = context.bounded?wholeLines([entry?.line])[0]:text(entry?.line);
+    const why = text(entry?.why), source = text(entry?.source)?.toLowerCase();
     return line||why ? [{line:context.bounded?line??'':unquoted(line??''),why:why??'',source}] : [];
   });
   const requirementSource=(source?:string)=>!!source&&(LEGACY_REQUIREMENT_SOURCES.has(source)||context.bounded&&(
@@ -691,8 +707,8 @@ export function judgeRulingReview(raw:unknown, context:TriageContext, {independe
   const finding = (line:string) => /\b(F\d+)\b/.exec(line)?.[1];
   const overrules = [...stated.filter(item=>!requirementSource(item.source)&&finding(item.line)).map(item=>({finding:finding(item.line)!,why:item.why})),
     ...(Array.isArray(value.overrules)?value.overrules:[]).flatMap(item=>{
-      const entry = item as Record<string,unknown>, id = text(entry?.finding,20);
-      return id ? [{finding:id,why:text(entry?.why,500)??''}] : [];
+      const entry = item as Record<string,unknown>, id = text(entry?.finding);
+      return id ? [{finding:id,why:text(entry?.why)??''}] : [];
     })];
   const citations = context.bounded?wholeLines(value.citations):legacyLines(value.citations).map(unquoted);
   const invented = citations.filter(line=>context.bounded?!citesRequirement(line):!legacyRequirements.includes(normal(line)));

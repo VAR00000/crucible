@@ -2,6 +2,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import type {FactoryStore,Intake} from '../store.ts';
 import {WatchQueue} from '../superagent/watch-queue.ts';
+import {requestTitle} from './ticket-status.ts';
 
 /**
  * A plan whose brief names other goals as dependencies cannot start before they land (public #58). `wait`: the goal is
@@ -10,7 +11,7 @@ import {WatchQueue} from '../superagent/watch-queue.ts';
  */
 export interface GoalDependency {id:string;title:string;kind:'wait'|'never';reason:string}
 
-const titleOf=(intake:Intake)=>(intake.brief?.outcome??intake.messages.find(message=>message.role==='user')?.content??intake.id)
+const titleOf=(intake:Intake)=>(intake.brief?.outcome??(requestTitle(intake.messages.find(message=>message.role==='user')?.content)||intake.id))
   .split('\n')[0]!.trim().slice(0,100)||intake.id;
 
 /**
@@ -89,6 +90,18 @@ export class GoalDependencyRefused extends PlanReturned {
         :' The plan returns to its owner to decide.'));
     this.name='GoalDependencyRefused';
     this.dependencies=dependencies;
+  }
+}
+
+/** The plan names a ticket that another open request works on, so it stays with its owner until that request has ended (portal fault 142). */
+export class TicketHeld extends PlanReturned {
+  readonly holder:Intake;
+  constructor(holder:Intake,ticket:string){
+    super(`Plan settled, but it has not started: ${ticket} belongs to the request "${titleOf(holder)}", which is still open. Two requests never work on one ticket. `+
+      `If this plan is other work, such as a repair that ${ticket} waits for, reply "Plan it as a ticket of its own". If it is the same work, go on with that request and discard this plan. `+
+      `Or end that one first (crucible cancel --intake ${holder.id}) and then start this plan.`);
+    this.name='TicketHeld';
+    this.holder=holder;
   }
 }
 

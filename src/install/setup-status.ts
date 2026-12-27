@@ -117,7 +117,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     // A grant whose pinned target, checks or worker permissions moved refuses the next intake, so it is reported as stale.
     const checked=await Promise.all(grants.map(async(grant,index)=>{
       const freshness=await startGrantFreshness(state,name,startGrants[index]!);
-      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,...(freshness.checkChanges?{checkChanges:freshness.checkChanges}:{}),fix:freshness.fix}
+      return !freshness?grant:'changes' in freshness?{...grant,changes:freshness.changes,...(freshness.checkChanges?{checkChanges:freshness.checkChanges}:{}),...(freshness.permissionChanges?{permissionChanges:freshness.permissionChanges}:{}),fix:freshness.fix}
         :{...grant,unverified:freshness.unverified,...(freshness.deferred?{deferred:true}:{})};
     }));
     // The session name addresses chat delivery, so setup status reports only whether it is the asking chat.
@@ -143,7 +143,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   const stale=[...connectedHere,...(agents??[]).filter(agent=>!connectedHere.includes(agent))]
     .flatMap(agent=>agent.grants.flatMap(grant=>usable(grant)?[]:[{name:agent.name,...grant}]))[0];
   const staleGrant=!stale?undefined:'changes' in stale
-    ?`The start grant for ${stale.name} is stale: ${staleChangeText(stale.changes,'checkChanges' in stale?stale.checkChanges:undefined)}. The next intake will be refused. ${stale.fix}`
+    ?`The start grant for ${stale.name} is stale: ${staleChangeText(stale.changes,'checkChanges' in stale?stale.checkChanges:undefined,'permissionChanges' in stale?stale.permissionChanges:undefined)}. The next intake will be refused. ${stale.fix}`
     :`The start grant for ${stale.name} cannot be checked, so the next intake will be refused: ${'unverified' in stale?stale.unverified:''}`;
   const noStartGrant=staleGrant??`Grant start with crucible superagent permissions <identity> --grant start --project ${id??'<project>'}.`;
   // Owner authority is its own interview question, asked before the chat connects: a connected chat cannot grant it (#867).
@@ -352,7 +352,7 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
     ...superagent.agents.map(agent=>'  '+agent.name+' · '+agent.tool+' · chat '+agent.chat+
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
-      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
+      agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined,'permissionChanges' in grant?grant.permissionChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
     line('Hosted Developers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

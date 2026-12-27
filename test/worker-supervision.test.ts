@@ -184,7 +184,11 @@ for(const reason of ['requested stop','activation'])test(`a paused goal does not
     workerLogger(state)('exit',{pid,identity,reason});
     const banner=/stopped on request.*crucible run --intake paused/;
     assert.match(await recoverMissingWorker(store,state,'paused')??'',banner);
-    assert.match(new WorkerSupervisor().update(state,store,'paused')??'',banner);
+    const supervisor=new WorkerSupervisor();
+    assert.match(supervisor.update(state,store,'paused')??'',banner);
+    assert.equal(supervisor.start.restarts,undefined,'nothing restarts it');
+    assert.match(supervisor.start.command??'',/^crucible run --intake paused /);
+    assert.equal(supervisor.start.reason,'The Crucible worker was stopped on request.');
     assert.ok(!workerEvents(state).some(event=>event.event==='restart'));
     release();
   } finally {store.close();}

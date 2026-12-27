@@ -29,11 +29,16 @@ export function planningCorrection(refusals:readonly string[]):string{
     +JSON.stringify(example);
 }
 
-export async function correctPlanningReply(reply:PlanningReply,retry:(instruction:string)=>Promise<PlanningReply>):Promise<PlanningReply>{
+/** Corrects a refused reply. When every try is refused, `again` plans the request once more from its original input, with its own corrections (portal fault 217). */
+export async function correctPlanningReply(reply:PlanningReply,retry:(instruction:string)=>Promise<PlanningReply>,again?:()=>Promise<PlanningReply|undefined>,
+  earlier:readonly string[]=[]):Promise<PlanningReply>{
   const refusals:string[]=[];
   while('finding' in reply&&reply.correction){
     refusals.push(reply.finding);
-    if(refusals.length===MAX_PLAN_REFUSALS)return {finding:planningFailure(refusals)};
+    if(refusals.length===MAX_PLAN_REFUSALS){
+      const fresh=await again?.();
+      return fresh?correctPlanningReply(fresh,retry,undefined,refusals):{finding:planningFailure([...earlier,...refusals])};
+    }
     reply=await retry(planningCorrection(refusals));
   }
   return reply;

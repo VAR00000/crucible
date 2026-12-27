@@ -10,9 +10,9 @@ import {FactoryStore} from '../store.ts';
 import {applyRemoteWriterReport,remoteWriterRunners,type RemoteWriterInput,type RemoteWriterReport,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from '../platform/option-list.ts';
-import {chatSessionLost,chatSessionMissing,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation} from './watch-events.ts';
+import {chatMayHaveArrived,chatSenderSlip,chatSessionLost,chatSessionMissing,senderSlipAttempts,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation,passingWarningMs} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,unreadBanner,unreadWatchEvent,
+import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,pickupMissed,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentLauncher,type SuperagentTool,type WakeLimits,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from '../runtime/worker-log.ts';
@@ -31,7 +31,9 @@ type Hook=Exclude<WatchWake,{method:'wait'}>;
 export interface WatchRegistration {name:string;project?:string;goal?:string;events?:WatchKind[];wake?:WatchWake}
 type Registration={name:string;project?:string;goal?:string;events:WatchKind[];wake:WatchWake|{method:'superagent'}|RetiredWebhook};
 type RegistrationRow={token:string;document:string;cursor:number;progress_cursor:number;head:number;attempts:number;retry_at:number;lease:string|null;lease_until:number};
-type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][];stallsAt?:string};
+type ObservationState={baseline:string;sampled:boolean;active:string[];details?:WatchObservation['goals'];edges:[string,string|null][];stallsAt?:string;
+  /** Since when each passing warning shows, by its reason: its text changes while a worker restarts. */
+  passing?:Record<string,string>};
 type QueuedEvent={seq:number;body:string};
 type ReadClaim={name:string;progress:boolean;first:number;seq:number;lease:string;event:WatchEvent;run?:string;priority:boolean};
 type Writer=(event:WatchEvent)=>void;
@@ -47,7 +49,8 @@ export type ReopenRecord={process:string;shell:string;options?:string[];refused?
 /** `process` is the chat's own CLI process; `connectedBy` holds every chat CLI above the command that connected it. */
 export type ConnectedChat={name:string;tool:SuperagentTool;session:string;terminal?:string;process?:string;connectedBy:string[];reopen?:ReopenRecord};
 export type ChatClaim={name:string;tool:SuperagentTool;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
-  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string}|{reminders:{event:string;goal:string|null}[];eventId:string});
+  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string}|{reminders:{event:string;goal:string|null}[];/** The missed-deadline notices this one message replaces. */escalations?:{seq:number;id:string}[];eventId:string}|
+  /** Holds and questions the chat heard of that were answered or went away elsewhere, told in one message. */{over:{seq:number;event:string;goal:string|null}[];eventId:string});
 /** The queued backlog of a chat, sent as one message when several events wait at once (public #50). */
 export type ChatSummary={events:{seq:number;id:string;kind:WatchKind;goal:string|null}[];digest:ResumeDigest};
 const chatSummaryMinimum=3;
@@ -928,6 +931,7 @@ export class WatchQueue {
       }
       const uncertainStalls=new Set(observation.uncertainStalls);
       const currentStalls=observation.complete&&(!previous?.stallsAt||Date.parse(observation.time)>=Date.parse(previous.stallsAt));
+      const passing:Record<string,string>=observation.complete?{}:{...previous?.passing};
       const open=new Set<string>();
       // Check the stored result before redacting a replacement. Redaction reads the intake
       // credentials, so doing it for every retained ending made each tick quadratic.
@@ -938,8 +942,13 @@ export class WatchQueue {
         AND s.key IN (SELECT value FROM json_each(?)) ORDER BY s.seq LIMIT 1`);
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
       let hasSeen=!!this.db.prepare('SELECT 1 FROM watch_seen LIMIT 1').get();
-      for(const candidate of observation.candidates) {
+      for(let candidate of observation.candidates) {
         if(candidate.event.kind==='stalled'&&!currentStalls)continue;
+        if(candidate.passing){
+          const {reason}=candidate.event,since=passing[reason]=previous?.passing?.[reason]??observation.time;
+          if(!oldEdges.has(candidate.key)&&Date.parse(observation.time)-Date.parse(since)<passingWarningMs)continue;
+          candidate={...candidate,event:{...candidate.event,since}};
+        }
         const hold=ownerNotice(candidate.event.kind);
         if(hold&&open.has(candidate.key))continue;
         const goal=candidate.event.goal;
@@ -1006,7 +1015,9 @@ export class WatchQueue {
           state:'unknown',reason:'Goal ended with unknown state.'}},observation.time);
         this.setMeta(endedPrefix+goal,'unknown');
       }
-      if(previous?.active.length&&!active.size) {
+      if(observation.complete&&(active.size||observation.waiting))this.closeUntrueIdle(Date.parse(observation.time));
+      // A request that waits for the owner is not "no goals": its hold tells what is next.
+      if(previous?.active.length&&!active.size&&!observation.waiting) {
         this.emit({key:'idle',event:{kind:'idle',project:null,goal:null,ticket:null,reason:'No active goals remain.'}},observation.time);
       }
       // The progress feed can be drained separately, but progress in the ending's snapshot precedes it.
@@ -1017,7 +1028,7 @@ export class WatchQueue {
         return detail?[[goal,detail]]:[];
       }));
       const next:ObservationState={baseline,active:[...active].sort(),details,edges:[...edges],sampled:observation.complete||!!previous?.sampled,
-        stallsAt:currentStalls?observation.time:previous?.stallsAt};
+        stallsAt:currentStalls?observation.time:previous?.stallsAt,...Object.keys(passing).length?{passing}:{}};
       const document=JSON.stringify(next);
       if(row?.document!==document)this.db.prepare('INSERT OR REPLACE INTO watch_checkpoint VALUES (1,?)').run(document);
       // The old schema retained keys without event references. Reconcile them once against a complete snapshot.
@@ -1028,6 +1039,17 @@ export class WatchQueue {
       this.closeClearedWarnings(Date.parse(observation.time));
       this.prune(cutoff);
     });
+  }
+
+  /** Work runs or waits again, so an idle notice that nobody took yet is over: no chat is sent it and no page shows it as pending. */
+  private closeUntrueIdle(now:number){
+    const open=this.db.prepare(`SELECT e.seq FROM watch_events e LEFT JOIN watch_superagent_work w USING(seq)
+      WHERE e.kind='idle' AND e.replay_only=0 AND w.handled IS NULL AND (w.claim_name IS NULL OR w.lease_until<=?)`).all(now);
+    for(const {seq} of open){
+      this.db.prepare('UPDATE watch_events SET replay_only=1 WHERE seq=?').run(seq!);
+      this.db.prepare(`INSERT INTO watch_superagent_work(seq,handled) VALUES (?,?)
+        ON CONFLICT(seq) DO UPDATE SET handled=excluded.handled,claim_name=NULL,claim_run=NULL,lease_until=NULL`).run(seq!,now);
+    }
   }
 
   /** The keys of the warnings that the latest observation still shows, as `banner_key` stores them. */
@@ -1257,7 +1279,8 @@ export class WatchQueue {
   /** Read the phone feed and the current status of hold-related wakes, including queued ones. */
   wakeEventsAfter(cursor:number,queuedHolds?:number[]){
     const tail=this.tail(),after=cursor>tail?0:cursor;
-    const rows=this.db.prepare(`SELECT e.seq,e.id,e.kind,json_extract(e.body,'$.time') AS time,
+    // A passing warning is older than its event, so its push waits only for the rest of the two minutes.
+    const rows=this.db.prepare(`SELECT e.seq,e.id,e.kind,coalesce(json_extract(e.body,'$.since'),json_extract(e.body,'$.time')) AS time,
         json_extract(e.body,'$.reason') AS reason,${phoneHold} AS hold,coalesce(e.goal,source.goal) AS goal,
         coalesce(json_extract(e.body,'$.ticket'),json_extract(source.body,'$.ticket')) AS ticket,
         json_extract(e.body,'$.state') AS state,
@@ -1275,7 +1298,7 @@ export class WatchQueue {
         OR e.owner_escalation!=e.id AND EXISTS (SELECT 1 FROM watch_events wake WHERE wake.id=e.owner_escalation AND wake.replay_only=0))`)
       .all(JSON.stringify(queuedHolds)).map(row=>Number(row.seq)):[];
     const closedWarnings=this.db.prepare(`SELECT e.id FROM watch_events e JOIN watch_superagent_work w USING(seq)
-      WHERE e.replay_only=1 AND w.warning_handled_at IS NOT NULL`).all().map(row=>String(row.id));
+      WHERE e.replay_only=1 AND (w.warning_handled_at IS NOT NULL OR e.kind='idle')`).all().map(row=>String(row.id));
     // Warnings the latest observation still shows: a phone push for a warning waits a while and is dropped if the warning clears first (#952).
     const showingWarnings=this.db.prepare(`SELECT id FROM watch_events WHERE kind='banner' AND replay_only=0
       AND banner_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(this.shownBanners())).map(row=>String(row.id));
@@ -1747,6 +1770,8 @@ export class WatchQueue {
       ON CONFLICT(name) DO UPDATE SET session=excluded.session,session_id=excluded.session_id,process=excluded.process,own_process=excluded.own_process,terminal=excluded.terminal,generation=excluded.generation,
         last_delivery=excluded.last_delivery,failure=NULL,attempts=0,retry_at=0,reopen=NULL,connected_through=excluded.connected_through`)
       .run(name,session,id,chatProcess,own??null,terminal??null,randomUUID(),registration.cursor,registration.progress_cursor,lastDelivery??null);
+    // A new chat heard of nothing yet.
+    this.db.prepare('DELETE FROM watch_superagent_chat_told WHERE name=?').run(name);
     if(current)this.db.prepare('INSERT INTO watch_superagent_chat_replacements(name,session,session_id,event_id) VALUES (?,?,?,?)')
       .run(name,current.session,current.session_id,current.generation);
     return result;
@@ -1859,10 +1884,20 @@ export class WatchQueue {
       CROSS JOIN watch_events e WHERE c.name=? AND ${pendingChat(this.ownerCopyInChat())} ORDER BY e.seq LIMIT 500`).all(name);
     for(const row of rows){
       const event=JSON.parse(String(row.body)) as WatchEvent;
-      if(this.superagents.chatAdmits(name,Number(row.seq),event,row.recipient as string|null,now))continue;
+      // The chat read the question itself and passed it on, so a missed pick-up tells it nothing new. The owner's page and phone still do.
+      const known=event.kind==='escalation'&&event.superagent===name&&event.reason===pickupMissed&&!!event.relatedEvent&&this.superagents.chatKnowsHold(name,event.relatedEvent);
+      if(!known&&this.superagents.chatAdmits(name,Number(row.seq),event,row.recipient as string|null,now))continue;
       this.db.prepare('INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq) VALUES (?,?)').run(name,Number(row.seq));
-      this.filterChatEvent(name,Number(row.seq),event.id,'The event is outside this superagent’s scope, so claim would refuse it.',now);
+      this.filterChatEvent(name,Number(row.seq),event.id,known?'The chat has read this question already.':'The event is outside this superagent’s scope, so claim would refuse it.',now);
     }
+  }
+
+  /** The missed-deadline notices about this superagent's own holds that wait for its chat, oldest first: several go out as one message. */
+  private missedDeadlines(name:string){
+    return this.db.prepare(`SELECT e.seq,e.body FROM watch_superagent_chats c JOIN watch_registrations r USING(name)
+      CROSS JOIN watch_events e WHERE c.name=? AND e.kind='escalation' AND ${pendingChat(this.ownerCopyInChat())} ORDER BY e.seq LIMIT 100`).all(name)
+      .map(row=>({seq:Number(row.seq),event:JSON.parse(String(row.body)) as WatchEvent}))
+      .filter(({event})=>event.superagent===name&&!!event.relatedEvent&&deadlineMissed(event.reason));
   }
 
   /** Records that the chat is deliberately not sent an event, and why, in the queue and the watcher log (public #83). */
@@ -1968,7 +2003,7 @@ export class WatchQueue {
     if(chat.lease_until>now)return 'connected';
     if(this.chatReplacement(name,now))return 'send';
     if(this.superagents.paused(name))return 'connected';
-    if(chat.retry_at<=now&&(this.chatEvent(name)||this.superagents.bootResumeDue(name)||this.superagents.chatReminders(name,now).length))return 'send';
+    if(chat.retry_at<=now&&(this.chatEvent(name)||this.superagents.bootResumeDue(name)||this.superagents.chatReminders(name,now).length||this.superagents.chatOver(name,now).news.length))return 'send';
     return chat.failure?'fallback':'connected';
   }
 
@@ -1983,7 +2018,14 @@ export class WatchQueue {
       // A boot owes the chat its digest even when nothing is queued (public #55 item E).
       const boot=idle&&this.superagents.bootResumeDue(name);
       const reminders=idle&&!event&&!boot?this.superagents.chatReminders(name,now):[];
-      if(!replacement&&!event&&!boot&&!reminders.length)return;
+      // What ended elsewhere waits while the listener is paused, and then goes out as one message.
+      let over:{seq:number;event:string;goal:string|null}[]=[];
+      if(idle){
+        const ended=this.superagents.chatOver(name,now);
+        this.superagents.forgetChatTold(name,ended.own.map(item=>item.seq));
+        if(!event&&!boot&&!reminders.length)over=ended.news;
+      }
+      if(!replacement&&!event&&!boot&&!reminders.length&&!over.length)return;
       let backlog=!replacement?this.chatBacklog(name):[];
       let digest:ResumeDigest|undefined;
       if(backlog.length||boot){
@@ -1998,8 +2040,12 @@ export class WatchQueue {
       if(backlog.length>=chatSummaryMinimum||(backlog.length>0||boot)&&this.superagents.resumePending(name))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
         summary:{events:backlog,digest:digest!},eventId:'chat-summary-'+(backlog[0]?.id??'boot-'+(this.meta('boot-instance')??now))};
       if(reminders.length)return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,reminders,eventId:'chat-reminder-'+now};
+      if(over.length)return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,over,eventId:'chat-over-'+now};
       if(replacement)return {...claim,attempt:replacement.attempts+1,session:replacement.session,sessionId:replacement.session_id,replacement:replacement.id,
         eventId:replacement.event_id??`chat-replacement-${replacement.id}`};
+      const missed=this.missedDeadlines(name);
+      if(missed.length>1&&missed.some(item=>item.seq===Number(event!.seq)))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
+        reminders:missed.map(({event})=>({event:event.relatedEvent!,goal:event.goal})),escalations:missed.map(({seq,event})=>({seq,id:event.id})),eventId:'chat-escalations-'+missed[0]!.event.id};
       return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,
         event:JSON.parse(this.output.text(event!.body)) as WatchEvent};
     });
@@ -2068,7 +2114,10 @@ export class WatchQueue {
       this.audit(failure?'chat-send-failed':'chat-delivered',{name:claim.name,session:reached,
         ...(claim.sessionId?{sessionId:claim.sessionId}:{}),eventId:'event' in claim?claim.event.id:claim.eventId,
         attempt:claim.attempt,...(reason?{failure:reason}:{})});
-      if(failure&&!('replacement' in claim))this.superagents.noteChatAway(claim.name,chat.last_delivery??now,now);
+      // The message is sent again in a minute. One slip of the sender does not make the chat unreachable, and neither does one message
+      // without a receipt, which the chat may well have: a busy computer is enough for that (portal fault 219).
+      const slip=chatSenderSlip(failure)&&claim.attempt<senderSlipAttempts||chatMayHaveArrived(failure)&&claim.attempt<2;
+      if(failure&&!slip&&!('replacement' in claim))this.superagents.noteChatAway(claim.name,chat.last_delivery??now,now);
       if(!failure&&!('replacement' in claim)&&reached!==chat.session&&chat.generation===claim.generation)
         this.db.prepare('UPDATE watch_superagent_chats SET session=? WHERE name=?').run(reached,claim.name);
       if('replacement' in claim){
@@ -2078,7 +2127,12 @@ export class WatchQueue {
           .run(reason,claim.attempt,retryAt,claim.replacement);
         else this.db.prepare('DELETE FROM watch_superagent_chat_replacements WHERE id=?').run(claim.replacement);
       }else{
-        if(!failure){
+        // Said once: a message that probably arrived is not sent a third time.
+        if('over' in claim&&(!failure||claim.attempt>1&&chatMayHaveArrived(failure)))this.superagents.forgetChatTold(claim.name,claim.over.map(item=>item.seq));
+        if(!failure&&!('over' in claim)){
+          this.superagents.chatTold(claim.name,'reminders' in claim?claim.reminders.map(item=>item.event):
+            'summary' in claim?[...claim.summary.digest.decisions,...claim.summary.digest.waiting].map(item=>item.event):
+            claim.event.kind==='needs-owner'?[claim.event.id]:claim.event.kind==='escalation'&&claim.event.relatedEvent?[claim.event.relatedEvent]:[]);
           const sent='event' in claim?[{seq:claim.seq,id:claim.event.id,kind:claim.event.kind}]:'summary' in claim?claim.summary.events:[];
           if('event' in claim)this.superagents.clearResumeGap(claim.name);
           else this.superagents.postponeChatReminders(claim.name,now,'reminders' in claim);
@@ -2102,8 +2156,16 @@ export class WatchQueue {
         if(!failure&&chatSessionMissing(chat.failure))this.superagents.restartPickups(claim.name,now);
         // It is not owed the endings that were waiting for it: nobody is there to read them (public #83).
         if(chatSessionLost(reason)&&chat.generation===claim.generation)this.superagents.dropOwedEndings(claim.name,chatSessionGone,now);
+        const notices='escalations' in claim?claim.escalations??[]:'event' in claim&&claim.event.kind==='escalation'&&claim.event.superagent===claim.name?[{seq:claim.seq,id:claim.event.id}]:[];
+        // A notice without a receipt may have arrived. Sent a second time, it is not repeated any more: the hold's own reminders go on (portal fault 80).
+        if(!failure||claim.attempt>1&&chatMayHaveArrived(failure))for(const {seq,id} of notices){
+          this.db.prepare('INSERT OR IGNORE INTO watch_superagent_chat_sent(name,seq) SELECT ?,seq FROM watch_events WHERE seq=?').run(claim.name,seq);
+          const event=JSON.parse(String(this.db.prepare('SELECT body FROM watch_events WHERE seq=?').get(seq)?.body??'{}')) as Partial<WatchEvent>;
+          if(event.relatedEvent&&deadlineMissed(event.reason??null))this.superagents.remindChat(claim.name,event.relatedEvent,now);
+          if(failure)this.audit('chat-delivered',{name:claim.name,session:reached,eventId:id,attempt:claim.attempt,unconfirmed:true});
+        }
         if(chat.generation===claim.generation)this.db.prepare(`UPDATE watch_superagent_chats SET failure=?,attempts=?,retry_at=?,
-          last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
+          last_delivery=coalesce(?,last_delivery) WHERE name=?`).run(slip?chat.failure:reason,failure?claim.attempt:0,failure?retryAt:0,failure?null:now,claim.name);
       }
       this.db.prepare('UPDATE watch_superagent_chats SET lease=NULL,lease_until=0 WHERE name=?').run(claim.name);
     });

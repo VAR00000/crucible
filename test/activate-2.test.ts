@@ -182,6 +182,8 @@ test('a dashboard first start records the installed commit when an older activat
   must('merge','--ff-only',next);
   const source=fileURLToPath(new URL('../',import.meta.url));
   cpSync(join(source,'src'),join(root,'src'),{recursive:true});
+  // The dashboard reads the page's own view.js when it starts.
+  cpSync(join(source,'tools','dashboard'),join(root,'tools','dashboard'),{recursive:true});
   copyBuiltWindowsJob(root);
   // Use only this worktree's dependencies for the disposable checkout.
   rmSync(join(root,'node_modules','previous'));

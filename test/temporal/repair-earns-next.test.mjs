@@ -64,7 +64,7 @@ test('a failure that the old version has too is read before anyone repairs it, a
   assert.equal(result.verification.pass,true);
   assert.equal(developer.length,2);
   assert.equal(triages.length,1);
-  assert.match(triages[0].reason,/^Repairs wait, because the failure is in doubt\. The old version fails unit the same way/);
+  assert.match(triages[0].reason,/^This change did not cause it: the version before fails unit in the same way\./);
   assert.match(developer[1],/Add the second corner that the ticket asks for/);
 });
 
@@ -86,11 +86,61 @@ test('a limit nobody can meet costs no repair before the Orchestrator reads it, 
   assert.equal(developer.length,2,'the first work and one try with the new approach');
   assert.equal(triages.length,1);
   assert.equal(triages[0].approach,true);
-  assert.match(triages[0].reason,/^Repairs wait, because the failure is in doubt\. The old version fails unit the same way/);
+  assert.match(triages[0].reason,/^This change did not cause it: the version before fails unit in the same way\./);
   assert.match(developer[1],/different approach, which changes no requirement: Stop tuning the loop/);
-  assert.match(hold.reason,/Repairs stopped, because the same failure came back after a repair\. The old version fails unit the same way/);
+  assert.match(hold.reason,/Repairs stopped, because the same failure came back after a repair\. This change did not cause it: the version before fails unit in the same way\./);
   assert.equal(result.verification.pass,true,'the owner corrected the limit and asked for a re-check');
   assert.ok(stages(seen).some(event=>event.stage==='Decided'&&/a different approach/.test(event.detail)));
+});
+
+test('a second stop for the same failure keeps what the first one said has to be put right outside the ticket',{timeout},async t=>{
+  const outside='Repair the opening hours on main.',holds=[];
+  const {result,developer}=await triageScenario(t,{...live,decision:()=>({decision:'ask-owner',question:'Leave the old failure to another ticket?',why:'The version before fails too.',...(holds.length?{}:{outside,inRepository:true})}),
+    checkScript:root=>`if(!require('node:fs').existsSync(${JSON.stringify(join(root,'fixed'))})){console.error('the shop is closed on Sundays');process.exit(1);}`,
+    drive:async(handle,reports,root)=>{
+      const hold=reports.needs;
+      if(!hold||holds.some(item=>item.id===hold.id))return false;
+      holds.push(hold);
+      if(holds.length===1)await handle.signal('amend','Leave that failure to another ticket and go on.');
+      else{
+        writeFileSync(join(root,'fixed'),'');
+        await handle.executeUpdate('recheck',{args:[{hold:hold.id}]});
+      }
+      return true;
+    }});
+  assert.equal(holds.length,2);
+  assert.equal(holds[0].ask.outside,outside);
+  assert.equal(holds[1].kind,'recheck');
+  assert.equal(holds[1].outside,outside);
+  assert.deepEqual(holds.map(hold=>hold.inRepository??hold.ask?.inRepository),[true,true],'and that a request of its own can repair it');
+  assert.match(holds[1].reason,/This change did not cause it: the version before fails unit in the same way\./);
+  assert.equal(developer.length,2,'the Re-check repeats the checks, not the work');
+  assert.equal(result.verification.pass,true);
+});
+
+test('a later failure of the same check for another reason does not take over what the first question said',{timeout},async t=>{
+  const holds=[];
+  const {result}=await triageScenario(t,{...live,decision:()=>({decision:'ask-owner',question:'What now?',why:'It fails.',...(holds.length?{}:{outside:'Repair the opening hours on main.'})}),
+    checkScript:root=>`const fs=require('node:fs');if(!fs.existsSync(${JSON.stringify(join(root,'fixed'))})){
+      console.error(${corners}&&!fs.existsSync(${JSON.stringify(join(root,'answered'))})?'the shop is closed on Sundays':'the price list is missing');process.exit(1);}`,
+    drive:async(handle,reports,root)=>{
+      const hold=reports.needs;
+      if(!hold||holds.some(item=>item.id===hold.id))return false;
+      holds.push(hold);
+      if(holds.length===1){
+        writeFileSync(join(root,'answered'),'');
+        await handle.signal('amend','The opening hours are repaired, go on.');
+      }else{
+        writeFileSync(join(root,'fixed'),'');
+        await handle.executeUpdate('recheck',{args:[{hold:hold.id}]});
+      }
+      return true;
+    }});
+  assert.equal(holds.length,2);
+  assert.equal(holds[0].ask.outside,'Repair the opening hours on main.');
+  assert.match(holds[1].reason,/This change did not cause it: the version before fails unit in the same way\./);
+  assert.equal(holds[1].outside,undefined);
+  assert.equal(result.verification.pass,true);
 });
 
 test('a failure that only the change has stops when a repair leaves it as it was',{timeout},async t=>{

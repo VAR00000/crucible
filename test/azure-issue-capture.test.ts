@@ -1,10 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {assertTemporalIssueSources,captureDispatchedIssue,captureIssue,issueBudget,issueReviewSource,nextIssue,readDispatchedIssue} from '../src/project/issues.ts';
+import {assertTemporalIssueSources,awayTracker,captureDispatchedIssue,captureIssue,issueBudget,issueReviewSource,nextIssue,readDispatchedIssue,retainIssue} from '../src/project/issues.ts';
 import {workItemText} from '../src/project/work-item-text.ts';
 import type {Intake} from '../src/store.ts';
 
@@ -63,6 +64,37 @@ test('#933: a wrong answer, a CLI inside the project and another host are no wor
   assert.equal((issueReviewSource(wrong) as {error?:string}).error,'Azure DevOps work item could not be read.');
   assert.equal((await captureIssue(url,'inside',join(root,'inside'),[repo,root])).status,'unavailable');
   assert.equal((await captureIssue('https://evil.example/acme/Shop/_workitems/edit/12','host',join(root,'host'),repo)).status,'unavailable');
+});
+
+test('a missing sign-in is named as the cause, with the command that repairs it',async t=>{
+  const {root,repo,tools}=fixture(t);
+  const answers=(text:string)=>writeFileSync(join(tools,'az.mjs'),`process.stderr.write(${JSON.stringify(text)});process.exitCode=1;`);
+  answers("ERROR: AADSTS700082: The refresh token has expired. Run az login.");
+  assert.equal((await captureIssue(url,'expired',join(root,'expired'),repo)).error,
+    'Azure DevOps work item could not be read. The Azure CLI on the Crucible machine is not signed in, or its account or token has no access: run az login there, or renew AZURE_DEVOPS_EXT_PAT if you use one, then try again.');
+  // Planning reads what is retained from the finished read, so the cause has to survive that.
+  const retained=(issueError?:string)=>retainIssue({url,message:0},'expired',join(root,'expired'),{state:'completed',exitCode:1,issueError}).error;
+  assert.equal(retained('Azure DevOps work item could not be read. The Azure CLI on the Crucible machine is not signed in, or its account or token has no access: run az login there, or renew AZURE_DEVOPS_EXT_PAT if you use one, then try again.'),'Azure DevOps work item could not be read. The Azure CLI on the Crucible machine is not signed in, or its account or token has no access: run az login there, or renew AZURE_DEVOPS_EXT_PAT if you use one, then try again.');
+  assert.equal(retained('Anything else'),'Azure DevOps work item could not be read.');
+  // #195: without a connection the reason says so and names no sign-in, also when the CLI asks for one.
+  answers("ERROR: HTTPSConnectionPool(host='dev.azure.com', port=443): Max retries exceeded (Caused by ProxyError). Run az login.");
+  const away=await captureIssue(url,'away',join(root,'away'),repo);
+  assert.equal(away.error,"Azure DevOps work item could not be read. Azure DevOps can't be reached right now. This is not a sign-in problem: try again later.");
+  assert.equal(retained(away.error),away.error);assert.equal(awayTracker(away),'Azure DevOps');
+  assert.equal(awayTracker({url,error:'Azure DevOps work item could not be read.'}),undefined);
+  answers('ERROR: TF401232: Work item 12 does not exist.');
+  assert.equal((await captureIssue(url,'absent',join(root,'absent'),repo)).error,'Azure DevOps work item could not be read.');
+
+  const gh=join(tools,'gh.exe'),previous=process.env.GH_EXECUTABLE,said='To get started with GitHub CLI, please run:  gh auth login';
+  if(process.platform==='win32'){
+    // The GitHub CLI is a program there, never a batch file.
+    writeFileSync(join(tools,'gh.cs'),`class Gh { static int Main() { System.Console.Error.WriteLine(${JSON.stringify(said)}); return 1; } }`);
+    execFileSync(join(process.env.WINDIR!,'Microsoft.NET/Framework64/v4.0.30319/csc.exe'),['/nologo','/out:'+gh,join(tools,'gh.cs')],{windowsHide:true});
+  }else writeFileSync(gh,`#!/bin/sh\necho '${said}' >&2\nexit 1\n`,{mode:0o755});
+  process.env.GH_EXECUTABLE=gh;
+  t.after(()=>previous===undefined?delete process.env.GH_EXECUTABLE:process.env.GH_EXECUTABLE=previous);
+  assert.equal((await captureIssue('https://github.com/acme/widgets/issues/3','github',join(root,'github'),repo)).error,
+    'GitHub issue could not be read. The GitHub CLI on the Crucible machine is not signed in, or its token was refused: run gh auth login there, or renew GH_TOKEN if you use one, then try again.');
 });
 
 test('#933: a request names work items by URL for reading, on Azure DevOps Services only',()=>{

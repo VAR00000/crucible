@@ -12,7 +12,7 @@ import {processIdentity} from '../src/platform/process-identity.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 
 /** Runs the wrapper with a native journal and process double until it has recorded its result: no provider or model is invoked. */
-async function nativeRole(answer:string,end:string,observe:(root:string,directory:string)=>void){
+async function nativeRole(answer:string,end:string,observe:(root:string,directory:string)=>void,role:'developer'|'verifier'='developer'){
  const root=mkdtempSync(join(tmpdir(),'hf-native-shutdown-')),id=crypto.randomUUID();
  const directory=join(root,'invocation');mkdirSync(directory);
  const cli=join(root,'native-double.cjs');
@@ -27,7 +27,7 @@ async function nativeRole(answer:string,end:string,observe:(root:string,director
  fs.writeFileSync(path.join(dir,'events.jsonl'),events.map(([type,data])=>JSON.stringify({type,data})).join('\\n')+'\\n');
  ${end}`);
  const manifest=join(directory,'invocation.json');
- writeFileSync(manifest,JSON.stringify({id,directory,cwd:root,executable:process.execPath,args:[cli],stdin:'fixture assignment',agent:{role:'developer',name:'Developer: Repair "README.md"'},nativeCopilot:true,codebaseMemory:false,timeoutMs:0,
+ writeFileSync(manifest,JSON.stringify({id,directory,cwd:root,executable:process.execPath,args:[cli],stdin:'fixture assignment',agent:{role,name:'Developer: Repair "README.md"'},nativeCopilot:true,codebaseMemory:false,timeoutMs:0,
   instructions:captureInstructions(root)}));
  const wrapper=spawn(process.execPath,[fileURLToPath(new URL('../src/invocation-worker.ts',import.meta.url)),manifest],{
   env:{...process.env,COPILOT_HOME:join(root,'copilot'),HERDR_CORE_PATH:process.execPath,HC_TERMINAL_ID:'test-no-input'},windowsHide:true,stdio:'ignore'});
@@ -58,11 +58,13 @@ test('completed native worker stops its owned child without terminal input',()=>
 
 test('a Copilot role whose process the system ended counts as vanished; one that ends by itself keeps its failure (#1115)',async()=>{
  const partial=`['assistant.message',{content:'Reading the brief.'}]`;
- for(const [end,code,words] of [
+ for(const [end,code,words,role] of [
   ["setTimeout(()=>{if(process.platform==='win32')process.exit(-1073741819);else process.kill(process.pid,'SIGKILL');},300);",'ROLE_PROCESS_KILLED',/^Copilot CLI was ended from outside before it gave a result \((SIGKILL|0xC0000005)\)$/],
-  ['setTimeout(()=>process.exit(1),300);',undefined,/^Native worker exited before completing its assigned turn$/]] as const)
+  ['setTimeout(()=>process.exit(1),300);',undefined,/^Native worker exited before completing its assigned turn$/],
+  // A Verifier only reads, so one that ends without a verdict runs again whatever its exit code says.
+  ['setTimeout(()=>process.exit(143),300);','ROLE_PROCESS_KILLED',/^Copilot CLI ended before it gave a result \(exit code 143\)$/,'verifier']] as const)
   await nativeRole(partial,end,(_root,directory)=>{
    const result=JSON.parse(readFileSync(join(directory,'result.json'),'utf8'));
    assert.equal(result.failureCode,code);assert.match(result.failure,words);
-  });
+  },role);
 });

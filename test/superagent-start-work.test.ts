@@ -40,12 +40,15 @@ test('the start grant that admitted a request may answer its route question and 
   const request=f.store.intakes()[0]!;
   const route=reply(request.id,'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',
     {temporalAdmission:{...request.temporalAdmission,runId:'planning-run'} as Intake['temporalAdmission']});
-  const proceeded=answer(observe(route,'route'),{decision:'proceed'});
+  const said='The owner said: use JSON, with a test. Nothing else, build it.';
+  const proceeded=answer(observe(route,'route'),{decision:'proceed',reason:said});
   assert.equal(proceeded.status,0,proceeded.stderr);
   const continuation=f.store.intakes().find(item=>item.continuationOf===request.id)!;
   // The planner and the turn reader treat this reply like the owner's, so a settled plan starts at once.
   assert.deepEqual([continuation.messages.at(-1)!.content,continuation.messages.at(-1)!.superagentDecision,typeof continuation.messages.at(-1)!.superagentStart],
     ['proceed',undefined,'string']);
+  // Portal fault 220: the owner's words stood in the reason, and the planner asked again what they had answered.
+  assert.equal(continuation.messages.at(-1)!.superagentReason,said);
   // A planner that still asks for the go-ahead gets it from the same grant.
   const settled=reply(continuation.id,'Plan settled. Reply "start" to start it.',{ready:true,start:false,
     brief:{outcome:'Use JSON.',acceptance:['The response is JSON.'],dependencies:[]}});
@@ -79,7 +82,7 @@ test('a superagent can answer a planning hold again after the Orchestrator could
   f.grant();
   assert.equal(f.run(f.intake,f.name).status,0);
   const draft=f.store.createIntake(f.original.id,'Add divide(a, b).',{project:loadProject(f.config),backend:null});
-  const question='The Orchestrator could not write a case list after your answer for “Add divide(a, b)”.';
+  const question='The Orchestrator could not turn your answer for “Add divide(a, b)” into results it can check.';
   const held=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:false,start:false,
     brief:{outcome:'Add divide(a, b).',acceptance:['divide works.'],dependencies:[]},
     caseHold:{key:'goal-hold',question,exhausted:true},caseAnswers:[{identity:'goal-hold',answer:'It returns a quotient.'}],
@@ -94,11 +97,13 @@ test('a superagent can answer a planning hold again after the Orchestrator could
   writeFileSync(file,JSON.stringify({decision:'divide(6, 3) returns 2 and divide(1, 0) throws.',reason:'The owner approved.'}));
   const answered=f.run(['superagent','answer',event,file,'--json'],f.name);
   assert.equal(answered.status,0,answered.stderr);
-  assert.doesNotMatch(answered.stderr,/could not write a case list/);
+  assert.doesNotMatch(answered.stderr,/could not turn your answer/);
   // The answer reached the Orchestrator as a new planning turn (the fixture's turn reader has already consumed it).
   const sent=f.store.intakes().find(item=>item.id===held.id||item.continuationOf===held.id&&item.messages.some(message=>message.content===
     'divide(6, 3) returns 2 and divide(1, 0) throws.'));
-  assert.ok(sent?.messages.some(message=>message.role==='user'&&message.content==='divide(6, 3) returns 2 and divide(1, 0) throws.'));
+  const given=sent?.messages.find(message=>message.role==='user'&&message.content==='divide(6, 3) returns 2 and divide(1, 0) throws.');
+  // The reason goes along, but its "approved" gives no start: the planner still asks the owner to start (portal fault 220).
+  assert.deepEqual([given?.superagentReason,typeof given?.superagentDecision,given?.superagentStart],['The owner approved.','string',undefined]);
 });
 
 // #1196: `crucible submit` keeps no backend, so the answer to its acceptance question chooses the configured CLI before it stores the reply.
@@ -108,7 +113,7 @@ test('an acceptance answer to a submitted request chooses the configured CLI fir
   const {globalConfigFile}=await import('../src/platform/state-home.ts'),settings=globalConfigFile(f.state);
   mkdirSync(join(settings,'..'),{recursive:true});
   ensureTemporalRoute(f.store,loadProject(f.config));
-  const question='What observable result should count as acceptance for “Use JSON.”?';
+  const question='What must be true when “Use JSON.” is done?';
   const hold=(outcome:string)=>{
     const draft=f.store.createIntake(f.original.id,outcome,{project:loadProject(f.config),brief:{outcome,acceptance:['It works.'],dependencies:[]}});
     const held=f.store.updateIntake(draft.id,draft.revision,{ready:false,start:false,caseHold:{key:'goal-hold',question},
@@ -156,6 +161,17 @@ test('a planning turn that the changed house rules stopped fails with an event t
   const stopped=await processConsoleTurn(f.store,f.state,draft.id,new AbortController().signal,()=>{throw Error('no worker is needed');});
   assert.match(stopped.lastError,/house rules differ/);
   assert.equal(planningFailed(stopped),true);
+});
+
+test('a request that is cancelled while its planning turn is being prepared ends without an error',async t=>{
+  const f=startFixture(t);
+  ensureTemporalRoute(f.store,loadProject(f.config));
+  const {issueKeptTurn}=await import('../src/temporal/console-turn.mjs' as string);
+  const draft=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null});
+  const issuing=issueKeptTurn(f.store,f.state,draft.id,new Proxy({},{get(){throw Error('nothing is issued');}}),'queue');
+  f.store.updateIntake(draft.id,draft.revision,{pending:false,withdrawn:{at:new Date().toISOString(),by:'owner'},dashboardDismissedAt:new Date().toISOString()});
+  const turn=await issuing;
+  assert.deepEqual([turn.pending,turn.withdrawn?.by,turn.temporalTurnInvocation],[false,'owner',undefined]);
 });
 
 // #837: the start grant's go-ahead admits delivery itself; a failed admission is reported, and a retry admits it.
@@ -350,39 +366,64 @@ test('a settled plan started with delegated owner authority is attributed to the
 });
 
 // Live run, day 6: "Only plan this, do not start it: I will start it myself" was started by the superagent once the plan had settled.
-test('a plan the owner kept back is not started by a superagent\'s answer, only on the owner\'s word (#1125)',t=>{
+test('a plan the owner kept back is started only on the owner\'s word, which a superagent with owner authority passes on as its answer (#1125, portal fault 211)',t=>{
   const f=startFixture(t);
-  const granted=f.run(['superagent','permissions',f.name,'--grant','owner','--project','sample']);
-  assert.equal(granted.status,0,granted.stderr);
-  const draft=f.store.createIntake(f.original.id,'Use YAML. Only plan this, do not start it.',{project:loadProject(f.config),backend:null});
-  const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,planOnly:true,
-    brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
-    messages:[...draft.messages,{role:'assistant',content:'Plan ready, not started.',ownerPending:true}]});
-  const index=plan.messages.length-1;
-  f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'kept',stable:true,
-    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
-    event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
-  const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
-  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
-  const brief=JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
-  assert.ok(!brief.commands.some((command:string)=>command.startsWith('crucible superagent answer ')),JSON.stringify(brief.commands));
-  assert.match(brief.ruling,new RegExp(`kept its start.*crucible delegate ${plan.id} ${plan.revision} --as ${f.name}`));
-  const file=join(f.state,'start.json');
-  writeFileSync(file,JSON.stringify({decision:'start',reason:'The goal it waited for is delivered.'}));
-  const refused=f.run(['superagent','answer',event,file,'--json'],f.name);
-  assert.equal(refused.status,1,refused.stdout);
-  assert.match(refused.stderr,/The owner asked for this plan only and kept its start/);
-  assert.deepEqual([f.store.intake(plan.id).messages.length,f.store.intake(plan.id).start],[plan.messages.length,false]);
-  // The same words sent as a reply under owner authority do not start it either.
+  const own=(...projects:string[])=>f.queue.superagents.setPermissionsAndOwnerProjects(f.name,['answer'],[],projects,Date.now());
+  own('sample');
+  ensureTemporalRoute(f.store,loadProject(f.config));
+  const kept=()=>{
+    const draft=f.store.createIntake(f.original.id,'Use YAML. Only plan this, do not start it.',{project:loadProject(f.config),backend:null});
+    const plan=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,start:false,planOnly:true,
+      brief:{outcome:'Use YAML.',acceptance:['The response is YAML.'],dependencies:[]},
+      messages:[...draft.messages,{role:'assistant',content:'Plan ready, not started.',ownerPending:true}]});
+    const index=plan.messages.length-1;
+    f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:plan.id,stable:true,
+      holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+      event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
+    const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
+    assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+    return {plan,event};
+  };
+  const {plan,event}=kept();
+  const brief=()=>JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout);
+  const answers=()=>brief().commands.some((command:string)=>command.startsWith('crucible superagent answer '));
+  assert.ok(answers());
+  assert.match(brief().ruling,new RegExp(`kept its start.*"decision":"start".*crucible delegate ${plan.id} ${plan.revision} --as ${f.name}.*waits under Drafts`));
+  const answer=(id:string,decision:string)=>{
+    const file=join(f.state,'answer.json');
+    writeFileSync(file,JSON.stringify({decision,reason:'The owner said: start the delivery as planned.'}));
+    return f.run(['superagent','answer',id,file,'--json'],f.name);
+  };
+  const unchanged=()=>assert.deepEqual([f.store.intake(plan.id).messages.length,f.store.intake(plan.id).start],[plan.messages.length,false]);
+  // Any other answer leaves the plan as it is, and so does a reply that is no answer to the hold.
+  const other=answer(event,'Proceed with JSON instead.');
+  assert.equal(other.status,1,other.stdout);
+  assert.match(other.stderr,/The owner asked for this plan only and kept its start/);
+  unchanged();
   const words=join(f.state,'start.txt');
   writeFileSync(words,'start');
   const replied=f.run(['intake',f.config,words,plan.id],f.name);
   assert.equal(replied.status,1,replied.stdout);
   assert.match(replied.stderr,/The owner asked for this plan only and kept its start/);
-  assert.equal(f.store.intake(plan.id).revision,plan.revision);
-  // The person told the chat to start it.
-  const started=f.run(['delegate',plan.id,String(plan.revision)],f.name);
+  // Without owner authority the answer starts nothing, and the refusal names the command.
+  own();
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  assert.ok(!answers());
+  const refused=answer(event,'start');
+  assert.equal(refused.status,1,refused.stdout);
+  assert.match(refused.stderr,new RegExp(`An answer does not start it.*crucible delegate ${plan.id} ${plan.revision} --as ${f.name}`));
+  unchanged();
+  // With it, "start" starts the plan at once, as the command does, and the hold is answered.
+  own('sample');
+  assert.equal(f.run(['superagent','claim',event],f.name).status,0);
+  const started=answer(event,'start');
   assert.equal(started.status,0,started.stderr);
+  assert.equal(readFileSync(f.delegations,'utf8').trim(),plan.id);
+  assert.equal(JSON.parse(f.run(['superagent','brief',event,'--json'],f.name).stdout).handled,true);
+  assert.ok(f.queue.superagents.log().some(row=>row.superagent===f.name&&row.authority==='owner'&&row.event===event));
+  // The command goes on working as well.
+  const second=kept(),delegated=f.run(['delegate',second.plan.id,String(second.plan.revision)],f.name);
+  assert.equal(delegated.status,0,delegated.stderr);
 });
 
 // #826 (public #37 comment): the owner can delegate owner authority to a named identity, per project or for every project.
@@ -483,11 +524,14 @@ test('feature delivery follows an approved branch across intake, submit and publ
   await assert.rejects(git.target(first),/direct branch|symbolic/i);
   f.git('update-ref','--no-deref','refs/heads/main',base);
   await git.publish(first,candidate,base);
+  // Each submit is other work: a repeat of a waiting request is refused.
+  writeFileSync(f.brief,JSON.stringify({outcome:'Use YAML.',acceptance:['YAML is used.']}));
   const second=admit(f.submit,'feature/json');
   assert.equal(await git.target(second),candidate);
   assert.equal(f.store.project('sample').target,'main');
   assert.equal(await git.target(main),base);
   assert.deepEqual(f.queue.superagents.get(f.name).startGrants,[grant]);
+  writeFileSync(f.brief,JSON.stringify({outcome:'Use TOML.',acceptance:['TOML is used.']}));
   const normal=f.run(f.submit,f.name);
   assert.equal(normal.status,0,normal.stderr);
   assert.equal(f.store.intakes().at(-1)!.temporalProject?.target,'main');
@@ -549,6 +593,7 @@ test('feature delivery keeps a branch behind the integration tip at its fork poi
   writeFileSync(join(f.repo,'ARCHITECTURE.md'),'New invariants');
   f.git('add','ARCHITECTURE.md');
   f.git('commit','-m','Main changes policy');
+  writeFileSync(f.brief,JSON.stringify({outcome:'Use YAML.',acceptance:['YAML is used.']}));
   f.refuse([...f.submit,'--delivery-branch','feature/behind'],/main changed ARCHITECTURE\.md since feature\/behind forked from it\. Merge main into feature\/behind/);
 });
 

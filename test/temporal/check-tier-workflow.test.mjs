@@ -19,7 +19,7 @@ async function scenario(t,mode){
   const fixtureFailure=mode.startsWith('integration fixture');
   const review={base:'base',invocation:{...owner,id:'review',directory:'review'},repair:true,deliver:true,concurrentDelivery:true,
     project:{checks:[{name:'full',tier:'full'},{name:'unit'}],
-      maxRepairRounds:mode.endsWith('deadline')||mode==='missing step'||fixtureFailure?2:mode==='conflict'?1:0}};
+      maxRepairRounds:mode.endsWith('deadline')||mode==='missing step'||fixtureFailure?2:mode==='conflict'?1:0},...(mode==='conflict'?{livePatches:['conflict-names-its-change']}:{})};
   const args=[owner,[],review,undefined,false,{instructions:[],applied:0},false,true];
   const encode=value=>codec.toPayload(value),decode=payload=>codec.fromPayload(payload);
   let seconds=1;
@@ -38,9 +38,9 @@ async function scenario(t,mode){
     acquireDispatchSlot:()=>({admitted:true}),
     releaseDispatchSlot:()=>{},
     executeInvocation:spec=>{
-      if((mode==='missing step'||fixtureFailure)&&spec.id==='owner-repair-1'){
+      if((mode==='missing step'||mode==='conflict'||fixtureFailure)&&spec.id==='owner-repair-1'){
         repairInput=spec.stdin;
-        candidate='repaired';
+        if(mode!=='conflict')candidate='repaired';
       }
       return {state:'completed',exitCode:0,directory:spec.directory};
     },
@@ -58,6 +58,7 @@ async function scenario(t,mode){
     readVerification:spec=>({candidate,base,pass:true,status:'passed',directory:spec.directory,evidence:[],findings:[]}),
     canReuseCheck:()=>true,
     prepareSourceReconciliation:()=>({...owner,id:'reconcile'}),
+    describeTargetConflict:(_cwd,target)=>`main already has "Add count" (commit ${target}).`,
     prepareReconciledReview:()=>undefined,
     changedFailedCheckInputs:()=>mode==='integration fixture restored',
     deliverCandidate:()=>{
@@ -136,7 +137,8 @@ async function scenario(t,mode){
 
 test('a publication recheck rejection retains its findings at the repair cap',async t=>{
   const result=await scenario(t,'recheck');
-  assert.match(result.verification.findings.join(' '),/Stopped after 0 repair rounds.*fresh test failed/s);
+  assert.match(result.verification.findings.join(' '),/fresh test failed/s);
+  assert.doesNotMatch(result.verification.findings.join(' '),/repair rounds?/,'there was no repair to count');
   assert.equal(result.delivery,undefined);
 });
 
@@ -182,6 +184,7 @@ test('a merge conflict with the moved target is a merge repair, never a Verifier
   assert.ok(stages.includes('Merge conflict'),stages.join(', '));
   assert.ok(!stages.includes('Rejected'),'no review ran, so nothing was rejected: '+stages.join(', '));
   assert.match(result.lifecycle.find(event=>event.stage==='Merge conflict').detail,/Reconcile the candidate with the current target/);
+  assert.match(result.repairInput,/main already has .*Add count.*commit new-base/,'the Developer and a later question know the delivered change');
 });
 test('a candidate deadline wait uses the position and identity within the full gate',async t=>{
   const event=await scenario(t,'deadline');

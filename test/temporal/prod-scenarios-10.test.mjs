@@ -473,6 +473,8 @@ test('prod scenario: a start refused for an unresolved goal dependency waits on 
     // Request B: the superagent answers the route question; the Orchestrator settles a plan that depends on A and starts.
     await s.owner(['superagent','permissions',s.name,'--grant','start','--project','sample']);
     s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
+    // The same words would be refused as a repeat of the running goal.
+    writeFileSync(s.request,'Then use JSON in the export too.');
     await s.superagent(['intake',s.config,s.request,'--json']);
     const request=s.store.intakes().find(item=>item.id!==running.id);
     await s.poll();

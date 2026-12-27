@@ -12,7 +12,8 @@ import {dashboardFixturePort} from './dashboard-fixtures.ts';
 import {FactoryStore} from '../src/store.ts';
 import {CostLedger,costLedgerFile,normalizedCostState} from '../src/checks/cost-budget.ts';
 import type {GoalView} from '../src/dashboard/dashboard-model.ts';
-import {prepareUsage,previousUsage,usageDates,usageQuery,usageReport,usageSelection,usageSignals,usageSlots,type UsageRow} from '../src/dashboard/dashboard-usage.ts';
+import {queueRow} from '../tools/dashboard/view.js';
+import {prepareUsage,quantile,previousUsage,ticketUsage,usageDates,usageQuery,usageReport,usageSelection,usageSignals,usageSlots,type UsageRow} from '../src/dashboard/dashboard-usage.ts';
 import {parseUsageReport,resolveUsageReport,usageHistoryStart} from '../src/checks/usage-report.ts';
 import {keepPlannedSizes,validateIntakeReply} from '../src/work/planning.ts';
 
@@ -42,11 +43,12 @@ const at=(day:number,time='00:00')=>`2026-12-${String(day).padStart(2,'0')}T${ti
 /** One recorded run of ticket "a", with what a test changes. */
 const row=(extra:Partial<UsageRow>={}):UsageRow=>({day:'2026-12-10',project:'p',goal:'g',ticket:'a',role:'developer',model:'one',provider:'claude',effort:'high',activity:'Implementation',invocation:'run',round:0,
   startedAt:at(10,'01:00'),finishedAt:at(10,'01:10'),workedMs:undefined,resumedAt:undefined,interrupted:undefined,parallel:undefined,unpriced:false,tokens:200,usd:1,input:100,cached:60,writes:20,output:20,
-  usageStatus:'complete',costStatus:'complete',running:false,...extra});
+  reads:undefined,usageStatus:'complete',costStatus:'complete',running:false,...extra});
 /** A goal with ticket "a", with what a test changes on the ticket. */
 const goal=(extra:Record<string,unknown>={},id='g')=>({id,project:'p',title:'Goal '+id,outcomes:[{key:'a',title:'Ticket',state:'delivered',step:'Delivered',rounds:0,plannedSize:'M',repairs:[],
   dispatchedAt:at(10,'00:55'),deliveredAt:at(10,'02:00'),reviews:[{review:1,summary:'',by:'Verifier',pass:true,at:at(10,'01:10'),end:at(10,'01:20')}],pipeline:[],...extra}]}) as unknown as GoalView;
-const prepare=(rows:UsageRow[],goals:GoalView[]=[],now=Date.parse(at(10,'12:00')))=>prepareUsage(rows,{running:[],needsYou:[],history:goals},now);
+const word=(goal:GoalView,outcome:GoalView['outcomes'][number])=>queueRow(goal,outcome).status;
+const prepare=(rows:UsageRow[],goals:GoalView[]=[],now=Date.parse(at(10,'12:00')))=>prepareUsage(rows,{running:[],needsYou:[],history:goals},now,word);
 const span:[string,string]=['2026-12-10','2026-12-10'];
 const settings={historyDays:0,comparisonDays:60,minimumSamples:8,outlierMultiple:2,verificationShare:.55};
 /** The report of a query as the page asks for it. */
@@ -71,7 +73,7 @@ test('period totals count each use on its day, and a delivered ticket keeps its 
 test('a delivered ticket stays delivered when its issue is run again, and a repeated goal counts once',()=>{
   const issue={ticket:{label:'#7',url:'https://example.invalid/issues/7',title:'Ticket'}};
   const first=goal(issue),again=goal({...issue,state:'stopped',step:'Stopped',deliveredAt:undefined},'later');
-  const prepared=prepareUsage([row(),row({goal:'later',invocation:'later',tokens:50})],{running:[],needsYou:[again],history:[again,first,first]},Date.parse(at(10,'12:00')));
+  const prepared=prepareUsage([row(),row({goal:'later',invocation:'later',tokens:50})],{running:[],needsYou:[again],history:[again,first,first]},Date.parse(at(10,'12:00')),word);
   const {delivered,effective,direct}=usageSelection(prepared,span);
   assert.deepEqual([delivered.map(ticket=>ticket.goal),effective,direct],[['g'],250,200]);
   assert.deepEqual(prepared.rows.map(entry=>entry.status),['Delivered','Stopped']);
@@ -89,6 +91,30 @@ test('unknown, unpriced and running use is never shown as zero or as a full tota
   assert.equal(usageSelection(prepare([row({usageStatus:'partly unknown'})],[goal()]),span).delivered[0]!.tokens,null,'an incomplete ticket is left out of direct averages');
 });
 
+test('a ticket has the status in Usage that every other page shows, and a ready report is no stop',()=>{
+  const states:Record<string,unknown>[]=[{state:'delivered',step:'Superseded'},{state:'delivered',step:'Delivered'},{state:'delivered',step:'Delivered (landed by hand)'},
+    {state:'delivered',step:'Delivered (not verified)'},{state:'stopped',step:'Report ready'},{state:'stopped',step:'Cancelled'},{state:'stopped',step:'Stopped'},
+    {state:'finished',step:'No change'},{state:'running',step:'Developer'},{state:'waiting',step:'Paused'},{state:'waiting',step:'Waiting for the provider limit'},
+    {state:'waiting',step:'Waiting for your decision',needsYou:true},{state:'blocked',step:'Blocked'},{state:'blocked',step:'Crucible fault'},{state:'queued',step:'Queued'},{state:'held',step:'Not started'}];
+  const seen=states.map(extra=>{
+    const goals=[goal(extra)],prepared=prepare([row()],goals),status=prepared.rows[0]!.status;
+    assert.equal(status,queueRow(goals[0]!,goals[0]!.outcomes[0]!).status,JSON.stringify(extra));
+    return status;
+  });
+  for(const name of ['Superseded','Report ready','Paused','Blocked','Delivered'])assert.ok(seen.includes(name),name+': '+seen);
+  assert.ok(seen.some(name=>/you/.test(name)),seen.join(', '));
+  const titles=(extra:Record<string,unknown>)=>usageSignals(prepare([row()],[goal(extra)]),prepare([row()],[goal(extra)]).rows,settings).map(signal=>signal.title);
+  assert.ok(titles({state:'stopped',step:'Stopped'}).includes('Stopped without delivery'));
+  assert.ok(!titles({state:'stopped',step:'Report ready'}).includes('Stopped without delivery'));
+});
+
+test('a median of two values is between them, and the slowest stays one that happened',()=>{
+  assert.equal(quantile([540,60]),300);
+  assert.equal(quantile([3,1,2,null]),2);
+  assert.equal(quantile([60,540],.95),540);
+  assert.equal(quantile([null]),null);
+});
+
 test('a first pass, a first verification, a repeated review and a run’s outcome come from recorded verdicts',()=>{
   const verdict=(by:string,pass:boolean,from:string,to:string)=>({by,pass,at:at(10,from),end:at(10,to)});
   const failed=goal({rounds:1,reviews:[verdict('Checks',false,'01:10','01:12'),verdict('Verifier',true,'01:30','01:40')]});
@@ -102,6 +128,42 @@ test('a first pass, a first verification, a repeated review and a run’s outcom
     ['Implementation','Completed'],['Implementation','Unknown'],['Implementation','Running']]);
   assert.equal(prepare([review('check-repair','01:30','01:39',{round:1})],[failed]).rows[0]!.activity,'Verification','a repair of a failed check is not an earlier review');
   assert.equal(usageSelection(prepare([row()],[goal({reviews:[]})]),span).first,null,'no recorded review, no claim');
+});
+
+test('a ticket with nothing recorded reads as unknown, not as free, and as zero only beside its goal’s recorded work',()=>{
+  const used=(rows:UsageRow[])=>{const {direct,shared}=ticketUsage(prepare(rows,[goal()]),'g','a');return [direct.tokens,direct.usd,shared.tokens,shared.usd];};
+  assert.deepEqual(used([]),[null,null,null,null]);
+  assert.deepEqual(used([row({ticket:undefined})]),[0,0,200,1]);
+  assert.deepEqual(used([row()]),[200,1,0,0]);
+});
+
+test('a total that misses some use says so wherever it is given',()=>{
+  const lost=row({invocation:'lost',role:'verifier',usageStatus:'unknown',costStatus:'unknown',tokens:null,usd:null});
+  type Part={value:number|null;partial:boolean};
+  const body=tab<{ring:(Part&{name:string})[];activity:Part[];trend:{keys:(Part&{floors:boolean[]})[]};hours:{cells:Part[]};cards:{priorPartial:{tokens:boolean;usd:boolean}};signals:{partial:boolean}[]}>(
+    ask(prepare([row(),lost,row({day:'2026-12-09',startedAt:at(9,'01:00'),finishedAt:at(9,'01:10'),usageStatus:'partly unknown',invocation:'before'})])));
+  assert.deepEqual(body.ring.map(({name,partial})=>[name,partial]),[['developer',false],['verifier',true]]);
+  assert.ok(body.activity.some(entry=>entry.partial)&&body.trend.keys.some(key=>key.partial&&key.floors.includes(true)));
+  assert.deepEqual([body.hours.cells.map(cell=>cell.partial),body.cards.priorPartial],[[true],{tokens:true,usd:false,minutes:false}]);
+});
+
+test('a stream of the usage flow that misses some use says so',()=>{
+  const {flow}=tab<{flow:{partial:boolean}[]}>(ask(prepare([row({usageStatus:'partly unknown'})])));
+  assert.deepEqual(flow.map(stream=>stream.partial),[true]);
+});
+
+test('hours tell a period without start times from one without a measured value',()=>{
+  const hours=(extra:Partial<UsageRow>)=>tab<{hours:{timed:boolean;cells:unknown[]}}>(ask(prepare([row(extra)]))).hours;
+  const unmeasured=hours({tokens:null,usageStatus:'unknown'});
+  assert.deepEqual([unmeasured.timed,unmeasured.cells],[true,[]]);
+  assert.equal(hours({startedAt:undefined,finishedAt:undefined}).timed,false);
+});
+
+test('projects stand in the order of the measure that is shown',()=>{
+  const prepared=prepare([row({tokens:900,usd:1}),row({project:'q',goal:'h',invocation:'q',tokens:100,usd:5,finishedAt:at(10,'03:00')}),
+    row({project:'r',goal:'i',invocation:'r',tokens:500,usd:3,finishedAt:at(10,'02:00')})]);
+  const order=(metric:string)=>tab<{projects:{id:string}[]}>(ask(prepared,{metric})).projects.map(({id})=>id).join('');
+  assert.deepEqual([order('tokens'),order('usd'),order('minutes')],['prq','qrp','qrp']);
 });
 
 test('elapsed time, agent time, tests, waiting and side by side agents stay apart',()=>{
@@ -320,7 +382,31 @@ test('a run has one row for each model it used, and the final review of a goal b
   assert.deepEqual([lost!.usageStatus,lost!.costStatus,none.length],['partly unknown','partly unknown',0],'a turn that reported nothing has a cost too');
   const rows=ledger.usagePage(state,undefined).rows.slice(0,3);
   assert.deepEqual(rows.map(({model,ticket,activity,tokens,input,usageStatus})=>[model,ticket,activity,tokens,input,usageStatus]),
-    [['two','a','Verification',390,300,'complete'],['one','a','Verification',390,300,'complete'],['unknown',undefined,'Final review',11,10,'partly unknown']]);
+    [['two','a','Verification',330,300,'complete'],['one','a','Verification',330,300,'complete'],['unknown',undefined,'Final review',11,10,'partly unknown']]);
+});
+
+test('what a run read has three parts for every provider, counted once, and an unreported cache is no zero',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-usage-cache-')),ledger=new CostLedger(join(state,'report.sqlite'));
+  t.after(()=>{ledger.close();rmSync(state,{recursive:true,force:true});});
+  const scope={state,project:'p',goal:'g',repository:'/r',role:'developer' as const,ticket:'a'};
+  const add=(id:string,provider:'codex'|'copilot'|'claude',samples:Parameters<CostLedger['record']>[5])=>ledger.record(id,scope,provider,{},at(10,'01:00'),samples,undefined,undefined,true);
+  // The same request as each provider reports it: 100 new, 60 from the cache, 20 written to it, 10 answered.
+  add('claude','claude',[{input:100,cached:60,cacheCreation:20,output:10,model:'m'}]);
+  add('copilot','copilot',[{input:180,cached:60,cacheCreation:20,output:10,model:'m'}]);
+  add('codex','codex',[{input:180,cached:60,output:10,model:'m'}]);
+  add('no writes','copilot',[{input:180,cached:60,output:10,model:'m'}]);
+  add('one silent','copilot',[{input:100,cached:80,cacheCreation:0,output:1,model:'m'},{input:100,output:1,model:'m'}]);
+  add('silent','copilot',[{input:100,output:1,model:'m'}]);
+  add('impossible','codex',[{input:10,cached:60,output:1,model:'m'}]);
+  const price={input:1e6,output:1e6,cached:1e5,cacheCreation:2e6},rows=ledger.usagePage(state,{claude:{m:price},copilot:{m:price},codex:{m:price}}).rows;
+  const seen=(index:number)=>[rows[index]!.tokens,rows[index]!.usd,rows[index]!.reads];
+  const parts={cached:60,writes:20,fresh:100,partial:false};
+  assert.deepEqual(seen(0),[190,156,parts]);
+  assert.deepEqual(seen(1),[190,156,parts],'Copilot counts its cache inside the input');
+  assert.deepEqual(seen(2),[190,136,{...parts,writes:0,fresh:120}]);
+  assert.deepEqual([rows[3]!.reads,rows[3]!.costStatus],[{...parts,writes:0,fresh:120},'partly unknown'],'writes that Copilot left out are in the new input');
+  assert.deepEqual(rows[4]!.reads,{cached:80,writes:0,fresh:20,partial:true},'the silent request changes no share');
+  assert.deepEqual([rows[5]!.reads,rows[6]!.reads],[undefined,undefined]);
 });
 
 test('usageReport settings are checked, and a broken file keeps the defaults',t=>{
@@ -344,4 +430,26 @@ test('a step whose use nobody measured is a gap in the trend, one without use is
   assert.equal(values.filter(value=>value===null).length,1);
   assert.equal(values.reduce<number>((sum,value)=>sum+(value??0),0),300);
   assert.ok(values.includes(0));
+});
+
+test('the share from the cache leaves out what nobody reported, and says so (#1234)',()=>{
+  type From={share:number|null;partial:boolean;none:boolean};
+  type Cache={cache:From&{shares:From[];keys:{name:string;value:number|null;values:(number|null)[]}[]}};
+  const reads=(cached:number,writes:number,fresh:number,partial=false)=>({reads:{cached,writes,fresh,partial}});
+  const cache=(rows:UsageRow[],query={})=>tab<Cache>(ask(prepare(rows),query)).cache,known=row(reads(60,20,100));
+  assert.deepEqual(Object.fromEntries(cache([known]).keys.map(({name,value})=>[name,value])),{fresh:100,writes:20,cached:60});
+  assert.deepEqual([cache([known]).share,cache([known]).partial],[60/180,false]);
+  const silent=row({invocation:'silent',startedAt:at(10,'07:00'),finishedAt:at(10,'07:10')});
+  const mixed=cache([known,silent]);
+  assert.deepEqual([mixed.share,mixed.partial],[60/180,true]);
+  assert.equal(mixed.keys[0]!.values.filter(value=>value===null).length,1,'the hour of the silent run is a gap');
+  assert.deepEqual(mixed.shares.filter(step=>!step.none).map(({share,partial})=>[share,partial]),[[60/180,false],[null,true]]);
+  assert.equal(cache([row(reads(80,0,20,true))]).partial,true,'one request of the run kept it to itself');
+  assert.equal(cache([row({...reads(1,0,1),running:true,finishedAt:undefined})]).shares.find(step=>step.share!=null)!.partial,true);
+  assert.deepEqual([cache([silent]).share,cache([silent]).none],[null,false]);
+  assert.equal(cache([row(reads(0,0,100))]).share,0,'nothing from the cache is a known zero');
+  const nobody=cache([known],{role:'triage'});
+  assert.deepEqual([nobody.none,nobody.keys.map(({value})=>value)],[true,[0,0,0]],'no run is not an unreported one');
+  const {breakdown}=tab<{breakdown:{rows:{name:string;from:From}[]}}>(ask(prepare([known,row({...reads(60,0,40),role:'verifier',invocation:'review'})]),{tab:'Agents'}));
+  assert.deepEqual(Object.fromEntries(breakdown.rows.map(({name,from})=>[name,from.share])),{developer:60/180,verifier:.6});
 });

@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {dirname,join,relative} from 'node:path';
 import {contentHash,describeCheckChanges,listChecks,type ProjectStartGrant,type StartCheckPolicy} from '../checks/start-check-policy.ts';
 import {captureArchitectureRules,type ArchitectureRuleSnapshot} from '../checks/architecture.ts';
@@ -9,6 +9,7 @@ import {findCliExecutable} from '../platform/cli-runtime.ts';
 import {resolveAdmissionBackend} from '../agents/backend-startup.ts';
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {containsDashboardOwnerKey} from '../platform/dashboard-auth.ts';
+import {SuperagentDecisionRefused} from '../contracts/superagent-decision.ts';
 import {captureInstructions} from '../contracts/engineering-skills.ts';
 import {canonicalPath,samePath} from '../platform/path-identity.ts';
 import {localProjectGit} from '../project/project-setup-findings.ts';
@@ -16,6 +17,10 @@ import {loadProject,type Project} from '../project/project.ts';
 import {nativeOwnerTokens} from '../platform/report-output.ts';
 import {ProjectFolderMismatch,unknownProject} from '../state/project-identity.ts';
 import {FactoryStore,type Intake} from '../store.ts';
+import {withoutCaseBlocks} from '../contracts/case-blocks.ts';
+import {shortTitle} from '../work/ticket-status.ts';
+import {waitsUnstarted} from '../work/intake-workflow.ts';
+import {ticketLabel,type TicketHolder} from '../work/tickets.ts';
 import {allProjects,containsSuperagentToken,type SuperagentActor,type SuperagentQueue} from './superagent-queue.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
 import {projectTracker} from '../project/tracker.ts';
@@ -37,10 +42,12 @@ function snapshot({project,permissions}:ProjectAdmission,backend:BackendSelectio
   const {configuration,commands}=backend;
   const roles=configuration?{...configuration.roles,...triageBindings(configuration)}:undefined;
   const checkPolicy=startCheckPolicy(project);
+  const approved={configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands};
+  const {policy:_,...rest}=approved,parts=Object.entries({...policy,...rest}).filter(([,value])=>value!==undefined);
   return {project:id,repo:canonicalPath(repo),target,
     checksHash:contentHash(checkPolicy),checkPolicy,
     checksSettings:contentHash({cleanChecks:cleanChecks!==false,timeout:check,checkBudget}),...(bootstrap?{bootstrap:true as const}:{}),
-    permissionsHash:contentHash({configFile:canonicalPath(configFile!),policy,roleTimeouts,rules,yolo,network,approvalWaitMinutes,roles,commands})};
+    permissionsHash:contentHash(approved),permissionParts:Object.fromEntries(parts.map(([key,value])=>[key,contentHash(value)]))};
 }
 
 /**
@@ -218,11 +225,20 @@ function checkChangeLines(state:string,grant:ProjectStartGrant,captured:ProjectS
   return describeCheckChanges(approved,captured.checkPolicy);
 }
 
-/** The stale grant's changes as one sentence part: `checks (lint added (npm run lint); timeout 600 -> 900)`. */
-export const staleChangeText=(changes:string[],checkChanges?:string[])=>
-  changes.map(change=>change==='checks'&&checkChanges?.length?`checks (${checkChanges.join('; ')})`:change).join(', ');
+const partNames:Record<string,string>={configFile:'place of the project file',roleTimeouts:'time limits',rules:'architecture rule files',yolo:'yolo',network:'allowed hosts',
+  approvalWaitMinutes:'approval wait',roles:'agents and models',commands:'place of the agent programs',costBudgets:'cost budget'};
+/** Which approved things "worker permissions" stands for here: any project setting besides the checks is among them. */
+function permissionChangeNames(grant:ProjectStartGrant,captured:ProjectStartGrant):string[]{
+  const old=grant.permissionParts,now=captured.permissionParts;
+  return old&&now?[...new Set([...Object.keys(old),...Object.keys(now)])].filter(key=>old[key]!==now[key]).map(key=>partNames[key]??key):[];
+}
 
-export type StartGrantFreshness={changes:string[];checkChanges?:string[];fix:string}|{unverified:string;deferred?:true}|undefined;
+/** The stale grant's changes as one sentence part: `checks (lint added (npm run lint); timeout 600 -> 900), worker permissions (cost budget)`. */
+export const staleChangeText=(changes:string[],checkChanges?:string[],permissionChanges?:string[])=>
+  changes.map(change=>change==='checks'&&checkChanges?.length?`checks (${checkChanges.join('; ')})`
+    :change==='worker permissions'&&permissionChanges?.length?`worker permissions (${permissionChanges.join(', ')})`:change).join(', ');
+
+export type StartGrantFreshness={changes:string[];checkChanges?:string[];/** What "worker permissions" stands for, when the grant recorded it. */permissionChanges?:string[];fix:string}|{unverified:string;deferred?:true}|undefined;
 
 /**
  * Compares a start grant with the project as the next intake will see it. Returns undefined when the grant still holds,
@@ -243,7 +259,8 @@ export async function startGrantFreshness(state:string,name:string,grant:Project
       const captured=(await captureStartPolicy(store,state,registered,file,{inspect})).grant;
       const changes=grantChanges(grant,captured,carriesBootstrapChecks(store,grant,captured));
       const checkChanges=changes.includes('checks')?checkChangeLines(state,grant,captured,registered,file):undefined;
-      return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
+      const permissionChanges=changes.includes('worker permissions')?permissionChangeNames(grant,captured):[];
+      return changes.length?{changes,...(checkChanges?.length?{checkChanges}:{}),...(permissionChanges.length?{permissionChanges}:{}),fix:`After reviewing the project configuration, the owner can re-approve with ${approvalCommand(state,name,grant.project)}`+selfApprovalHint(state,name,grant.project)}:undefined;
     }catch(error){
       if(error instanceof ProjectRegistrationMoved)return {changes:error.changes,fix:moveGuidance(store,state,name,error,file)};
       throw error;
@@ -300,9 +317,10 @@ function requireStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,p
 function assertStartGrant(queue:WatchQueue,state:string,actor:SuperagentActor,captured:ProjectStartGrant){
   const grant=requireStartGrant(queue,state,actor,captured.project);
   const changes=grantChanges(grant,captured);
-  const checkChanges=changes.includes('checks')&&grant.checkPolicy&&captured.checkPolicy?describeCheckChanges(grant.checkPolicy,captured.checkPolicy):undefined;
+  const named=[...changes.includes('checks')&&grant.checkPolicy&&captured.checkPolicy?describeCheckChanges(grant.checkPolicy,captured.checkPolicy):[],
+    ...changes.includes('worker permissions')?permissionChangeNames(grant,captured):[]];
   if(changes.length)throw new SuperagentStartRefused(
-    `${changes.join(' and ')} changed${checkChanges?.length?` (${checkChanges.join('; ')})`:''} for project ${captured.project}. After reviewing the project configuration, `+
+    `${changes.join(' and ')} changed${named.length?` (${named.join('; ')})`:''} for project ${captured.project}. After reviewing the project configuration, `+
     `the owner can re-approve with ${approvalCommand(state,actor.name,captured.project)}`);
 }
 
@@ -370,6 +388,54 @@ export function retrySuperagentStart(state:string,captured:Awaited<ReturnType<ty
   }finally{queue.close();}
 }
 
+/** The request's title as the dashboard shows it, without a first line that only names the project. */
+export const requestTitle=({brief,messages,retryFrom}:Pick<Intake,'brief'|'messages'|'retryFrom'>)=>
+  shortTitle(withoutProjectLine(withoutCaseBlocks(brief?.outcome??retryFrom?.title??messages.find(message=>message.role==='user')?.content??'')),Infinity);
+const withoutProjectLine=(text:string)=>text.trim().replace(/^project:[^\n]*\n\s*/i,'');
+const sameWords=(text:string)=>text.replace(/`/g,'').replace(/\s+/g,' ').trim().replace(/[.!?]+$/,'').toLowerCase();
+
+const quotedTitle=(intake:Intake)=>{const title=requestTitle(intake);return `"${title.length>120?title.slice(0,119)+'…':title}"`;};
+const standing=(intake:Intake)=>intake.temporalAdmission?'runs':intake.pending?'is being planned':'waits';
+
+/** The exact command that answers what an open request asks, or the one that shows its status when it only runs. Without `name` it is the owner's. */
+export function goOnWith(state:string,intake:Intake,name?:string):string{
+  const as=name?` --as ${name}`:'',queue=existsSync(join(state,'watcher','queue.sqlite'))||name?new WatchQueue(state,{busyMs:750}):undefined;
+  try{
+    const hold=queue?.superagents.answerableHold(name,intake.id);
+    if(hold)return `If the owner's words answer it, run crucible superagent ${name?`claim ${hold.id}${as}, read crucible superagent `:''}brief ${hold.id}${as}, then crucible superagent answer ${hold.id} <decision.json>${as}.`;
+    return `Look at it with crucible status --intake ${intake.id}${as}`+(name?`; when it asks something, crucible superagent resume${as} names the event to answer (it only lists).`:'.');
+  }finally{queue?.close();}
+}
+
+/** Why a new request may not take a ticket that another open request works on: its title, and the command that goes on with it (portal fault 142). */
+export function ticketHeldRefusal(state:string,{goal,ticket}:TicketHolder,name?:string):string{
+  const as=name?` --as ${name}`:'';
+  return `Nothing was opened: ${ticketLabel(ticket)} already belongs to the request ${quotedTitle(goal)} (goal ${goal.id}), which ${standing(goal)}. Two requests never work on one ticket. ${goOnWith(state,goal,name)} `+
+    `To replace that request, first end it with crucible cancel --intake ${goal.id}${as}, then send this one again. If this is other work, such as a repair that ${ticketLabel(ticket)} waits for, begin with that work, name ${ticketLabel(ticket)} only after it and leave out --issue.`;
+}
+
+/**
+ * Refuses a superagent's new request when one with the same text or title already waits or runs in its project: the owner's words were
+ * an answer to it, or a repeat of it. `running` asks the workflow of a started goal, and `sees` says which goals the identity may read. A request whose approved checks or permissions changed
+ * since cannot go on, so the fresh one that Crucible asks for then passes. A text that only names another open request passes too: it can be
+ * the repair which that one waits for (portal fault 320). Whether it takes that request's ticket is known once it is planned (planTicketHolder).
+ */
+export async function assertRequestIsNew(store:FactoryStore,state:string,actor:SuperagentActor,project:string,text:string,
+  {running,sees,grant}:{running:(intake:string)=>Promise<boolean>;sees:(intake:Intake)=>boolean;grant?:ProjectStartGrant}):Promise<void>{
+  const title=sameWords(requestTitle({messages:[{role:'user',content:text}]})),words=sameWords(text);
+  for(const intake of store.intakes(project).toReversed()){
+    const first=intake.messages.find(message=>message.role==='user')?.content??'';
+    if(!sees(intake)||words!==sameWords(first)&&title!==sameWords(requestTitle(intake)))continue;
+    const admitted=intake.superagent;
+    if(intake.temporalAdmission){
+      if(intake.temporalAdmission.cancelStartRequested||!await running(intake.id))continue;
+    }else if(!waitsUnstarted(intake)||grant&&admitted&&
+      (admitted.checksHash!==grant.checksHash||admitted.permissionsHash!==grant.permissionsHash))continue;
+    throw new SuperagentStartRefused(`Nothing was opened: the request ${quotedTitle(intake)} is already there as goal ${intake.id} and ${standing(intake)}. ${goOnWith(state,intake,actor.name)} `+
+      `If the owner wants other work, say in the first sentence of the request what is different.`);
+  }
+}
+
 export function retainSuperagentStart(store:FactoryStore,state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,
   message:string,brief?:NonNullable<Intake['brief']>,requestedIssue?:Intake['requestedIssue']):Intake{
   const {actor,project,grant,instructions,backend,rules}=captured;
@@ -399,6 +465,18 @@ export function holdsAdmittingStartGrant(store:FactoryStore,grants:ProjectStartG
     (grant?.checksHash===admitted.checksHash||!!grant?.carried?.includes(admitted.checksHash))&&grant?.permissionsHash===admitted.permissionsHash;
 }
 
+/**
+ * Whether a start that came with the planner's own reply still has what a "proceed" of this identity would need now: owner authority,
+ * or the start grant that admitted the request. The grant can end while the plan is made.
+ */
+export function mayStartItself(store:FactoryStore,state:string,actor:SuperagentActor,intake:Intake,scope?:{project?:string;goal?:string}):boolean{
+  const queue=new WatchQueue(state,{busyMs:750});
+  try{
+    return ownsProject(queue.superagents,actor.name,intake.project)||
+      holdsAdmittingStartGrant(store,queue.superagents.get(actor.name).startGrants,actor,intake,scope);
+  }finally{queue.close();}
+}
+
 function firstRequest(store:FactoryStore,intake:Intake){
   let root=intake;
   for(const seen=new Set([root.id]);root.continuationOf&&!seen.has(root.continuationOf);seen.add(root.id))root=store.intake(root.continuationOf);
@@ -406,13 +484,17 @@ function firstRequest(store:FactoryStore,intake:Intake){
 }
 
 /**
- * Why this identity's answer does not start a plan that was asked for without its execution, or undefined (#1125). The
- * identity that sent the request held it back itself and may start it; for every other one the owner kept the start.
+ * What to do with a plan that was asked for without its execution, instead of starting it by a judgement of one's own, or undefined (#1125). The
+ * identity that sent the request held it back itself and may start it; for every other one the owner kept the start. `asOwner`
+ * says that owner authority covers the project, so the identity starts it itself on the owner's word.
  */
-export function planOnlyRefusal(store:FactoryStore,actor:SuperagentActor|undefined,intake:Intake):string|undefined{
+export function planOnlyRefusal(store:FactoryStore,actor:SuperagentActor|undefined,intake:Intake,asOwner=false):string|undefined{
   if(!actor||!intake.planOnly||firstRequest(store,intake).superagent?.name===actor.name)return;
-  return 'The owner asked for this plan only and kept its start, so an answer does not start it. Leave the hold for the owner. '+
-    `Once they tell you to start it, run crucible delegate ${intake.id} ${intake.revision} --as ${actor.name} (this needs owner authority for the project; without it, the owner runs it).`;
+  const start=`crucible delegate ${intake.id} ${intake.revision} --as ${actor.name}`;
+  return 'The owner asked for this plan only and kept its start. '+(asOwner
+    ?`Your owner authority covers it: when the owner has said to start it, in any words, answer its hold now with {"decision":"start","reason":"The owner said: <their words>"}, or run ${start}, and do not ask them again. `+
+      `When they want to keep it for later ("Not now"), answer with {"answer":"not-now","reason":"The owner said: <their words>"}: the plan then waits under Drafts for a week, or until the day they name with crucible superagent defer --until. Until they say either, leave the hold for them.`
+    :`An answer does not start it. Leave the hold for the owner. Once they tell you to start it, ${start} needs owner authority for the project; without it, the owner runs it.`);
 }
 
 /** What only the owner may answer: integrating on the final reviewer's pass without its evidence (#61), and changing a recorded invariant (#1119). */
@@ -425,6 +507,21 @@ export function ownerOnlyAnswerRefusal(superagents:SuperagentQueue,actor:Superag
   const owners=ownerOnlyAnswer(answer);
   if(!actor||!owners||project&&ownsProject(superagents,actor.name,project))return;
   return `${owners} is the owner's answer. Escalate it with crucible notify escalate${answer.acceptFinalReview?', or Re-check':''}; the owner can delegate owner authority with crucible superagent permissions <name> --grant owner [--project <id>].`;
+}
+
+/** Whether this identity may pass on that neither passage of a contradiction has to change: the owner's decision, like a ruling on a ticket. */
+export const passesOwnerDecision=(superagents:SuperagentQueue,name:string,project:string|null|undefined)=>
+  superagents.get(name).permissions.includes('amend')||!!project&&ownsProject(superagents,name,project);
+
+/** The check before a Re-check lets a ticket that contradicts itself go on, and its entry in the action log as the owner's decision. */
+export function neitherPassageChanges(superagents:SuperagentQueue,actor:SuperagentActor,at:{project?:string|null;goal?:string;outcome?:string;event?:string}){
+  return ()=>{
+    const {project,...about}=at;
+    if(!passesOwnerDecision(superagents,actor.name,project))
+      throw new SuperagentDecisionRefused(`This ticket contradicts itself. That neither passage has to change is the owner's decision, so permission 'recheck' is not enough. Ask the owner, or escalate it with crucible notify escalate. The owner can run: crucible superagent permissions ${actor.name} --grant amend, or --grant owner --project ${project??'<id>'}.`);
+    superagents.record({superagent:actor.name,...about,action:'recheck',decision:'Neither passage of the ticket has to change.',
+      ...(project?{reason:`Project ${project}`}:{}),result:'requested',authority:'owner'});
+  };
 }
 
 /** Whether owner authority the owner delegated to this identity covers a project (#826). */

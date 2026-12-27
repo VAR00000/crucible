@@ -1,18 +1,18 @@
-import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,proxyActivities,setHandler,TimeoutFailure,
+import {ActivityFailure,ApplicationFailure,CancellationScope,ChildWorkflowFailure,condition,defineQuery,defineUpdate,getExternalWorkflowHandle,isCancellation,patched,proxyActivities,setHandler,TimeoutFailure,
   sleep,startChild,uuid4,workflowInfo,type ChildWorkflowHandle} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {CRUCIBLE_GUARD_DENIED,PROTOTYPE_BOOTSTRAP_REFUSED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from '../contracts/temporal-evidence-signatures.ts';
 import type {GoalRoleInvocationIds} from '../agents/native-model.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {specificFinding} from './outcome-reason.ts';
-import {staleControlRevision,type OutcomeControlRequest,type OutcomeControlResult,
+import {outcomeDependentsQuery,staleControlRevision,type OutcomeDependents,type OutcomeControlRequest,type OutcomeControlResult,
   type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../work/temporal-outcome-control.ts';
 import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
 import {undeliveredOutcomes,type FinalReviewAnswer,type FinalReviewHold,type FinalReviewResult} from '../work/final-review.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
 import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../contracts/ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
-import {admissionActivityOptions} from './admission-activity-options.ts';
+import {admissionActivityOptions,admissionStopped} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
   overlappingTickets,ticketIntegrationUpdate,withdrawTicketIntegration,type IntegratedDelivery,type IntegrationPublicationHold,type IntegrationUpdate,
   type TicketIntegrationGroup,type TicketIntegrationMember,type TicketIntegrationStep} from './ticket-integration.ts';
@@ -27,7 +27,7 @@ const goalPreparation=proxyActivities<{
   readGoalConcurrency(manifest:GoalManifest):Promise<number|undefined>;
   releaseGoalSlot(manifest:GoalManifest,owner:string):Promise<void>;
   goalSlotYielded():Promise<void>;
-  prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string):Promise<Parameters<typeof invocationProof>>;
+  prepareGoalOutcome(manifest:GoalManifest,outcome:GoalOutcome,identity:string,roleIds?:GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string,without?:string[]):Promise<Parameters<typeof invocationProof>>;
 }>({startToCloseTimeout:'5 minutes',cancellationType:'WAIT_CANCELLATION_COMPLETED'});
 const ownerExpiry=proxyActivities<{
   settleExpiredOwnerHold(state:string,intake:string,key:string,reason:string):Promise<void>;
@@ -39,9 +39,12 @@ const publicationOutcome=proxyActivities<{
 }>({startToCloseTimeout:'15 seconds',scheduleToCloseTimeout:'2 minutes'});
 const integrationPreparation=proxyActivities<{prepareGoalIntegration:typeof prepareGoalIntegration}>({
   startToCloseTimeout:'2 minutes',scheduleToCloseTimeout:'2 minutes',retry:{maximumAttempts:1},cancellationType:'TRY_CANCEL'});
-const integrationSettlement=proxyActivities<{
+interface IntegrationSettlement{
   settleIntegrationPublication(request:{manifest:GoalManifest;identity:string;group:TicketIntegrationGroup;members:TicketIntegrationMember[]}):Promise<IntegratedDelivery|undefined>;
-}>({startToCloseTimeout:'5 seconds',scheduleToCloseTimeout:integrationSettlementMs,retry:{maximumInterval:'2 seconds'}});
+}
+const integrationSettlement=proxyActivities<IntegrationSettlement>({startToCloseTimeout:'5 seconds',scheduleToCloseTimeout:integrationSettlementMs,retry:{maximumInterval:'2 seconds'}});
+// One Activity that keeps trying adds nothing to the history and raises one failing-step notice (#1201).
+const steadyIntegrationSettlement=proxyActivities<IntegrationSettlement>({startToCloseTimeout:'30 seconds',retry:{initialInterval:'2 seconds',maximumInterval:'1 minute'}});
 const waitForAdmission=()=>proxyActivities<{
   acquireGoalSlot(manifest:GoalManifest,owner:string,wait:true):Promise<boolean>;
 }>(admissionActivityOptions());
@@ -106,7 +109,9 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const satisfactionChecks=new Map<string,CancellationScope>();
   const ticketProbes=new Map<string,CancellationScope>();
   const probeCleanup=new Set<Promise<void>>();
-  let planLoaded=false;
+  let planLoaded=false,planned:GoalOutcome[]=[];
+  // Tickets whose dependents the owner wants built without them: cancelling one drops its edges instead of blocking what waits for it (#1246).
+  const builtWithout=new Set<string>();
   const receipts=new Map<string,GoalOutcomeReceipt>();
   const settlingTickets=new Set<string>();
   const ticketChecks=new Map<string,TicketNeedCheck[]>();
@@ -194,6 +199,28 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const receipt=receipts.get(key);
     return receipt?.status==='Cancelled'?receipt:undefined;
   };
+  const leftOut=(key:string)=>{
+    const receipt=receipts.get(key);
+    return builtWithout.has(key)&&(receipt?.status==='Cancelled'||receipt?.status==='Blocked'&&!!receipt.cancelled);
+  };
+  const dependenciesOf=(key:string)=>planned.find(item=>item.key===key)?.dependencies??[];
+  /** The tickets that cannot start before this one, directly or through another. A delivered or stopped ticket has none. */
+  const dependents=(key:string):string[]=>{
+    if(closed(key))return [];
+    const found=new Set([key]);
+    for(const waiting of found)for(const item of planned)
+      if(!closed(item.key)&&!outcomeExecutions.has(item.key)&&item.dependencies.includes(waiting))found.add(item.key);
+    found.delete(key);
+    return planned.flatMap(item=>found.has(item.key)?[item.key]:[]);
+  };
+  const cancelPending=(key:string,reason:string)=>{
+    settle({key,status:'Cancelled',reason});
+    queuedForSlot.delete(key);
+    ticketHolds.delete(key);
+    if(admission?.key===key)admission.scope.cancel();
+    ticketProbes.get(key)?.cancel();
+    satisfactionChecks.get(key)?.cancel();
+  };
   const probePendingTicket=<T>(key:string,run:()=>Promise<T>):Promise<T|undefined>=>{
     if(!interruptiblePendingWork())return run();
     const scope=new CancellationScope();
@@ -237,9 +264,15 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const pending=pendingControls.get(key);
     return pending?{state:'pending',control:pendingControl(pending)}:{state:'unknown'};
   });
+  setHandler(defineQuery<OutcomeDependents,[string]>(outcomeDependentsQuery),key=>({keys:dependents(key),
+    setup:!!planned.find(item=>item.key===key)?.gateSetup}));
   setHandler(defineUpdate<OutcomeControlResult,[OutcomeControlRequest]>('controlOutcome'),request=>{
     const {key,kind}=request;
     if(closed(key))return {state:'closed'};
+    if(kind==='cancel'&&request.dependents==='build')builtWithout.add(key);
+    // A dependent of an unfinished ticket never started, so nothing has to stop.
+    if(kind==='cancel'&&request.dependents==='cancel')
+      for(const waiting of dependents(key))cancelPending(waiting,`the human cancelled it with ${key}`);
     const workflowId=outcomeExecutions.get(key);
     const child=workflowId&&children.get(workflowId);
     // Issuing the child start and taking its initial controls share one workflow turn.
@@ -249,12 +282,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const pending=pendingControls.get(key);
     if(!pending)return {state:'unknown'};
     if(kind==='cancel'){
-      settle({key,status:'Cancelled',reason:'the human cancelled it'});
-      queuedForSlot.delete(key);
-      ticketHolds.delete(key);
-      if(admission?.key===key)admission.scope.cancel();
-      ticketProbes.get(key)?.cancel();
-      satisfactionChecks.get(key)?.cancel();
+      cancelPending(key,'the human cancelled it');
       return {status:'cancellation-requested',runId:workflowInfo().runId};
     }
     pending.revision++;
@@ -266,7 +294,13 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     if(!request||typeof request.key!=='string')throw new Error('Outcome control needs an outcome key');
     if(!planLoaded)throw new Error('The goal plan is still loading. Retry when the outcome appears.');
     if(settlingTickets.has(request.key))throw new Error('The ticket is settling. Retry after settlement or fallback.');
-    if(request.kind==='cancel')return;
+    if(request.kind==='cancel'){
+      if(request.dependents!==undefined&&request.dependents!=='build'&&request.dependents!=='cancel')
+        throw new Error('Choose build or cancel for the tickets that wait for this one');
+      if(request.dependents==='build'&&planned.find(item=>item.key===request.key)?.gateSetup)
+        throw new Error('This ticket sets up the checks every other ticket needs, so they cannot be built without it. Cancel them too.');
+      return;
+    }
     if((request.kind!=='amend'&&request.kind!=='pause'&&request.kind!=='resume')||
       !Number.isSafeInteger(request.expectedRevision)||
       (request.kind==='amend'&&(typeof request.instruction!=='string'||!request.instruction.trim())))
@@ -285,6 +319,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const plan=await goalPreparation.readGoalPlan(manifest,true);
   for(const {key} of plan)pendingControls.set(key,{revision:earlyGoalAmendments.length,instructions:[...earlyGoalAmendments]});
   earlyGoalAmendments.length=0;
+  planned=plan;
   planLoaded=true;
   const concurrency=await goalPreparation.readGoalConcurrency(manifest);
   const readyForSlot=new Set<string>();
@@ -321,6 +356,8 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   let publicationAggregate:InvocationOutcome['aggregate'];
   let reviewOwnerTimeoutMs:number|undefined,livePatches:Review['livePatches'];
   const evidence=new Map<string,AggregateOutcomeEvidence>();
+  const leftOutEvidence=(key:string):AggregateReviewOutcome=>({key,status:'Cancelled',reason:receipts.get(key)?.reason??'the human cancelled it',
+    ...(builtWithout.has(key)?{builtWithout:true as const}:{})});
   const planningChecks=new Map<string,TicketNeedCheck>();
   const unsavedPlanning=new Set<string>();
   const recordNeed=async(key:string,check:TicketNeedCheck,acceptance?:string[]):Promise<boolean>=>{
@@ -383,6 +420,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     const identity=uuid4(),workflowId=`${workflowInfo().workflowId}/integration/${identity}`;
     retiredPatch('pausable-joint-publication-deadline');
     const group:TicketIntegrationGroup={workflowId,expiresAt:Date.now()+integrationRunMs,pausableDeadline:true};
+    const steady=patched('steady-integration-settlement');
     const scope=new CancellationScope({cancellable:true});
     const run:NonNullable<typeof integrationRun>=integrationRun={members,scope};
     activeStages++;
@@ -440,13 +478,16 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
       try{
         timer.cancel();await deadline;
         // A timeout leaves the Git effect uncertain. Only a completed settlement can release the tickets.
-        while(!delivery){
+        for(let settlement=integrationSettlement;!delivery;){
           try{
-            delivery=await integrationSettlement.settleIntegrationPublication({manifest,identity,group,members});
+            delivery=await settlement.settleIntegrationPublication({manifest,identity,group,members});
             break;
           }catch(error){
             if(!(error instanceof ActivityFailure)||CancellationScope.current().consideredCancelled)throw error;
-            await sleep('2 seconds');
+            // The steady step fails only when it cannot be tried again. Never repeat that without a pause.
+            if(!steady)await sleep('2 seconds');
+            else if(settlement===steadyIntegrationSettlement)await sleep('10 minutes');
+            settlement=steady?steadyIntegrationSettlement:settlement;
           }
         }
       }finally{
@@ -522,9 +563,21 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         if(!dependency)throw new Error('Goal plan references an unknown outcome');
         return cancelled(key)??dispatch(dependency);
       }));
-      const dependencies=prerequisites.length&&interruptiblePendingWork()
+      let dependencies=prerequisites.length&&interruptiblePendingWork()
         ?await Promise.race([dependencyWork,condition(()=>!!stopped()).then(()=>undefined)]):await dependencyWork;
       if(stopped())return stopped()!;
+      // A ticket the owner left out no longer blocks this one, but what that ticket waited for still comes first.
+      const without=new Set<string>();
+      for(let skipped=dependencies!.filter(receipt=>leftOut(receipt.key));skipped.length;skipped=dependencies!.filter(receipt=>leftOut(receipt.key))){
+        for(const {key} of skipped)without.add(key);
+        const known=new Set([...without,...dependencies!.map(receipt=>receipt.key)]);
+        const further=[...new Set(skipped.flatMap(({key})=>dependenciesOf(key)))].filter(key=>!known.has(key));
+        if(wait.kind==='dependency')prerequisitesByOutcome.set(item.key,{kind:'dependency',keys:[...known,...further]});
+        const added=await Promise.race([Promise.all(further.map(key=>dispatch(plan.find(candidate=>candidate.key===key)!))),
+          condition(()=>!!stopped()).then(()=>undefined)]);
+        if(stopped())return stopped()!;
+        dependencies=[...dependencies!.filter(receipt=>!without.has(receipt.key)),...added!];
+      }
       const setupPrerequisite=plan.find(item=>item.gateSetup&&prerequisites.includes(item.key));
       const setup=setupPrerequisite&&retiredPatch('require-delivered-setup-ticket')?setupPrerequisite:undefined;
       const blockers=dependencies!.filter(receipt=>receipt.status==='Blocked'||receipt.status==='Cancelled'||
@@ -554,7 +607,8 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         const {check}=proposal;
         const workflowId=`${workflowInfo().workflowId}/ticket-satisfaction/${item.key}`;
         try{
-          const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check);
+          const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check,
+            undefined,without.size?[...without]:undefined);
           if(preflightChanged())return stopped();
           const review=args[2];
           if(!review?.targetSatisfaction){
@@ -670,6 +724,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
       };
       const prepareOutcome=(identity:string,roles:GoalRoleInvocationIds,check?:TicketNeedCheck)=>{
         const setupCommit=setup&&evidence.get(setup.key)?.candidate;
+        if(without.size)return goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit||undefined,[...without]);
         return setupCommit?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit):
           check?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check):
             goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);
@@ -759,9 +814,10 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
             }
             if(ready){
               const dependencies=await prerequisites;
-              const blocked=dependencies.some(receipt=>receipt.status==='Blocked')||evidence.size!==plan.length-1;
+              const kept=dependencies.filter(receipt=>!leftOut(receipt.key));
+              const blocked=kept.some(receipt=>receipt.status==='Blocked')||evidence.size!==kept.length;
               try{await (await child).signal(goalPrerequisites,blocked?{blocked:true}:{aggregate:{manifest,key:item.key,
-                outcomes:plan.filter(other=>other!==item).map(other=>evidence.get(other.key)!)}});}
+                outcomes:plan.filter(other=>other!==item).map(other=>evidence.get(other.key)??leftOutEvidence(other.key))}});}
               catch{await completion;}
             }
           }
@@ -795,7 +851,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
           ...(delivered&&followUps.length?{followUps}:{}),
           ...(delivered&&jointDelivery?{deliveredCommit:jointDelivery.delivery.commit,verifiedCandidate:jointDelivery.candidate}:{}),
           ...(delivered&&deliveredCommits?.length?{deliveredCommit:landed.commit,deliveredCommits}:{}),
-          status:delivered?'Delivered':'Blocked',...(delivered&&result.narrowed?{narrowed:result.narrowed}:{}),...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
+          status:delivered?'Delivered':'Blocked',...(delivered&&landed?.unchanged?{unchanged:true}:{}),...(delivered&&result.narrowed?{narrowed:result.narrowed}:{}),...(result.unconfirmedVerifierStop?{unconfirmedVerifierStop:true}:{})};
         const failureCode=result.failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||result.failureCode===CRUCIBLE_GUARD_DENIED?
           result.failureCode:result.verification?.failureCode??aggregateFailure?.failureCode;
         if(receipt.status==='Blocked'&&(failureCode===TEMPORAL_ISSUE_SOURCE_UNAVAILABLE||failureCode===CRUCIBLE_GUARD_DENIED)){
@@ -876,7 +932,12 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
             let granted=false;
             try{granted=await admissionScope.run(()=>waitForAdmission().acquireGoalSlot(manifest,slot,true));}
             catch(error){
-              if(!isCancellation(error)||CancellationScope.current().consideredCancelled)throw error;
+              if(!admissionStopped(error,admissionScope))throw error;
+              const goal=CancellationScope.current();
+              if(goal.consideredCancelled){
+                if(!isCancellation(error))await goal.cancelRequested;
+                throw error;
+              }
             }finally{admission=undefined;}
             if(admissionScope.consideredCancelled){
               await goalPreparation.releaseGoalSlot(manifest,slot);
@@ -962,7 +1023,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
     let aggregate:FinalReviewResult;
     activeStages++;
     const reviewOutcomes=outcomes.flatMap<AggregateReviewOutcome>(outcome=>
-      dropped(outcome)?[{key:outcome.key,status:'Cancelled',reason:outcome.reason??'the human cancelled it'}]:evidence.get(outcome.key)??[]);
+      dropped(outcome)?[leftOutEvidence(outcome.key)]:evidence.get(outcome.key)??[]);
     try{aggregate=await runFinalGoalReview(manifest,reviewOutcomes,executeVerifier,awaitEvidence,boundary,
       undefined,reviewOwnerTimeoutMs,undefined,
       // Each delivered outcome's source review passed with observed evidence; the owner's acceptance stands on it.
