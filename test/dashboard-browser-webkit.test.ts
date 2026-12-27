@@ -140,7 +140,7 @@ test('the project graph draws, zooms with two fingers and opens a ticket on an i
     }
     await ticket.tap();
     const card=graph.getByRole('region',{name:/^#41/});
-    assert.match(await card.innerText(),/Developer repairing \(round 2\)/);
+    assert.match(await card.innerText(),/Developer repairing \(repair 2\)/);
     await card.getByRole('button',{name:'Open full ticket'}).tap();
     await page.locator('#sheet:not([hidden])').waitFor();
     assert.match(await page.locator('#sheet-title').innerText(),/· #41$/);

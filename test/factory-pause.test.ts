@@ -1,10 +1,22 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {test} from 'node:test';
-import {factoryPauseFile, factoryPausedLine, pauseFactory, readFactoryPause, resumeFactory, type FactoryHost, type OnceOnlyStep} from '../src/work/factory-pause.ts';
+import {test, type TestContext} from 'node:test';
+import {FactoryPausedError, factoryPauseFile, factoryPausedLine, pauseFactory, noteGoalPause, readFactoryPause, resumeFactory, type FactoryHost, type OnceOnlyStep} from '../src/work/factory-pause.ts';
+import {Connection} from '@temporalio/client';
+import {FactoryStore} from '../src/store.ts';
+import {formatCaseBlock} from '../src/checks/closed-cases.ts';
+import {recoverPlanningTurns} from '../src/temporal/planning-recovery.ts';
+import {activeWorkerIntake, requestTemporalControl} from '../src/work/temporal-assignment-status.ts';
+import {retireIntake} from '../src/work/intake-workflow.ts';
+import {unissuedPlanningTurns} from '../src/work/unissued-planning-turns.ts';
+import {recoverMissingWorker} from '../src/runtime/worker-supervision.ts';
+import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
+import {workerInstallation} from '../src/worker-ownership.ts';
+import {canonicalPath} from '../src/platform/path-identity.ts';
 
 function fixture() {
   const state = mkdtempSync(join(tmpdir(), 'factory-pause-'));
@@ -79,6 +91,163 @@ test('pause waits for a once-only step by name, and refuses to stop anything pas
   assert.equal(g.goals.get('owner')!.paused, true);
 });
 
+test('a second pause stops a worker that runs although the record says paused (rehearsal fault 88)', async t => {
+  const f = fixture(); t.after(f.cleanup);
+  await pauseFactory(f.host, {timeoutMs: 60_000});
+  await f.host.startProcesses(); // A worker is up again, as after a resume that stopped half way.
+  const again = await pauseFactory(f.host, {timeoutMs: 60_000});
+  assert.equal(again.status, 'paused');
+  assert.equal(f.calls.filter(call => call === 'stop').length, 2);
+});
+
+test('while paused no worker is started, also by a start already under way, and the supervisor does not try (rehearsal fault 88)', async t => {
+  const {FactoryStore} = await import('../src/store.ts');
+  const {ensureStateWorker} = await import(new URL('../src/temporal/worker-startup.mjs', import.meta.url).href) as
+    {ensureStateWorker(store: unknown, state: string, options: object): Promise<unknown>};
+  const {recoverMissingWorker} = await import('../src/runtime/worker-supervision.ts');
+  const {lockWorkerStartup} = await import('../src/worker-ownership.ts');
+  const {writeFactoryPause, FactoryPausedError} = await import('../src/work/factory-pause.ts');
+  const {workerEvents} = await import('../src/runtime/worker-log.ts');
+  const state = mkdtempSync(join(tmpdir(), 'factory-pause-gate-'));
+  const store = new FactoryStore(join(state, 'factory.sqlite'));
+  t.after(() => { store.close(); rmSync(state, {recursive: true, force: true}); });
+  // A port nothing listens on: a start that got past the gate would fail there with another error.
+  const options = {environment: {HERDR_TEMPORAL_ADDRESS: '127.0.0.1:1', HERDR_TEMPORAL_NAMESPACE: 'default'}};
+  const gate = (await lockWorkerStartup(state))!;
+  const underWay = ensureStateWorker(store, state, options);
+  writeFactoryPause(state, {version: 1, since: new Date().toISOString(), by: 'owner', phase: 'pausing', goals: [], schedules: [],
+    listeners: [], stopped: [], autostart: [], states: [state]});
+  gate.close();
+  await assert.rejects(underWay, FactoryPausedError);
+  assert.equal(await recoverMissingWorker(store, state, 'a-goal'), undefined);
+  assert.deepEqual(workerEvents(state).filter(event => event.event === 'restart'), []);
+  // resume's own start passes the gate and only then needs Temporal.
+  await assert.rejects(ensureStateWorker(store, state, {...options, resuming: true}), error => !(error instanceof FactoryPausedError));
+});
+
+/** A store with one project on a Temporal route, and the worker's recovery pass with a Temporal that answers nothing. */
+function keptFixture(t: TestContext) {
+  const state = mkdtempSync(join(tmpdir(), 'factory-pause-kept-'));
+  const repo = join(state, 'repo');
+  execFileSync('git', ['init', '-b', 'main', repo], {stdio: 'ignore'});
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'Start'], {stdio: 'ignore'});
+  const store = new FactoryStore(join(state, 'factory.sqlite'));
+  t.after(() => { store.close(); rmSync(state, {recursive: true, force: true}); });
+  store.registerProject({id: 'sample', repo, target: 'main', checks: []});
+  assert.deepEqual(store.fenceDrainedRepository(repo, 'kept'), []);
+  assert.deepEqual(store.selectTemporalRoute(repo, 'kept'), []);
+  t.mock.method(console, 'warn', () => {});
+  const binding = {address: '127.0.0.1:1', taskQueue: 'kept'}, client = {options: {namespace: 'default'}} as never;
+  const notifications = {state, reported: new Map<string, number>(), startTried: new Map<string, number>(), keptTried: new Map<string, number>()};
+  const recover = () => recoverPlanningTurns(store, client, binding, new AbortController().signal, notifications, Date.now());
+  /** A request filed during a pause that began two hours before the resume. */
+  const kept = () => {
+    const intake = store.createIntake('sample', 'Use JSON.');
+    return store.updateIntake(intake.id, intake.revision, {waitsForResume: true});
+  };
+  /** A worker that starts anew remembers no try. */
+  const forget = () => { notifications.keptTried.clear(); notifications.startTried.clear(); };
+  return {state, repo, store, recover, kept, forget};
+}
+
+const minute = 60_000;
+
+test('a start kept during a pause keeps the worker permissions it was given', async t => {
+  const f = keptFixture(t), planned = f.kept();
+  const ready = f.store.updateIntake(planned.id, planned.revision, {pending: false, ready: true, start: true,
+    brief: {outcome: 'Use JSON.\n\n' + formatCaseBlock([{id: 'json', text: 'The answer is JSON.'}]), acceptance: ['The answer is JSON.'], dependencies: []}});
+  const {delegateTemporalIntake} = await import(new URL('../src/temporal/delegate-intake.mjs', import.meta.url).href) as {delegateTemporalIntake(...args: unknown[]): Promise<unknown>};
+  await delegateTemporalIntake(f.store, f.state, ready.id, ready.revision, () => { throw new FactoryPausedError(); }, undefined, false);
+  const stored = f.store.intake(ready.id);
+  assert.deepEqual([stored.waitsForResume, stored.keptYolo], [true, false]);
+  // A plan that comes back to the owner starts anew, without the old permissions.
+  assert.equal(f.store.updateIntake(stored.id, stored.revision, {start: false}).keptYolo, undefined);
+});
+
+test('an approved start kept during a pause that cannot start ends with a reason, counted from the resume', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.parse('2026-12-15T09:00:00Z')});
+  const f = keptFixture(t), planned = f.kept(), resumed = Date.now();
+  f.store.updateIntake(planned.id, planned.revision, {pending: false, ready: true, start: true, waitsForResume: true, deliveryStartAt: resumed - 120 * minute,
+    brief: {outcome: 'Use JSON.\n\n' + formatCaseBlock([{id: 'json', text: 'The answer is JSON.'}]), acceptance: ['The answer is JSON.'], dependencies: []}});
+  // Every attempt fails where the workflow would be started.
+  t.mock.method(Connection, 'lazy', () => { throw Error('The start was refused.'); });
+  await f.recover();
+  const first = f.store.intake(planned.id);
+  assert.deepEqual([first.waitsForResume, first.deliveryStartAt, first.deliveryStartFailure], [undefined, resumed, undefined],
+    'the pause does not count against the start');
+  // Two waiting windows, as for every approved start: the second try gets one of its own.
+  for (let passed = 1; passed <= 100; passed++) { t.mock.timers.tick(minute); await f.recover(); }
+  assert.match(f.store.intake(planned.id).deliveryStartFailure!, /The start was refused/);
+});
+
+test('a planning turn kept during a pause that cannot start fails after five minutes and says why', async t => {
+  t.mock.timers.enable({apis: ['Date'], now: Date.parse('2026-12-15T09:00:00Z')});
+  const f = keptFixture(t), turn = f.kept();
+  await f.recover();
+  // No worker for ten minutes: the turn is not failed for that, not by the dashboard either.
+  f.forget();
+  const dashboard = unissuedPlanningTurns(f.state);
+  for (let passed = 0; passed < 10; passed++) { t.mock.timers.tick(minute); assert.deepEqual(dashboard([{id: turn.id, state: 'planning'}]), []); }
+  for (let passed = 0; passed < 5; passed++) { await f.recover(); t.mock.timers.tick(minute); }
+  const waiting = f.store.intake(turn.id);
+  assert.deepEqual([waiting.pending, waiting.waitsForResume, waiting.resumedAt], [true, undefined, Date.parse('2026-12-15T09:00:00Z')]);
+  await f.recover();
+  const failed = f.store.intake(turn.id);
+  assert.equal(failed.pending, false);
+  assert.match(failed.lastError!, /could not start after crucible resume: .+Reply again/);
+});
+
+test('discard and cancel call off a planning turn kept during a pause, and the resumed worker does not start it', async t => {
+  const f = keptFixture(t);
+  for (const callOff of [
+    async (id: string) => assert.deepEqual(await retireIntake(f.store, f.store.intake(id), 'discard'), {ok: true, message: 'Draft discarded.'}),
+    async (id: string) => assert.equal((await requestTemporalControl(f.store, id, '127.0.0.1:1', {kind: 'cancel', by: 'owner'}) as {status: string}).status,
+      'cancelled'),
+  ]) {
+    const turn = f.kept();
+    // The resumed worker has recorded the turn and not yet claimed its start.
+    const admission = f.store.recordTemporalAdmission(turn.id, {revision: turn.revision, address: '127.0.0.1:1', namespace: 'default', taskQueue: 'kept',
+      workflowType: 'intakeTurnWorkflow', fingerprint: 'f'});
+    await callOff(turn.id);
+    const gone = f.store.intake(turn.id);
+    assert.deepEqual([gone.pending, gone.waitsForResume, gone.temporalTurn, !!gone.dashboardDismissedAt], [false, undefined, undefined, true]);
+    assert.equal(f.store.claimTemporalStart(turn.id, admission.workflowId), false);
+    await f.recover();
+    assert.equal(f.store.intake(turn.id).revision, gone.revision, 'nothing takes it up again');
+  }
+  // A start the worker already claimed is no longer one to discard here.
+  const claimed = f.kept();
+  const admission = f.store.recordTemporalAdmission(claimed.id, {revision: claimed.revision, address: '127.0.0.1:1', namespace: 'default', taskQueue: 'kept',
+    workflowType: 'intakeTurnWorkflow', fingerprint: 'f'});
+  assert.equal(f.store.claimTemporalStart(claimed.id, admission.workflowId), true);
+  assert.equal((await retireIntake(f.store, f.store.intake(claimed.id), 'discard')).ok, false);
+});
+
+test('a kept request is work for a worker, and a new reply to it is no longer the worker\'s to start', async t => {
+  const f = keptFixture(t);
+  assert.equal(await activeWorkerIntake(f.store, []), undefined);
+  const turn = f.kept();
+  assert.equal(await activeWorkerIntake(f.store, []), turn.id);
+  // The supervisor's restart accepts it: it goes past the check for a recovery route.
+  const release = f.store.claimRunner({address: '127.0.0.1:1', namespace: 'default', taskQueue: factoryTaskQueue(canonicalPath(f.store.filename)), identity: 'test'},
+    canonicalPath(workerInstallation));
+  release();
+  assert.doesNotMatch(await recoverMissingWorker(f.store, f.state, turn.id) ?? '', /no longer has a recovery route/);
+  // The worker that the restart started may have stamped its first try on the request already.
+  const settled = f.store.updateIntake(turn.id, f.store.intake(turn.id).revision, {pending: false, messages: [...turn.messages, {role: 'assistant', content: 'Which format?'}]});
+  const replied = f.store.updateIntake(turn.id, settled.revision, {waitsForResume: true});
+  assert.equal(f.store.requestIntakeMessage(turn.id, 'JSON.').waitsForResume, undefined);
+  assert.ok(replied.waitsForResume);
+});
+
+test('a goal pause that cannot be noted does not report the pause as failed', t => {
+  const f = fixture(); t.after(f.cleanup);
+  const warned = t.mock.method(console, 'warn', () => {});
+  mkdirSync(join(f.state, 'goal-pauses.json'));
+  noteGoalPause(f.state, 'a', 'owner');
+  assert.equal(warned.mock.callCount(), 1);
+});
+
 test('resume after an unplanned shutdown with no record only starts the Factory (#60)', async t => {
   const f = fixture(); t.after(f.cleanup);
   const result = await resumeFactory(f.host);
@@ -122,6 +291,7 @@ test('queue controls pause and resume schedules and superagent listeners through
   ], {since: '2026-12-15T09:00:00.000Z', by: 'owner'});
   assert.match(rows[0]!.note, /^Crucible paused since 2026-12-15T09:00:00.000Z by owner/);
   assert.deepEqual(rows.map(row => [row.name, row.required]), [['Crucible pause', false], ['Superagent listeners', false], ['Worker', false], ['Temporal server', true]]);
+  assert.match(pausedDoctorRows([] as {name: string; ok: boolean; note: string; required: boolean}[], {since: '2026-12-15T09:00:00.000Z', by: 'owner'}, true)[0]!.note, /A worker is still running.*Run crucible pause again/);
 });
 
 test('bare pause and resume are installation-wide, while --intake keeps the per-goal form (#60)', async () => {

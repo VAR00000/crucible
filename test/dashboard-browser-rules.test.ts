@@ -97,6 +97,64 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
   }finally{await page.close();}
 });
 
+test('when the project setup cannot be read, the page says so for the invariants instead of reading them for ever',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const broken={...snapshot(),projectDetails:{[project]:{problem:'Project setup is unavailable.'}}} as unknown as DashboardView;
+  const page=await open('phone-run',{path:'/project?project='+project,snapshot:broken});
+  try{
+    await section(page).getByRole('status').filter({hasText:'The invariants could not be read.'}).waitFor();
+    assert.equal(await page.getByText('Reading the invariants…').count(),0);
+  }finally{await page.close();}
+});
+
+test('an update of the project page keeps the invariant grids where they were scrolled and the keyboard where it was',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const page=await open('phone-run',{width:390,height:844,mobile:true,path:'/project?project='+project,snapshot:snapshot()});
+  try{
+    const rules=section(page), grid=rules.locator('.rules-grid-wrap').nth(1);
+    await grid.waitFor();
+    await grid.evaluate(element=>{element.scrollLeft=120;});
+    for(const control of [rules.getByRole('button',{name:'LEDGER-002 on #147: Sent back, then fixed'}),rules.getByRole('tab',{name:'Invariants'}),
+      page.getByRole('link',{name:/^Delivered /})]){
+      await control.focus();
+      const before=await grid.evaluate(element=>element.scrollLeft);
+      const shown=await control.elementHandle();
+      // A minute later the page draws itself again.
+      await page.clock.fastForward(61_000);
+      await page.waitForFunction(element=>!element!.isConnected,shown);
+      assert.equal(await control.evaluate(element=>element===document.activeElement),true,await control.textContent()??'');
+      assert.equal(await grid.evaluate(element=>element.scrollLeft),before);
+    }
+  }finally{await page.close();}
+});
+
+test('choosing an invariant brings its page into view only when it is out of sight',async t=>{
+  if(skip())return t.skip(skip() as string);
+  for(const [width,height,mobile] of [[390,844,true],[1024,700,false],[1440,1000,false]] as const){
+    const page=await open('phone-run',{width,height,mobile,path:'/project?project='+project,snapshot:snapshot()});
+    try{
+      const rules=section(page), button=rules.getByRole('button',{name:/^LEDGER-001 Never overwrite/});
+      const title=rules.getByRole('article',{name:'LEDGER-001'}).getByRole('heading',{level:3});
+      const seen=()=>title.evaluate(element=>{const box=element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(box.left+2,box.top+box.height/2));});
+      await button.evaluate(element=>element.scrollIntoView({block:'center'}));
+      await button.click();
+      const beside=width===1440, before=await page.evaluate(()=>scrollY);
+      await page.waitForFunction(()=>{const box=document.querySelector('.rules-page h3')!.getBoundingClientRect();return box.top>=0&&box.bottom<=innerHeight;});
+      await page.waitForTimeout(600);
+      assert.equal(await seen(),true,width+': the invariant\'s page is in sight, below the header');
+      if(beside){
+        // It stands beside the grids: with its name in sight a choice leaves the page where it is.
+        await title.evaluate(element=>element.scrollIntoView({block:'center'}));
+        const place=await page.evaluate(()=>scrollY);
+        await rules.getByRole('button',{name:'LEDGER-001 on #144: Changed by your decision'}).evaluate(element=>(element as HTMLElement).click());
+        await page.waitForTimeout(600);
+        assert.equal(await page.evaluate(()=>scrollY),place,'from '+before);
+      }
+    }finally{await page.close();}
+  }
+});
+
 test('at phone width the Rules grid scrolls sideways inside its box and the page does not (#989)',async t=>{
   if(skip())return t.skip(skip() as string);
   const errors:string[]=[];

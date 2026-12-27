@@ -5,7 +5,7 @@ import {GitDelivery} from '../project/git.ts';
 import {readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
 import {blockedRoots,plainText} from '../platform/outcome-text.ts';
 import {insidePath,samePath,stateLocation} from '../platform/path-identity.ts';
-import {validatePlan} from './planning.ts';
+import {builtWithoutText,validatePlan} from './planning.ts';
 import type {Project} from '../project/project.ts';
 import {namesCandidate} from '../checks/source-verdict.ts';
 import type {FactoryStore,Intake,PlannedOutcome} from '../store.ts';
@@ -18,7 +18,9 @@ export type {RetryFrom,DependentDraft} from '../state/retry-types.ts';
 export type GoalReport = (runId:string)=>TemporalReportSnapshot|undefined;
 type RetainedPlan = Plan & {project?:Project};
 type TicketName = {label:string;title:string};
-export interface DependentOfferSummary {id:string;count:number;source:GoalName;tickets:TicketName[]}
+export interface DependentOfferSummary {id:string;count:number;source:GoalName;tickets:TicketName[];
+  /** The cancelled tickets these were planned to build on; they are built without them (#1246). */
+  without?:string[]}
 interface DependentOffer {summary:DependentOfferSummary;draft:DependentDraft;commits:string[]}
 
 /** Old intake records can still recover the complete brief from their admitted goal capture. */
@@ -105,19 +107,76 @@ export function captureDependants(state:string,source:Intake,project:Project,bin
   if(retained?.project&&!sameTarget(retained.project,project))return problem(`The project moved to ${project.target} since this goal ran on ${retained.project.target}.`);
   if(!retained||report.progressUnavailable)return unavailable();
   try{validatePlan(retained.plan,retained.brief.acceptance);}catch{return unavailable();}
+  return capturedGoal(state,source,project,retained,root.key,bindings,report)??unavailable();
+}
+
+function capturedGoal(state:string,source:Intake,project:Project,retained:RetainedPlan,root:string,bindings:TicketBinding[],
+  report:TemporalReportSnapshot):CapturedContinuation|undefined{
   const title=plainText(retained.brief.outcome).replace(/\s+/g,' ').trim();
   const keys=new Set(report.receipts.map(receipt=>receipt.key));
   const urls=bindings.flatMap(item=>item.ticket?[item.ticket.url]:[]);
   if(!title||keys.size!==report.receipts.length||keys.size!==retained.plan.length||!retained.plan.every(item=>keys.has(item.key))||
-    new Set(urls).size!==urls.length)return unavailable();
-  const outcomes=report.receipts.map(({key,status,workflowId,blockedBy}):CapturedOutcome=>{
+    new Set(urls).size!==urls.length)return;
+  const outcomes=report.receipts.map(({key,status,workflowId,blockedBy,cancelled}):CapturedOutcome=>{
     const binding=bindings.find(ticket=>ticket.outcome===key),progress=report.progress?.find(child=>child.key===key);
     const candidates=[...new Set((progress?.events??[]).map(event=>event.candidate).filter(isCommit))];
-    return {key,status,workflowId,blockedBy,binding,candidates,
+    return {key,status,workflowId,blockedBy,binding,candidates,...(cancelled||status==='Cancelled'?{cancelled:true as const}:{}),
       commit:status==='Delivered'?deliveredCommit(binding,progress):undefined,
       change:scopeChange(state,source.id,key,binding,progress,report.startedAt)};
   });
-  return {...retained,source:{id:source.id,title},root:root.key,project:retained.project??project,startedAt:report.startedAt,outcomes};
+  return {...retained,source:{id:source.id,title},root,project:retained.project??project,startedAt:report.startedAt,outcomes};
+}
+
+/** The tickets of an ended goal that never started only because of a cancelled one: what they waited for otherwise is delivered or among them. */
+export function waitsForCancelled(receipts:TemporalReportSnapshot['receipts']):string[]{
+  const gone=new Set(receipts.flatMap(receipt=>receipt.cancelled||receipt.status==='Cancelled'?[receipt.key]:[]));
+  return gone.size?receipts.flatMap(receipt=>{
+    const roots=receipt.status==='Blocked'&&!gone.has(receipt.key)?blockedRoots(receipts,receipt.key):[];
+    return roots.length&&roots.every(key=>gone.has(key))?[receipt.key]:[];
+  }):[];
+}
+
+/** Continue without the cancelled ticket: the retained plan of the tickets that waited for it, with that dependency dropped (#1246). */
+function leftOutOffer(state:string,{intake,project,bindings,report}:Attempt,following:()=>Attempt[]):DependentOffer|ContinuationProblem|undefined{
+  if(report?.status!=='COMPLETED'||!Array.isArray(report.receipts))return;
+  const stranded=waitsForCancelled(report.receipts);
+  if(!stranded.length)return;
+  const urls=new Map(bindings.flatMap(item=>item.ticket?[[item.ticket.url,item.outcome] as const]:[]));
+  const used=new Set(following().flatMap(attempt=>[...attempt.bindings.map(item=>item.ticket&&urls.get(item.ticket.url)),
+    ...(attempt.intake.continuedDependantsOf===intake.id?(attempt.intake.plan??[]).map(item=>item.key):[])]));
+  const keys=stranded.filter(key=>!used.has(key));
+  if(!keys.length)return;
+  const retained=retainedPlan(state,intake);
+  const capture=retained&&!report.progressUnavailable?capturedGoal(state,intake,project,retained,keys[0]!,bindings,report):undefined;
+  if(!capture)return problem('The original goal’s stopped plan could not be verified.');
+  if(retained?.project&&!sameTarget(retained.project,project))return problem(`The project moved to ${project.target} since this goal ran on ${retained.project.target}.`);
+  const {plan,outcomes}=capture,selected=new Set(keys),gone=cancelledKeys(outcomes);
+  const items=plan.filter(item=>selected.has(item.key));
+  const delivered:{key:string;commit:string}[]=[];
+  for(const key of new Set(items.flatMap(item=>item.dependencies))){
+    if(selected.has(key)||gone.has(key))continue;
+    const outcome=outcomes.find(item=>item.key===key),commit=outcome?.commit;
+    const change=outcome&&changedPlan(state,capture,outcome);
+    if(change)return change;
+    if(!commit)return missingDelivery(capture.project,key,outcome?.binding);
+    delivered.push({key,commit});
+  }
+  return offerOf(intake.id,capture,items,delivered)??problem('The original plan’s dependent ticket numbers and titles could not be verified.');
+}
+
+const cancelledKeys=(outcomes:CapturedOutcome[])=>new Set(outcomes.flatMap(item=>item.cancelled||item.status==='Cancelled'?[item.key]:[]));
+
+function offerOf(id:string,capture:CapturedContinuation,items:PlannedOutcome[],delivered:{key:string;commit:string}[]):DependentOffer|undefined{
+  const {outcomes,source}=capture;
+  const bindings=items.flatMap(item=>outcomes.find(outcome=>outcome.key===item.key)?.binding??[]);
+  const tickets=bindings.flatMap(binding=>ticketName(binding)??[]);
+  if(tickets.length!==items.length)return;
+  const gone=cancelledKeys(outcomes);
+  const without=[...new Set(items.flatMap(item=>item.dependencies))].filter(key=>gone.has(key));
+  const draft=dependentDraft(capture,items,delivered,bindings,without);
+  const commits=[...new Set(delivered.map(item=>item.commit))];
+  const names=without.map(key=>{const name=ticketName(outcomes.find(item=>item.key===key)?.binding);return name?.label??key;});
+  return {summary:{id:digest({retry:id,draft,commits,source,tickets}),count:items.length,source,tickets,...(names.length?{without:names}:{})},draft,commits};
 }
 
 function retryTicket(intake:Intake,bindings:TicketBinding[]):TicketBinding|undefined{
@@ -140,7 +199,6 @@ interface Retry {attempt:Attempt;capture:CapturedContinuation;binding:TicketBind
 export function dependentOffers(store:FactoryStore,intakes:Intake[],read:GoalReport,
   ticketBatch?:ReadonlyMap<string,TicketBinding[]>):Map<string,DependentOffer|ContinuationProblem>{
   const offers=new Map<string,DependentOffer|ContinuationProblem>();
-  if(!intakes.some(intake=>intake.retryFrom?.continuation))return offers;
   const projects=new Map(store.projects().map(project=>[project.id,project]));
   const attempts = intakes.flatMap((intake):Attempt[]=>{
     const project=intake.temporalProject??projects.get(intake.project);
@@ -164,6 +222,12 @@ export function dependentOffers(store:FactoryStore,intakes:Intake[],read:GoalRep
     originRetries.set(capture.source.id,retries);
   }
   const state=stateLocation(store.filename);
+  for(const [index,attempt] of attempts.entries()){
+    // The dashboard offers nothing on a goal the owner put away.
+    if(ticketBatch&&attempt.intake.dashboardDismissedAt)continue;
+    const offer=leftOutOffer(state,attempt,()=>attempts.slice(index+1).filter(item=>sameTarget(item.project,attempt.project)));
+    if(offer)offers.set(attempt.intake.id,offer);
+  }
   for(const [source,retries] of originRetries){
     const index=attempts.findIndex(attempt=>attempt.intake.id===source);
     const sorted=retries.toSorted((a,b)=>(Date.parse(a.attempt.report?.closedAt??'')||0)-(Date.parse(b.attempt.report?.closedAt??'')||0));
@@ -191,6 +255,7 @@ function availableDependants(state:string,capture:CapturedContinuation,retries:R
   const {outcomes,source,project,plan}=capture;
   const keys=new Map(outcomes.flatMap(({binding,key})=>binding?.ticket?[[binding.ticket.url,key] as const]:[]));
   const done=new Map<string,{commit?:string}>(),used=new Set<string>(),waiting=new Map<string,string[]>();
+  const gone=cancelledKeys(outcomes);
   const originalPlan=digest({plan,brief:capture.brief});
   const latest=new Map(retries.map(retry=>[retry.capture.root,retry]));
   const rootKeys=new Set<string>();
@@ -233,7 +298,7 @@ function availableDependants(state:string,capture:CapturedContinuation,retries:R
     const receipt=outcomes.find(outcome=>outcome.key===item.key);
     if(receipt?.status==='Delivered')done.set(item.key,{commit:receipt.commit});
     if(used.has(item.key)||receipt?.status!=='Blocked'||receipt.workflowId||!receipt.blockedBy?.length)continue;
-    if(blockedRoots(outcomes,item.key).some(key=>rootKeys.has(key)))waiting.set(item.key,[...new Set([...item.dependencies,...receipt.blockedBy])]);
+    if(blockedRoots(outcomes,item.key).some(key=>rootKeys.has(key)))waiting.set(item.key,[...new Set([...item.dependencies,...receipt.blockedBy])].filter(dep=>!gone.has(dep)));
   }
   // Follow the retained dependencies, including forward references and chains of tickets that never started.
   const selected=new Set<string>();
@@ -256,12 +321,7 @@ function availableDependants(state:string,capture:CapturedContinuation,retries:R
     if(!commit){offers.set(retry,missingDelivery(project,key,outcome?.binding));return;}
     deliveredPrerequisites.push({key,commit});
   }
-  const bindings=items.flatMap(item=>outcomes.find(outcome=>outcome.key===item.key)?.binding??[]);
-  const tickets=bindings.flatMap(binding=>ticketName(binding)??[]);
-  if(tickets.length!==items.length){offers.set(retry,problem('The original plan’s dependent ticket numbers and titles could not be verified.'));return;}
-  const draft=dependentDraft(capture,items,deliveredPrerequisites,bindings);
-  const commits=[...new Set(deliveredPrerequisites.map(item=>item.commit))];
-  offers.set(retry,{summary:{id:digest({retry,draft,commits,source,tickets}),count:items.length,source,tickets},draft,commits});
+  offers.set(retry,offerOf(retry,capture,items,deliveredPrerequisites)??problem('The original plan’s dependent ticket numbers and titles could not be verified.'));
 }
 
 /** Observe the target again on every confirmation, even when the offer was just shown. */
@@ -275,7 +335,8 @@ export async function verifyDependentOffer({draft:{project},commits}:DependentOf
   }catch{return problem(`The current target branch ${project.target} could not be read.`);}
 }
 
-function dependentDraft(retained:CapturedContinuation,items:PlannedOutcome[],prerequisites:{key:string;commit:string}[],tickets:TicketBinding[]):DependentDraft{
+function dependentDraft(retained:CapturedContinuation,items:PlannedOutcome[],prerequisites:{key:string;commit:string}[],tickets:TicketBinding[],
+  without:string[]):DependentDraft{
   const selected=new Set(items.map(item=>item.key));
   const covered=[...new Set(items.flatMap(item=>item.covers))].sort((a,b)=>a-b);
   const replacements=prerequisites.flatMap(({key,commit})=>(retained.outcomes.find(item=>item.key===key)?.candidates??[])
@@ -296,7 +357,8 @@ function dependentDraft(retained:CapturedContinuation,items:PlannedOutcome[],pre
   });
   const project=retained.project;
   const notes=[update(retained.notes),...prerequisites.map(({key,commit})=>
-    `Use the result of ${key} delivered on ${project.target} in ${commit} wherever the brief refers to that ticket's earlier candidate.`)].filter(Boolean).join('\n\n');
+    `Use the result of ${key} delivered on ${project.target} in ${commit} wherever the brief refers to that ticket's earlier candidate.`),
+    builtWithoutText(without.flatMap(key=>retained.plan.find(item=>item.key===key)?.outcome??[]))].filter(Boolean).join('\n\n');
   return {source:retained.source.id,project,plan,notes,sources:retained.sources,
     brief:{outcome:`Continue dependent tickets for ${update(retained.brief.outcome)}`,dependencies:[],acceptance:covered.map(index=>update(retained.brief.acceptance[index]!))},
     tickets};

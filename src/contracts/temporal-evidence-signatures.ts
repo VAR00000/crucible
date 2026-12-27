@@ -5,6 +5,8 @@ export const CRUCIBLE_GUARD_DENIED = 'CRUCIBLE_GUARD_DENIED';
 /** Non-retryable preparation refusal type: the outcome is Blocked with the refusal's message. */
 export const PROTOTYPE_BOOTSTRAP_REFUSED = 'PROTOTYPE_BOOTSTRAP_REFUSED';
 export const PLANNING_ARCHITECTURE_CHANGED = 'PLANNING_ARCHITECTURE_CHANGED';
+/** Non-retryable: the project's folder is gone, so the ticket asks its owner instead of trying again. */
+export const PROJECT_FOLDER_GONE='PROJECT_FOLDER_GONE';
 export const CHECK_FIXTURE_PREREQUISITE='CHECK_FIXTURE_PREREQUISITE';
 export const checkFixtureResumeCondition='Restore the named executable in the workspace or its supported tool location, or correct the reported lifecycle configuration, then recheck the candidate.';
 export const VERIFIER_TRANSPORT_STOPPED = 'VERIFIER_TRANSPORT_STOPPED';

@@ -7,11 +7,12 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
+import {namedInvariantIndex} from '../src/checks/architecture.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {captureInstructions,engineeringGuidance,instructionRoot} from '../src/contracts/engineering-skills.ts';
-import {intakeRoutes} from '../src/work/intake-workflow.ts';
 import {measurePromptBudgets,promptBudgets} from '../src/install/prompt-budgets.ts';
 import {copyBuiltWindowsJob} from './windows-job-fixture.ts';
 
@@ -32,7 +33,7 @@ test('the pinned Pocock bundle includes the approved skills, licences and every 
     assert.match(original,/^MIT License/);
     assert.equal(readFileSync(join(snapshot.directory,'vendor',vendor,'LICENSE'),'utf8'),original);
   }
-  for(const route of intakeRoutes){
+  for(const route of ['diagnosing-bugs','grill-with-docs','to-spec','to-tickets','prototype','codebase-design','improve-codebase-architecture','writing-for-agents','architecture','grilling','research','wayfinder']){
     if(route!=='architecture')assert.ok(bundle.skills[route]?.some((file:{path:string})=>file.path==='SKILL.md'),route);
     assert.match(readFileSync(join(snapshot.directory,'skills',route,'SKILL.md'),'utf8'),new RegExp(`^name: ${route}$`,'m'));
   }
@@ -73,10 +74,10 @@ test('Developer guidance repairs defect classes and reconstructs RED',()=>{
 
 test('Developer guidance reserves requirements Waiting for a demonstrated exact two-string contradiction',()=>{
   const developer=readFileSync(resolve('prompts/roles/developer.md'),'utf8');
-  assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. In `conflicts`, quote two different passages verbatim from `outcome` or `acceptance`\./);
+  assert.match(developer,/Use requirements Waiting for a demonstrated contradiction\. In `conflicts`, quote verbatim from `outcome` or `acceptance` every passage that cannot hold together with the others, at least two different ones: name them all in the first report/);
   assert.match(developer,/For any other missing decision, deliver the candidate and name the missing decision with evidence in `summary`\./);
   assert.match(developer,/The Runner reads the next two shapes only on a repair attempt: after a Verifier rejection or a failed required check of the current brief\./);
-  assert.match(developer,/The external wait further below is read on every attempt\./);
+  assert.match(developer,/The external wait further below is read on every attempt, and so is a contradiction with a recorded invariant/);
   const implement=readFileSync(resolve('skills/worker/implement/SKILL.md'),'utf8');
   assert.match(implement,/If blocked, follow the Developer's output contract\./);
 });
@@ -182,6 +183,21 @@ test('Developer Waiting and Verifier rejection examples parse through the Tempor
     const said=invocation('developer-pair-'+conflicts[0]!.length,JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,conflicts}}));
     assert.deepEqual((await readAssignments(said,base,'change',[],pair)).waiting?.conflicts,conflicts);
   }
+  // A recorded invariant can be the second side, quoted or by its ID, also in the first report. It is no contradiction once the ticket may change it (portal fault 409).
+  mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+  writeFileSync(join(repo,'docs/invariants/price.md'),'# Prices\n\n## PRICE-001\nEvery price is a whole\nnumber of cents.\nscope: src/price.mjs\n');
+  await git.command(repo,'add','docs');await git.command(repo,'commit','-m','Record the price rule');
+  const ruled=await git.command(repo,'rev-parse','HEAD'),half={outcome:'Add exactHalf(cents)',acceptance:['exactHalf(101) returns 50.5.']};
+  const broken=(id:string,conflicts:string[],brief:typeof half|undefined,task:object={})=>readAssignments({...invocation(id,JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,conflicts}})),
+    stdin:ROLE_ASSIGNMENT+JSON.stringify({...half,...task})+ROLE_EVIDENCE},ruled,'change',[],brief as typeof half) as Promise<{waiting?:{conflicts:string[];conflictRules?:Record<string,string>};finding?:string}>;
+  for(const [at,rule] of ['Every price is a whole number of cents.','PRICE-001: Every price is a whole number of cents.','**PRICE-001** Every price is a whole number','PRICE-001'].entries())for(const brief of [half,undefined]){
+    const conflicts=[half.acceptance[0]!,rule],read=await broken(`developer-rule-${at}-${!!brief}`,conflicts,brief);
+    assert.deepEqual([read.waiting?.conflicts,read.waiting?.conflictRules],[conflicts,{[rule]:'PRICE-001'}],read.finding);
+  }
+  assert.match((await broken('developer-only-rule',['PRICE-001','Every price is a whole number'],half)).finding??'',/two different passages/);
+  assert.match((await broken('developer-may-change',[half.acceptance[0]!,'PRICE-001'],half,{changesDecision:[namedInvariantIndex('PRICE-001')]})).finding??'',/two different passages/);
+  assert.equal((await broken('developer-first-brief',[half.outcome,half.acceptance[0]!],undefined)).waiting,undefined,'a first attempt still reads the ticket the way that fits best');
+  await git.command(repo,'reset','--hard',candidate);
   assert.match((await reported('developer-bare',{evidence:[]})).finding??'',/observed evidence\. The report said: A header makes the export nonempty/);
 
   const verdict=await readVerification(invocation('verifier',rejectionExample.replace('the supplied full commit hash',candidate)),candidate,base);

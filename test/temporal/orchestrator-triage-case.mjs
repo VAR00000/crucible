@@ -52,7 +52,7 @@ export const fixtureTriageCommands={executeCheck:executeFixtureCommand,prepareRe
 
 /**
  * Runs one ticket until it gets the expected rule or owner answer. With `changedRule`, the answer changes recorded rule 10 to that
- * text. With `finalReviews`, the ticket is the last of its goal, and the list gets the outcomes that each final review is given.
+ * text; with `unplanned` the first work changes it already, unasked. With `finalReviews`, the ticket is the last of its goal, and the list gets the outcomes that each final review is given.
  */
 export async function triageScenario(t,{decision=ruling,review=noConflict,passWhen='Settled by the owner',
   triageScript,drive,acceptProposals=!drive,contradict=false,undefinedTerm=false,developerAsks=false,boundRoles=false,
@@ -60,7 +60,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
   term='dated item',finding='A new pubDate corner is accepted',className=mechanism,roundFindings,oversizedAdr=false,missingRules,
   autoApply=true,exclusiveFull=false,trackedGoal=false,narrowingRounds,bindRemainder=activities.bindSplitRemainder,
   recordDecision=activities.recordTicketDecision,prepareResume=activities.prepareResume,executeCheck=activities.executeInvocation,
-  seedTicket,seedLedger,passingCriteria,changedRule,finalReviews,reviewOptions,contributionFinding,unchangedDuringRepair=false,pollMs=200,
+  seedTicket,seedLedger,passingCriteria,changedRule,unplanned=false,finalReviews,reviewOptions,contributionFinding,unchangedDuringRepair=false,pollMs=200,
   environmentalCheck=false,checkScript,prepareCheckWorkspace=activities.prepareCheckWorkspace,recordRejection=activities.recordFindingsRejection,maxRepairRounds=5,
   checkTimeoutMs,sharedChecksRunning=activities.sharedChecksRunning,changedFailedCheckInputs=activities.changedFailedCheckInputs}={}){
   const root=mkdtempSync(join(tmpdir(),'hf-triage-')),repo=join(root,'repo'),git=new GitDelivery();
@@ -109,7 +109,7 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     if(!${unchangedDuringRepair}||!input.includes('Repair attempt')){
       fs.appendFileSync('feed.py','# corner\\n');
     ${trackedGoal?`fs.writeFileSync('publish_releases',input.includes('narrow this ticket')?'off\\n':'on\\n');git('add','publish_releases');`:''}
-      if(${!!changedRule}&&input.includes(${JSON.stringify(passWhen)})){fs.writeFileSync('ARCHITECTURE.md','## Invariants\\n\\n10. '+${JSON.stringify(changedRule)}+'\\n');git('add','ARCHITECTURE.md');}
+      if(${!!changedRule}&&(${unplanned}||input.includes(${JSON.stringify(passWhen)}))){fs.writeFileSync('ARCHITECTURE.md','## Invariants\\n\\n10. '+${JSON.stringify(changedRule)}+'\\n');git('add','ARCHITECTURE.md');}
       git('add','feed.py');git('commit','-m','repair');
     }
     console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),summary:'done',evidence:['ran']}));`);
@@ -123,8 +123,8 @@ export async function triageScenario(t,{decision=ruling,review=noConflict,passWh
     const decision=${contradict}&&input.includes('Settled by ')?/"decision":"(D-[0-9a-f-]+)"/.exec(input)?.[1]:undefined;
     const amended=input.includes(${JSON.stringify(passWhen)});
     if(${trackedGoal}&&amended&&input.includes('narrow this ticket'))require('node:assert/strict').equal(fs.readFileSync('publish_releases','utf8').trim(),'off');
-    const invariants=${!!changedRule}?[{index:10,status:amended?'changed':'held',evidence:'read feed.py'}]:undefined;
-    console.log(JSON.stringify(amended||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)},invariants}
+    const invariants=${!!changedRule}?[{index:10,status:amended||${unplanned}?'changed':'held',evidence:'read feed.py'}]:undefined;
+    console.log(JSON.stringify(amended||${unplanned}||rounds&&!current?{candidate:head,pass:true,findings:[],evidence:['judged by the rule'],criteria:${JSON.stringify(passingCriteria)},invariants}
       :{candidate:head,pass:false,invariants,criteria:current?.criteria,findings:[decision?'Z timestamps are refused':current?.finding??${JSON.stringify(finding)}],
         ledger:[{finding:1,class:current?.class??${JSON.stringify(className)},readingPoint:current?.readingPoint??'publication_instant',
           ...(current?.acceptance?{acceptance:current.acceptance}:{}),

@@ -8,7 +8,7 @@ Set `intake.workflow` in `crucible.json`.
 
 | Value | What happens |
 | --- | --- |
-| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. For a small feature or docs edit that leaves a choice open, it can confirm scope in one line instead. A closed request that names what to add and where starts without a question. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
+| `suggest` (default) | On the first eligible turn for undelegated work, the Orchestrator suggests one route and waits. When no route applies, a request that orders the work and has a clear scope starts without a question. When it leaves a choice open, holds the work back or does not clearly order it, the Orchestrator confirms the scope in one line instead. Reply `proceed`, `skip` or name a different route. Correct the scope if needed. |
 | `auto` | The Orchestrator picks and runs the route without asking which to use. It can still ask questions needed to settle the work. |
 | `skip` | The Orchestrator goes straight to the ticket without a route suggestion or scope line. It asks only a question that blocks settlement. |
 

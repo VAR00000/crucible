@@ -2,14 +2,14 @@
 
 Look here for a command or option that the other skills do not cover. `crucible <command> --help` prints its exact syntax, and `crucible --help` lists every command. Check there before you guess an option.
 
-These work on many commands: `--as <name>` acts as your identity, `--state <directory>` names another state folder, `--json` prints data to read, and `--yolo` or `--no-yolo` overrides the owner's `permissions.yolo` for one launch (`crucible init` saves it in the project file), so only the owner chooses it.
+These work on many commands: `--as <name>` acts as your identity, `--state <directory>` names another state folder, `--json` prints data to read (every command you run with `--as` takes it, except `uninstall`), and `--yolo` or `--no-yolo` overrides the owner's `permissions.yolo` for one launch (`crucible init` saves it in the project file), so only the owner chooses it.
 
 | Command | What it is for |
 | --- | --- |
 | `crucible submit <project.json> <brief.json>` | Starts settled work without a planning conversation. The brief is `{"outcome": "<what to deliver>", "acceptance": ["<observable result>", "..."]}`. It takes `--issue` and `--delivery-branch` like `crucible intake`. |
 | `crucible init` | Registers a repository. `--check "<name>=<command>"` declares a check, `--id` picks the project ID, `--backend-cli`, `--model` and `--reasoning` set the project's default agent. `--github` also creates a GitHub repository and pushes to it, `--private` (the default) or `--public`: ask first. `--azure-devops <organization/project[/repository]>` does the same in an existing Azure DevOps project; ask first there too. `--force` rewrites an existing project file and drops its other settings: never without the owner's yes. |
 | `crucible setup checks add`, `crucible setup coverage`, `crucible setup budget`, `crucible setup decline`, `crucible setup tracker none`, `crucible setup tracker scope`, `crucible setup intake`, `crucible setup sync` | Change the project of the current folder. `--project <id or file>` names another one. |
-| `crucible delegate <goal> <revision> --dispatch-as-is` | Starts a plan whose ticket has no usable case list, when the owner chose **Dispatch as is**. |
+| `crucible delegate <goal> <revision> --dispatch-as-is` | Starts a plan whose ticket has no usable case list, when the owner chose **Build it as the ticket says** or **Build it as described**. |
 | `crucible recheck` | `--event <id> --reason <text>` settles the hold's own event with the Re-check. |
 | `crucible open <goal>` | Shows the agents of a goal in Herdr. |
 | `crucible watch <job>` | Follows one agent's output in a terminal; `--once` prints what there is and stops. |

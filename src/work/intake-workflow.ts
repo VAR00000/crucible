@@ -2,14 +2,14 @@
 import {captureDependants,goalProject} from './dependent-tickets.ts';
 import {stateLocation} from '../platform/path-identity.ts';
 import type {Project} from '../project/project.ts';
-import {unansweredPlannerChat,type FactoryStore,type Intake} from '../store.ts';
+import {isKeptRequest,unansweredPlannerChat,type FactoryStore,type Intake} from '../store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryCancelledBeforeStart,deliveryState} from '../project/delivery-start.ts';
 import {openIntakeQuestion} from '../state/intake-question.ts';
 export {openIntakeQuestion} from '../state/intake-question.ts';
 
-export {intakeRoutes,intakeSteeringInstruction,routeSuggestion,type RouteSuggestion} from '../project/intake-route.ts';
+export {intakeSteeringInstruction,routeSuggestion,startNeedsWord,type RouteSuggestion} from '../project/intake-route.ts';
 
 /** The project a planning turn runs for: the project file given to intake, else the registered project. */
 export function intakeProject(store:{project(id:string):Project},intake:Pick<Intake,'project'|'temporalProject'>):Project{
@@ -44,6 +44,13 @@ const grillingQuestion=/^[\s>]*❓\s*\*\*Q(\d+)\b/gm;
 const questionMarker=/^[\s>]*(?:❓\s*)?\*\*Q(\d+)\b/gm;
 // `1. Which format?`, `**1.** Which format?`: a numbered line that asks something.
 const numberedQuestion=/^[\s>]*(?:\*\*)?(\d+)[.)](?:\*\*)?\s[^\n]*\?/gm;
+
+/** Whether a request still waits for a reply, a start or its own turn. One the owner cancelled, closed or settled without work does not. */
+export function waitsUnstarted(intake:Intake){
+  const last=intake.messages.at(-1);
+  return !intake.dashboardDismissedAt&&!intake.job&&!intake.jobs?.length&&intake.deliveryStartFailure!==deliveryCancelledBeforeStart&&
+    (intake.pending||intake.ready||!!intake.start||!!intake.caseHold||!!intake.lastError||last?.role==='assistant'&&last.ownerPending!==false);
+}
 
 type AskedIntake=Pick<Intake,'messages'>&Partial<Pick<Intake,'ready'|'lastError'|'pending'>>;
 
@@ -177,20 +184,24 @@ export function retryOrigin(store:FactoryStore,value:string,project:Project,mess
   const report=observed?.runId===runId?observed:retainedTicketReports(state)[runId]?.value;
   const child=report?.runId===runId?report.progress?.find(item=>item.key===outcome):undefined;
   const hold=child?.needs?.id?`${child.runId}/${child.needs.id}`:binding.answerableNotice;
-  return {intake:id,outcome,ticket:binding.ticket.url,hold,continuation:captureDependants(state,original,selected,binding,bindings,report)};
+  return {intake:id,outcome,ticket:binding.ticket.url,...(binding.title?{title:binding.title}:{}),hold,continuation:captureDependants(state,original,selected,binding,bindings,report)};
 }
 
+/** A planning turn kept during a pause that nothing has issued yet. */
+const keptTurn=(intake:Intake)=>intake.pending&&isKeptRequest(intake);
+
 /** Both the dashboard and CLI retire the same intake at its observed revision. */
-export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discard'|'dismiss'):Promise<{ok:boolean;message:string}>{
+export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discard'|'dismiss',by?:string):Promise<{ok:boolean;message:string}>{
   intake=await recoverIntakeDeliveryStart(store,intake);
   if(kind==='discard'){
     const state=deliveryState(intake);
     if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf&&
-      !unansweredPlannerChat(intake))
+      !unansweredPlannerChat(intake)&&!keptTurn(intake))
       return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
   }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
+  const at=new Date().toISOString();
   store.updateIntake(intake.id,intake.revision,
-    {dashboardDismissedAt:new Date().toISOString(),...(kind==='discard'?{ready:false,...(unansweredPlannerChat(intake)?{pending:false}:{})}:{})},{discard:kind==='discard'});
+    {dashboardDismissedAt:at,...(kind==='discard'?{withdrawn:{at,...by?{by}:{}},ready:false,...(keptTurn(intake)?{pending:false,temporalTurn:undefined,temporalTurnInvocation:undefined,temporalTurnIssue:undefined}:unansweredPlannerChat(intake)?{pending:false}:{})}:{})},{discard:kind==='discard'});
   return {ok:true,message:kind==='discard'?'Draft discarded.':'Dismissed.'};
 }
 

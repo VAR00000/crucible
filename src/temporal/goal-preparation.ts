@@ -57,7 +57,8 @@ import {temporalWorkerAddress} from './worker-connection.mjs';
 import type { GoalManifest, GoalOutcome, invocationProof } from './workflows.ts';
 import { WorkflowNotFoundError, type WorkflowClient } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission } from './goal-admission.ts';
-import {cloudTickets} from './dispatch-slots.mjs';
+import {dispatchedTickets} from './dispatch-slots.mjs';
+import {costHeldWorkflows} from '../runtime/invocation-cost.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
 import {bootstrapChecks} from './policy.mjs';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
@@ -409,29 +410,43 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
     throw ApplicationFailure.nonRetryable('Goal closed during admission');
   }
   return acquireSourceSlot(project,route,owner,async(granted,queued)=>{
-    const held=await heldTickets(client,project.repo,granted.filter(slot=>slot.address===address&&slot.namespace===namespace));
+    const waits=budgetWaits(route?.state),stopped=(goal:string)=>waits.some(workflow=>workflow.startsWith(goal+'/'));
+    // A goal's own budget wait mostly stops its next ticket too, so that one gets no place for it and the queue goes on past it.
+    const held=await heldTickets(client,project.repo,granted.filter(slot=>slot.address===address&&slot.namespace===namespace),
+      stopped(workflowExecution.workflowId)?[]:waits);
     const active=granted.length-held;
     const {limit}=ticketAdmission(project.parallelism,{tickets:active,agents:active,local:0},queued,
       route?.state?{state:stateLocation(route.state),project:project.id}:undefined,sample?.());
-    return {held,limit:held+limit};
+    return {held,limit:held+limit,passOver:stopped};
   },{...waiter,execution,client:client.workflow,isLive:async execution=>{
     if(waiter&&execution.workflowId===workflowExecution.workflowId&&execution.runId===workflowExecution.runId)return true;
     return isGoalRunLive(client,execution);
   }});
 }
 
-/** How many granted slots belong to outcomes that wait for the owner or a cloud Developer; an unreadable one counts as running. */
-async function heldTickets(client:Context['client'],repo:string,granted:SourceSlot[]):Promise<number>{
-  const cloud=await cloudTickets(repo).catch(()=>new Set<string>());
+/** The workflows that wait for a budget. The wait sits inside the turn, so the ticket's workflow reports no need for it. */
+function budgetWaits(state?:string):string[]{
+  try{return state?costHeldWorkflows(stateLocation(state)):[];}catch{return [];} // Unreadable: they count as running.
+}
+
+/**
+ * How many granted slots belong to outcomes that wait for the owner, a raised budget or a cloud Developer, or that the owner paused and of
+ * which nothing runs any more; an unreadable one counts as running. One that goes on is not held back, even when another took its place.
+ */
+async function heldTickets(client:Context['client'],repo:string,granted:SourceSlot[],waits:string[]):Promise<number>{
+  const {cloud,here}=await dispatchedTickets(repo).catch(()=>({cloud:new Set<string>(),here:undefined}));
   const held=await Promise.all(granted.map(async ({owner,workflowId,runId})=>{
     const prefix=`${workflowId}/${runId}/`;
     if(!owner.startsWith(prefix))return false;
     const ticket=`${workflowId}/outcome/${owner.slice(prefix.length)}`;
     if(cloud.has(ticket))return true;
-    try{
-      const report=await client.withDeadline(Date.now()+5_000,()=>client.workflow.getHandle(ticket).query<{needs?:unknown}>('workflowReports'));
-      return !!report?.needs;
-    }catch{return false;}
+    // Other work of the ticket can go on beside the turn that waits for a budget.
+    if(here&&!here.has(ticket)&&waits.some(workflow=>workflow===ticket||workflow.startsWith(ticket+'/')))return true;
+    const ask=<T>(workflow:string,query:string)=>client.withDeadline(Date.now()+5_000,()=>client.workflow.getHandle(workflow).query<T>(query));
+    const paused=async(workflow:string)=>(await ask<{phase?:string}|undefined>(workflow,'controlState'))?.phase==='Paused';
+    try{return !!(await ask<{needs?:unknown}|undefined>(ticket,'workflowReports'))?.needs||await paused(ticket);}
+    // A goal paused before it launched the ticket's own workflow.
+    catch{return paused(workflowId).catch(()=>false);}
   }));
   return held.filter(Boolean).length;
 }
@@ -441,7 +456,7 @@ export async function releaseGoalSlot(manifest:GoalManifest,owner:string):Promis
   await releaseSourceSlot(project,route,owner);
 }
 
-export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string) {
+export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOutcome, identity: string, roleIds?: GoalRoleInvocationIds,check?:TicketNeedCheck,setupCommit?:string,without?:string[]) {
   const goal = readGoal(manifest);
   const selected = new RepositoryOwnership(goal.route.state).selectedTemporalRoute(goal.project.repo);
   if (!isDeepStrictEqual(selected, goal.route)) throw ApplicationFailure.nonRetryable('Goal no longer owns the selected Temporal route');
@@ -485,6 +500,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
     id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
     ticketSource: ticketSources.get(outcome.key),
+    ...(without?.length?{without}:{}),
     // One ticket of a split goal cannot tell what belongs to another, so there only the final review gets the request.
     ...((goal.intake.plan?.length ?? 1) < 2 ? {ownerRequest: goal.ownerRequest} : {}),
   });
@@ -613,6 +629,8 @@ export type AggregateReviewOutcome = AggregateOutcomeEvidence | {
   key: string;
   status: 'Cancelled';
   reason?: string;
+  /** The owner chose to build the tickets that waited for it without it (#1246). */
+  builtWithout?: true;
   workflowId?: never;
 };
 
@@ -899,7 +917,7 @@ export async function prepareAggregateGoalReview(
   const replacements=new Map(outcomes.flatMap(receipt=>receipt.status==='Superseded'?[[receipt.key,receipt.replacement] as const]:[]));
   const cancelled=new Map(outcomes.filter(receipt=>receipt.status==='Cancelled'&&!receipt.workflowId).map(receipt=>[receipt.key,receipt]));
   const active=intake.plan.filter(item=>!replacements.has(item.key)&&!cancelled.has(item.key));
-  if(!active.length||active.some(item=>item.dependencies.some(key=>cancelled.has(key))))
+  if(!active.length||active.some(item=>item.dependencies.some(key=>{const receipt=cancelled.get(key);return receipt&&!('builtWithout' in receipt);})))
     throw ApplicationFailure.nonRetryable('Aggregate review needs delivered outcomes with all hard prerequisites satisfied');
   if(replacements.size){
     const store=new FactoryStore(goal.route.state,{readOnly:true});
@@ -931,7 +949,7 @@ export async function prepareAggregateGoalReview(
     }
     return { ...receipt, id: item.key, outcome: receipt.narrowed?.title??item.outcome, acceptance: receipt.narrowed?.acceptance??item.acceptance,
       covers: reduced?item.covers.map(index=>retainedCovers.indexOf(index)):item.covers,
-      dependencies: item.dependencies.filter(key=>!replacements.has(key)), commit: receipt.deliveredCommit??receipt.candidate };
+      dependencies: item.dependencies.filter(key=>!replacements.has(key)&&!cancelled.has(key)), commit: receipt.deliveredCommit??receipt.candidate };
   });
   if(unpublished&&!bindings.some(outcome=>outcome.key===unpublished.key&&outcome.status==='Verified'&&outcome.candidate===unpublished.candidate)){
     throw ApplicationFailure.nonRetryable('Unpublished candidate does not match its verified outcome');
@@ -1018,7 +1036,7 @@ export async function prepareAggregateGoalReview(
     ? '\nUse the Factory-captured ticketSource.file for the issue body, comments and their authors. Use parentTicketSource.file for the parent issue when supplied. When a dispatch-time capture is unavailable, review without that issue body using the retained brief and acceptance.'
     : '';
   const supersessionGuidance=superseded.length?'\nThe owner confirmed goalReview.superseded. Review the current outcomes and remaining acceptance. Treat the listed replacements as scope decisions.':'';
-  const cancellationGuidance=cancellations.length?'\nThe owner cancelled the pending work listed in goalReview.cancelled. Review the remaining outcomes and acceptance.':'';
+  const cancellationGuidance=cancellations.length?'\nThe owner cancelled the work listed in goalReview.cancelled. Review the remaining outcomes and acceptance. What is missing only because that work was cancelled is not a finding.':'';
   const noteGuidance=reviewedOutcomes.some(item=>item.followUps?.length)
     ?'\nThe ticket reviews noted goalReview.outcomes[].followUps without blocking on them. Judge each in the candidate against the whole request: what an earlier ticket delivered is new here, not pre-existing. Report one that clears the rejection bar as a finding, repeat those that remain below it in followUps as wrong-result, word for word, the most important first, and leave out one that the candidate no longer has.'
     :'';

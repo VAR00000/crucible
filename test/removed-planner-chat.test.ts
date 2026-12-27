@@ -27,10 +27,10 @@ async function fixture(t:TestContext){
   return {state,store,chat};
 }
 
-test('a message the planner chat never answered can only be discarded, and every place says so',async t=>{
-  const {state,store,chat}=await fixture(t),intake=chat({pending:true});
-  await assert.rejects(requestTemporalControl(store,intake.id,'127.0.0.1:1',{kind:'cancel'} as Parameters<typeof requestTemporalControl>[3]),
-    new RegExp(`crucible discard ${intake.id}`));
+test('a message the planner chat never answered can only be discarded or cancelled, and every place says so',async t=>{
+  const {state,store,chat}=await fixture(t),intake=chat({pending:true}),other=chat({pending:true});
+  await requestTemporalControl(store,other.id,'127.0.0.1:1',{kind:'cancel'} as Parameters<typeof requestTemporalControl>[3]);
+  assert.ok(store.intake(other.id).withdrawn);
   const view=goalView(await new DashboardData(state,'').goalFacts(store,intake,'sample'),Date.now());
   assert.deepEqual([view.state,view.active,view.needsYou,view.actions],['question',false,false,['discard']]);
   assert.equal((await retireIntake(store,intake,'discard')).ok,true);

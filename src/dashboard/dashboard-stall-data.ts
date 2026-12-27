@@ -169,6 +169,8 @@ function invocationSamples(event:Pick<TemporalLifecycleEvent,'invocation'|'check
 interface CollectOptions {
   state:string;now:number;directory:(path:string)=>string|undefined;fetcher?:typeof fetch;
   ciReads?:StallCiReads;
+  /** Since when each run was seen with open tickets and no work. A caller keeps it from one look to the next. */
+  idleSince?:Map<string,{since:string;seen:number}>;
   ownerWaiting?:(directory:string)=>boolean;
   /** Since when the worker is up. */
   workerSince?:number;
@@ -199,7 +201,10 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
     // Nothing else is known, so what was told before stays open.
     return samples.length?{samples,thresholds:project?.stall,partial:true}:undefined;
   const thresholds=project?.stall;
-  if(report.paused)return {samples,thresholds};
+  if(report.paused){
+    options.idleSince?.delete(report.runId);
+    return {samples,thresholds};
+  }
   const settled=new Set(report.receipts.map(item=>item.key));
   const active=new Map(report.invocations.map(item=>[item.directory,item.id]));
   const integrations=report.integrationProgress??[];
@@ -249,8 +254,13 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
     outcome.approval&&!outcome.approval.answered||outcome.terminalPrompt);
   const strandedUnknown=!!unavailableOutcomes?.length&&!running&&!report.queued?.length&&!owner;
   if(open.length&&!running&&!report.queued?.length&&!owner&&!strandedUnknown){
-    samples.push({case:'stranded',attempt:report.runId,outcome:open[0]!.key,step:'Goal dispatch',
-      since:new Date(options.now).toISOString(),waitsFor:`Waiting for work on open tickets ${open.map(outcome=>outcome.ticket!.label).join(', ')}.`});
-  }
+    // Between two steps, such as a delivery and the closing of its ticket, nothing runs for some seconds either.
+    // Neither does it while the machine sleeps, so a long gap between two looks starts the count again.
+    const before=options.idleSince?.get(report.runId);
+    const since=before&&options.now-before.seen<5*60_000?before.since:new Date(options.now).toISOString();
+    options.idleSince?.set(report.runId,{since,seen:options.now});
+    samples.push({case:'stranded',attempt:report.runId,outcome:open[0]!.key,step:'No step is running',
+      since,waitsFor:`The goal still has open work, and nothing works on it: ${open.map(outcome=>outcome.ticket!.label).join(', ')}.`});
+  }else options.idleSince?.delete(report.runId);
   return {samples,thresholds,unavailableOutcomes,strandedUnknown};
 }

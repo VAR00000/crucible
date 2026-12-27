@@ -14,6 +14,7 @@ import {deliveryState} from '../src/project/delivery-start.ts';
 import {unresolvedGoalDependencies} from '../src/work/goal-dependencies.ts';
 import {startGoalWaiters} from '../src/temporal/planning-recovery.ts';
 import {startRoutedIntakeTurn} from '../src/temporal/assignment-client.ts';
+import {CostLedger,costLedgerFile,normalizedCostState} from '../src/checks/cost-budget.ts';
 import {fixtureGit} from './superagent-fixture.ts';
 
 const binding={namespace:'fixture',taskQueue:'fixture',address:'127.0.0.1:7233'};
@@ -187,6 +188,72 @@ test('a start whose command ended before it was admitted is picked up after five
   await recover();
   assert.equal(store.intake(own.id).start,true);
   assert.equal(store.requestIntakeMessage(own.id,'Wait, change the scope.').ownerStart,undefined);
+});
+
+// The command ends at the budget hold, so there is nobody to leave the five minutes to.
+test('a plan that settled after a budget hold starts at once',async t=>{
+  const {state,store,planned}=setup(t);
+  const {recoverPlanningTurns}=await import('../src/temporal/planning-recovery.ts');
+  t.mock.method(console,'warn',()=>{});
+  const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},withDeadline:async()=>store.intake(plan.id)};
+  const watched={state,reported:new Map<string,number>(),startTried:new Map<string,number>(),heldTurns:new Map<string,string>()};
+  const recover=()=>recoverPlanningTurns(store,client as never,binding,new AbortController().signal,watched);
+  const plan=planned('Use the library',[],true),other=planned('Use it too',[],true);
+  const settle=()=>{for(const {id} of [plan,other])store.updateIntake(id,store.intake(id).revision,{pending:false,start:true,deliveryStartAt:Date.now()});};
+  store.updateIntake(plan.id,store.intake(plan.id).revision,{pending:true,start:false});
+  const ledger=new CostLedger(costLedgerFile(state)),workflowId=store.intake(plan.id).temporalTurn!.workflowId;
+  const scope={state:normalizedCostState(state),project:'fixture',repository:'repo',goal:plan.id,role:'orchestrator' as const};
+  const policy={projectDay:{tokens:1}};
+  // The spend ledger is one file for the whole machine, so another test file may already hold a run called "first" with its own scope.
+  const first=plan.id+'-first',held=plan.id+'-held';
+  try{
+    ledger.admit(first,scope,'claude',policy);
+    ledger.observe(first,[{input:8000,output:200,cached:0,cacheCreation:0}],policy);
+    assert.equal(ledger.admit(held,scope,'claude',policy,undefined,true,{workflowId,runId:'r',invocationId:'i'}).admitted,false);
+  }finally{ledger.close();}
+  await recover();
+  settle();
+  const left=store.intake(other.id).revision;
+  await recover();
+  assert.ok(watched.startTried.has(plan.id),'the start is tried in the next look, not after five minutes');
+  assert.equal(store.intake(other.id).revision,left,'a plan whose command may still be at work is left to it');
+});
+
+// Portal fault 427: the command stopped with an error, and the page said "Delivery not started yet" with nothing to read or do.
+test('a start whose command failed is tried again at once, and the page says why it does not run',async t=>{
+  const {state,store,planned}=setup(t);
+  const {recoverPlanningTurns}=await import('../src/temporal/planning-recovery.ts');
+  const {delegateSelectedTemporalIntake}=await import('../src/work/temporal-delegation.ts');
+  const {DashboardData}=await import('../src/dashboard/dashboard-data.ts');
+  t.mock.method(console,'warn',()=>{});
+  const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},withDeadline:async()=>undefined};
+  const watched={state,reported:new Map<string,number>(),startTried:new Map<string,number>(),heldTurns:new Map<string,string>()};
+  const recover=(at=Date.now())=>recoverPlanningTurns(store,client as never,binding,new AbortController().signal,watched,at);
+  const plan=planned('Use the library',[],true),only=planned('Only a plan',[],false);
+  store.updateIntake(plan.id,plan.revision,{deliveryStartAt:Date.now()});
+  store.updateIntake(only.id,only.revision,{planOnly:true});
+  await recover();
+  assert.equal(watched.startTried.size,0,'the command may still be at work');
+  const late=store.intake(plan.id);
+  await assert.rejects(delegateSelectedTemporalIntake(store,state,plan.id,late.revision-1));
+  assert.equal(store.intake(plan.id).temporalTurn?.startProblem,undefined,'a command that came too late says nothing of the start');
+  t.mock.method(store,'assertTemporalDispatchOpen',()=>{throw Error('The disk is full.');});
+  await assert.rejects(delegateSelectedTemporalIntake(store,state,plan.id,late.revision),/disk is full/);
+  assert.equal(store.intake(plan.id).temporalTurn?.startProblem,'The disk is full.');
+  await recover();
+  assert.ok(watched.startTried.has(plan.id),'the worker goes on with it at its next look');
+  assert.ok(!watched.startTried.has(only.id),'a plan the owner did not order stays a plan');
+  assert.deepEqual([store.intake(plan.id).start,store.intake(only.id).start,store.intake(only.id).temporalTurn?.startProblem],[true,false,undefined]);
+  const data=new DashboardData(state,'http://127.0.0.1:8233','',()=>undefined);
+  data.observeTemporal=async()=>{};
+  const shown=(await data.refresh(undefined,undefined,{readOnly:true})).running.find(goal=>goal.id===plan.id);
+  assert.deepEqual([shown?.step,shown?.reason,shown?.next],['Delivery not started yet','The last try to start it failed: The disk is full.',
+    'Crucible tries again by itself every 5 minutes. If it still cannot start it, it asks you here.']);
+  const tried=watched.startTried.get(plan.id)!;
+  await recover(tried+60_000);
+  assert.equal(watched.startTried.get(plan.id),tried,'not over and over');
+  await recover(tried+5*60_000);
+  assert.equal(watched.startTried.get(plan.id),tried+5*60_000);
 });
 
 test('a plan given back to the owner drops an admission that never issued its start (#1128)',async t=>{

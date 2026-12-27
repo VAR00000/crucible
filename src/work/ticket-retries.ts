@@ -1,6 +1,7 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FactoryStore,Intake} from '../store.ts';
-import {unconfirmedEnd} from './tickets.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
+import {completeRequestedItems,unconfirmedEnd} from './tickets.ts';
 
 const minute=60_000,hour=60*minute,day=24*hour;
 
@@ -13,7 +14,8 @@ type Waits=Map<string,{tries:number;next:number}>;
 
 /**
  * One pass over the tickets whose tracker does not know the outcome yet: a close that failed, a comment that was interrupted, or a goal that
- * ended without telling its ticket (#1243). Each goal is tried after a minute, then at growing gaps of up to an hour.
+ * ended without telling its ticket (#1243). Each goal is tried after a minute, then at growing gaps of up to an hour. A service that can't be
+ * reached is tried every 2 minutes, because it can be back at any time (portal fault 209).
  */
 export async function retryTicketSettlements(store:FactoryStore,settler:TicketSettler,waits:Waits=new Map(),signal?:AbortSignal,now=Date.now()):Promise<void>{
   const open=new Map<string,{failedAt?:number}>();
@@ -43,8 +45,11 @@ export async function retryTicketSettlements(store:FactoryStore,settler:TicketSe
       }
       await settler.settle(intake);
     }catch{/* The tracker or Temporal does not answer. The next try comes later. */}
-    const tries=(wait?.tries??0)+1;
-    later(Math.min(hour,minute*2**tries),tries);
+    const failed=store.tickets(id).filter(binding=>binding.settlement?.error&&unconfirmedEnd(binding));
+    const away=failed.length>0&&failed.every(binding=>serviceUnreachable(binding.settlement!.error!)),tries=away?0:(wait?.tries??0)+1;
+    const gap=away?2*minute:Math.min(hour,minute*2**tries);
+    later(gap,tries);
+    for(const {outcome,settlement} of failed)store.recordTicketRetry(id,outcome,settlement!.at,new Date(now+gap).toISOString());
   }
 }
 
@@ -53,6 +58,7 @@ export async function watchTicketSettlements(store:FactoryStore,address:string,s
   const {inspectTemporalIntake,observeCleanupGoal}=await import('./temporal-assignment-status.ts');
   const settler:TicketSettler={observe:intake=>observeCleanupGoal(store,intake),settle:intake=>inspectTemporalIntake(store,intake.id,address)};
   const waits:Waits=new Map();
+  await completeRequestedItems(store);
   while(!signal.aborted){
     try{await retryTicketSettlements(store,settler,waits,signal);}
     catch(error){if(!signal.aborted)console.warn(`Ticket retries: ${String(error)}`);}

@@ -5,7 +5,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, openSync, readFileSync, renameSync, writeFileSync, writeSync,existsSync,realpathSync,statSync } from 'node:fs';
 import { join } from 'node:path';
 import { OBSOLETE_CHECK_INPUT, type Invocation, type VerificationTiming } from './agents/herdr.ts';
-import {RoleProcessKilled,roleKilled} from './agents/role-process.ts';
+import {RoleProcessKilled,roleGone} from './agents/role-process.ts';
 import { GitDelivery } from './project/git.ts';
 import { readInvocationInput } from './contracts/invocation-input.ts';
 import { claimInvocationStartup, invocationStartupDecision } from './agents/invocation-startup.ts';
@@ -22,6 +22,7 @@ import {applyBackendRebind} from './agents/backend-rebind.ts';
 import {fallbackGitIdentity} from './platform/git-identity.ts';
 import {projectGitEnvironment} from './platform/project-git-environment.ts';
 import {NativeWorkerJournal,nativeWorkerJournalPath,nativeWorkerPrompt} from './agents/native-worker.ts';
+import {inspectCopilotCatalog} from './agents/copilot-catalog.ts';
 import {validBackendVersion} from './agents/backend-preflight.ts';
 import {nativeModelPlugin} from './agents/native-worker-model.ts';
 import {prepareMvpHooks} from './guard/mvp-native-hooks.ts';
@@ -184,7 +185,7 @@ let verificationRunStart = 0;
 function completedVerificationTiming() {
   return verificationTiming && { ...verificationTiming, runMs: Math.round(performance.now() - verificationRunStart) };
 }
-// The role's time limit stands still while it waits: for a budget, a usage limit or a lost connection. Observers read the moved limit from the receipts.
+// The role's time limit stands still while it waits: for a budget, a usage limit, a sign-in or a lost connection. Observers read the moved limit from the receipts.
 let remaining:number|null|undefined;
 const holdDeadline=()=>{remaining=deadlineAt===null?null:deadlineAt-Date.now();clearTimeout(deadline);};
 const moveDeadline=()=>{
@@ -205,15 +206,23 @@ const admitFollowUp=cost?.followUp&&((signal?:AbortSignal)=>{
     record('cost-wait',{id:invocation.id,waiting:false,deadlineAt:moveDeadline()});
   });
 });
+// Every wait of this run, for its working time. The tries for one missing sign-in are one wait with one start.
+const waited=new Map<string,number>();
+let waitSince='';
 const recordWait=(name:string,value:unknown)=>{
   if(name==='provider-wait'){
+    waitSince=(value as {since:string}).since;
     holdDeadline();
     // The measured time is for the usage report only, so it never fails a role.
     try{cost?.pause();}catch(error){console.error('The wait could not be recorded: '+String(error));}
   }
   // Nobody stops a decision turn that its activity gave up on (two attempts), so it waits for its permit on its own time.
   if(name==='provider-wait-ready'&&invocation.decisionRole)moveDeadline();
-  record(name,name==='provider-wait-ended'?{...value as object,deadlineAt:moveDeadline()}:value);
+  if(name==='provider-wait-ended'){
+    waited.set(waitSince,Math.max(0,Date.now()-Date.parse(waitSince)));
+    value={...value as object,deadlineAt:moveDeadline(),waitedMs:[...waited.values()].reduce((sum,ms)=>sum+ms,0)};
+  }
+  record(name,value);
 };
 if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
   const runNative=invocation.backend.cli==='claude'?runClaudeWorker:runCodexWorker;
@@ -404,13 +413,29 @@ let failureCode: string | undefined;
 let closed=false,exitRequested=false,ownedChildIdentity:string|undefined,capture:NodeJS.Timeout|undefined;
 let checkpointed=false,openedAt:number|undefined,turnStarted=false;
 const nativeWaits=new ProviderWaits({waitsForConnection:waitsForConnection(invocation),deadlineAt:()=>deadlineAt});
-/** Copilot CLI shows its error only on the screen when it opens without a connection: it neither sends the prompt nor reports a session error. */
-const nativeStartMs=3*60_000,unstarted='Copilot CLI opened its session but did not start the turn. Check the connection and the sign-in (copilot login).';
+/**
+ * Copilot CLI shows its error only on the screen when it opens without a connection: it neither sends the prompt nor reports a session error.
+ * Without a sign-in it does not even write a session. Its own answer about the sign-in then tells the two apart.
+ */
+const nativeStartMs=3*60_000,unstarted='Copilot CLI opened its session but did not start the turn.';
+let launchedAt=Date.now(),signIn:'unread'|'reading'|'missing'|'other'='unread';
+const readSignIn=async()=>{
+  signIn='reading';
+  const command=invocation.backendCommand??{executable:invocation.executable,args:[]};
+  const missing=await inspectCopilotCatalog({executable:command.executable,args:command.args.filter(arg=>arg!=='--yolo')},process.env.LOCALAPPDATA??'').then(catalog=>!catalog.authenticated,()=>false);
+  signIn=missing?'missing':'other';
+};
 const captureJournal=(mode?:'settled')=>{
   journal!.capture(mode);const info=journal!.sessionInfo;
   if(info)openedAt??=Date.now();
-  if(!journal!.assignmentStarted&&!journal!.error&&openedAt&&Date.now()-openedAt>nativeStartMs&&waitsForConnection(invocation)){
-    journal!.error=unstarted;journal!.hold={reason:unstarted,offline:true};
+  if(!journal!.assignmentStarted&&!journal!.error&&!mode&&Date.now()-(openedAt??launchedAt)>nativeStartMs){
+    if(signIn==='unread')void readSignIn();
+    else if(signIn==='missing'){journal!.error='Copilot CLI is not signed in.';journal!.hold={reason:journal!.error,signedOut:true};}
+    else if(signIn==='other'&&openedAt&&waitsForConnection(invocation)){journal!.error=unstarted;journal!.hold={reason:unstarted,offline:true};}
+  }
+  if(journal!.answered){
+    const attempt=nativeWaits.answered();
+    if(attempt!==undefined)record('provider-answered',{id:invocation.id,attempt});
   }
   if(checkpointed||!journal!.assignmentStarted||!info||!validBackendVersion(info.version)||typeof info.cwd!=='string')return;
   if(realpathSync.native(info.cwd).toLowerCase()!==realpathSync.native(invocation.cwd).toLowerCase())throw Error('Native Copilot journal workspace identity changed');
@@ -428,7 +453,7 @@ const observeCompletion=()=>{
     throw Error('Native completion workspace changed');
   return nativeCompletion(invocation,info.session,source,{pid:process.pid,identity:started.wrapperIdentity!});
 };
-/** A usage limit or a lost connection is a wait, not a failure: Copilot then starts again in the same session (#1114). */
+/** A usage limit, a missing sign-in or a lost connection is a wait, not a failure: Copilot then starts again in the same session (#1114). */
 async function continueNative(hold:ProviderHold|undefined):Promise<boolean>{
   const wait=nativeBudget?undefined:nativeWaits.next(hold);
   if(!wait)return false;
@@ -469,7 +494,7 @@ function observeNative():void{
   }
 }
 function superviseChild():void{
-  closed=false;exitRequested=false;openedAt=undefined;
+  closed=false;exitRequested=false;openedAt=undefined;launchedAt=Date.now();signIn='unread';
   ownedChildIdentity=child.pid?processIdentity(child.pid):undefined;
   if(journal)capture=setInterval(observeNative,500);
   child.once('error', (error: NodeJS.ErrnoException) => { failure = error.message; failureCode = error.code; });
@@ -491,7 +516,7 @@ async function settleChild(exitCode:number|null, signal:NodeJS.Signals|null):Pro
       cost?.finish();
       failure??=nativeJournal.error;
       if(!failure&&!observeCompletion()){
-        const killed=!exitRequested&&roleKilled(invocation,{code:exitCode,signal})?new RoleProcessKilled('Copilot CLI',{code:exitCode,signal}):undefined;
+        const killed=!exitRequested&&roleGone(invocation,{code:exitCode,signal},turnStarted||nativeJournal.assignmentStarted)?new RoleProcessKilled('Copilot CLI',{code:exitCode,signal}):undefined;
         failure=killed?.message??'Native worker exited before completing its assigned turn';failureCode??=killed?.code;
       }
     }catch(error){failure??=String(error);failureCode??=(error as NodeJS.ErrnoException).code;}

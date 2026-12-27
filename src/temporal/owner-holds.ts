@@ -1,13 +1,14 @@
 // Owner holds of a ticket run: publishing, waiting for and applying the owner's answer (#971).
 import type {TicketRun,OwnerHold,TriageDryRunAnswer,HoldAnswer,WaitEscalation,OutcomeEscalation,InvocationOutcome,Verification,RejectedAttempt,TriageSettlement,ContributionEscalation} from './invocation-types.ts';
 import {splitAmendment,type Suggestion as TriageSuggestion,type DecisionRecord} from '../checks/orchestrator-triage.ts';
-import {revoke,ruleRecordFields,narrowingRecordFields,amend,captureOwnerNarrowing,carryNarrowing,deadlineFor,observeStage,completedRepairKinds,completedRepairHistory,gateStopsHold,gateMinimumRepair} from './ticket-decisions.ts';
+import {revoke,ruleRecordFields,narrowingRecordFields,amend,captureOwnerNarrowing,carryNarrowing,deadlineFor,observeStage,completedRepairKinds,completedRepairHistory,gateStopsHold,gateMinimumRepair,observedFailedCheck,unchangedCheckHold} from './ticket-decisions.ts';
 import {decisionActivities,assessment,blockedNotice} from './invocation-activities.ts';
-import {decisionId,bindRemainder,briefScope,recordDryRun,publishOwnerHold,yieldSlot,regainSlot,renewCheckAttempt} from './ticket-run-steps.ts';
+import {decisionId,bindRemainder,briefScope,recordDryRun,publishOwnerHold,yieldSlot,regainSlot,renewCheckAttempt,goOnWithWork} from './ticket-run-steps.ts';
 import {ActivityFailure,ApplicationFailure,CancellationScope,workflowInfo,condition} from '@temporalio/workflow';
 import {retiredPatch} from './retired-patches.ts';
 import {waitForInheritedResume} from './invocation-control.ts';
 import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
+import {sameFailure} from '../work/repair-progress.ts';
 
 /** Applies the owner's chosen answer: a revocation, a recorded owner decision (a split files its remainder first) or an amendment. */
 export async function applyAnswer(run:TicketRun,answer:TriageSuggestion,hold:OwnerHold,overridden:()=>boolean,confirmRecord:boolean):Promise<{reason:string}|'applied'|'overridden'>{
@@ -51,6 +52,9 @@ export async function applyAnswer(run:TicketRun,answer:TriageSuggestion,hold:Own
   return 'applied';
 }
 
+/** What the owner can do about a hold besides deciding, for the comment on its ticket (#1244). */
+const holdWay=(hold:OwnerHold):'go-on'|'recheck'|'decide'=>hold.kind!=='recheck'?'decide':hold.goOn?'go-on':hold.recheckWithheld?'decide':'recheck';
+
 export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'|'accepted'>{
   const previous=run.ticketState;
   captureOwnerNarrowing(run);
@@ -63,7 +67,7 @@ export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:numbe
   try{
     if(run.goalOutcome&&run.ledgerLocation&&!hold.resumeCondition&&run.recheckRequests===run.recheckHandled){
       const notice=`${workflowInfo().runId}/${current.id}`;
-      if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason);
+      if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason,holdWay(current));
       else{
         const remaining=deadline-Date.now();
         if(remaining<=0){
@@ -71,7 +75,7 @@ export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:numbe
           if(recording!==undefined)await recording;
           return 'expired';
         }
-        try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(run.ledgerLocation!,notice,current.reason));}
+        try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(run.ledgerLocation!,notice,current.reason,holdWay(current)));}
         catch(error){
           if(CancellationScope.current().consideredCancelled)throw error;
         }
@@ -160,14 +164,14 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
     if(hold.class)run.heldClass=hold.class;
   }
   const deadline=deadlineFor(run,options.deadline);
-  const checkHold=hold.kind==='recheck'&&(run.rejectedAttempt?.ownerRecheck||verification?.checkFailure);
-  // A queued or slow hosted run says itself what to do; its command is not wrong.
-  const ciWaits=outcome.ciChecks?.some(receipt=>receipt.directory===verification?.directory&&
-    (receipt.conclusion==='queued'||receipt.status==='unavailable'&&receipt.conclusion==='timed_out'));
+  const checkHold=hold.kind==='recheck'&&!hold.goOn&&(run.rejectedAttempt?.ownerRecheck||verification?.checkFailure);
+  // Only a program that could not be started says anything about the command. A hosted run says itself what to do.
+  const failed=checkHold&&verification?observedFailedCheck(outcome):undefined;
+  const notStarted=hold.checkSetup||!!failed&&!!unchangedCheckHold(failed,verification!).checkSetup;
   if(verification?.checkFailure?.kind==='ci')
     hold={...hold,findings:[...new Set([...(hold.findings??[]),...verification.findings])]};
   const guidance='Wrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
-  if(checkHold&&!ciWaits)hold={...hold,reason:`${hold.reason}\n${guidance}`};
+  if(checkHold&&notStarted)hold={...hold,reason:`${hold.reason}\n${guidance}`};
   // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
   for(;;){
     observeStage(run,'NeedsOwner',run.owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);
@@ -184,6 +188,13 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
         ownerHold:undefined,resumeCondition:expiredOwnerResponse}};
     }
     run.recheckHandled=run.recheckRequests;
+    if(hold.goOn){
+      if(hold.kind!=='recheck')run.loop?.answer();
+      const finding=await goOnWithWork(run,outcome);
+      if(!finding)return;
+      hold={...hold,reason:finding};
+      continue;
+    }
     // A gate stop has no passed review: Re-check binds the candidate the gate rejected.
     const stopped=run.rejectedAttempt?.outcome.verification;
     const binding=run.rejectedAttempt?.ownerRecheck&&(run.rejectedAttempt.passedReview?.verification??
@@ -192,9 +203,17 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
     if(!binding||!run.currentReview)break;
     const retained=await assessment.reviewCandidate(run.currentReview.validationOwner?{...run.owner,...run.currentReview.validationOwner}:run.owner,binding.base);
     if(!('finding' in retained)&&retained.candidate===binding.candidate)break;
-    hold={...hold,reason:`The worktree no longer holds the reviewed candidate. Restore it for Re-check or amend the ticket.\n${guidance}`};
+    hold={...hold,reason:`The worktree no longer holds the reviewed candidate. Restore it for Re-check or amend the ticket.${notStarted?'\n'+guidance:''}`};
   }
   renewCheckAttempt(run,outcome);
+}
+
+/** Which passages contradict each other, and the answer since they were last asked about: it left them all in place. */
+function contradiction(run:TicketRun,verification:Verification|undefined):Pick<OwnerHold,'conflicts'|'conflictRules'|'lastAnswer'|'goOn'>{
+  if(!verification?.conflicts?.length)return {};
+  const {instructions}=run.amendments,asked=run.conflictAskedAt;
+  run.conflictAskedAt=instructions.length;
+  return {conflicts:verification.conflicts,...(run.currentReview?.livePatches?.includes('go-on-after-contradiction')?{goOn:true}:{}),...(verification.conflictRules?{conflictRules:verification.conflictRules}:{}),...(asked!==undefined&&instructions.length>asked?{lastAnswer:instructions.at(-1)}:{})};
 }
 
 export function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:OwnerHold,outcome:InvocationOutcome,verification:Verification|undefined,checkStop:RejectedAttempt|undefined,settled:TriageSettlement|undefined,bindCheck:boolean){
@@ -206,8 +225,15 @@ export function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:O
     run.rejectedAttempt={...checkStop,ownerRecheck:true,...(settled?{ownerRecheckTriage:settled}:{})};
   }
   const resolved:OwnerHold=options.holdKind==='reviewed-check-or-decision'
-    ?checkStop?{kind:'recheck',reason:hold.reason}:{kind:'decision',reason:hold.reason,findings:verification?.findings.slice(0,8)}
-    :hold;
+    ?checkStop?{kind:'recheck',reason:hold.reason}:{kind:'decision',reason:hold.reason,findings:verification?.findings.slice(0,8),...contradiction(run,verification)}
+    :{...hold};
+  // What had to be put right outside the ticket stays true while the old version fails too and the failure is the one the question was about.
+  const {name:check,print}=verification?.checkFailure??{},asked=settled&&typeof settled==='object'&&'ask' in settled?settled.ask:undefined;
+  if(check&&asked?.outside)run.outside={check,text:asked.outside,...(asked.inRepository?{inRepository:true}:{}),...(print?{print}:{})};
+  else if(check&&run.failsBefore&&run.outside?.check===check&&sameFailure(run.outside.print,print)&&!resolved.outside){
+    resolved.outside=run.outside.text;
+    if(run.outside.inRepository)resolved.inRepository=true;
+  }
   const wait=()=>waitOnOutcome(run,options,outcome,verification,!settled||settled==='applied'?resolved:'finding' in settled
     ?{...resolved,reason:`${settled.finding}\n${resolved.reason}`,findings:[settled.finding,...resolved.findings??[]]}
     :{...resolved,...settled});

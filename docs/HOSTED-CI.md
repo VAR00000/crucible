@@ -49,6 +49,7 @@ A public repository on GitHub needs none.
 **Azure DevOps:** open **User settings** > **Personal access tokens** in your organization and make a token for that organization with these scopes:
 
 - **Build:** read, to read the result of the run.
+- **Agent Pools:** read, so that a waiting build can say that none of your build machines is online. It works without this too.
 - **Code** and **Work items:** read and write. The Azure CLI uses this token too, in place of `az login`, as soon as it is set.
 - **Project and Team:** read, so that `crucible doctor` can check the sign-in.
 
@@ -127,13 +128,17 @@ When the run fails, the Developer gets the failed jobs and the end of their logs
 
 | What you see | What to do |
 | --- | --- |
-| No run appears | Check the trigger's branch pattern and that `workflow` is the exact file name. On Azure DevOps, also that the pipeline is enabled. |
-| The push is refused | The Git sign-in that Crucible uses may not create branches, or a branch rule or policy protects the prefix. |
+| **Pushed at …, no build has started yet** | A build normally starts within a minute. If none comes, check the trigger's branch pattern and that `workflow` is the exact file name. At the time limit the ticket asks for a Re-check. |
+| The build is switched off or paused | The ticket asks as soon as GitHub or Azure DevOps says so. Switch the workflow or pipeline on with the link, then choose **Re-check**. |
+| **GitHub refuses the push** or **Azure DevOps refuses the push** | It stands under **Needs you** with the service's own answer: the Git sign-in is missing, the account may not write there, or a branch rule or policy protects the prefix. Put that right. Crucible tries again by itself until the time limit. |
+| **Can't push to GitHub since …, trying again** | The service can't be reached. There is nothing to do. |
 | It can't read the result | The token is missing, has expired or may not read Actions (GitHub) or builds (Azure DevOps), or the computer was not restarted after you saved it. |
 | The run was still queued when the time was up | Ask your superagent to re-check the ticket when runners are free. Raise `timeoutMs` if it happens often. |
 | The run took longer than allowed | Ask your superagent to re-check the ticket, or raise `timeoutMs`, commit it, then cancel and start the request again. Crucible doesn't send this to the Developer. |
 | No hosted parallelism has been purchased or granted | The Azure DevOps organization has no Microsoft-hosted agent. [Ask for the free grant](https://aka.ms/azpipelines-parallelism-request) or register an agent of your own. Crucible doesn't send this to the Developer. |
-| An Azure run waits and never starts | Open it. The pipeline may need a one-time permission for its agent pool, or no agent is online. |
+| **Queued on GitHub** or **Queued on Azure Pipelines** for long | No build machine has taken the run. Open it. The pipeline may need a one-time permission for its agent pool, or no agent is online. |
+| **No build machine of the pool … is online** (Azure DevOps) | After five minutes it stands under **Needs you**. Switch a machine of that pool on. The build then starts by itself and the line goes away. Crucible sees this only when the token may also read agent pools; otherwise the line above stays. |
+| **No build machine took it, so Azure DevOps gave up** | After a while Azure DevOps ends a build that no machine took. Start a machine of the pool that the line names, then run the build again there. |
 | Branches stay behind | `crucible doctor --offline` names them and the right that is missing. |
 
 To stop using it, remove the entry from `checks`, commit and run `crucible setup sync`. More: [hosted CI reference](REFERENCE.md#hosted-ci-checks).

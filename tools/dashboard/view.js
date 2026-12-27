@@ -29,9 +29,10 @@ export function ago(value, now=Date.now()) {
 
 /** A step's duration: finished steps use their end; a current step runs until now. */
 export function stepDuration(step, now=Date.now()) {
-  const start = Date.parse(step.at??''), end = Date.parse(step.end??'');
+  // Time in which nobody worked on the step does not count, nor what came after it was held up.
+  const start = Date.parse(step.at??'')+(step.idle??0), end = Date.parse(step.end??step.heldAt??'');
   if (!Number.isFinite(start)) return '';
-  if (Number.isFinite(end)) return end>start ? duration(end-start) : '';
+  if (Number.isFinite(end)) return end>start ? duration(end-start).replace(' 00 s','') : '';
   return step.state==='current'||step.state==='waiting' ? duration(now-start) : '';
 }
 
@@ -41,7 +42,9 @@ export function clock(value, now=Date.now()) {
   const date = new Date(time), today = new Date(now);
   const hm = date.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   if (date.toDateString()===today.toDateString()) return hm;
-  if (new Date(now-86400_000).toDateString()===date.toDateString()) return 'yesterday '+hm;
+  // The calendar day before: a day of the spring clock change has only 23 hours.
+  today.setDate(today.getDate()-1);
+  if (today.toDateString()===date.toDateString()) return 'yesterday '+hm;
   return date.toLocaleDateString('en-GB',{day:'numeric',month:'short'})+' '+hm;
 }
 
@@ -51,6 +54,8 @@ export const detailsUnavailable = 'Details unavailable';
 const list = value => Array.isArray(value)?value:[];
 const text = (...values) => values.find(value=>typeof value==='string'&&value.trim());
 export const trackerLabelOf = outcome => text(outcome?.ticket?.label);
+/** The one ticket a request was made from, while its plan has no tickets of its own yet. */
+export const requestLabel = goal => !list(goal?.outcomes).length&&list(goal?.tickets).length===1 ? text(goal.tickets[0]?.label) : undefined;
 const trackerIdentityOf = outcome => outcome.ticket?.identity || outcome.ticket?.url || trackerLabelOf(outcome);
 
 export function ticketLabel(outcome) {
@@ -77,10 +82,17 @@ export function releaseFooter(release, versionLabel, updateAvailable, selectedCh
   return label+' · '+channel+' · '+(release.commit??'').slice(0,7)+' · activated '+(release.activatedAt??'').slice(11,16)+update;
 }
 
+const LIMITS = {claude:'Claude limit',codex:'Codex limit',copilot:'Copilot limit'};
+const RUN_ENDS = {failed:'Failed','timed-out':'Timed out',terminated:'Terminated'};
+/** What a goal or ticket waits for, if that ends without the owner; a goal waits for what its first waiting ticket does. */
+const waitOf = item => item.wait ?? list(item.outcomes).find(outcome=>outcome?.state==='waiting')?.wait;
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */
 function baseStatus(item, needsYou) {
   if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
+  // The delivered part passed the final review; the rest was cancelled.
+  if (/^Finished: /.test(item.step??'')) return {label:'Finished',icon:'✓',tone:'done'};
   if (item.step==='Report ready') return {label:'Report ready',icon:'–',tone:'quiet'};
+  if (item.runAgain) return {label:'Run again',icon:'–',tone:'quiet'};
   if ('key' in item) {
     const phase = phaseOf(item);
     if (['needs-owner','repairing','in-progress'].includes(phase)) return {icon:PHASES[phase].icon,label:PHASES[phase].word,tone:phase==='in-progress'?'waiting':'attention'};
@@ -91,16 +103,17 @@ function baseStatus(item, needsYou) {
   return ({
     planning:{label:'Planning',icon:'●',tone:'live'},
     running:{label:'Running',icon:'●',tone:'live'},
-    waiting:/provider limit/i.test(item.step??'') ? {label:'Provider limit',icon:'⏸',tone:'waiting'} :
-      /provider connection/i.test(item.step??'') ? {label:'No connection',icon:'⏸',tone:'waiting'} :
-      /^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'} : waiting,
+    waiting:/^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'}
+      : {...waiting,label:{limit:LIMITS[waitOf(item)?.cli]??'Provider limit',connection:'No connection'}[waitOf(item)?.on]??waiting.label},
     queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
     held:{label:'Not started',icon:'◌',tone:'held'},
     blocked:{label:'Blocked',icon:'✕',tone:'blocked'},
     delivered:{label:item.step==='Delivered (landed by hand)'?item.step:'Delivered',icon:'✓',tone:'done'},
     finished:{label:'No change',icon:'–',tone:'quiet'},
-    stopped:{label:item.step==='Cancelled'?'Cancelled':'Stopped',icon:'■',tone:'quiet'},
+    // A run that ended by itself is a failure, named as such; the owner's own cancel or stop is not.
+    stopped:RUN_ENDS[item.result] ? {label:RUN_ENDS[item.result],icon:'✕',tone:'blocked'}
+      : {label:item.step==='Cancelled'?'Cancelled':'Stopped',icon:'■',tone:'quiet'},
   })[item.state] ?? {label:'Unknown',icon:'·',tone:'quiet'};
 }
 
@@ -117,38 +130,35 @@ export const statusHint = label => STATUS_HINTS[label];
 
 export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',stopped:'■',waiting:'⏸',todo:''})[state] ?? '';
 
-/** Project grouping is fixed. Now defaults to running work ordered by its original start. */
-export function queueGroups(rows, projects, {search='',project='',status='',sort='updated',descending=false}={}) {
+/**
+ * The rows of a grid that pass its filters, in the chosen order, newest first where two are equal. `groupOf` names the group a row stands in;
+ * the groups follow the order of their first rows.
+ */
+export function queueGroups(rows, {search='',project='',status='',sort='updated',descending=false}={}, groupOf=()=>'') {
   const words = search.toLocaleLowerCase().trim().split(/\s+/);
-  const groups = new Map(projects.filter(id=>!project||id===project).map(id=>[id,[]]));
-  for (const row of rows) {
-    const text = [row.ticket,row.title,row.projectName,row.status,row.role,row.activity].join(' ').toLocaleLowerCase();
-    const matchesStatus = !status || (status.startsWith('@') ? row.bucket===status.slice(1) : row.status===status);
-    if (matchesStatus&&words.every(word=>text.includes(word))) groups.get(row.project)?.push(row);
-  }
-  const sortText = row => sort==='ticket' ? row.ticket||row.title : row[sort];
   const compareText = (a,b) => String(a??'').localeCompare(String(b??''),undefined,{numeric:true,sensitivity:'base'});
   const compareUpdated = (a,b) => (Date.parse(a.updated)||0)-(Date.parse(b.updated)||0);
-  const start = row => {
-    const at = Date.parse(row.startedAt);
-    return Number.isNaN(at) ? Infinity : at;
-  };
-  const compareRunning = (a,b) => {
-    if (!!a.running!==!!b.running) return a.running ? -1 : 1;
-    const order = a.running
-      ? start(a)-start(b) || compareText(a.ticketIdentity??a.ticket,b.ticketIdentity??b.ticket)
-      : compareUpdated(b,a);
-    return order || (a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
-  };
-  const compareColumn = sort==='updated' ? compareUpdated : (a,b) => compareText(sortText(a),sortText(b));
-  const compare = sort==='running' ? compareRunning : (a,b)=>(descending?-1:1)*compareColumn(a,b);
-  if (sort==='project') {
-    // Rows sit in one group per project, so sorting by project orders the groups by name; rows inside keep newest first.
-    const nameOf = items => items[0]?.projectName ?? items[0]?.project;
-    return [...groups].filter(([,items])=>items.length).sort(([,a],[,b])=>(descending?-1:1)*compareText(nameOf(a),nameOf(b)))
-      .map(([id,items])=>({id,rows:items.sort((a,b)=>compareUpdated(b,a)||(a.id<b.id?-1:a.id>b.id?1:0))}));
+  const sortText = row => sort==='ticket' ? row.ticket||row.title : sort==='project' ? row.projectName??row.project : row[sort];
+  const compare = sort==='updated' ? compareUpdated : (a,b) => compareText(sortText(a),sortText(b));
+  const groups = new Map();
+  for (const row of rows.filter(row=>{
+    const text = [row.ticket,row.title,row.names,row.projectName,row.status,row.role,row.activity].join(' ').toLocaleLowerCase();
+    return (!project||row.project===project)&&(!status||row.status===status)&&words.every(word=>text.includes(word));
+  }).sort((a,b)=>(descending?-1:1)*compare(a,b)||compareUpdated(b,a)||(a.id<b.id?-1:a.id>b.id?1:0))) {
+    const label = groupOf(row);
+    if (!groups.has(label)) groups.set(label,[]);
+    groups.get(label).push(row);
   }
-  return [...groups].flatMap(([id,items])=>items.length ? [{id,rows:items.sort(compare)}] : []);
+  return [...groups].map(([label,items])=>({label,rows:items}));
+}
+/** The day of a time as a list's caption reads it. */
+export function dayName(value, now=Date.now()) {
+  const day = new Date(value);
+  if (!value||Number.isNaN(day.getTime())) return 'No date';
+  const today = new Date(now), yesterday = new Date(now);
+  yesterday.setDate(today.getDate()-1);
+  return day.toDateString()===today.toDateString() ? 'Today' : day.toDateString()===yesterday.toDateString() ? 'Yesterday'
+    : day.toLocaleDateString('en-GB',{day:'numeric',month:'long',...(day.getFullYear()===today.getFullYear()?{}:{year:'numeric'})});
 }
 
 function appearanceFor(item, card) {
@@ -178,7 +188,7 @@ function statusFor(item={}, card) {
     (label==='Needs you'&&item.state!=='blocked');
   const ruling = ['Ruling review','Preparing a ruling'].includes(label);
   const stepBadge = card ? stepStatus : label;
-  const headlineText = text(item.headline);
+  const headlineText = runAgainText(item) ?? text(item.headline);
   let currentText = owner ? stepStatus : headlineText??stepStatus;
   if (ruling) {
     const count = item.recurringRepairCount;
@@ -189,11 +199,14 @@ function statusFor(item={}, card) {
   currentText = card?.content?.ruleCard?.summary[0] ?? currentText;
   const phase = 'key' in item ? phaseOf(item) : item.state==='waiting'?'external-wait':item.state==='planning'?'running':item.state;
   const graph = PHASES[phase]??PHASES.running;
-  const graphStatus = owner||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
+  const graphStatus = owner||item.runAgain||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
     graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
 }
+
+/** An older run that stopped, once a later one delivered the ticket: "Run again, delivered 09:16". */
+export const runAgainText = item => item?.runAgain ? 'Run again, delivered'+(item.runAgain.at?' '+clock(item.runAgain.at):'') : undefined;
 
 export function goalStatus(goal, card) {
   const value = statusFor(goal,card);
@@ -240,7 +253,10 @@ export function needChats(view) {
   let known = false;
   for (const goal of list(view?.needsYou)) for (const need of [goal?.need,...list(goal?.needs),...list(goal?.outcomes).map(outcome=>outcome?.need)]) {
     if (Array.isArray(need?.chats)) known = true;
-    for (const chat of list(need?.chats)) if (chat?.session) seen.set(JSON.stringify([chat.tool,chat.session]),chat);
+    for (const chat of list(need?.chats)) if (chat?.session) {
+      const key = JSON.stringify([chat.tool,chat.session]);
+      seen.set(key,{...seen.get(key),...chat});
+    }
   }
   return known ? [...seen.values()] : undefined;
 }
@@ -258,7 +274,62 @@ export function answerWhere(h, chats, projects=[], brief=false) {
   if (!held.length) return h('p',{class:'answer-where','data-chat':'none'},...brief?[none]:[none+' Connect one from your chat with ',
     h('code',null,connectCommand),', then answer there.']);
   const names = [...new Set(held.map(chat=>(chatTools[chat.tool]??'Superagent')+' chat “'+chat.session+'”'))];
-  return h('p',{class:'answer-where','data-chat':'connected'},'Answer in your superagent chat: '+names.join(' or ')+'.');
+  // `pausedChats` marks a pause of the whole of Crucible as 'all'; a listener paused by itself has a command of its own.
+  const paused = held.some(chat=>chat.paused==='all') ? [' Crucible is paused, so your answer is only taken after ',h('code',null,'crucible resume'),'.']
+    : [...new Set(held.filter(chat=>chat.paused).map(chat=>chat.superagent))].flatMap(name=>[' '+name+' is paused, so it only takes your answer after ',
+      h('code',null,'crucible superagent resume '+name),'.']);
+  // Without owner authority the chat has to turn down an answer in the owner's own words, so say how to allow it before they write one.
+  const bound = held.every(chat=>chat.offeredOnly) ? held[0] : undefined;
+  const offered = bound ? [' It may only choose one of the answers listed here. To let it take an answer in your own words, first run this in your own terminal: ',
+    h('code',null,'crucible superagent permissions '+bound.superagent+' --grant owner --project '+bound.offeredOnly),'.'] : [];
+  return h('p',{class:'answer-where','data-chat':'connected'},'Answer in your superagent chat: '+names.join(' or ')+'.'+
+    (held.every(chat=>chat.unreachable)?' Crucible\u2019s last message did not reach it, so write to it yourself.':''),...offered,...paused);
+}
+/** How the owner ends a pause of all of Crucible: a superagent that may act for the owner everywhere does it too, also from a phone. */
+export const resumeWay = view => (list(view.superagent?.registrations).some(entry=>entry.superagent?.ownerProjects?.includes('*'))
+  ? 'tell your superagent “resume Crucible”, or ' : '')+'run `crucible resume` on the computer that runs Crucible';
+/** Steps on which nobody works since `since`: none runs, and no clock counts. */
+function stillSteps(steps, since) {
+  for (const step of list(steps)) {
+    if (step.state==='current') Object.assign(step,{state:'waiting',heldAt:since});
+    if (step.state!=='waiting'||!step.checkRuns) continue;
+    for (const run of step.checkRuns) if (run.result==='running'||run.result==='queued') run.result = 'waiting';
+    step.note = step.note?.replace(/ (?:running|queued)$/,' waits');
+  }
+  return steps;
+}
+/** The status of an open ticket while all work stands still, as its row on Now says it. */
+export const lastKnown = (item, value) => ['running','planning'].includes(item.state)
+  ? {...value,...waiting,currentText:'Last known: '+value.currentText} : value;
+/** Its steps then: the one that ran is the last known one, and its clock stopped at `since`. */
+export const stillLanes = (lanes, since) => lanes.map(lane=>({...lane,steps:lane.steps.map(step=>step.marker==='running'
+  ? {...stillSteps([structuredClone(step)],since)[0],marker:'waiting',currentStatus:undefined} : step)}));
+/**
+ * While Crucible is paused and no worker runs, nothing is worked on, whatever the last read of a goal said: no step is
+ * "Running", no clock counts, and a goal that was being worked on reads as paused.
+ */
+export function stilled(view) {
+  const pause = view.factoryPause;
+  const next = 'Crucible is paused. This is no fault, and nothing is lost. To go on, '+resumeWay(view).replaceAll('`','')+'.';
+  for (const goal of dashboardGoals(view)) {
+    if (!goal.active) continue;
+    for (const item of [goal,...list(goal.outcomes)]) {
+      if (item.state==='running'||item.state==='planning'||[item,...list(item.outcomes)].some(each=>each.pausing)) Object.assign(item,{state:'waiting',step:'Paused',since:pause.since,next,
+        ...(item.phase?{phase:'paused'}:{}),pausing:undefined,tail:undefined});
+      stillSteps(item.pipeline,pause.since);
+    }
+    goal.workers = undefined;
+  }
+  return view;
+}
+/** `answerWhere` reads only a need's chats, so under a pause of the whole of Crucible each chat carries it. */
+export function pausedChats(view) {
+  if (view.factoryPause) for (const goal of dashboardGoals(view)) for (const need of [goal.need,...list(goal.needs),...list(goal.outcomes).map(outcome=>outcome?.need)]) {
+    for (const chat of list(need?.chats)) chat.paused = 'all';
+    // Who is connected is only known again after the resume.
+    if (need?.chats?.length===0) delete need.chats;
+  }
+  return view;
 }
 /**
  * Where the rows under Needs you are answered: `shared` when one sentence is true for all of them, otherwise a place for each row,
@@ -267,6 +338,8 @@ export function answerWhere(h, chats, projects=[], brief=false) {
 export function answerPlaces(items) {
   const rows = items.map(row=>({chats:needChats({needsYou:[row.goal]}),projects:[row.projectName??row.project]}));
   const known = rows.filter(row=>row.chats);
+  // What is settled at the computer, such as a sign-in, sends nobody to a chat.
+  if (rows.length&&!known.length&&items.every(({goal})=>list(goal.needs).length&&goal.needs.every(need=>need.noAnswer))) return {rows};
   if (new Set(known.map(row=>JSON.stringify(row.chats))).size>1) return {rows};
   return {...rows.length?{shared:{chats:known[0]?.chats,projects:known.flatMap(row=>row.projects)}}:{},rows:[]};
 }
@@ -282,22 +355,7 @@ export function answerPlaces(items) {
  */
 export function ownerCases(goal={}) {
   const outcomes = list(goal.outcomes).filter(Boolean);
-  let needs = goal.needs;
-  if (!Array.isArray(needs)) {
-    // Older snapshots mirror the same need on the goal and its outcome.
-    needs = goal.need?[goal.need]:[];
-    for (const outcome of outcomes) {
-      const need = outcome.need, key = need?.outcome??outcome.key;
-      if (need&&!needs.some(primary=>primary.outcome===key&&primary.kind===need.kind&&primary.id===need.id))
-        needs.push({...need,outcome:key});
-    }
-    const question = text(goal.openPlanningQuestion,goal.state==='question'||list(goal.actions).includes('reply')?goal.question:undefined);
-    if (question&&!needs.some(need=>need.kind==='question')) {
-      needs.push({kind:'question',outcome:outcomes.length===1?outcomes[0].key:undefined,question,summary:question,
-        suggestions:[{label:'Answer',action:'answer',primary:true}]});
-    }
-    if (!needs.length&&goal.needsYou) needs.push({kind:'unavailable',summary:detailsUnavailable});
-  }
+  const needs = goal.needs ?? (goal.needsYou ? [{kind:'unavailable',summary:detailsUnavailable}] : []);
   return needs.filter(Boolean).map(raw=>{
     const ticketKey = raw.outcome;
     const outcome = ticketKey===undefined ? undefined : outcomes.find(item=>item.key===ticketKey);
@@ -313,7 +371,7 @@ export function ownerCases(goal={}) {
     const suggestions = list(raw.suggestions).filter(item=>item?.action);
     const controls = removed ? suggestions.filter(item=>keepsMissingTicketControl(item,goal,approval)) : suggestions;
     const title = outcome ? text(outcome.title,outcome.key)??detailsUnavailable : text(goal.title)??detailsUnavailable;
-    const trackerLabel = trackerLabelOf(outcome);
+    const trackerLabel = trackerLabelOf(outcome)??(ticketKey===undefined?requestLabel(goal):undefined);
     const ruleCard = raw.ruleCard??outcome?.ask?.ruleCard;
     const ruleSummary = list(ruleCard?.summary).filter(line=>text(line));
     const summary = valid&&(Array.isArray(raw.suggestions)||kind==='question')
@@ -338,6 +396,59 @@ export function ownerCases(goal={}) {
   });
 }
 
+/** One line of a list without its Markdown signs, with code as `plainCode` in src/platform/outcome-text.ts reads it. */
+export const plainText = text => String(text??'').replace(/\[([^\]\n]+)\]\((?:https?:\/\/|\/)[^\s)]*\)/g,'$1').replace(
+  /(?<![\p{L}\p{N})\]}])`(?!\s)([^`\p{L}\p{N}\n]+)(?<!\s)`(?![\p{L}\p{N}([{])|`(?!\s)(?=[^`\n]*[\p{L}\p{N}])([^`\n]+)(?<!\s)`/gu,
+  (_all,sign,code)=>code??`“${sign}”`).replace(/\*\*|`+/g,'').replace(/^#{1,6}\s+/gm,'');
+const cut = (text, limit) => text.length>limit ? text.slice(0,limit).replace(/\s+\S*$/,'').replace(/[\s,;:.(–-]+$/,'')+'…' : text;
+/** A long question for a list: first why it is asked, then the question whole. The choices behind it are what gets shorter. */
+function shortQuestion(line) {
+  const end = line.length>320 ? line.search(/\?(?=\s|$)/) : -1;
+  if (end<0) return line;
+  const start = [...line.slice(0,end).matchAll(/[.!?]\s+(?=[^a-z\s])|\n+/g)].at(-1), from = start ? start.index+start[0].length : 0;
+  const choices = line.slice(end+1).trim().split(/\s+(?=\([a-z]\)\s|(?:Alternatively|Options|Other options|(?:I )?[Rr]ecommend(?:ed)?)\b)/).map(part=>cut(part,60));
+  // The reason ends with a whole sentence where one fits.
+  const why = line.slice(0,from).trim(), whole = why.length>200 && /^[\s\S]{80,}[.!?](?=\s)/.exec(why.slice(0,200))?.[0];
+  return [whole ? whole+' …' : cut(why,200),line.slice(from,end+1),...choices].filter(Boolean).join(' ');
+}
+/** Since when a need waits for the owner. */
+export const waitsSince = ({goal,outcome}) => outcome?.since??goal.since??goal.startedAt;
+/** The longest wait first; one without a known time comes last. */
+export const longestWaitFirst = (a,b) => (Date.parse(waitsSince(a)??'')||Infinity)-(Date.parse(waitsSince(b)??'')||Infinity)||0;
+/** What the owner is asked, for a list; the row beside it already names the ticket. */
+export function needLine(card) {
+  const {question,notice,label,content:{kind,ruleCard,summary}} = card;
+  const line = notice??(ruleCard?.summary.join(' ')||(kind==='question'&&!/^The Orchestrator suggests/.test(summary)&&question)||summary);
+  const own = [label+': ',label+' '].find(start=>line.startsWith(start));
+  const said = plainText((own ? line.slice(own.length) : line).replace(/ \(https?:\/\/[^\s)]+\)/g,''));
+  // The number of an only question says nothing.
+  const rest = shortQuestion(/\s2[.)]\s/.test(said)?said:said.replace(/^1[.)]\s+/,''));
+  // A path or a file name keeps its first letter: on Linux the other name is another file.
+  return /^\S*(?:[\\/]|\.\w)/.test(rest) ? rest : rest.charAt(0).toUpperCase()+rest.slice(1);
+}
+
+/** Whether something still waits for an answer of the owner in a chat. */
+export const ownerWaits = view => [...list(view.needsYou),...list(view.drafts)].some(goal=>ownerCases(goal).some(card=>card.attention&&!card.answered&&!card.content.noAnswer));
+/** What the roles of a goal wait for: a service that cannot be reached, or a sign-in. */
+export const serviceWaits = goal => [goal,...list(goal.outcomes)].flatMap(({wait}) => wait?.cli&&wait.on!=='limit' ? [wait] : []);
+/** A goal with work under way, or one that waits for something else than a service, a sign-in, the owner or a free place. */
+export const goesOn = goal => ['running','planning','unknown'].includes(goal.state) ||
+  goal.state==='waiting' && !goal.needsYou && !serviceWaits(goal).length && waitOf(goal)?.on!=='place';
+/** The view without the questions that the first card stands for, such as one for a missing sign-in: one cause counts once. */
+export function withoutNeeds(view, ids) {
+  if (!ids?.length) return view;
+  const left = need => !ids.includes(need?.id);
+  const goals = list(view.needsYou), kept = goal=>({...goal,needs:list(goal.needs).filter(left),need:left(goal.need)?goal.need:undefined,
+    outcomes:list(goal.outcomes).map(outcome=>left(outcome.need)?outcome:{...outcome,need:undefined})});
+  const asks = goal => goal.needs.some(need=>need.attention);
+  const cleared = goal => list(goal.needs).every(left) ? goal : (next=>asks(next)?next:{...next,needsYou:false})(kept(goal));
+  return {...view,needsYou:goals.filter(goal=>list(goal.needs).every(left)||asks(kept(goal))).map(cleared),running:list(view.running).map(cleared)};
+}
+/** What stops all work is one more thing that needs the owner; a pause or a hint is not. */
+const stopCount = snapshot => snapshot.stop&&!snapshot.stop.calm ? 1 : 0;
+/** The number of the menu, of Now and of the Needs you page. */
+export const needsTotal = (snapshot,blocks) => blocks.reduce((sum,block)=>sum+block.needsCount,stopCount(snapshot));
+
 /** Pick the unanswered case first within the caller's scope. */
 export function primaryOwnerCase(cases) {
   return cases.find(card=>card.attention&&!card.answered)??cases.find(card=>card.attention)??cases[0];
@@ -354,13 +465,17 @@ export function ticketStatusItem(goal, outcome) {
     (goal.state!=='waiting'||['waiting','queued','held'].includes(single.state)) ? single : goal;
 }
 
-export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],owner:['!','Waiting for you'],
-  stopped:['■','Stopped'],unreached:['','Not reached'],neutral:['·','Neutral']};
+export const pipelineMarkers = {passed:['✓','Passed'],failed:['×','Rejected or failed'],running:['','Running'],waiting:['·','Waiting'],owner:['!','Waiting for you'],
+  stopped:['■','Stopped'],unreached:['','Not reached'],neutral:['·','No pass or fail']};
 
 const noReason = /^(?:(?:rejected|failed|blocked|unavailable)[.!:]?|rejected:\s*no reason given[.!]?)$/i;
 function failureReason(step, item) {
   const text = [step.verdict?.summary,...step.verdict?.points??[],...step.findings??[],step.stopReason,step.note].find(line=>line?.trim()&&!noReason.test(line.trim()));
-  return text?.trim().split(/\r?\n/,1)[0].replace(/^rejected:\s*/i,'') ||
+  const [first,...rest] = (text??'').trim().split(/\r?\n/).map(line=>line.trim());
+  // "Its output ends:" says nothing without the output: the line with the error, or else the last one.
+  const said = first.endsWith(':') ? rest.filter(line=>line&&!/^This check ran in\b/.test(line)) : [];
+  const line = said.find(line=>/\b(?:\w*Error|expected|failed|not ok)\b|✖/i.test(line)) ?? said.at(-1);
+  return (first+(line?' '+line:'')).replace(/^rejected:\s*/i,'') ||
     (step===item.pipeline?.findLast(other=>other.state==='failed') && item.reason) ||
     'No reason was recorded for this step.';
 }
@@ -383,10 +498,10 @@ export function checkResults(item) {
   const lines = runs.map(run=>{
     const workspace = run.workspace==='clean'?'clean checkout':run.workspace==='developer'?'Developer worktree':'';
     const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
-    return `${run.name} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
+    return `${run.name}${run.repeat?', '+run.repeat:''} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   });
-  if(item.mutation)lines.push('mutation: '+item.mutation);
-  if(item.coverage)lines.push('coverage: '+item.coverage);
+  if(item.mutation)lines.push(item.mutation==='not configured'?'Mutation tests: not set up for this project':'mutation: '+item.mutation);
+  if(item.coverage)lines.push(item.coverage==='not configured'?'Coverage: not set up for this project':'coverage: '+item.coverage);
   return {lines,...(total?{total}:{})};
 }
 
@@ -400,11 +515,19 @@ export function workerOutput(item) {
 export function ticketFindings(item) {
   const steps = list(item.pipeline).toReversed();
   const notes=list(item.followUps).map(note=>'Note: '+note);
-  const lines = [...new Set([...list(item.findings),...steps.flatMap(step=>
-    [...list(step.findings),...list(step.verdict?.findings),...list(step.verdict?.followUps)])].filter(line=>line&&!notes.includes(line)))].slice(0,3);
+  // Only the latest result of each reviewer and check is open: a later pass closes what it rejected before.
+  const judged = new Map();
+  for (const step of steps) {
+    const key = (/^(Developer|Repair( \d+)?)$/.test(step.name)?'Developer':step.name)+'|'+(step.contribution??'');
+    if ((step.state==='done'||step.state==='failed')&&!judged.has(key)) judged.set(key,step);
+  }
+  const open = [...judged.values()].filter(step=>step.state!=='failed'||item.state!=='delivered');
+  const lines = [...new Set([...list(item.findings),...open.flatMap(step=>[...list(step.findings),...list(step.verdict?.findings)]),
+    ...steps.flatMap(step=>list(step.verdict?.followUps))].filter(line=>line&&!notes.includes(line)))].slice(0,3);
   lines.push(...new Set(notes));
   if (lines.length) return {lines};
-  const failed = steps.find(step=>step.state==='failed');
+  // A split goal's Tickets step only counts the tickets; its note is no finding.
+  const failed = open.find(step=>step.state==='failed'&&step.name!=='Tickets');
   if (failed) return {lines,empty:failureReason(failed,item)};
   if (steps.some(step=>step.verdict?.pass)) return {lines,empty:'The Verifier reported no findings.'};
   const verified = steps.some(step=>step.name==='Verifier'&&step.state==='done'&&!step.neutral);
@@ -431,23 +554,27 @@ export function pipelineLanes(item={}, card) {
   const isLive = value.tone==='live'||value.label==='Repairing'||value.label==='In progress';
   const isWaiting = item.state==='waiting'||item.state==='queued'||item.state==='held';
   const isDelivered = item.state==='delivered';
+  // A run that ended has no step that is still going on: its last marker says how it ended and no time grows.
+  const halted = item.state==='blocked' || item.state==='stopped'&&item.step!=='Report ready';
+  const closed = item.state==='finished' || item.state==='stopped'&&item.step==='Report ready';
   const reached = steps.filter(step=>step.state!=='todo');
   let current = waitingForOwner
     ? reached.findLast(step=>step.owner&&step.state==='waiting')
     : currentLabel ? undefined
-    : item.step==='Waiting for CI' ? reached.findLast(step=>step.id?.startsWith('ci-'))
+    : item.ciEnded ? reached.findLast(step=>step.id?.startsWith('ci-'))
     : isLive ? reached.findLast(step=>step.state==='current'&&(value.label!=='Ruling review'||step.name==='Ruling review')) ??
       (value.label==='Preparing a ruling' ? reached.findLast(step=>step.name==='Orchestrator triage'&&step.triage) : undefined)
     : isDelivered ? reached.findLast(step=>['Merged','Final review'].includes(step.name)&&step.state==='done')
     : item.state==='blocked' ? reached.findLast(step=>step.state==='failed')
     : item.state==='stopped' ? reached.findLast(step=>!step.interrupted&&(step.state==='stopped'||step.state==='failed')) : undefined;
-  if (!current&&/^CI (passed|failed|unavailable)$/.test(item.step??''))
+  let added;
+  if (!current&&/^(CI (passed|failed|unavailable)|Waiting for CI)$/.test(item.step??''))
     current = reached.findLast(step=>step.id?.startsWith('ci-')&&step.state!=='current');
   if (!current) {
     const name = currentLabel ?? (waitingForOwner?value.label:value.label==='Ruling review'?'Ruling review':
       value.label==='Preparing a ruling'?'Orchestrator triage':isWaiting||isLive?value.stepStatus:value.label);
-    current = {name:name||value.label,state:waitingForOwner?'waiting':isLive?'current':isDelivered?'done':'waiting',
-      owner:waitingForOwner||undefined,neutral:isDelivered||undefined,at:item.since,note:item.reason};
+    current = added = {name:name||value.label,state:waitingForOwner?'waiting':isLive?'current':isDelivered||closed?'done':halted?'stopped':'waiting',
+      owner:waitingForOwner||undefined,neutral:isDelivered||closed||undefined,at:item.since,note:item.reason};
     const pending = steps.findIndex(step=>step.state==='todo');
     steps.splice(pending<0?steps.length:pending,0,current);
   }
@@ -476,18 +603,20 @@ export function pipelineLanes(item={}, card) {
     const label = step.name==='Developer'||repair ? repair?'Round '+(Number(repair[1])+1)+' · repair '+repair[1]:'Round 1 · initial attempt' : lane?.label ?? '';
     if (!lane||label!==lane.label) {lane = {label,steps:[]};lanes.push(lane);}
     const proposal = step.name==='Orchestrator triage'||/^(proposed:|prepared a proposal\b)/i.test(step.note??'');
+    // Nothing runs while the whole thing waits, and a build in a queue has not begun.
+    const still = step.state==='current'&&(step.neutral||waitingForOwner&&['waiting','question'].includes(item.state));
     const marker = step.state==='todo'?'unreached':step.state==='failed'?'failed':step.state==='stopped'?'stopped'
-      : step===current&&waitingForOwner?'owner':step.state==='current'&&!step.neutral?'running'
+      : step===current&&waitingForOwner?'owner':still?'waiting':step.state==='current'?'running'
       : step.state==='done'&&!step.neutral&&!proposal?'passed':'neutral';
     const previous = lane.steps.at(-1);
     const isCurrent = step===current||marker==='running';
-    const name = step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:repair?'Repair':step.name;
+    const name = step===current&&(currentLabel||waitingForOwner)?currentLabel??value.label:repair?'Repair':step.label??step.name;
     const badge = isCurrent ? value.stepBadge : marker==='running' ? 'Running' : undefined;
     const status = marker==='running'&&step.name==='Verifier' ? 'Reviewing' : badge;
     const currentStatus = status===name||step.state==='current'&&step.id?.startsWith('ci-') ? undefined : status;
     lane.steps.push({...step,name,marker,current:isCurrent,currentStatus,
       connected:!!previous&&!previous.gap&&!step.gap&&previous.marker!=='unreached'&&marker!=='unreached',
-      reason:marker==='failed'||marker==='stopped'?failureReason(step,item):undefined,decisions:decisions.get(step)});
+      reason:(marker==='failed'||marker==='stopped')&&!(step===added&&!step.note)?failureReason(step,item):undefined,decisions:decisions.get(step)});
   }
   return lanes;
 }
@@ -617,7 +746,7 @@ export function graphNode(outcome, goal, runs=new Map(), earlier=new Map()) {
 }
 
 /** Steps that mean the ticket itself was worked on: an agent turn or a check, not the pre-start "Still needed?" check or a tracker close. */
-const workStep = step => !!step?.state && step.state!=='todo' && step.id!=='ticket-need' && !/tracker close failed$/i.test(step.name??'');
+const workStep = step => !!step?.state && step.state!=='todo' && step.id!=='ticket-need' && !/^closing the ticket$/i.test(step.name??'');
 /** Whether a run actually worked on the ticket. A run listing it that never started it (also a cancelled one) is no attempt. */
 export function workedOn(outcome) {
   if (!outcome) return false;
@@ -666,6 +795,9 @@ export function ticketRuns(view, goal) {
 export const phaseOf = outcome => PHASES[outcome.phase] ? outcome.phase : fallbackPhase[outcome.state] ?? 'stopped';
 export const working = outcome => ['running','repairing'].includes(phaseOf(outcome));
 
+/** Whether this run delivered the ticket itself; one that another ticket replaced did not. */
+export const deliveredOutcome = outcome => phaseOf(outcome)==='delivered'&&outcome.step!=='Superseded';
+
 function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
   const phase = phaseOf(outcome);
   if (phase==='delivered') return outcome.step==='Superseded' ? 'queued' : 'delivered';
@@ -674,38 +806,74 @@ function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
   if (phase==='paused') return workerRecoveryNeedsOwner ? 'needs' : 'queued';
   const active = workerRecoveryNeedsOwner ? 'needs' : 'running';
   if (outcome.resumingAfterHold || card?.answered || outcome.approval?.answered) return active;
-  if (phase==='needs-owner' || outcome.needsOwner || card?.attention ||
-      outcome.approval || /waiting for your approval|waiting at a terminal prompt|^Waiting: Command approval needed\b/i.test(outcome.step)) return 'needs';
-  if (phase==='external-wait') {
-    return /^((Final review )?waiting for (provider limit|the provider connection)|Waiting for CI|Leaving joint integration)\b/i.test(outcome.step) ? active : 'queued';
-  }
-  return active;
+  if (phase==='needs-owner' || outcome.needsOwner || card?.attention || outcome.approval || outcome.terminalPrompt) return 'needs';
+  return phase==='external-wait' && !['limit','sign-in','connection','merge'].includes(outcome.wait?.on) ? 'queued' : active;
 }
 
+/**
+ * Where the keyboard stands in `scope`, to find it again in what is drawn in its place: the control with the same key, id,
+ * address or words (without their numbers, which move on), and of several such the one at the same place among them, unless one came or went.
+ */
+export function sameControl(scope,element) {
+  const name = node => node.localName+' '+(node.dataset.keep??node.dataset.deskFocus??node.dataset.superagentFocus??node.dataset.focus
+    ??(node.id||node.getAttribute('href')||node.getAttribute('aria-label')||node.textContent.replace(/\d+/g,'')));
+  const wanted = name(element);
+  const all = root => [...root.querySelectorAll('a[href],button,summary,select,input,textarea,[tabindex]')].filter(node=>name(node)===wanted);
+  const before = all(scope), index = before.indexOf(element);
+  return root => {
+    const now = all(root);
+    return index<0||now.length!==before.length ? undefined : now[index];
+  };
+}
+/**
+ * What to store when another tab may have stored since this one last did: what this tab changed since `was`, and for the rest
+ * what is stored now. Objects merge entry by entry; an entry that is gone stays gone unless this tab changed it.
+ */
+export function mergeChanged(mine,was,theirs) {
+  const plain = value => value!==null&&typeof value==='object'&&!Array.isArray(value);
+  if (!plain(mine)) return JSON.stringify(mine)===JSON.stringify(was) ? theirs : mine;
+  return Object.fromEntries([...new Set([...Object.keys(mine),...Object.keys(plain(theirs)?theirs:{})])]
+    .map(key=>[key,mergeChanged(mine[key],was?.[key],theirs?.[key])]).filter(([,value])=>value!==undefined));
+}
 /** Every request the snapshot holds, by ID. */
 export const goalTitles = view => new Map([...list(view?.needsYou),...list(view?.running),...list(view?.drafts),...list(view?.history),...list(view?.recent)]
   .map(goal=>[goal.id,goal.title]));
 
-/** One retained outcome per listed ticket, using the latest run's execution state. */
-export function dashboardTickets(view) {
-  const goals = [...list(view.running),...list(view.needsYou),...list(view.history)]
-    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+/** The goal with this ID, wherever the snapshot holds it. */
+export const goalOf = (view,id) => [...list(view?.needsYou),...list(view?.running),...list(view?.drafts),...list(view?.history)].find(goal=>goal.id===id);
+/** A ticket by its label and its title, each said once. */
+export const ticketName = outcome => {
+  const label = outcome.ticket?.label;
+  return !label?outcome.title:label.includes(outcome.title)?label:label+' '+outcome.title;
+};
+
+/** Open requests first, then the latest: a ticket stands for the run that still works on it, also when a later one delivered it. */
+const currentRunFirst = (a,b) => Number(!!(b.active||b.needsYou))-Number(!!(a.active||a.needsYou))||(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0);
+/** Every retained run of every listed ticket: one list per ticket, an open run first, then the latest. */
+export function ticketHistories(view) {
+  const goals = [...list(view.running),...list(view.needsYou),...list(view.history)].sort(currentRunFirst);
   const tickets = new Map(), seenGoals = new Set();
   for (const goal of goals) {
     if (goal.draft || seenGoals.has(goal.id)) continue;
     seenGoals.add(goal.id);
-    // The owner inbox also shows planning conversations and external prerequisite notices.
-    const cases = ownerCases(goal).filter(card=>!['question','external-wait','dependent-continuation'].includes(card.content.kind));
-    const goalHold = ['waiting','blocked'].includes(goal.state) ? outcomeCase(goal,undefined,cases) : undefined;
     for (const outcome of list(goal.outcomes)) {
       const identity = trackerIdentityOf(outcome) || [goal.id,outcome.key];
       const key = JSON.stringify([goal.project,identity]);
-      if (tickets.has(key)) continue;
-      const card = outcomeCase(goal,outcome,cases);
-      tickets.set(key,{goal,outcome,bucket:ticketBucket(outcome,card?.attention ? card : goalHold,goal.workerRecoveryNeedsOwner)});
+      if (tickets.has(key)) tickets.get(key).push({goal,outcome});
+      else tickets.set(key,[{goal,outcome}]);
     }
   }
   return [...tickets.values()];
+}
+
+/** One retained outcome per listed ticket, using its current run's execution state. */
+export const dashboardTickets = view => ticketHistories(view).map(([run])=>withBucket(run));
+function withBucket({goal,outcome}) {
+  // The owner inbox also shows planning conversations and external prerequisite notices.
+  const cases = ownerCases(goal).filter(card=>!['question','external-wait','dependent-continuation'].includes(card.content.kind));
+  const goalHold = ['waiting','blocked'].includes(goal.state) ? outcomeCase(goal,undefined,cases) : undefined;
+  const card = outcomeCase(goal,outcome,cases);
+  return {goal,outcome,bucket:ticketBucket(outcome,card?.attention ? card : goalHold,goal.workerRecoveryNeedsOwner)};
 }
 
 const roleOf = step => /orchestrator|planning/i.test(step) ? 'Orchestrator' : /final review|verif|review/i.test(step) ? 'Verifier'
@@ -747,7 +915,7 @@ export function liveRows(goal) {
     // The ticket column holds only a tracker label; an untracked ticket shows its title once, in the title column.
     const lead = {goal,outcome,ownerCase:card,ticket:trackerLabelOf(outcome)??'',title:outcome.title||outcome.key,phase,value,
       role:owner?'':roleOf(outcome.step),
-      since:outcome.since??goal.since,tail:owner?undefined:outcome.tail??(outcomes.length===1?goal.tail:undefined),
+      since:outcome.since,tail:owner?undefined:outcome.tail??(outcomes.length===1?goal.tail:undefined),
       ...(outcome.decided?{decided:outcome.decided}:{})};
     // A ticket with a team: its contributors run in parallel, each on a sub-row with its own live line.
     return [lead,...(owner?[]:list(outcome.team)).map(member=>({goal,outcome,ticket:'',title:'↳ '+member.name,phase,value,
@@ -759,7 +927,7 @@ const spendUsd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD
 export const spendAmount = (unit,value) => unit==='usd'?spendUsd.format(value):spendNumber.format(value)+' tokens';
 /**
  * Recorded spend in one line: tokens / dollars. Dollars are always estimated from token usage at model prices; a model
- * without a price is named. A finished run without usage is "usage unknown"; a run still going is "in flight".
+ * without a price is named. A finished run without usage is "usage unknown"; a run that goes on, or waits for its provider, is "not finished".
  */
 export function spendText(total, cap, hasRecords=true) {
   const value=['tokens','usd'].map(unit=>{
@@ -771,7 +939,7 @@ export function spendText(total, cap, hasRecords=true) {
     return cap?.[unit]!==undefined?usage+' of '+spendAmount(unit,cap[unit]):usage;
   }).join(' / ');
   const runs=count=>count+' run'+(count===1?'':'s');
-  const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' in flight']:[])];
+  const pending=[...(total.unreported?[runs(total.unreported)+' usage unknown']:[]),...(total.inFlight?[runs(total.inFlight)+' not finished']:[])];
   return pending.length?value+' · '+pending.join(', '):value;
 }
 
@@ -785,8 +953,7 @@ export function goalRowLabel(goal) {
   const outcomes = list(goal.outcomes), single = outcomes.length===1 ? outcomes[0] : undefined;
   const titles = [...new Set(outcomes.map(item=>text(item.title,trackerLabelOf(item))).filter(Boolean))];
   const title = titles.length ? titles.slice(0,3).join(' · ')+(titles.length>3?' · +'+(titles.length-3)+' more':'') : goalTitleLine(goal);
-  const tracked = list(goal.tickets).length===1 ? text(goal.tickets[0]?.label) : undefined;
-  return {ticket:single&&trackerLabelOf(single)||(!outcomes.length&&tracked)||(goal.draft?'Draft':'Goal'),title};
+  return {ticket:single&&trackerLabelOf(single)||requestLabel(goal)||(goal.draft?'Draft':'Goal'),title};
 }
 
 export function queueRow(goal, outcome, live) {
@@ -798,14 +965,16 @@ export function queueRow(goal, outcome, live) {
   const ticket = live?.ticket || (own?.ticket ?? trackerLabelOf(outcome) ?? '');
   const startedAt = outcome?.pipeline?.find(step=>step.name==='Developer')?.at ?? goal.startedAt;
   const tail = live?.tail ?? item.tail;
+  // A goal's row shows only a few of its tickets' names; search finds it by any of them.
+  const names = outcome ? '' : list(goal.outcomes).flatMap(each=>[trackerLabelOf(each),each.title]).filter(Boolean).join(' ');
   const activity = !outcome&&!live&&goal.outcomes.length>1 ? figure(goal,Date.now(),true)
-    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? chip.stepStatus;
+    : tail ? tail.role+' '+activitySummary(tail,live?.role) : chip.headlineText ?? (item.state==='queued'||outcome?.state==='running'?text(item.next):undefined) ?? chip.stepStatus;
   return {id:goal.id+'/'+(outcome?.key??'')+(live?.sub?'/'+live.title:''),goal,outcome,chip,ticket,ticketIdentity,startedAt,
-    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:live?.title??(outcome ? outcome.title||ticketLabel(outcome) : own.title),status:chip.rowStatus,
+    project:goal.project,projectName:goal.projectName,currentStep:item.step,title:plainText(live?.title??(outcome ? outcome.title||ticketLabel(outcome) : own.title)),status:chip.rowStatus,
     role:live?.role??'',since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
-    ...(live?.sub?{sub:true}:{})};
+    ...(names?{names}:{}),...(live?.sub?{sub:true}:{})};
 }
 
 /** The goal's recorded spend so far in a few characters: estimated dollars, tokens when no price is known (#979). */
@@ -814,10 +983,14 @@ export function spendShort(total) {
   if (total.costStatus==='unknown') return total.usageStatus==='unknown' ? 'Unknown' : spendAmount('tokens',total.tokens);
   return spendAmount('usd',total.usd)+(total.costStatus==='partly unknown'?'+':'');
 }
-/** Who works on a live step: the agent role and its model, the Runner for checks, Crucible for a merge, or nobody while it waits. */
+/** Who works on a live step: the agent role and its model, the Runner for checks, Crucible for a merge, or nobody while it waits. A pause that still takes hold names who is at work. */
 function whoOf(goal, item, step) {
-  if (item.state==='waiting') return 'Nobody: it waits';
-  const role = roleOf(step) || (goal.state==='planning' ? 'Orchestrator' : '');
+  // A paused request is one row: its tickets say who is still at work.
+  const pausing = item===goal ? list(goal.outcomes).filter(outcome=>outcome.pausing) : [], busy = pausing.filter(outcome=>outcome.pausing!=='Crucible');
+  if (pausing.length) return busy.map(outcome=>(trackerLabelOf(outcome)??ticketLabel(outcome))+' '+whoOf(goal,outcome,outcome.step)).join(' · ') || 'Crucible';
+  if (item.state==='waiting'&&!item.pausing) return 'Nobody: it waits';
+  if (item.pausing==='Runner'||item.pausing==='Crucible') return item.pausing;
+  const role = item.pausing || roleOf(step) || (goal.state==='planning' ? 'Orchestrator' : '');
   if (role==='Checks') return 'Runner';
   if (role==='Merge') return 'Crucible';
   const worker = list(goal.workers).find(worker=>worker.role===role.toLowerCase());
@@ -825,20 +998,25 @@ function whoOf(goal, item, step) {
 }
 /**
  * Work in progress: one row per running goal (#979). Each live ticket adds its stage and who works on it; the row keeps the
- * first one's time in that stage, opens the ticket when only one is live and the whole goal otherwise.
+ * first one's time in that stage, opens the ticket when only one is live and the whole goal otherwise. While all work stands still
+ * (`standstill`) the stage is the last known one, and nobody works on it.
  */
-function workRow(goal, entries, stalled) {
+function workRow(goal, entries, standstill) {
   const lines = entries.map(({row,outcome})=>({row,ticket:outcome?trackerLabelOf(outcome)??ticketLabel(outcome):'',
     stage:row.currentStep,who:whoOf(goal,outcome??goal,row.currentStep)}));
   const lead = lines[0].row, single = lines.length===1, split = list(goal.outcomes).length>1;
   const label = (line,text) => split&&line.ticket ? line.ticket+' '+text : text;
-  const own = goalRowLabel(goal), title = goalTitleLine(goal)||own.title;
+  const own = goalRowLabel(goal), title = plainText(goalTitleLine(goal)||own.title);
+  // A row that waits or is paused already says so, and an unread goal has no known step.
+  const still = standstill&&entries.some(({outcome})=>(outcome?[outcome]:list(goal.outcomes)).some(item=>item.pausing)||lead.chip.label!=='Paused'&&!['waiting','unknown'].includes((outcome??goal).state));
+  const stage = lines.map(line=>label(line,line.stage)).join(' · ');
   // The Goal column names the goal; a goal of several tickets keeps them in the stage and who columns (#974).
   return {...lead,id:goal.id,...(single?{}:{outcome:undefined}),...(split?{ticket:own.ticket,title}:{}),
-    currentStep:lines.map(line=>label(line,line.stage)).join(' · '),who:lines.map(line=>label(line,line.who)).join(' · '),
+    currentStep:still?'Last known: '+stage:stage,who:still?'Nobody: work stands still':lines.map(line=>label(line,line.who)).join(' · '),
     spend:spendShort(goal.spend),spendTitle:goal.spend?spendText(goal.spend):'No spend recorded for this goal yet.',
     // The goal reads as running while any of its tickets is worked.
-    chip:stalled?{...lead.chip,label:'Stuck',tone:'blocked'}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip};
+    ...(still?{active:false}:{}),
+    chip:still?{...lead.chip,...waiting}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip};
 }
 
 const nowSections = [
@@ -852,10 +1030,23 @@ export function nowBoard(snapshot,blocks,trackers=new Map(),now=Date.parse(snaps
   const rows=nowRows(snapshot,blocks,trackers,now);
   return nowSections.map(([id,label,tone])=>{
     const items=rows.filter(row=>row.bucket===id);
+    if(id==='needs')items.sort(longestWaitFirst);
     if(id==='queued')items.sort(comparePriority);
     if(id==='delivered')items.sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated));
-    return {id,label,tone,rows:items,count:items.length};
+    return {id,label,tone,rows:items,count:items.length+(id==='needs'?stopCount(snapshot):0)};
   });
+}
+
+/** The lines of Now about each open request, by goal: its step, who works on it, since when, and what it waits for or asks the owner. */
+export function pageLines(snapshot,now) {
+  const goals = {};
+  for (const {id,rows} of nowBoard(snapshot,projectBlocks(snapshot,now),undefined,now)) if (id!=='delivered') for (const row of rows) {
+    if (!row.goal) continue;
+    const asks = id==='needs', waitsFor = row.wants??plainText((row.outcome??row.goal).reason);
+    (goals[row.goal.id] ??= []).push({ticket:row.ticket,step:row.currentStep,...(asks?{who:'You'}:row.who?{who:row.who}:{}),
+      ...((asks?row.updated:row.since)?{since:asks?row.updated:row.since}:{}),...(waitsFor?{waitsFor}:{})});
+  }
+  return goals;
 }
 
 /** A saved arrangement as this version can use it: names it does not know go, and a part that is new since then takes its usual place. */
@@ -867,7 +1058,14 @@ export function arrangement(saved, usual) {
 /** Goal results the feed reports as failed; a cancel or a superseded run is the owner's own choice, not a failure. */
 const failedResults=new Set(['blocked','failed','terminated','timed-out']);
 /**
- * Since you last looked (#980): what was delivered, what failed and what a superagent decided under owner authority after `since`,
+ * Whether the log says that the owner decided and the superagent only passed it on: an owner round's answer carries the owner's own decisions,
+ * a reason opens with what the owner said, as the superagent's skill asks, and work is called off only on the owner's word. A command that calls
+ * it off records no reason; one that gives another reason is the superagent's own.
+ */
+export const ownerSaid=({action,decision,reason,result})=>/^The owner's own decisions for this round\b/.test(decision??'')||result==='ok'&&!reason?.trim()&&['cancel','discard','dismiss'].includes(action)
+  ||/^(?:the )?(?:owner|person) (?:has )?(?:replied|said|says|typed|wrote|answered|decided|chose|confirmed|approved)\b(?! nothing\b)/i.test(reason?.trim()??'');
+/**
+ * Since you last looked (#980): how every request that ended came out and what a superagent decided under owner authority after `since`,
  * the snapshot time this browser last showed (kept in its local storage). Without one it reads the last 24 hours.
  * Everything comes from the goal history and the superagent action log the snapshot already carries. `matches` picks
  * the events a filter lets through, before the limit; `counts` stays that of all of them.
@@ -878,24 +1076,31 @@ export function sinceLastLooked(snapshot,since,blocks,limit=8,matches=()=>true) 
   for(const goal of [...list(snapshot.needsYou),...list(snapshot.running),...list(snapshot.history)])if(!goals.has(goal.id))goals.set(goal.id,goal);
   const after=time=>Date.parse(time??'')>from;
   for(const goal of goals.values()){
-    const kind=goal.result==='delivered'?'delivered':failedResults.has(goal.result)?'failed':undefined;
-    if(!kind||!visible.has(goal.project)||!after(goal.endedAt))continue;
+    const planning=goal.step==='Planning failed',at=planning?goal.since:goal.endedAt;
+    // Every request that came to an end is a result: also one that changed nothing or was called off.
+    const kind=goal.step==='Already satisfied'||goal.state==='finished'&&!goal.result?'unchanged':goal.result==='delivered'?'delivered':planning||failedResults.has(goal.result)?'failed'
+      :goal.result==='cancelled'?'cancelled':goal.result?'ended':undefined;
+    if(!kind||!visible.has(goal.project)||!after(at))continue;
     const row=queueRow(goal);
-    items.push({kind,at:goal.endedAt,goal:goal.id,project:goal.project,projectName:goal.projectName,ticket:row.ticket,title:row.title,text:goal.step});
+    items.push({kind,at,goal:goal.id,project:goal.project,projectName:goal.projectName,ticket:row.ticket,title:row.title,names:row.names,text:goal.step});
   }
   const seen=new Set(),log=snapshot.superagent;
   for(const row of [...list(log?.log),...list(log?.answers)]){
-    // Intents, claims and the owner's own rows are not decisions taken for the owner.
-    if(seen.has(row.id)||row.authority!=='owner'||row.superagent==='owner'||row.result==='requested'||/claim$/.test(row.action)||!after(row.time))continue;
+    // Intents, claims, what was refused or failed, and the owner's own rows are not decisions taken for the owner.
+    if(seen.has(row.id)||row.authority!=='owner'||row.superagent==='owner'||['requested','refused','failed'].includes(row.result)||/claim$/.test(row.action)||!after(row.time))continue;
     seen.add(row.id);
-    const goal=row.goal?goals.get(row.goal):undefined;
+    const id=row.goal??list(log.events).find(item=>item.event.id===row.event)?.event.goal,goal=id?goals.get(id):undefined;
     if(goal&&!visible.has(goal.project))continue;
     const target=goal&&queueRow(goal,list(goal.outcomes).find(outcome=>outcome.key===row.outcome));
-    items.push({kind:'decided',at:row.time,goal:goal?.id,outcome:target?.outcome?.key,project:goal?.project,projectName:goal?.projectName,
-      ticket:target?.ticket??'',title:target?.title??row.decision??row.action,text:row.decision??row.action,superagent:row.superagent,row});
+    const said=ownerSaid(row),off=['cancel','discard'].includes(row.action);
+    items.push({kind:off?'cancelled':said?'said':'decided',said,at:row.time,goal:goal?.id,outcome:target?.outcome?.key,project:goal?.project,projectName:goal?.projectName,
+      ticket:target?.ticket??'',title:target?.title??row.decision??row.action,text:off?target?.title??row.decision??row.action:row.decision??row.action,superagent:row.superagent,row});
   }
+  // Work that was called off through a superagent is one act: its line says who did it, so the request's own ending is not listed again.
+  const passed=new Set(items.filter(item=>item.kind==='cancelled'&&item.row&&(!item.row.outcome||list(goals.get(item.goal)?.outcomes).length<2)).map(item=>item.goal));
+  for(let index=items.length-1;index>=0;index--)if(items[index].kind==='cancelled'&&!items[index].row&&passed.has(items[index].goal))items.splice(index,1);
   items.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
-  const counts={delivered:0,failed:0,decided:0};
+  const counts={delivered:0,unchanged:0,cancelled:0,ended:0,failed:0,said:0,decided:0};
   for(const item of items)counts[item.kind]++;
   const found=items.filter(matches);
   return {first:!Date.parse(since??''),since:new Date(from).toISOString(),counts,total:found.length,items:found.slice(0,limit),more:Math.max(0,found.length-limit)};
@@ -905,27 +1110,26 @@ function nowRows(snapshot,blocks,trackers,now) {
   const results=new Map();
   const add=(row,bucket)=>{if(!results.has(row.id))results.set(row.id,{...row,bucket});};
   const visible=new Set(blocks.map(block=>block.id));
-  const stalls=list(snapshot.stalls);
-  const stallIds=new Set(stalls.map(stall=>stall.id));
-  const stalled=(goal,outcome)=>stalls.some(stall=>stall.goal===goal.id&&stall.outcome===outcome?.key);
+  const stalls=new Set(list(snapshot.stalls).map(stall=>stall.id));
   const working=new Map();
   const running=(goal,outcome,live,chip)=>{
     const row={...queueRow(goal,outcome,live),...(chip?{chip}:{})};
     // A ticket already listed under Needs you is the owner's, not part of the goal's work in progress.
     if(results.has(row.id))return;
-    const since=row.since??outcome?.since??goal.since??goal.startedAt;
+    // Without a time of its own a ticket's stage has none: the goal's start would be another clock.
+    const since=outcome?row.since??outcome.since:row.since??goal.since??goal.startedAt;
     const entries=working.get(goal)??[];
-    if(!entries.some(entry=>entry.outcome===outcome))entries.push({row:{...row,since},outcome,stalled:stalled(goal,outcome)});
+    if(!entries.some(entry=>entry.outcome===outcome))entries.push({row:{...row,since},outcome});
     working.set(goal,entries);
   };
+  // One row for each need that the menu and the Needs you page count, also when no answer is offered or two belong to one ticket.
   for(const block of blocks)for(const card of block.attention){
-    if(card.answered||stallIds.has(card.content.id)||!(card.reply||card.controls.length||card.approvalControls.length))continue;
     const {goal,outcome}=card;
     // A planning question on a running goal has its own conversation. A ticket hold uses the ticket row.
     const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
-    if(item?.state==='stopped')continue;
     const row=queueRow(goal,item);
-    add({...row,title:item?.title??row.title},'needs');
+    add({...row,id:results.has(row.id)?card.key:row.id,updated:waitsSince(card),wants:needLine(card),
+      ...(stalls.has(card.content.id)?{chip:{...row.chip,label:'Stuck',tone:'blocked'}}:{})},'needs');
   }
   const live=new Map();
   for(const block of blocks)for(const goal of block.running){
@@ -933,17 +1137,16 @@ function nowRows(snapshot,blocks,trackers,now) {
     live.set(goal.id,new Map(work.map(row=>[row.outcome?.key,row])));
     if(goal.actions.includes('resume')){
       const item=goal.outcomes.length===1?goal.outcomes[0]:undefined;
-      const chip={label:'Paused',tone:'waiting'};
-      // A pause by itself asks nothing of the owner, who chose it (#1035).
-      if(goal.needsYou)add({...queueRow(goal,item),chip},'needs');
-      else running(goal,item,undefined,chip);
+      // A pause by itself asks nothing of the owner, who chose it (#1035). What the goal asks besides stands under Needs you already.
+      running(goal,item,undefined,{label:'Paused',tone:'waiting'});
     }else if(['planning','unknown'].includes(goal.state)||!goal.outcomes.length||
       goal.finalReview?.state==='running'&&!goal.outcomes.some(outcome=>/^Final review\b/i.test(outcome.step))){
       running(goal,undefined,work.find(row=>!row.outcome));
     }
   }
   const known=new Set();
-  for(const {goal,outcome,bucket} of dashboardTickets(snapshot)){
+  // A row belongs to a goal: two goals can have the same ticket, one at work and one delivered.
+  for(const {goal,outcome,bucket} of ticketHistories(snapshot).flat().map(withBucket)){
     if(!visible.has(goal.project))continue;
     const phase=phaseOf(outcome);
     if(outcome.ticket)for(const identity of [outcome.ticket.identity,outcome.ticket.url].filter(Boolean))
@@ -952,13 +1155,13 @@ function nowRows(snapshot,blocks,trackers,now) {
       const updated=outcome.deliveredAt??outcome.since??goal.endedAt;
       const age=now-Date.parse(updated??'');
       if(age>=0&&age<=86400_000) add({...queueRow(goal,outcome),updated},'delivered');
-    }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait'||stalled(goal,outcome))&&phase!=='paused'){
+    }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait')&&phase!=='paused'){
       running(goal,outcome,live.get(goal.id)?.get(outcome.key));
     }else if(goal.active&&goal.state!=='unknown'&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
       add(queueRow(goal,outcome),'queued');
     }
   }
-  for(const [goal,entries] of working)add(workRow(goal,entries,entries.some(entry=>entry.stalled)),'running');
+  for(const [goal,entries] of working)add(workRow(goal,entries,snapshot.standstill),'running');
   // A settled plan that waits for another goal to land is next in line, not only a draft (#974).
   const goals=[...list(snapshot.running),...list(snapshot.needsYou),...list(snapshot.history)];
   for(const block of blocks)for(const goal of list(block.drafts)){
@@ -969,6 +1172,9 @@ function nowRows(snapshot,blocks,trackers,now) {
   }
   const byTicket=new Map([...results.values()].filter(row=>row.bucket==='queued'&&row.outcome?.ticket)
     .map(row=>[JSON.stringify([row.project,trackerIdentityOf(row.outcome)]),row]));
+  // A request made from a work item has no ticket of its own before its plan is settled: its row already stands for the work item.
+  for(const {goal,bucket} of results.values())if(goal&&bucket!=='delivered'&&!list(goal.outcomes).length)for(const ticket of list(goal.tickets))
+    for(const identity of [ticket.identity,ticket.url].filter(Boolean))known.add(JSON.stringify([goal.project,identity]));
   for(const [project,queue] of trackers)for(const issue of list(queue?.issues)){
     const key=JSON.stringify([project,issue.identity]);
     const retained=byTicket.get(key)??byTicket.get(JSON.stringify([project,issue.url]));
@@ -978,8 +1184,8 @@ function nowRows(snapshot,blocks,trackers,now) {
     }
     else if(!known.has(key)&&!known.has(JSON.stringify([project,issue.url]))) {
       const outcome={key:issue.identity,ticket:issue,title:issue.title,state:'queued',step:'Up next',inProgressElsewhere:issue.inProgressElsewhere};
-      add({id:'tracker/'+key,project,ticket:issue.label,title:issue.title,url:issue.url,priority:issue.priority,updated:issue.updatedAt,
-        ...(issue.summary?{summary:issue.summary}:{}),chip:outcomeStatus(outcome)},'queued');
+      add({id:'tracker/'+key,project,ticket:issue.label,title:plainText(issue.title),url:issue.url,priority:issue.priority,updated:issue.updatedAt,
+        ...(issue.summary?{summary:issue.summary}:{}),role:'',chip:outcomeStatus(outcome)},'queued');
     }
   }
   return [...results.values()];
@@ -992,16 +1198,14 @@ function comparePriority(a,b) {
     Math.sign(Number(BigInt(a.priority[2])-BigInt(b.priority[2])));
 }
 
-/** The one figure a request's row shows: "4 of 8 delivered", "repairing, round 2", "blocked after 3 repairs". */
+/** The one figure a request's row shows: "4 of 8 delivered", "repairing (repair 2)", "blocked after 3 repairs". */
 export function figure(goal, now=Date.now(), ticketsShown=false) {
   if(goal.deliveryStartNeedsOwner)return goal.step;
   const outcomes = list(goal.outcomes);
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
   const repairs = rounds+' repair'+(rounds===1?'':'s');
-  const superseded = outcomes.filter(item=>item.step==='Superseded').length;
-  const delivered = outcomes.filter(item=>item.state==='delivered').length-superseded;
-  const tally = superseded ? `${delivered} delivered, ${superseded} superseded` : `${delivered} of ${outcomes.length} delivered`;
+  const tally = deliveredTally(outcomes);
   const progress = text=>ticketsShown?tally+' · '+text:text;
   if (goal.state==='question') return list(goal.actions).includes('start') ? 'plan ready' : 'waits for your answer';
   if (goal.draft) return 'draft · '+ago(goal.since,now);
@@ -1022,24 +1226,23 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
   }
   if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';
-  if (goal.state==='running') return single && phaseOf(single)==='repairing' ? 'repairing, round '+single.rounds : lower(single?outcomeStatus(single).stepStatus:goalStatus(goal).stepStatus);
+  if (goal.state==='running') return single && phaseOf(single)==='repairing' ? 'repairing (repair '+single.rounds+')' : lower(single?outcomeStatus(single).stepStatus:goalStatus(goal).stepStatus);
   if (goal.state==='waiting') return lower(goalStatus(goal).stepStatus);
   if (goal.state==='blocked') return rounds ? 'blocked after '+repairs : 'blocked';
   if (goal.state==='delivered') return (rounds ? 'after '+repairs+' · ' : '')+ago(goal.endedAt,now);
   return lower(goalStatus(goal).stepStatus)+' · '+ago(goal.endedAt??goal.since,now);
 }
 
-/** Each ticket's newest retained run and its dependencies from that run's plan. */
+/** Each ticket's current run, an open one or else the newest, and its dependencies from that run's plan. */
 export function projectTickets(view, project, trackerQueue) {
   const goals = [...list(view.needsYou),...list(view.running),...list(view.history)].filter(goal=>goal.project===project&&Array.isArray(goal.outcomes)&&goal.outcomes.length)
-    .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index)
-    .sort((a,b)=>(Date.parse(b.startedAt??'')||0)-(Date.parse(a.startedAt??'')||0));
+    .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index).sort(currentRunFirst);
   const identityIn = (goal,outcome) => trackerIdentityOf(outcome) || goal.id+':'+outcome.key;
   const byIdentity = new Map(), byKey = new Map();
   const add = (identity,outcome,goal) => {
     const label = trackerLabelOf(outcome) || identity;
     const key = byKey.has(label) ? identity : label;
-    // The newest run is the node; it is an attempt only once it worked on the ticket.
+    // The current run is the node; it is an attempt only once it worked on the ticket.
     const entry = {key,outcome,goal,runs:goal&&workedOn(outcome)?1:0,deps:[]};
     byIdentity.set(identity,entry);
     byKey.set(key,entry);
@@ -1109,8 +1312,9 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const attention = [...needs,...drafts].flatMap(ownerCases).filter(card=>card.attention);
     const name = info?.name ?? [...running,...needs,...history][0]?.projectName ?? id;
     const {tickets} = projectTickets(view,id);
-    const live = tickets.filter(entry=>entry.goal?.active&&working(entry.outcome)).length;
+    // Counted from the goals at work, so a delivered goal with the same ticket takes nothing away.
     const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
+    const live = current.filter(working).length;
     const ticketKey = outcome => outcome.ticket?.url || outcome.key;
     const inProgress = new Set(current.filter(outcome=>working(outcome)||phaseOf(outcome)==='in-progress').map(ticketKey));
     const waiting = new Set(current.filter(outcome=>['external-wait','paused','waits-for-ticket'].includes(phaseOf(outcome))||outcome.state==='queued').map(ticketKey));
@@ -1148,10 +1352,17 @@ export function withEarlier(goal, history) {
   return {...goal,earlier};
 }
 
+/** "4 of 8 delivered". A superseded ticket was not delivered, so it is counted by itself. */
+function deliveredTally(outcomes) {
+  const superseded = outcomes.filter(item=>item.step==='Superseded').length;
+  const delivered = outcomes.filter(item=>item.state==='delivered').length-superseded;
+  return superseded ? `${delivered} delivered, ${superseded} superseded` : `${delivered} of ${outcomes.length} delivered`;
+}
+
 export function splitProgress(goal) {
   const outcomes = list(goal.outcomes);
   const count = state => outcomes.filter(outcome=>outcome.state===state).length;
-  return [count('delivered')+' of '+outcomes.length+' delivered',
+  return [deliveredTally(outcomes),
     ...[['running','running'],['waiting','waiting'],['blocked','blocked'],['held','not started'],['queued','queued']]
       .filter(([state])=>count(state)).map(([state,word])=>count(state)+' '+word)].join(' · ');
 }
@@ -1196,7 +1407,7 @@ export const DOTS = {
   unknown:{word:'Unknown',hint:'Its status could not be read.'},
   over:{word:'Finished',hint:'Ended with nothing to deliver: a report, or another ticket replaced it.'},
   queued:{word:'Queued',hint:'Open in the tracker; no goal works on it.'},
-  done:{word:'Delivered',hint:'Merged.'},
+  done:{word:'Delivered',hint:'It is on its target branch.'},
 };
 const DOT_OF_PHASE = {blocked:'needs','needs-owner':'needs',repairing:'repairing',running:'running','in-progress':'progress','external-wait':'wait',paused:'paused',
   'waits-for-ticket':'next','not-started':'next',stopped:'stopped',open:'queued','tracker-queued':'queued',delivered:'done'};
@@ -1370,7 +1581,7 @@ function shapeBlock(block, width, centred, measure, narrow, low) {
     node.x = first+step*node.depth;
     node.beside = beside;
     node.radius = node.kind==='needs' ? 14 : node.active ? 12 : 7.5;
-    node.textWidth = row&&block.open.some(other=>other.depth>node.depth) ? step-46 : beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
+    node.textWidth = beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
     node.textHeight = (block.solo?0:Math.min(row?1:narrow?4:beside?2:3,lines(node.name,node.textWidth))*text)+(node.says&&!low?text:0);
   }
   const tallest = Math.max(...block.open.map(node=>node.textHeight));
@@ -1413,6 +1624,18 @@ function shapeBlock(block, width, centred, measure, narrow, low) {
       if (cell.node) cell.node.y = cell.y;
     }
   });
+  // On a phone on its side a name stands just under its thread. A ticket on that row ends it; a link that crosses the row
+  // cuts it no shorter than the step to the next column.
+  if (row) for (const node of block.open) {
+    const left = node.x+node.radius+8, top = node.y+1, foot = top+text;
+    const tickets = block.open.filter(other=>other.x>node.x&&other.y+other.radius>top&&other.y-other.radius<foot).map(other=>other.x-other.radius-14-left);
+    const links = block.links.flatMap(({from,to,via})=>linkCurves({from,to,via:via.map(cell=>[cell.x,cell.y])}))
+      .flatMap(([ax,ay,bx,by,cx,cy,dx,dy])=>Array.from({length:25},(_,index)=>{
+        const u = index/24, v = 1-u, at = (a,b,c,d) => v*v*v*a+3*v*v*u*b+3*v*u*u*c+u*u*u*d;
+        return [at(ax,bx,cx,dx),at(ay,by,cy,dy)];
+      })).filter(([x,y])=>x>left&&y>top+2&&y<foot-3).map(([x])=>x-4-left);
+    node.textWidth = Math.max(0,Math.min(node.textWidth,...tickets,Math.max(step-46,Math.min(...links))));
+  }
   block.width = width;
   block.height = head+tall+(block.solo?0:4);
   block.startY = columns[0].reduce((sum,node)=>sum+node.y,0)/columns[0].length;

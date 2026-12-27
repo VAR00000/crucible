@@ -25,8 +25,9 @@
   <link rel="apple-touch-startup-image" href="/splash/splash-1284x2778-dark.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <link rel="apple-touch-startup-image" href="/splash/splash-1290x2796-dark.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
   <link rel="apple-touch-startup-image" href="/splash/splash-1320x2868-dark.png" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)">
+  <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/lora-400.ttf" as="font" type="font/ttf" crossorigin>
   <script src="/boot.js"></script>
-  <link rel="preload" href="/fonts/source-serif-4-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/dashboard.css">
   <link rel="stylesheet" href="/desktop.css">
   <script type="module" src="/opening.js"></script>
@@ -39,9 +40,8 @@
     <div class="top-inner">
       <div class="brand"><a href="/" aria-label="Crucible"><img src="/mark.png" width="72" height="54" alt=""><span>Crucible</span></a></div>
       <nav class="top-nav" aria-label="Pages">
-        <a id="nav-page" class="nav-link" href="/" aria-label="Back to the main page" hidden>‹ <span>Main</span></a>
-        <a id="usage-link" class="nav-link" href="/usage"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20v-6M9.3 20V9M14.7 20V4M20 20v-9"/></svg><span>Usage</span></a>
-        <a id="superagent-link" class="nav-link" href="/superagent"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4c.7 5 2.3 6.9 7 8-4.7 1.1-6.3 3-7 8-.7-5-2.3-6.9-7-8 4.7-1.1 6.3-3 7-8ZM19 3v4M17 5h4"/></svg><span>Superagent</span></a>
+        <a id="usage-link" class="nav-link" href="/usage"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16v-3a2 2 0 0 1 4 0v3a2 2 0 0 1-4 0Z" fill="currentColor" opacity=".55"/><rect x="10" y="6" width="4" height="14" rx="2" fill="currentColor" fill-opacity=".5"/><rect x="17" y="2" width="4" height="15" rx="2" fill="currentColor" fill-opacity=".18"/></svg><span>Usage</span></a>
+        <a id="superagent-link" class="nav-link" href="/superagent"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10C3 2 21 2 21 10v5c0 6-18 6-18 0Z" fill="currentColor" fill-opacity=".15"/><path d="M8 11v3m8-3v3M12 2v2" stroke-width="2.4"/></svg><span>Superagent</span></a>
         <a id="whats-new-link" class="nav-link" href="/whats-new" aria-label="What's new" hidden><span>What's&nbsp;</span>new</a>
       </nav>
       <div class="top-tools">
@@ -51,12 +51,13 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.6 1.9 6.2 1.9 7H4.1c0-.8 1.9-2.4 1.9-7Z"/><path d="M10 19.7a2.2 2.2 0 0 0 4 0"/></svg>
           <span id="bell-count" aria-hidden="true" hidden></span>
         </button>
-        <details class="help" id="help"><summary aria-label="How to read this"><span>How to read this</span><span class="help-symbol" aria-hidden="true">?</span></summary>
+        <details class="help" id="help"><summary aria-label="How to read this" title="How to read this"><span aria-hidden="true">?</span></summary>
           <div class="help-panel" role="note">
+            <button type="button" id="signout-menu" class="secondary" hidden>Sign out</button>
             <p><strong>Now</strong> shows what needs you, what's running, what's next and what was delivered in the last 24 hours. Tap a row for its details.</p>
-            <p>The bell holds the warnings and its number counts them. When work can't run or this page can't be trusted, the number turns red and the status beside it says why.</p>
+            <p>The bell holds the warnings and its number counts them. When work can't run or this page can't be trusted, the status in the header turns red: tap it to read why under Needs you.</p>
             <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber means waiting for you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
-            <p>Threads join the reached steps of a round, and a longer one spans them all. Each attempt has its own labelled lane; triage, your decision and a re-check stay in the attempt they followed. A grey square marks a step that was stopped, with the reason. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
+            <p>A line joins the reached steps. Each attempt has its own caption; triage, your decision and a re-check stay in the attempt they followed. A grey square marks a step that was stopped, with the reason. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
             <dl>
               <dt>Planning</dt><dd>The Orchestrator (Crucible's planning agent) turns your request into tickets. Each of its answers is one turn; open “What was asked and agreed” to read them.</dd>
               <dt>Ticket filed</dt><dd>The ticket in your tracker that this work delivers. A bigger goal is split into several tickets that run in dependency order.</dd>
@@ -81,18 +82,15 @@
   <main id="main" tabindex="-1">
     <section id="signedout" class="card signed-out" role="alert" hidden></section>
     <section id="readonly" class="card signed-out" role="status" hidden></section>
-    <section id="superagent-down" class="superagent-down-top" aria-label="Superagent" hidden></section>
-    <div id="desktop" hidden><aside class="desk-rail"></aside><div class="desk-content"></div></div>
-    <section id="whats-new-page" class="whats-new" aria-labelledby="whats-new-title" hidden></section>
-    <section id="superagent-page" class="superagent-page" aria-labelledby="superagent-title" hidden></section>
-  </main>
-  <div id="sheet" class="sheet" hidden>
-    <div class="sheet-backdrop"></div>
-    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-      <div class="sheet-bar"><h2 id="sheet-title" class="sheet-title"></h2><button type="button" id="sheet-close" class="secondary">Close</button></div>
-      <div id="sheet-body" class="sheet-body"></div>
+    <div id="desktop" hidden><aside class="desk-rail"></aside><div class="desk-content"></div>
+      <section id="sheet" class="sheet" hidden>
+        <div class="sheet-bar"><button type="button" id="sheet-close" class="secondary">Back</button><p id="sheet-title" class="sheet-title"></p><span id="sheet-state"></span></div>
+        <div id="sheet-body" class="sheet-body"></div>
+      </section>
+      <section id="whats-new-page" class="desk-page whats-new" aria-labelledby="whats-new-title" hidden></section>
+      <section id="superagent-page" class="desk-page superagent-page" aria-labelledby="superagent-title" hidden></section>
     </div>
-  </div>
+  </main>
   <div id="opening" class="opening" aria-hidden="true"><canvas class="opening-bloom"></canvas><canvas class="opening-silk"></canvas><p>Crucible</p></div>
   <div id="boot" class="boot" role="status" aria-live="polite">
     <p id="boot-status" class="boot-status">Loading…</p>

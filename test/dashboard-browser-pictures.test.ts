@@ -65,7 +65,7 @@ const pictures:Record<string,Picture>={
 
 /** The dashboard's own words on the page: navigation, headings, columns, tabs, buttons, filters, field names and status words, not the demo data. */
 const words=(page:Page)=>page.evaluate(()=>{
-  const demo='.desk-project-nav button,.desk-project-tab,.map-title,.map-request,.map-ticket,.map-card h3,.map-related,.desk-case h3,.now-since-list,[role=cell],.desk-ticket,.graph-node,.superagent-item-title,#sheet-title,.desk-detail-heading h2';
+  const demo='.desk-project-nav button,.desk-project-tab,.map-title,.map-request,.map-ticket,.map-card h3,.map-related,.desk-request,.now-since-list,[role=cell],.desk-ticket,.graph-node,.superagent-item-title,#sheet-title,.desk-detail-heading h2';
   const shown=[...document.querySelectorAll<HTMLElement>('h1,h2,h3,button,header a,[role=columnheader],[role=tab],dt,summary,label,.desk-chip')]
     .filter(node=>node.offsetParent!==null&&(node.matches('.desk-chip')||!node.closest(demo)));
   const texts=[...shown.map(node=>node.innerText),...[...document.querySelectorAll('select')].filter(node=>node.offsetParent!==null)

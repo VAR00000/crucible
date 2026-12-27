@@ -15,7 +15,7 @@ import { factoryWorkspaceBranch, GitDelivery } from '../project/git.ts';
 import type { GoalRoleInvocationIds } from '../agents/native-model.ts';
 import type { Invocation } from '../agents/herdr.ts';
 import { validateSourceArtifact } from '../project/issues.ts';
-import { validatePlan } from '../work/planning.ts';
+import { builtWithoutText, validatePlan } from '../work/planning.ts';
 import { bootstrapAcceptance, missingChecks, type Project } from '../project/project.ts';
 import { roleInvocationPolicy } from '../guard/role-invocation-policy.ts';
 import { supplyTemporalEvidenceReader, type RecoveryReaderBinding } from '../checks/recovery-evidence.ts';
@@ -34,6 +34,8 @@ interface RootAssignment {
   evidenceReader?: RecoveryReaderBinding;
   roleIds?: GoalRoleInvocationIds;
   remainingAcceptance?:string[];
+  /** Tickets this one was planned to wait for, which the owner cancelled and wants left out (#1246). */
+  without?:string[];
   ticketSource?: Job['ticketSource'];
   ownerRequest?: Job['ownerRequest'];
 }
@@ -108,7 +110,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const documents = planned ? planned.documents : brief.documents;
   const seeded = await seedAgreedDocuments(git, workspace.path, root.base, documents);
   // The approved rule can already have new text from this plan: an agreed ARCHITECTURE.md, or a ticket this one waits for.
-  const earlier = planned ? prerequisites(intake.plan!, planned) : [];
+  const earlier = planned ? prerequisites(intake.plan!, planned).filter(item => !root.without?.includes(item.key)) : [];
   const rewritten = [planned ?? brief, ...earlier].some(item => item.documents?.some(document => document.path === 'ARCHITECTURE.md'))
     ? assignment.changesDecision : earlier.flatMap(item => item.changesDecision ?? []);
   const rules = assignment.changesDecision && plannedRules
@@ -122,6 +124,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
   const job: Job = {
     ...assignment, id: root.id, project: project.id, phase: 'Working', revision: 0, generation: 1, briefRevision: 1,
     instructions, workspace, artifactDirectory, sources: intake.sources, context: [intake.notes, plannedContext(planned ?? brief),
+      builtWithoutText((root.without ?? []).flatMap(key => intake.plan?.find(item => item.key === key)?.outcome ?? [])),
       ...gone.map(name => `ARCHITECTURE.md no longer has the invariant ${name} that this ticket was approved to change. No other invariant may change in its place.`)].filter(Boolean).join('\n\n'),
     ...(planned ? {goal: {intake: intake.id, key: planned.key, outcome: brief.outcome, covers: planned.covers,
       acceptance: planned.covers.map(index => ({index, text: brief.acceptance[index]!}))}} : {}),

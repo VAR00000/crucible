@@ -1,6 +1,5 @@
 /**
- * The loom (#1234): a woven bundle of threads on each count of Now, one beside the events of "Since you last looked", and one along the
- * steps of a ticket's pipeline.
+ * The loom (#1234): a woven bundle of threads on each count of Now and one beside the events of "Since you last looked".
  * It is decoration. It shows no dependency, no progress and no state that the words beside it don't say, so screen readers skip it.
  */
 const TAU = Math.PI*2, INTERVAL = 42, STILL = 40; // 24 pictures a second; with reduced motion one picture, of this second
@@ -18,12 +17,6 @@ export function timelineBundles(count) {
   if (last>3) bundles.push({from:0,to:4,threads:5,style:1});
   if (last===3) bundles.push({from:1,to:2,threads:3,style:1});
   for (let to = 5; to<=last; to++) bundles.push({from:to-3,to,threads:7,style:to%2+1});
-  return bundles;
-}
-/** The bundles of a pipeline: one from each step to the next, and in a longer round one more that holds them together. */
-export function pipelineBundles(ys) {
-  const bundles = ys.slice(1).map((y,index)=>({from:index,to:index+1,threads:6,style:index%3,reach:(y-ys[index])*.62}));
-  if (ys.length>2) bundles.push({from:0,to:ys.length-1,threads:5,style:1});
   return bundles;
 }
 /** How far left of its dots a bundle runs on its way down, as parts of the gutter. */
@@ -153,25 +146,6 @@ function paintTimeline(pen, {width,x,rows,above}, time, still) {
   });
 }
 
-/**
- * The gutter of a pipeline. Threads run only along steps that follow each other, as the plain line under them does; the first step of a
- * round, and a step that was not reached, has none. The marker with its sign lies above the light.
- */
-function paintPipeline(pen, {width,x,rows,chains}, time, still) {
-  for (const chain of chains) {
-    const ys = chain.map(row=>row.y);
-    weave(pen,pipelineBundles(ys),chain,ys,x,still?undefined:time);
-  }
-  for (const {y,colour,lit} of rows) {
-    const line = pen.createLinearGradient(x,0,width,0);
-    line.addColorStop(0,faded(colour,lit?100:45));line.addColorStop(1,faded(colour,8));
-    pen.globalAlpha = 1;pen.strokeStyle = line;pen.lineWidth = lit?1.8:1;pen.beginPath();pen.moveTo(x,y);pen.lineTo(width,y);pen.stroke();
-    if (lit) glow(pen,x,y,Math.min(30,x),[[0,faded(colour,82)],[.4,faded(colour,27)],[1,clear(colour)]]);
-    disc(pen,x,y,14,'#12131a',lit?.44:1);
-    ring(pen,x,y,14,colour,lit?.55:.22);
-  }
-}
-
 const canvas = name => {
   const node = document.createElement('canvas');
   node.className = name;node.setAttribute('aria-hidden','true');
@@ -181,13 +155,13 @@ const toneOf = node => getComputedStyle(node).getPropertyValue('--tone').trim();
 const ABOVE = 12; // room over the first row and under the last one, so that no halo is cut off
 
 /**
- * One loom per visit to Now, and one per open pipeline. A single timer moves every picture that is on the screen; it stops while the page is hidden, nothing is in
- * view or motion is reduced, and draws nothing while a sheet covers the page, unless it is `inSheet` itself. `dispose` lets go of everything.
+ * One loom per visit to Now. A single timer moves every picture that is on the screen; it stops while the page is hidden, nothing is in
+ * view or motion is reduced, and draws nothing while a ticket covers the page. `dispose` lets go of everything.
  */
-export function createLoom({inSheet=false}={}) {
+export function createLoom() {
   const calm = matchMedia('(prefers-reduced-motion: reduce)'), ended = new AbortController(), pictures = new Map();
   let timer = 0, frameId = 0;
-  const covered = () => !inSheet&&document.documentElement.classList.contains('sheet-open');
+  const covered = () => document.documentElement.classList.contains('sheet-open');
   const moves = picture => picture.seen&&!picture.shape?.rest&&!calm.matches;
   function paint(picture, time) {
     const {node,shape} = picture;
@@ -273,24 +247,6 @@ export function createLoom({inSheet=false}={}) {
         })};
       }});
       return {update() {entry.watch([list,...items()]);refresh(entry);}};
-    },
-    /** The gutter of a ticket's pipeline. The steps may still be outside the page: the first measure follows once they are in it. */
-    pipeline(lanes, steps) {
-      const node = canvas('loom-pipeline');
-      lanes.prepend(node);
-      const entry = add(node,{paint(...picture) {paintPipeline(...picture);lanes.classList.add('woven');},measure() {
-        const box = lanes.getBoundingClientRect(), first = steps[0]?.querySelector('.desk-marker').getBoundingClientRect();
-        if (!box.width||!first) return;
-        const width = steps[0].querySelector('.desk-step-content').getBoundingClientRect().left-box.left, height = box.height+2*ABOVE;
-        node.style.width = width+'px';node.style.height = height+'px';node.style.top = -ABOVE+'px';
-        const rows = steps.map(step=>{
-          const {top,height} = step.querySelector('.desk-marker').getBoundingClientRect();
-          return {y:top-box.top+height/2+ABOVE,colour:toneOf(step),lit:step.dataset.marker!=='unreached',joined:step.classList.contains('connected')};
-        }), chains = [];
-        for (const row of rows) if (row.joined&&chains.length) chains.at(-1).push(row);else chains.push([row]);
-        return {width,height,x:first.left+first.width/2-box.left,rows,chains};
-      }});
-      entry.watch([lanes,...steps]);
     },
     dispose() {
       ended.abort();sizes.disconnect();views.disconnect();pictures.clear();

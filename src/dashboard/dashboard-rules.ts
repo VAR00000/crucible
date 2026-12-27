@@ -140,7 +140,7 @@ function runsOf(outcome:OutcomeView):{run:CheckRunView;round:number;step:StepVie
   let round=1;
   const runs:{run:CheckRunView;round:number;step:StepView}[]=[];
   for(const step of outcome.pipeline??[]){
-    for(const run of step.checkRuns??[])runs.push({run,round,step});
+    for(const run of step.checkRuns??[])if(run.repeat!=='on the old version')runs.push({run,round,step});
     if(step.verdict||step.checkRuns?.some(item=>item.result==='failed'))round++;
   }
   return runs;

@@ -303,7 +303,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
   ].join('\n'));
   if (productionStartup) {
     copyReleaseFile(sourceRoot, root, startup);
-    for (const file of ['agents/chat.ts', 'work/temporal-assignment-status.ts', 'work/temporal-rpc.ts', 'platform/windows-job.ts'])
+    for (const file of ['agents/chat.ts', 'work/temporal-assignment-status.ts', 'work/temporal-rpc.ts', 'work/factory-pause.ts', 'platform/windows-job.ts'])
       writeStub(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     mkdirSync(join(root, 'deploy', 'temporal'), {recursive: true});
     writeFileSync(join(root, 'deploy', 'temporal', 'compose-service.mjs'),

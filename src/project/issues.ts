@@ -11,6 +11,7 @@ import { insidePath, samePath } from '../platform/path-identity.ts';
 import { TEMPORAL_ISSUE_SOURCE_UNAVAILABLE } from '../contracts/temporal-evidence-signatures.ts';
 import { azureWorkItem, githubIssueUrl, itemId } from '../contracts/ticket-binding.ts';
 import { commandLaunch } from '../platform/windows-command.ts';
+import { serviceUnreachable } from '../platform/unreachable-service.ts';
 import { azureJsonOutput, azureWorkItemBody, parseAzureJson, workItemText } from './work-item-text.ts';
 import type { Intake } from '../store.ts';
 import type {IssueRequest,RetainedIssue,IssueSource} from '../contracts/record-types.ts';
@@ -58,6 +59,16 @@ function parseIssue(stdout: string) {
 const execute = promisify(execFile);
 const issueMessages = (item:string) => ({unavailable:`${item} could not be read.`,capture:`${item} capture limit reached.`,size:`${item} exceeds the capture size limit.`});
 const githubMessages = issueMessages('GitHub issue'), azureMessages = issueMessages('Azure DevOps work item');
+/** What `az` and `gh` say when their sign-in is missing or has run out: only the owner can fix that, so the reason names the command. */
+const signInMissing={az:/az login|az devops login|AADSTS\d+|TF400813/i,gh:/gh auth login|not logged in|HTTP 401|bad credentials/i};
+const signInMessage={az:'The Azure CLI on the Crucible machine is not signed in, or its account or token has no access: run az login there, or renew AZURE_DEVOPS_EXT_PAT if you use one, then try again.',
+  gh:'The GitHub CLI on the Crucible machine is not signed in, or its token was refused: run gh auth login there, or renew GH_TOKEN if you use one, then try again.'};
+/** Without a connection nothing is known about the sign-in, so the reason never asks for one. */
+const awayMessage={az:"Azure DevOps can't be reached right now. This is not a sign-in problem: try again later.",
+  gh:"GitHub can't be reached right now. This is not a sign-in problem: try again later."};
+/** The service that an issue read could not reach; undefined for every other result. */
+export const awayTracker=(source:Pick<RetainedIssue,'url'|'error'>):string|undefined=>
+  Object.values(awayMessage).some(message=>source.error?.endsWith(message))?hostedWorkItem(source.url)?'Azure DevOps':'GitHub':undefined;
 const messagesFor = (url:string) => hostedWorkItem(url)?azureMessages:githubMessages;
 const maxIssueBytes = 512 * 1024;
 const activeReads = new Set<Promise<unknown>>();
@@ -237,10 +248,12 @@ export async function captureIssue(url:string,invocation:string,directory:string
           started=running.child.pid!==undefined;
           return await running;
         } catch (error) {
-          const {code,stdout}=error as NodeJS.ErrnoException & {stdout?:Buffer};
+          const {code,stdout,stderr,killed}=error as NodeJS.ErrnoException & {stdout?:Buffer;stderr?:Buffer;killed?:boolean};
           return {
             stdout:Buffer.isBuffer(stdout)?stdout:Buffer.alloc(0),
-            failure:code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?(maxBuffer<maxIssueBytes?captureLimit:issueLimit):unread,
+            failure:code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER'?(maxBuffer<maxIssueBytes?captureLimit:issueLimit)
+              :serviceUnreachable(String(stderr??''))||killed&&!signal?.aborted?unread+' '+awayMessage[tool]
+              :signInMissing[tool].test(String(stderr??''))?unread+' '+signInMessage[tool]:unread,
             // Linux reports an executable that cannot be loaded as a started child exiting with 127.
             startFailed:(!started||process.platform!=='win32'&&(code as unknown)===127)&&!signal?.aborted,
           };
@@ -329,7 +342,7 @@ export function nextIssue(intake: Intake): IssueRequest | undefined {
   }
 }
 
-export function retainIssue(request: IssueRequest, invocation: string, directory: string, outcome: { state: string; exitCode?: number },
+export function retainIssue(request: IssueRequest, invocation: string, directory: string, outcome: { state: string; exitCode?: number; issueError?: string },
   { retainDigest = false } = {}): IssueSource {
   const source: IssueSource = { ...request, invocation, directory, status: 'unavailable', observedAt: new Date().toISOString() };
   try {
@@ -352,5 +365,8 @@ export function retainIssue(request: IssueRequest, invocation: string, directory
     if (!snapshot.isFile() || !readFileSync(file).equals(bytes)) throw new Error('Retained issue artifact changed');
     return { ...source, status: 'read', file, title: value.title, observedAt: snapshot.mtime.toISOString(),
       sha256: createHash('sha256').update(bytes).digest('hex') };
-  } catch { return {...source,error:messagesFor(request.url).unavailable}; }
+  } catch {
+    const unread=messagesFor(request.url).unavailable;
+    return {...source,error:[...Object.values(signInMessage),...Object.values(awayMessage)].some(message=>outcome.issueError===unread+' '+message)?outcome.issueError!:unread};
+  }
 }

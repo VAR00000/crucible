@@ -147,7 +147,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   const running = goal({id:'r1',title:'Add --version option to the CLI',tickets:[ticket('8','Add --version option to the CLI')],startedAt:at(6),ticketsAt:at(6),
     turns:[{at:at(9),end:at(6.2)}],temporal:'http://localhost:8233/namespaces/default/workflows/goal/run',
     outcomes:[outcome({title:'Add --version option to the CLI',ticket:ticket('8','Add --version option to the CLI'),
-      events:[event('Working',5.5)],tail,temporal:'http://localhost:8233/x'})]});
+      events:[event('Working',5.5,undefined,{observedGuardDenials:2})],tail,temporal:'http://localhost:8233/x'})]});
   const reviewTicket = ticket('53','Keep the export header stable');
   const parallelReview = goal({id:'parallel-review',title:reviewTicket.title,tickets:[reviewTicket],startedAt:at(6),ticketsAt:at(6),
     outcomes:[outcome({title:reviewTicket.title,ticket:reviewTicket,events:[event('Working',5),event('Submitted',4),
@@ -473,6 +473,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
         cwd:'C:/work/owned',scopes:JSON.stringify({additionalPermissions:{fileSystem:{write:['C:/outside']}},networkApprovalContext:{host:'example.invalid',protocol:'https'}})}}))},...history]),context()),
     contribution:dashboardView(views([contribution,...history]),context()),
     multi:dashboardView(views([multi,...history]),context()),
+    'planning-refused':dashboardView(views([{...question,lastSpeaker:'user',planningError:'Planning failed after 3 refusals.\n'+[1,2,3].map(number=>number+
+      '. security needs {signals:[{kind,where}],deployment,review,reason}: kind is untrusted-input, secrets, outbound-network or outside-writes').join('\n')}]),context()),
     question:dashboardView(views([question,grilling,settled,draft,...history]),context()),
     blocked:dashboardView(views([blocked,...history]),context()),
     repair:dashboardView(views([repair,...history]),context()),

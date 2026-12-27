@@ -1,4 +1,4 @@
-import type {BackendConfiguration,CliBackend} from './backend-config.ts';
+import {cliSignIn,type BackendConfiguration,type CliBackend} from './backend-config.ts';
 import {realpathSync} from 'node:fs';
 
 // Acceptance-fixture pins only; runtime compatibility is checked by capabilities, not versions.
@@ -52,7 +52,7 @@ export function validateBackendModels(configuration:BackendConfiguration,catalog
   if(matching.length!==1)throw Error(`${role}: exactly one ${binding.cli} catalog is required`);
   const catalog=matching[0]!;
   if(!validBackendVersion(catalog.version))throw Error(`${role}: ${binding.cli} catalog version is unavailable or invalid`);
-  if(!catalog.authenticated)throw Error(`${role}: ${binding.cli} authentication is unavailable`);
+  if(!catalog.authenticated)throw Error(`${role}: ${binding.cli} authentication is unavailable. Sign in on this computer with ${cliSignIn[binding.cli].command}, then try again.`);
   const model=catalog.models.find(item=>item.id===binding.model&&item.enabled);
   if(!model){
    const accepted=catalog.models.filter(item=>item.enabled).map(item=>item.id).join(', ');

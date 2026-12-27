@@ -11,6 +11,8 @@ export interface Invocation {
   temporalIssueSources?: readonly import('./record-types.ts').RetainedIssue[];
   /** Approved architecture rules checked before a planning launch. */
   planningArchitectureRules?: { files:ArchitectureRuleSnapshot; settings?:ArchitectureSettings };
+  /** What the owner's folder holds beside the target branch while a planning turn reads there; plans come from the commit. */
+  planningSource?: {commit:string;target:string;/** The committed text of `files`. */directory:string;files:{path:string;absent?:true}[];more?:number};
   timeoutMs?: number;
   /** Why the workflow started this run, for the usage report: a retry or correction, the number of a parallel review, or the final review of the goal. It names the run, so one built from this invocation later does not inherit it. */
   purpose?:{run:string;recovery?:true;pass?:number;goalReview?:true};

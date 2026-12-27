@@ -1,5 +1,5 @@
 import {clearInvocationCost,costBindingFile,finishInvocationCost,invocationCost,recordHostedDeveloper} from '../runtime/invocation-cost.ts';
-import {assertTemporalIssueSources,captureIssue,issueRequest,retainIssue} from '../project/issues.ts';
+import {assertTemporalIssueSources,awayTracker,captureIssue,issueRequest,retainIssue} from '../project/issues.ts';
 import {ArchitectureRulesChanged,assertArchitectureRules,committedRuleError,isNamedRuleFile} from '../checks/architecture.ts';
 import {HerdrAdapter,INVOCATION_DEADLINE,InvocationDirectoryError,exceedsWindowsComponentLimit,invocationCostWait,invocationProgress,readInvocationResult,sameLaunch} from '../agents/herdr.ts';
 import {sharedCheckActive} from '../runtime/shared-check.ts';
@@ -12,8 +12,7 @@ import {setTimeout} from 'node:timers/promises';
 import {executeRemoteWriter,stopRemoteWriter,usesRemoteWriter} from './remote-writer-activity.ts';
 import {existsSync,readFileSync,realpathSync,renameSync,writeFileSync,mkdirSync} from 'node:fs';
 import {classifyCaseFindings,wrongResults,ledgerForRun,ownerChangedRules,recordRejection,recordRulings,rulingsView,verdictFindings} from '../checks/findings-ledger.ts';
-import {dirname,join} from 'node:path';
-import {insidePath} from '../platform/path-identity.ts';
+import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
@@ -34,14 +33,15 @@ import {assignmentWait,} from '../work/assignment-result.ts';
 import {repairEvidence} from './outcome-reason.ts';
 import {validateMvpReview} from '../guard/mvp-verdict.ts';
 import {measureFindings,measureReminder} from '../checks/measure-verdict.ts';
-import {invariantFindings,isArchitectureRecord,reviewedCandidate,suppliedAssignment,suppliedInvariants} from '../checks/invariant-verdict.ts';
+import {invariantFindings,isArchitectureRecord,reviewedCandidate,suppliedAssignment,suppliedInvariants,unplannedChanges} from '../checks/invariant-verdict.ts';
 import {planningRequiresSecurity,securitySectionFindings} from '../checks/review-obligations.ts';
 import {prototypeFindings} from '../project/prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../checks/source-verdict.ts';
 import {processIdentity} from '../platform/process-identity.ts';
 import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../state/repository-ownership.ts';
 import {inspectWorkerJob,readWorkerJobScope} from '../platform/windows-job.ts';
-import {preparePolicy} from './policy.mjs';
+import {preparePolicy as capturePolicy} from './policy.mjs';
+import {readAssignments as admitAssignments} from './assignments.mjs';
 import {matchesRemoteCiReceipt} from './ci-activities.mjs';
 import {ciBranch} from '../checks/ci-check.ts';
 import {checkLocation,checkQueueInvocation,checksForStage,inCheckCheckout,isCheckCheckout} from '../checks/check-stages.ts';
@@ -52,10 +52,14 @@ import {readAffectedPaths} from '../checks/affected-checks.ts';
 import {failedCheckOutput} from '../checks/check-output.ts';
 import {failedCheckPrint} from '../checks/failure-print.ts';
 import {checkBuildStepEvidence} from '../checks/npm-check-steps.ts';
-import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
+import {uncommittedInPlan} from '../work/planning-source.ts';
+import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROJECT_FOLDER_GONE,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
+import {brokenSettings,ConfigurationFileError} from '../platform/configuration-file-error.ts';
+import {insidePath} from '../platform/path-identity.ts';
+import {missingFolderOf} from '../state/project-identity.ts';
 import {FactoryStore} from '../store.ts';
 import {announceBlockedTicket as announceTicket,settleTicket} from '../work/tickets.ts';
-import {ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../work/ticket-verdict.ts';
+import {amendedCriteria,ticketCriteriaMatchCommit,ticketCriterionEvidence} from '../work/ticket-verdict.ts';
 import {deliveryCheckNotes} from '../checks/check-budget.ts';
 import {temporalEvidenceScope} from '../checks/recovery-evidence.ts';
 import {connectedChatTerminals} from '../runtime/chat-terminals.ts';
@@ -69,7 +73,7 @@ import {claimVerifierTransport,inspectCandidate,verifierDispatchCancelled,verifi
   verifierStartupCancelled,verifierStopReason,verifierStopRecorded} from '../checks/verifier-transport-dispatch.ts';
 // Windows paths compare case-insensitively; other filesystems keep the case Git reports.
 const foldCase=path=>process.platform==='win32'?path.toLowerCase():path;
-export {preparePolicy};
+
 export {resolveRemoteCi,pushRemoteCi,runRemoteCiExport,inspectRemoteCi,removeRemoteCi,recordRemoteCi} from './ci-activities.mjs';
 export async function prepareCheckWorkspace(project,path,candidate){
   try{return await new GitDelivery().prepareDetachedWorktree(project.repo,path,candidate,process.env.HERDR_TEMPORAL_FACTORY_STATE);}
@@ -87,15 +91,20 @@ export async function removeCheckWorkspace(project,path,owner){
   }
 }
 export {prepareSourceVerification} from './contribution-input.mjs';
-export {readAssignments,prepareAssignments} from './assignments.mjs';
+export {prepareAssignments} from './assignments.mjs';
+
+export async function readAssignments(invocation,...request){
+  throwFolderGone(invocation.cwd);
+  return admitAssignments(invocation,...request);
+}
 export {readGoalPlan,readGoalConcurrency,acquireGoalSlot,releaseGoalSlot,goalSlotYielded,prepareGoalOutcome,prepareGoalIntegration,prepareAggregateGoalReview,readAggregateGoalReview,fileStageConformance} from './goal-preparation.ts';
 export {prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,removeGoalTicketProbe,settleSatisfiedGoalTicket,settleSupersededGoalTicket} from './goal-preparation.ts';
 
 export const sharedChecksRunning=owners=>owners.some(sharedCheckActive);
 
-export async function announceBlockedTicket({state,intake,key},notice,reason){
+export async function announceBlockedTicket({state,intake,key},notice,reason,way){
   const store=new FactoryStore(state);
-  try{await announceTicket(store,intake,key,notice,reason);}
+  try{await announceTicket(store,intake,key,notice,reason,way);}
   finally{store.close();}
 }
 
@@ -227,6 +236,27 @@ export async function canRetainCheckReview(spec,verdict,sourceMvp){
  * `project` ({repo,configFile}, the registered project) asks for the project-file gate (#923) on a fresh capture: the Developer's submission.
  * Re-reads of a captured candidate and published recovery do not gate, so they cannot disagree with the capture they check.
  */
+function registeredProjects(){
+  const file=join(process.env.HERDR_TEMPORAL_FACTORY_STATE??'','factory.sqlite');
+  if(!process.env.HERDR_TEMPORAL_FACTORY_STATE||!existsSync(file))return [];
+  const store=new FactoryStore(file,{readOnly:true});
+  try{return store.projects();}finally{store.close();}
+}
+
+/** Ends the retries of a step that can't get on before the owner gives the project its folder back. */
+function throwFolderGone(cwd){
+  const gone=missingFolderOf(cwd,registeredProjects());
+  if(gone)throw ApplicationFailure.nonRetryable(gone.line,PROJECT_FOLDER_GONE,gone.project.repo);
+}
+
+/** What only the owner can repair about the project, and what is true once they did: its folder is gone, or its settings are no valid JSON. */
+function projectProblem(cwd,error){
+  const projects=registeredProjects(),gone=missingFolderOf(cwd,projects);
+  if(gone)return {line:gone.line,once:'the folder has its old name and place again'};
+  const line=brokenSettings(error,error instanceof ConfigurationFileError?projects.find(project=>insidePath(project.repo,error.file))?.id:undefined);
+  return line&&{line,once:`${basename(error.file)} is repaired and committed`};
+}
+
 export async function reviewCandidate(invocation,base,publishedRecovery,project){
   try{
     const git=new GitDelivery(),candidate=await git.candidate(invocation.cwd);
@@ -254,6 +284,8 @@ export async function reviewCandidate(invocation,base,publishedRecovery,project)
     return {candidate};
   }
   catch(error){
+    // Only a Developer's capture ends in a question; a Re-check of a hold reads the finding.
+    if(project)throwFolderGone(invocation.cwd);
     // What the Developer can fix in its own worktree is a repair finding, not the end of the outcome.
     if(error instanceof UncommittedChangesError)return {finding:error.message,repairable:true};
     return {finding:`Candidate capture is unresolved: ${error.message}`};
@@ -319,7 +351,7 @@ export async function assessVerifierTransport(verifier,cause,scope){
     if(verifier.cwd!==scope.owner.cwd||!await verifierRevisionMatches(verifier,{
       candidate:scope.candidate,base:scope.base,target:scope.deliver?scope.project:undefined,
     }))return held(verifierRevisionReason);
-    const policy=await preparePolicy(scope.owner,scope.candidate,scope.base,scope.project,true,scope.admission);
+    const policy=await capturePolicy(scope.owner,scope.candidate,scope.base,scope.project,true,scope.admission);
     if(policy.finding||policy.policyHash!==scope.policyHash)return held('Reconcile the captured verification policy');
     assertTemporalIssueSources(verifier.temporalIssueSources,'verifier transport recovery');
     readInvocationInput(verifier);
@@ -375,9 +407,11 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const caseEvidence={followUps:[...new Set([...notes,...wrongResults(result)])],raw,checkSuggestions};
     // Recorded invariants are enforced here, not argued: the Verifier reports each one; a violation, an unflagged or
     // unrecorded change, or a missing report rejects the candidate whatever `pass` says.
-    const architecture=[...await readInvariantsVerdict(invocation,candidate,base,result,input),
+    const rules=await readInvariantsVerdict(invocation,candidate,base,result,input);
+    const architecture=[...rules.findings,
       ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base),...measureFindings(raw)];
-    if(architecture.length)return sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence);
+    if(architecture.length)return {...sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence),
+      ...(rules.unplanned?{unplannedRule:true}:{})};
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);
       if(!contribution||pass)return verdict;
@@ -401,7 +435,10 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
       return {...await contributionVerdict(true,[],[]),ticketCriteria};
     }
     return await contributionVerdict(pass,!pass&&!findings.length?[unspecifiedSourceFinding]:findings,findings);
-  }catch(error){return {...rejected([`Independent verification is unresolved: ${error.message}`]),...(error instanceof RoleFormatError?{unstructured:true}:{})};}
+  }catch(error){
+    throwFolderGone(invocation.cwd);
+    return {...rejected([`Independent verification is unresolved: ${error.message}`]),...(error instanceof RoleFormatError?{unstructured:true}:{})};
+  }
 }
 
 // Only route findings with explicit, tracked locations wholly outside the reviewed diff.
@@ -440,13 +477,16 @@ function reviewedInput(invocation,input,seen=new Set()){
 /** Invariant findings for a verdict, from the invariants and decision changes the Verifier was actually given, the owner's on this ticket included. */
 async function readInvariantsVerdict(invocation,candidate,base,result,input){
   const {invariants,changesDecision,reference}=suppliedInvariants(suppliedAssignment(input));
-  if(!invariants.length)return [];
+  if(!invariants.length)return {findings:[]};
   let recordChanged=false;
   if(result.invariants?.some?.(item=>item?.status==='changed')){
     const changed=await new GitDelivery().command(invocation.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
-  return invariantFindings(invariants,result.invariants,{changesDecision:[...changesDecision,...ownerChangedRules(input,invariants)],recordChanged});
+  const approved=[...changesDecision,...ownerChangedRules(input,invariants)];
+  return {findings:invariantFindings(invariants,result.invariants,{changesDecision:approved,recordChanged}),
+    // The Developer rewrote the record on purpose, so only a decision helps, not a repair (#1252).
+    unplanned:recordChanged&&unplannedChanges(invariants,result.invariants,approved).length>0};
 }
 
 /**
@@ -519,7 +559,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       const {verdict:result}=classifyCaseFindings(raw,input);
       const findings=structuredBlockers
         ?result.mvpReview.findings.filter(finding=>finding.classification==='BLOCKER').map(finding=>finding.summary)
-        :[...await readInvariantsVerdict(verifier,candidate,base,result,input),...await readPrototypeVerdict(verifier,candidate,base,input),
+        :[...(await readInvariantsVerdict(verifier,candidate,base,result,input)).findings,...await readPrototypeVerdict(verifier,candidate,base,input),
           ...await readNamedRulesVerdict(verifier,candidate,base),...measureFindings(raw),
           ...verifierFindings(result)];
       return {findings:findings.length?findings:[unspecifiedSourceFinding],evidence:result.evidence??[]};
@@ -689,11 +729,11 @@ export async function reconcileAmendedPublication(owner,review){
 }
 
 /** Comments the delivering commit on the outcome's ticket and closes it, detached so a tracker can never delay or fail delivery. */
-function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[],deliveredCommits){
+function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[],deliveredCommits,unchanged){
   if(!review.ticket||!review.temporalRoute?.state)return;
   let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
   // The exact verdict and retained scope decisions determine which original requirements were met.
-  let met,followUps=[];
+  let met,amended,followUps=[];
   try{
     const raw=verdictDirectory&&roleResult(verdictDirectory);
     const assessed=raw&&classifyCaseFindings(raw,retainedVerificationInput({directory:verdictDirectory}));
@@ -702,6 +742,7 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
     if(verdict?.pass===true&&namesCandidate(verdict.candidate,verifiedCandidate)&&
       Array.isArray(verdict.criteria)&&verdict.criteria.length&&verdict.criteria.every(item=>typeof item?.met==='boolean')){
       met=verdict.criteria.map(item=>item.met);
+      amended=amendedCriteria(verdict.amendedCriteria,met.length);
     }
   }catch{/* No per-criterion results. */}
   const recorded=readFindingsLedger({...review.ticket,state:review.temporalRoute.state}).decisions;
@@ -712,14 +753,14 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
     notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
   }catch{/* Timing is advisory. */}
   notes.push(...new Set([...followUps,...extraNotes]));
-  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,
+  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,...(amended?{amended}:{}),...(unchanged?{unchanged}:{}),
     ...(verifiedCandidate!==commit?{verifiedCandidate}:{}),
     acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
     .catch(()=>{}).finally(()=>store.close());
 }
 
-function closePublishedTickets(review,commit,verifier,owner,extraNotes,commits){
-  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits);return;}
+function closePublishedTickets(review,commit,verifier,owner,extraNotes,commits,unchanged){
+  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits,unchanged);return;}
   for(const [index,member] of review.integrationMembers.entries()){
     closeDeliveredTicket({...review,ticket:{intake:review.ticket.intake,key:member.key},team:{acceptance:member.acceptance}},
       commit,member.evidenceDirectory,owner,member.candidate,index?undefined:extraNotes,commits);
@@ -773,7 +814,10 @@ async function sealIntegrationPublication(lock,git,project,directory,workflowId,
 }
 
 export async function settleIntegrationPublication({manifest,identity,group,members}){
-  const {project,route,intake,directory:goalDirectory}=readGoal(manifest),git=new GitDelivery();
+  let goal;
+  // Settling must keep trying, so that one step stays visible as failing: an unreadable goal is no final answer here (#1201).
+  try{goal=readGoal(manifest);}catch(error){throw Error(error.message,{cause:error});}
+  const {project,route,intake,directory:goalDirectory}=goal,git=new GitDelivery();
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
   const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
@@ -923,7 +967,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(actual!==base&&actual!==candidate)return {status:'moved',base:actual};
     }
     const bound=policy.checks?.[0]?.checkAdmission;
-    const current=await preparePolicy(owner,candidate,base,project,policy.verificationSlot,bound?(bound.target?'target':'workspace'):undefined,
+    const current=await capturePolicy(owner,candidate,base,project,policy.verificationSlot,bound?(bound.target?'target':'workspace'):undefined,
       policy.policyHash,policy.checks?.[0]?.checkWorkspace!==undefined);
     if(current.finding)throw Error(current.finding);
     const commits=await publicationCommits(git,project,base,candidate);
@@ -1052,8 +1096,8 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     // publication authority while a native Git child could still be running.
     if(!reservation){
       if(await git.target(project)===base){
-        const dirty=await git.targetChanges(project);
-        if(dirty.length)return dirtyTarget(dirty);
+        const dirty=await git.targetChanges(project,{base,candidate});
+        if(dirty.length)return await dirtyTarget(git,dirty,await git.checkedOutTarget(project)??project.repo);
       }
       context.cancellationSignal.throwIfAborted();
       const goal=review.ticket&&publicationGoal({state:owner.directory,route},review.ticket.key);
@@ -1092,14 +1136,16 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       clearPublication(lock,reservation);
       lock.exec('COMMIT');
       // Re-check must start a new native invocation with the same verified candidate.
-      return {...dirtyTarget(receipt.dirtyPaths),retryPublication:true};
+      return {...await dirtyTarget(git,receipt.dirtyPaths,await git.checkedOutTarget(project).catch(()=>undefined)??project.repo),retryPublication:true};
     }
     if(!await landedPublication(git,project,candidate))throw Error('Target does not contain the verified candidate');
     if(group&&reservation)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
     else clearPublication(lock,reservation);
     lock.exec('COMMIT');
-    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits);
-    return {status:'delivered',commit:candidate,base,commits,policyHash:current.policyHash};
+    // The moved target brought the whole change itself: only the merge that shows it is new.
+    const unchanged=!group&&await git.sameTree(project.repo,base,candidate)?{unchanged:true}:undefined;
+    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits,unchanged?.unchanged);
+    return {status:'delivered',...unchanged,commit:candidate,base,commits,policyHash:current.policyHash};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
     if(error instanceof ApplicationFailure&&error.type==='TemporalPublicationEvidencePending')throw error;
@@ -1116,8 +1162,15 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
   }finally{globalThis.clearInterval(heartbeat);if(lock){if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}}
 }
 
-function dirtyTarget(paths){
-  return {status:'dirty-target',finding:`Commit or stash ${paths.map(path=>JSON.stringify(path)).join(', ')}.`};
+/** The target branch is checked out in the owner's own folder. Only they know what the uncommitted changes there are. */
+async function dirtyTarget(git,paths,folder){
+  const saved=(await git.savedSettings(folder))?.path,ask=`Commit or stash ${paths.map(path=>JSON.stringify(path)).join(', ')}. `;
+  if(paths.length===1&&paths[0]===saved)return {status:'dirty-target',finding:ask+
+    `A crucible setup command, for example one that raised a budget, saved these settings in your own folder ${folder}, and nobody has committed them yet. `+
+    'The same file changes with this delivery or has changed since, so Crucible cannot deliver there until you decide.'};
+  return {status:'dirty-target',finding:ask+
+    `These are changes in your own folder ${folder} that were never committed. ${paths.includes(saved)?`A crucible setup command saved those in ${JSON.stringify(saved)}. `:''}`+
+    'Crucible leaves them alone, so it cannot deliver there until you decide.'};
 }
 
 function busyPublication(reservation){
@@ -1138,6 +1191,8 @@ export async function prepareSourceReconciliation(owner,project,base,identity,co
     args:['-e',`const {execFileSync,spawnSync}=require('node:child_process');
 const {projectGitEnvironment}=require(${JSON.stringify(fileURLToPath(new URL('../platform/project-git-environment.ts',import.meta.url)))});
 const env=projectGitEnvironment();
+// The dashboard reads the files in conflict from this output, so Git speaks English here.
+env.LANGUAGE='en';
 for(const role of ['AUTHOR','COMMITTER']){
   const probe=spawnSync('git',['var','GIT_'+role+'_IDENT'],{encoding:'utf8',windowsHide:true,env});
   if(probe.error)throw probe.error;
@@ -1159,7 +1214,32 @@ if(rebase.status!==0){
 }`}`]};
 }
 
-export async function readDeliveryBase(project){return new GitDelivery().target(project);}
+/** What stands in the way after the merge above stopped: the files in conflict and the target's newest changes to them, for the owner. */
+export async function describeTargetConflict(cwd,base,target='the target branch'){
+  try{
+    const git=new GitDelivery(),lines=text=>text.split(/\r?\n/).filter(Boolean);
+    const files=lines(await git.command(cwd,'-c','core.quotepath=off','diff','--name-only','--diff-filter=U'));
+    if(!files.length)return;
+    const fork=await git.command(cwd,'merge-base','HEAD',base);
+    const changes=lines(await git.command(cwd,'log','--no-merges','-2','--format=%h %s',`${fork}..${base}`,'--',...files)).map(line=>{
+      const [commit]=line.split(' ',1);
+      return `"${line.slice(commit.length+1)}" (commit ${commit})`;
+    });
+    return `${target} changed while this ticket was being built. Both changed the same place in ${files.slice(0,5).join(', ')}${files.length>5?` and ${files.length-5} more files`:''}.`+
+      (changes.length?` ${target} already has ${changes.join(' and ')}.`:'');
+  }catch{/* The words are a help for the owner; the conflict stands without them. */}
+}
+
+export async function preparePolicy(author,...request){
+  const policy=await capturePolicy(author,...request);
+  if(policy.finding)throwFolderGone(author.cwd);
+  return policy;
+}
+
+export async function readDeliveryBase(project){
+  try{return await new GitDelivery().target(project);}
+  catch(error){throwFolderGone(project.repo);throw error;}
+}
 
 export async function readModelRetryWorktree(cwd){
   const git=new GitDelivery();
@@ -1184,6 +1264,22 @@ export async function contributionHasMerge(cwd,base){
 
 export async function contributionHasEmptyDiff(cwd,base,candidate){
   return new GitDelivery().sameTree(cwd,base,candidate);
+}
+
+/**
+ * Whether the work took its own change back, so that nothing is left to deliver. A change that the moved target brought itself
+ * (the merge took all of it from there) is no such case: the target has it.
+ */
+export async function workUndoesItself(cwd,base,candidate){
+  const git=new GitDelivery();
+  if(!await git.sameTree(cwd,base,candidate))return false;
+  const merges=await git.command(cwd,'rev-list','--first-parent','--merges','--parents',`${base}..${candidate}`);
+  for(const line of merges.split(/\r?\n/).filter(Boolean)){
+    const [merge,own,target]=line.split(' ');
+    const fork=await git.command(cwd,'merge-base',own,target);
+    if(!await git.sameTree(cwd,fork,own)&&await git.sameTree(cwd,target,merge))return false;
+  }
+  return true;
 }
 
 function recoveredVerifierPause(invocation,retain=false){
@@ -1269,9 +1365,22 @@ export async function executeInvocation(scheduled,admission){
         try {projects.push(...store.projects().map(project=>project.repo));}
         finally {store.close();}
       }
-      const source=await captureIssue(issue,scheduled.id,scheduled.directory,projects,undefined,context.cancellationSignal);
+      const read=()=>captureIssue(issue,scheduled.id,scheduled.directory,projects,undefined,context.cancellationSignal);
+      const waited=join(scheduled.directory,'tracker-wait.json');
+      let since=new Date().toISOString();
+      // A try that a restart began again goes on with the same hour.
+      try{since=JSON.parse(readFileSync(waited,'utf8')).since;}catch{/* It has not waited yet. */}
+      const until=Date.parse(since)+3_600_000;
+      let source=await read();
+      // A service that is away usually comes back by itself, so the request waits for it before the Orchestrator hears that the read failed.
+      while(awayTracker(source)&&Date.now()<until){
+        mkdirSync(scheduled.directory,{recursive:true});
+        writeFileSync(waited,JSON.stringify({service:awayTracker(source),since}));
+        await setTimeout(30_000,undefined,{signal:context.cancellationSignal});
+        source=await read();
+      }
       context.cancellationSignal.throwIfAborted();
-      return {state:'completed',directory:source.directory,exitCode:source.status==='read'?0:1};
+      return {state:'completed',directory:source.directory,exitCode:source.status==='read'?0:1,...(source.error?{issueError:source.error}:{})};
     }
     const hosted=await usesRemoteWriter(invocation,state,context.info.workflowExecution?.workflowId);
     // This identity survives a lost launch or completion acknowledgement.
@@ -1303,10 +1412,13 @@ export async function executeInvocation(scheduled,admission){
     // The fence proves that no try started the role and that none will, so its owner can run it again or ask.
     // A publication is never given up here: its delivery starts the next one itself.
     const neverStarted=async error=>{
-      if(context.info.activityType!=='executeInvocation'||context.info.attempt<launchTries||context.cancellationSignal.aborted||
+      // A second try waits out a file that was only half written. More of them don't help against what the owner has to repair.
+      const problem=context.info.attempt>1?projectProblem(invocation.cwd,error):undefined;
+      if(context.info.activityType!=='executeInvocation'||!problem&&context.info.attempt<launchTries||context.cancellationSignal.aborted||
         !await launchIsOver(adapter,invocation))throw error;
       finishCost();
-      return {state:'interrupted',directory:invocation.directory,launchFailure:error.message.replace(/\s+/g,' ').trim().slice(0,500),...execution};
+      return {state:'interrupted',directory:invocation.directory,launchFailure:problem?.line??error.message.replace(/\s+/g,' ').trim().slice(0,500),
+        ...(problem?{projectProblem:problem.once}:{}),...execution};
     };
     if(!hosted)try{recordBackendRebind(invocation,await currentBackendSelection(invocation));}
     catch(error){return await neverStarted(error);}
@@ -1795,8 +1907,8 @@ export function retainIntakeIssue(issue, invocation, directory, outcome) {
   return retainIssue(issue, invocation, directory, outcome, { retainDigest: true });
 }
 
-function plannerInstructions(directory) {
-  try { return JSON.parse(readFileSync(join(directory, 'invocation.json'), 'utf8')).instructions; } catch { return undefined; }
+function plannerInvocation(directory) {
+  try { return JSON.parse(readFileSync(join(directory, 'invocation.json'), 'utf8')); } catch { return undefined; }
 }
 
 export async function retainIntakeReply(directory) {
@@ -1807,9 +1919,12 @@ export async function retainIntakeReply(directory) {
     return { finding: String(error.message ?? error), ...(error instanceof RoleFormatError ? { correction: true } : {}) };
   }
   let reply;
+  const planner = plannerInvocation(directory);
   try {
     if (result.action != null || result.actions?.length) throw Error('A planning turn cannot change assignment controls');
-    reply = validateIntakeReply(result, false, { version: 3, security: planningRequiresSecurity(plannerInstructions(directory)) });
+    reply = validateIntakeReply(result, false, { version: 3, security: planningRequiresSecurity(planner?.instructions) });
+    const uncommitted = planner?.planningSource && await uncommittedInPlan(reply, { ...planner, stdin: readInvocationInput(planner) });
+    if (uncommitted) throw Error(uncommitted);
   } catch (error) {
     return { finding: String(error.message ?? error), correction: true };
   }

@@ -55,7 +55,7 @@ for(const older of [true,false])
         }
         return {state:'completed',exitCode:0,directory};
       },
-      readDeliveryBase:()=>base,reviewCandidate:()=>({candidate}),
+      readDeliveryBase:()=>base,workUndoesItself:()=>false,reviewCandidate:()=>({candidate}),
       preparePolicy:()=>({policyHash:'fixture',checks:[{...spec('unit'),checkName:'unit',checkTier:'full',runOnIntegration:true}]}),
       readVerification(invocation){
         reviewed=true;

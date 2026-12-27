@@ -1,17 +1,19 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {WorkflowClient} from '@temporalio/client';
 import {samePath,stateLocation} from '../platform/path-identity.ts';
-import type {FactoryStore,Intake} from '../store.ts';
+import {isKeptRequest,type FactoryStore,type Intake} from '../store.ts';
 import {WatchQueue} from '../superagent/watch-queue.ts';
 import {failedPlanningNotice,planningQuestionNotice} from '../superagent/watch-events.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
 import {askedMessageIndex,ownerRound} from '../work/intake-workflow.ts';
 import {acknowledgeIntakeTurn,reconcileIntakeTurn} from './intake-turn-client.ts';
+import {hasCostHold} from '../runtime/invocation-cost.ts';
 import {failUnissuedTurn,unissuedAfter} from '../work/unissued-planning-turns.ts';
 import {deliveryStartAgain,deliveryState} from '../project/delivery-start.ts';
 import {reconcileDeliveryStart} from '../work/temporal-assignment-status.ts';
 import {PlanReturned,openGoalQueue,unresolvedGoalDependencies} from '../work/goal-dependencies.ts';
 import {holdsAdmittingStartGrant,ownsProject} from '../superagent/superagent-start.ts';
+import {readFactoryPause} from '../work/factory-pause.ts';
 
 function recoveredNotice(draft:Intake) {
   if(draft.pending||draft.dashboardDismissedAt)return;
@@ -34,8 +36,9 @@ type Binding={address:string;taskQueue:string};
 
 /** Recover planning results and stalled goal starts at startup and during worker observation. */
 export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowClient,binding:Binding,signal:AbortSignal,
-  notifications?:{state:string;reported:Map<string,number>;unacknowledged?:Map<string,{revision:number;since:number}>;startTried?:Map<string,number>},now=Date.now()){
+  notifications?:{state:string;reported:Map<string,number>;unacknowledged?:Map<string,{revision:number;since:number}>;startTried?:Map<string,number>;keptTried?:Map<string,number>;heldTurns?:Map<string,string>},now=Date.now()){
   const report=notifications?workerLogger(notifications.state):undefined;
+  if(notifications&&!readFactoryPause(notifications.state))await startKept(store,notifications,client,binding,signal,report,now);
   const drafts=store.intakes().filter(intake=>!intake.dashboardDismissedAt&&
     (!notifications||!intake.native&&!intake.temporalAdmission)&&
     (intake.pending?!!(intake.temporalTurn?.runId||intake.temporalTurn?.startIssued):
@@ -45,6 +48,8 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
     const turn=draft.temporalTurn;
     if(turn&&(turn.taskQueue!==binding.taskQueue||turn.namespace!==client.options.namespace||
       turn.address&&turn.address!==binding.address))return;
+    // The command that asked for this turn ends at a budget hold, so nobody but the worker starts what the turn settles.
+    if(draft.pending&&turn&&notifications?.heldTurns&&hasCostHold(store,draft.id,turn.workflowId))notifications.heldTurns.set(draft.id,turn.workflowId);
     if(draft.pending&&turn)try{
       const route=store.temporalRouteForIntake(draft.id);
       if(!route||!samePath(route.state,store.filename))return;
@@ -87,9 +92,12 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
   const leftBehind=(intake:Intake)=>{
     const state=deliveryState(intake,projects.get(intake.project),now);
     return state.kind==='queued'&&!state.stalled&&!intake.startWait&&!intake.temporalAdmission?.cancelStartRequested&&
-      now-(intake.deliveryStartAt??now)>=unissuedAfter;
+      (now-(intake.deliveryStartAt??now)>=unissuedAfter||intake.temporalTurn?.startProblem!==undefined||
+        !!intake.temporalTurn&&notifications?.heldTurns?.get(intake.id)===intake.temporalTurn.workflowId);
   };
   await Promise.all(store.intakes().filter(intake=>{
+    // A start kept during a pause is `startKept`'s.
+    if(intake.waitsForResume&&!intake.temporalAdmission)return false;
     const state=deliveryState(intake,projects.get(intake.project),now);
     return leftBehind(intake)&&now-(notifications?.startTried?.get(intake.id)??0)>=unissuedAfter||state.kind==='never-started'||state.kind==='queued'&&state.stalled||intake.temporalAdmission?.cancelStartRequested;
   }).map(async intake=>{
@@ -99,16 +107,8 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
       retained.address&&retained.address!==binding.address))return;
     try{
       if(leftBehind(intake)){
-        if(returnLostStart(store,intake))return;
-        notifications?.startTried?.set(intake.id,now);
-        const failure=await reissueStart(store,intake,binding,signal);
-        if(failure===true)return;
-        // The start keeps the age it had, so one that keeps failing still stalls and ends (public #64).
-        const current=store.intake(intake.id);
-        // An admission names the revision it was recorded at, so that one stays as it is.
-        if(current.start&&!current.temporalAdmission&&!current.deliveryStartFailure)
-          store.updateIntake(current.id,current.revision,{deliveryStartAt:intake.deliveryStartAt});
-        throw failure.error;
+        await startAgain(store,intake,binding,signal,notifications?.startTried,now);
+        return;
       }
       // A start that has no record of an issued workflow is issued again from the settled plan before it ends (public #64).
       const again=!intake.temporalAdmission?.cancelStartRequested&&!intake.deliveryStartReissued&&deliveryState(intake,projects.get(intake.project)).kind==='queued';
@@ -130,6 +130,62 @@ export async function recoverPlanningTurns(store:FactoryStore,client:WorkflowCli
     }
   }));
   if(notifications&&!signal.aborted)await startGoalWaiters(store,notifications.state,{...binding,namespace:client.options.namespace},signal,report);
+}
+
+/** Starts a settled plan that no command comes back for. */
+async function startAgain(store:FactoryStore,intake:Intake,binding:Binding,signal:AbortSignal,startTried:Map<string,number>|undefined,now:number){
+  if(returnLostStart(store,intake))return;
+  startTried?.set(intake.id,now);
+  const failure=await reissueStart(store,intake,binding,signal);
+  if(failure===true)return;
+  // The start keeps its age and its last chance, so one that keeps failing still stalls and ends (public #64).
+  const current=store.intake(intake.id);
+  // An admission names the revision it was recorded at, so that one stays as it is.
+  if(current.start&&!current.temporalAdmission&&!current.deliveryStartFailure)
+    store.updateIntake(current.id,current.revision,{deliveryStartAt:intake.deliveryStartAt,deliveryStartReissued:intake.deliveryStartReissued});
+  store.noteStartProblem(intake.id,errorText(failure.error));
+  throw failure.error;
+}
+
+/**
+ * Requests accepted during an installation-wide pause go on by themselves once `crucible resume` removed the record. The first
+ * attempt is stamped, in the same write that drops the mark, so the normal waiting limits count from the resume. A start is then
+ * an ordinary approved start. A planning turn has no other retry, so it is tried here until it is issued or this worker has tried
+ * it for five minutes. The time that no worker ran does not count.
+ */
+async function startKept(store:FactoryStore,notifications:{state:string;startTried?:Map<string,number>;keptTried?:Map<string,number>;heldTurns?:Map<string,string>},
+  client:WorkflowClient,binding:Binding,signal:AbortSignal,report:((event:string,detail:Record<string,string>)=>unknown)|undefined,now:number){
+  for(let intake of store.intakes()){
+    if(signal.aborted)return;
+    if(!intake.waitsForResume&&!(intake.pending&&isKeptRequest(intake))||intake.dashboardDismissedAt||intake.temporalAdmission)continue;
+    const route=store.temporalRouteForIntake(intake.id);
+    if(!route||!samePath(route.state,store.filename))continue;
+    try{
+      const first=!!intake.waitsForResume;
+      if(first)intake=store.updateIntake(intake.id,intake.revision,
+        {waitsForResume:undefined,resumedAt:now,...(intake.pending?{}:{deliveryStartAt:now})});
+      if(intake.pending){
+        if(intake.temporalTurn?.startIssued||intake.temporalTurn?.runId)continue;
+        const {issueKeptTurn}=await import(new URL('./console-turn.mjs',import.meta.url).href) as {issueKeptTurn:(store:FactoryStore,state:string,
+          id:string,client:WorkflowClient,taskQueue:string)=>Promise<Intake>};
+        const turn=(await issueKeptTurn(store,notifications.state,intake.id,client,binding.taskQueue)).temporalTurn;
+        if(turn)notifications.heldTurns?.set(intake.id,turn.workflowId);
+        notifications.keptTried?.delete(intake.id);
+      }else if(first&&intake.ready&&intake.start&&!intake.startWait&&!intake.deliveryStartFailure){
+        await startAgain(store,intake,binding,signal,notifications.startTried,now);
+      }
+    }catch(error){
+      if(signal.aborted)return;
+      if(report)report('observation-error',{detail:String(error)});
+      else console.warn('Could not start a request kept during a pause',error);
+      const current=store.intake(intake.id);
+      // An update is not the turn failing.
+      if(!current.pending||!isKeptRequest(current)||/Crucible activation is in progress/.test(errorText(error)))continue;
+      const since=notifications.keptTried?.get(intake.id)??now;
+      notifications.keptTried?.set(intake.id,since);
+      if(now-since>=unissuedAfter){failUnissuedTurn(store,current,errorText(error));notifications.keptTried?.delete(intake.id);}
+    }
+  }
 }
 
 const errorText=(error:unknown)=>(error instanceof Error?error.message:String(error)).replace(/\s+/g,' ').trim().slice(0,400);
@@ -223,7 +279,7 @@ function lostStartGrant(store:FactoryStore,queue:WatchQueue|undefined,intake:Int
 /** Reconcile acknowledged dashboard turns even when dashboard supervision is disabled. */
 export async function watchPlanningTurns(store:FactoryStore,state:string,client:WorkflowClient,
   binding:Binding,signal:AbortSignal):Promise<void> {
-  const log=workerLogger(state),notifications={state,reported:new Map<string,number>(),unacknowledged:new Map<string,{revision:number;since:number}>(),startTried:new Map<string,number>()};
+  const log=workerLogger(state),notifications={state,reported:new Map<string,number>(),unacknowledged:new Map<string,{revision:number;since:number}>(),keptTried:new Map<string,number>(),startTried:new Map<string,number>(),heldTurns:new Map<string,string>()};
   while(!signal.aborted){
     try{await recoverPlanningTurns(store,client,binding,signal,notifications);}
     catch(error){if(!signal.aborted)log('observation-error',{detail:String(error)});}

@@ -2,15 +2,16 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { asyncLocalStorage, type Context } from '@temporalio/activity';
 import { HerdrAdapter, type Invocation } from '../src/agents/herdr.ts';
 import { claimInvocationStartup } from '../src/agents/invocation-startup.ts';
-import { budgetStatus, CostLedger, costLedgerFile } from '../src/checks/cost-budget.ts';
+import { budgetStatus, CostLedger, costLedgerFile, readBudgetFile } from '../src/checks/cost-budget.ts';
 import { costInvocationId } from '../src/runtime/invocation-cost.ts';
+import { FactoryStore } from '../src/store.ts';
 
 const activitiesModule = '../src/temporal/activities.mjs';
 
@@ -174,4 +175,31 @@ test('a replaced Verifier whose dispatch was refused before it was recorded ends
     cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation(invocation));
   assert.equal(observed.state, 'unavailable');
   assert.equal(budgetStatus(ledger, root, [{ scope, policy }]).goals[0]!.spend.inFlight, 0);
+});
+
+test('a settings file that is no JSON, and a project folder that is gone, end the launch at its second try with the words for the owner', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-invocation-stop-')), previous = process.env.HERDR_TEMPORAL_FACTORY_STATE;
+  process.env.HERDR_TEMPORAL_FACTORY_STATE = root;
+  t.after(() => { if (previous === undefined) delete process.env.HERDR_TEMPORAL_FACTORY_STATE; else process.env.HERDR_TEMPORAL_FACTORY_STATE = previous; });
+  const activities = await import(activitiesModule);
+  const repo = join(root, 'shop'), worktree = join(root, 'worktree'), file = join(repo, 'crucible.json');
+  mkdirSync(join(repo, '.git', 'worktrees', 'one'), { recursive: true });
+  mkdirSync(worktree);
+  writeFileSync(join(worktree, '.git'), `gitdir: ${join(repo, '.git', 'worktrees', 'one')}\n`);
+  writeFileSync(file, '{"id":"shop",\n  "target":"main",}');
+  const store = new FactoryStore(join(root, 'factory.sqlite'));
+  store.registerProject({ id: 'shop', repo, target: 'main', checks: [], maxRepairRounds: 2 });
+  store.close();
+  t.mock.method(HerdrAdapter.prototype, 'launch', async () => { readBudgetFile(file, 'project'); throw Error('Core cannot open its database'); });
+  const attempt = (name: string, number: number) => asyncLocalStorage.run({ info: { activityType: 'executeInvocation', attempt: number },
+    heartbeat: () => {}, cancellationSignal: new AbortController().signal } as unknown as Context, () => activities.executeInvocation({ id: randomUUID(),
+    directory: join(root, name), cwd: worktree, executable: process.execPath, args: [], checkName: 'unit' }));
+  await assert.rejects(attempt('first', 1), /JSON/, 'a file that is being saved gets a second try');
+  assert.deepEqual(await attempt('broken', 2), { state: 'interrupted', directory: join(root, 'broken'), projectProblem: 'crucible.json is repaired and committed',
+    launchFailure: "The file crucible.json of project shop can't be read: line 2, column 19. Repair it and commit it." });
+  writeFileSync(file, '{}');
+  await assert.rejects(attempt('outage', 2), /Core cannot open its database/, 'another cause keeps its tries');
+  renameSync(repo, repo + '-new');
+  assert.deepEqual(await attempt('gone', 2), { state: 'interrupted', directory: join(root, 'gone'), projectProblem: 'the folder has its old name and place again',
+    launchFailure: `The folder of project shop, ${repo}, no longer exists. Give it its old name and place back, and running work goes on. To keep the new name, run crucible setup sync in the folder once no work runs: new work then starts there.` });
 });

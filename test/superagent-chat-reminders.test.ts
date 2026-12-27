@@ -8,6 +8,7 @@ import {recordAppliedUpdate} from '../src/platform/update-applied.ts';
 import {hashSuperagentToken,superagentDefaults} from '../src/superagent/superagent-queue.ts';
 import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
 import type {WatchCandidate} from '../src/superagent/watch-events.ts';
+import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {cliDouble,fixture} from './superagent-fixture.ts';
 
 const token='sa_'+'t'.repeat(43),minute=60_000,hour=60*minute;
@@ -25,13 +26,20 @@ function chat(t:TestContext,start=Date.UTC(2026,11,23,8)){
   queue.connectSuperagentChat(actor,'chat',start);
   const sent:{at:number;text:string}[]=[];
   let now=start,failure:string|undefined,during:(()=>void)|undefined;
+  // By goal, or by `goal/ticket` for a goal with several tickets that wait.
   const holds=new Map<string,string>();
   delivery=new WatchDelivery(queue,{now:()=>now,retryMs:minute,lookupSessions:async()=>[],
     sendChat:async(_session,text)=>{during?.();during=undefined;if(failure)return failure;sent.push({at:(now-start)/minute,text});return undefined;}});
-  const observe=(...more:WatchCandidate[])=>queue.observe({time:new Date(now).toISOString(),complete:true,active:[...holds.keys()],uncertain:[],candidates:[...[...holds].map(([goal,hold])=>({
-    key:hold,stable:true as const,hold,outcome:'o',holdType:'ticket' as const,event:{kind:'needs-owner' as const,project:'sample',goal,ticket:'#1',reason:'Use JSON or CSV?'}})),...more]});
+  const observe=(...more:WatchCandidate[])=>queue.observe({time:new Date(now).toISOString(),complete:true,active:[...new Set([...holds.keys()].map(key=>key.split('/')[0]!))],uncertain:[],candidates:[...[...holds].map(([key,hold])=>{
+    const [goal,outcome='o']=key.split('/') as [string,string?];
+    return {key:hold,stable:true as const,hold,outcome,holdType:'ticket' as const,event:{kind:'needs-owner' as const,project:'sample',goal,ticket:outcome==='o'?'#1':outcome,reason:'Use JSON or CSV?'}};
+  }),...more]});
   return {queue,state,superagents,actor,sent,
-    hold:(goal:string)=>{holds.set(goal,'H-'+goal);observe();return superagents.snapshot(now).events.find(item=>item.event.goal===goal&&item.event.kind==='needs-owner')!.event.id;},
+    hold:(key:string)=>{
+      const [goal,outcome]=key.split('/');
+      holds.set(key,'H-'+key);observe();
+      return superagents.snapshot(now).events.find(item=>item.event.goal===goal&&item.event.kind==='needs-owner'&&(!outcome||item.event.ticket===outcome))!.event.id;
+    },
     settle:(goal:string)=>{holds.delete(goal);observe();},
     end:(goal:string)=>observe({key:goal+'-ended',event:{kind:'goal-ended',project:'sample',goal,ticket:null,state:'failed',reason:'Goal failed.'}}),
     warn:(reason:string)=>observe({key:reason,event:{kind:'banner',project:null,goal:null,ticket:null,reason}}),
@@ -50,6 +58,69 @@ function chat(t:TestContext,start=Date.UTC(2026,11,23,8)){
 }
 const reminders=(sent:{at:number;text:string}[])=>sent.filter(item=>/^Crucible: still waiting/.test(item.text));
 
+const over=(sent:{at:number;text:string}[])=>sent.filter(item=>/^Crucible: over/.test(item.text));
+// Portal fault 68: the chat listed four open holds of which three were gone, and asked the owner about them.
+test('a chat hears once, and in one message, that what it was told about is over',async t=>{
+  const {state,superagents,actor,sent,hold,settle,pass}=chat(t);
+  const first=hold('g1'),second=hold('g2');
+  await pass(2);
+  const unheard=hold('g3');
+  settle('g3');
+  superagents.pause('lookout',true);
+  settle('g1');settle('g2');
+  await pass(3);
+  assert.equal(over(sent).length,0,'a paused listener is sent nothing');
+  superagents.pause('lookout',false);
+  // The waiting idle notice goes first.
+  await pass(2);
+  assert.equal(over(sent).length,1);
+  const {text}=over(sent)[0]!;
+  assert.match(text,new RegExp(`^Crucible: over \\(2\\)\\. Answered or gone.*: ${first} g1, ${second} g2\nDo not ask the owner about them again\\.`));
+  assert.ok(!text.includes(unheard)&&!text.includes('JSON'),'only what it heard of, by ids');
+  // A new process has only the database: nothing is said twice.
+  const again=new WatchQueue(state,{autoOwnerWake:false});
+  // Closed here: Windows removes no folder with an open database, and the fixture's own hook, registered first, runs first.
+  try{assert.deepEqual(again.superagents.chatOver(actor.name),{news:[],own:[]});}finally{again.close();}
+  await pass(60);
+  assert.equal(over(sent).length,1);
+});
+
+test('the chat that ended a hold itself is not told that it is over, and one that read a question is',async t=>{
+  const {superagents,actor,sent,hold,settle,pass,now}=chat(t);
+  hold('g1');
+  await pass(1);
+  superagents.noteChatActed(actor.name,'g1',undefined,'succeeded',now());
+  settle('g1');
+  const read=hold('g2');
+  // It read the question before any message about it arrived.
+  superagents.chatTold(actor.name,[read]);
+  settle('g2');
+  await pass(2);
+  assert.deepEqual(over(sent).map(item=>/: (\S+) g2\n/.exec(item.text)?.[1]),[read]);
+  assert.ok(!over(sent)[0]!.text.includes('g1'));
+});
+
+// The chat amends one ticket; what someone else does to another ticket of the same goal is not its own doing.
+test('only a command that succeeded, on that ticket, keeps the chat from hearing that a hold is over, and a record of who settled it comes first',async t=>{
+  const {superagents,actor,hold,settle,pass,now}=chat(t);
+  const a=hold('g1/a'),b=hold('g1/b'),c=hold('g1/c'),d=hold('g1/d');
+  await pass(2);
+  const act=(outcome:string,phase:'started'|'succeeded'|'failed')=>superagents.noteChatActed(actor.name,'g1',outcome,phase,now());
+  const over=()=>Object.fromEntries(Object.entries(superagents.chatOver(actor.name,now())).map(([whose,items])=>[whose,items.map(item=>item.event)]));
+  act('a','succeeded');
+  superagents.ownerAnswered(b,'answer','Use CSV.',undefined,now());
+  act('c','started');act('c','failed');
+  settle('g1/a');settle('g1/b');settle('g1/c');
+  act('d','started');
+  settle('g1/d');
+  assert.deepEqual(over(),{news:[b,c],own:[a]},'what ends while the command on it runs waits for the result');
+  act('d','succeeded');
+  assert.deepEqual(over(),{news:[b,c],own:[a,d]});
+  // The owner's answer is on record, so the chat's own command on that ticket changes nothing.
+  act('b','succeeded');
+  assert.deepEqual(over().news,[b,c]);
+});
+
 test('a chat that took a hold and did nothing is told again, at growing intervals, until it reads what waits (#1110)',async t=>{
   const {superagents,actor,sent,hold,pass}=chat(t);
   const event=hold('g1');
@@ -66,7 +137,7 @@ test('a chat that took a hold and did nothing is told again, at growing interval
   assert.equal(sent.length,2+times.length,'nothing else is sent');
   const text=reminders(sent)[0]!.text;
   assert.match(text,new RegExp(`Decide now, oldest first \\(1\\): ${event} g1`));
-  assert.match(text,/Run crucible superagent resume --as lookout now: it tells Crucible that you got this, so the reminders stop\.$/);
+  assert.match(text,/Run crucible superagent resume --as lookout now: it shows the title, question and choices of each\. It only lists: it answers, claims and changes no request\. Once you have read them there, these reminders stop\.$/);
   assert.ok(Buffer.byteLength(text)<=1024);
   // Reading the digest is the answer: the chat knows, and the owner may take their time.
   superagents.heartbeat(actor,sent.at(-1)!.at*minute+Date.UTC(2026,11,23,8));
@@ -288,4 +359,29 @@ test('a digest that waits keeps what the chat missed before it, and settles also
   const digests=sent.filter(item=>item.text.startsWith('Crucible: resume'));
   assert.equal(digests.length,1);
   assert.match(digests[0]!.text,/Ended while away \(1\)/);
+});
+
+// Portal faults 80 and 193: the same alarm came ten times, five came at once, and all were about questions the chat had already passed on.
+test('questions nobody picked up make one message, one the chat has read makes none, and one without a receipt is not sent for ever',async t=>{
+  const {superagents,actor,sent,hold,now,pass}=chat(t);
+  const read=hold('g1');
+  await pass(1);
+  superagents.record({superagent:actor.name,action:'brief',event:read,result:'ok'},now());
+  const events=[hold('g2'),hold('g3'),hold('g4')];
+  await pass(14);
+  const alarms=()=>sent.filter(item=>/^Crucible: needs you/.test(item.text));
+  assert.equal(alarms().length,1,sent.map(item=>item.text).join('\n---\n'));
+  assert.match(alarms()[0]!.text,/^Crucible: needs you\. Nobody picked up 3 questions in time/);
+  for(const event of events)assert.ok(alarms()[0]!.text.includes(event));
+  assert.ok(!alarms()[0]!.text.includes(read));
+  assert.match(alarms()[0]!.text,/crucible superagent resume --as lookout/);
+
+  const second=chat(t),lost=second.hold('h1');
+  await second.pass(9);
+  let tries=0;
+  second.fail('Claude Code did not confirm delivery.');
+  const send=second.queue.reserveChatSend.bind(second.queue);
+  second.queue.reserveChatSend=(...args)=>{const claim=send(...args);if(claim&&'event' in claim&&claim.event.relatedEvent===lost)tries++;return claim;};
+  await second.pass(60);
+  assert.equal(tries,2,'twice at most');
 });

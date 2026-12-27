@@ -7,6 +7,8 @@ export interface ProjectStartGrant {
   target:string;
   checksHash:string;
   permissionsHash:string;
+  /** One hash for each thing the permissions hash covers, so a later difference can name what changed. Absent on older grants. */
+  permissionParts?:Record<string,string>;
   /** Set when the project was a bootstrap repository (no checks yet) at approval: its own setup ticket may then declare them (#42). */
   bootstrap?:true;
   /** Hash of the check settings other than the commands (clean checks, timeout, budget), so a carry-over cannot hide a changed policy. */

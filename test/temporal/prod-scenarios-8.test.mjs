@@ -2,7 +2,7 @@ import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
-import {cpSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -60,6 +60,34 @@ test('prod scenario: the owner renames a project\'s folder after a delivery; one
     renameSync(renamed,old+'-gone');
     assert.match((await s.owner(['project','remove','sample','--dry-run'])).stdout,/Remove project sample/);
     renameSync(old+'-gone',renamed);
+  });
+});
+
+// Faults 132, 140 and 300 of the dashboard run: the ticket held at once, but nobody could read the hold until the folder had its old name again.
+test('prod scenario: the project\'s folder is renamed while the Developer works; Now and the superagent hear it while it is away',{timeout:300_000},async t=>{
+  const s=await scenario(t),repo=dirname(s.config),away=repo+'-away';
+  // A process that uses the folder keeps Windows from renaming it, so there it can take a few tries.
+  const move=async(from,to)=>s.waitFor('the folder to move',()=>{try{renameSync(from,to);return true;}catch(error){if(process.platform!=='win32')throw error;}});
+  deliverEverything(s,async invocation=>{
+    if(invocation.agent?.role!=='developer')return;
+    await move(repo,away);
+    // Its worktree has no repository now, so it ends without a commit.
+    for(const [name,value] of Object.entries({'invocation.json':invocation,'stdout.log':{message:'I could not commit it.'},'result.json':{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0}}))
+      writeFileSync(join(invocation.directory,name),JSON.stringify(value));
+    return {state:'completed',directory:invocation.directory,exitCode:0};
+  });
+  const told=(goal,planning)=>s.queue.superagents.snapshot().events.find(({event,status})=>event.kind==='needs-owner'&&event.goal===goal&&event.reason!==planning&&status!=='handled');
+  await withWorker(s,async()=>{
+    const goal=await startGoal(s,s.config);
+    await s.waitFor('the folder to go',()=>existsSync(away));
+    try{
+      const view=await s.waitFor('Now to ask',async()=>{const view=await s.poll();return view.needsYou.some(item=>item.id===goal.id)?view:undefined;},60_000);
+      assert.match(JSON.stringify(s.goalOf(view,goal.id)),/The folder of project sample, .*, no longer exists\. Give it its old name and place back, and running work goes on\./);
+      assert.deepEqual(s.goalOf(view,goal.id).outcomes.map(({state,needsOwner})=>[state,needsOwner]),[['waiting','recheck']],'nothing says that an agent works');
+      await s.waitFor('the superagent to be told',async()=>{await s.poll();return told(goal.id,'An Orchestrator planning reply is needed.');},20_000);
+      const {stdout}=await s.owner(['status','--intake',goal.id]);
+      assert.doesNotMatch(stdout,/UNAVAILABLE/);
+    }finally{await move(away,repo);}
   });
 });
 

@@ -55,6 +55,8 @@ test('prod scenario: intake as an identity whose chat session is gone warns, mar
     // delegate and run --intake start goals too (the dashboard's Start): they check the chat as well and carry the warning.
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
     s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
+    // The same words would be refused as a repeat of the request that waits.
+    writeFileSync(s.request,'Then use JSON in the export too.');
     await s.superagent(['intake',s.config,s.request,'--json']);
     const planned=s.store.intakes().at(-1);
     const delegated=await s.superagent(['delegate',planned.id,String(s.store.intake(planned.id).revision)]);
@@ -66,6 +68,7 @@ test('prod scenario: intake as an identity whose chat session is gone warns, mar
     s.queue.connectSuperagentChat({name:s.name},'Current session',undefined,'current-session-id');
     assert.equal(registration().reach.state,'chat');
     s.replies.push({message:routeQuestion,notes:'Suggest a route.',ready:false,ownerPending:true});
+    writeFileSync(s.request,'Use JSON in the import as well.');
     const next=await s.superagent(['intake',s.config,s.request,'--json']);
     assert.equal(JSON.parse(next.stdout).warnings,undefined,next.stdout);
     assert.equal(registration().reach.state,'chat');

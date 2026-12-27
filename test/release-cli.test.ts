@@ -307,6 +307,8 @@ test('status --intake falls back to the recorded goal when Temporal and the work
   assert.match(body.pop()!,new RegExp(`^Then start the worker with crucible run --intake ${intake.id} --state `));
   // Status says how the Orchestrator can be asked about the goal (public #63).
   assert.deepEqual(JSON.parse(body.join('\n')),{
-    engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,orchestrator:goalOrchestrator,
+    // Temporal is away here, but no dashboard has looked, so status does not claim that all is well.
+    troubles:[],troublesNote:'The dashboard has not looked yet, so whether something is wrong is not known. Start it with crucible dashboard.',
+    title:'Export reports',engine:'temporal',workflowId:'g',runId:'retained',status:'UNAVAILABLE',goal:recorded,release:null,orchestrator:goalOrchestrator,
   });
 });

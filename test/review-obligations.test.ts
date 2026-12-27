@@ -142,5 +142,8 @@ test('a planner whose captured instructions ask for the security pass cannot set
   const refused=await turn('without',{message:'Ready.',notes:'',ready:true,brief});
   assert.equal(refused.correction,true);
   assert.match(refused.finding!,/brief\.security/);
+  // The correction carries an example that passes as it is copied (portal fault 414).
+  const example=JSON.parse('{'+/"security":\{"signals":\[\].*?\}/.exec(refused.finding!)![0]+'}').security;
+  assert.deepEqual(validSecurity(example),example);
   assert.ok((await turn('with',{message:'Ready.',notes:'',ready:true,brief:{...brief,security}})).path);
 });

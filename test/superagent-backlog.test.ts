@@ -58,8 +58,10 @@ test('the escalation of a warning closes when the warning clears, and a warning 
   const {queue}=fixture(t);
   install(queue,'lookout',yesterday-1);
   queue.connectSuperagentChat({name:'lookout'},'chat',yesterday);
-  const budget=(goal:string)=>dashboardBanner(`Cost budget [2026-12-23/goal/${goal}] Goal ${goal} budget reached 80% of its limit.`);
+  const budget=(goal:string)=>dashboardBanner(`Goal ${goal} has a setting that Crucible cannot read.`);
   const outage=dashboardBanner('Temporal is not reachable at 127.0.0.1:1.');
+  // An outage is told once it lasted a minute.
+  observe(queue,yesterday-60_000,['a','b'],[outage]);
   observe(queue,yesterday,['a','b'],[budget('a'),budget('b'),outage]);
   const late=yesterday+limits.pickupMs+1;
   // Request b ends before anyone picked up its warning: there is nothing left to escalate.
@@ -86,6 +88,21 @@ test('the escalation of a warning closes when the warning clears, and a warning 
   queue.tickSuperagent(late+3+limits.pickupMs+1);
   assert.equal(superagentWarningEvents(queue.superagents.snapshot(late+3+limits.pickupMs+1))
     .filter(event=>rows(late+3).some(row=>row.event.id===event.relatedEvent&&row.event.detail?.includes('Goal a '))).length,1);
+});
+
+test('a budget warning asks nothing, so it never escalates (portal fault 426)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',yesterday-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',yesterday);
+  const lines=['a','b'].map(goal=>dashboardBanner(`Cost budget [2026-12-23/goal/${goal}] Goal ${goal} budget reached 80% of its limit.`));
+  observe(queue,yesterday,['a','b'],lines);
+  // One is claimed and left, the other never picked up.
+  queue.superagents.claim(events(queue,yesterday).find(event=>event.warningKey===lines[0]!.key)!.id,{name:'lookout',run:randomUUID()},yesterday+1);
+  for(const late of [yesterday+limits.pickupMs+1,yesterday+24*3_600_000]){
+    observe(queue,late,['a','b'],lines);
+    queue.tickSuperagent(late);
+    assert.deepEqual(events(queue,late).filter(event=>event.kind==='escalation'),[]);
+  }
 });
 
 test('watch ack applies one scope rule to escalations and a refusal names what excluded it (public #50)',t=>{

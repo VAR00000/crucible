@@ -35,7 +35,7 @@ import {scratchRegistries} from './test-scratch.ts';
 import {checkWindowsJobHelper,stopOwnedProcess,windowsJobExecutable} from '../platform/windows-job.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 import {windowsPowerShellEnvironment} from '../platform/windows-powershell.ts';
-import {activationMarker, ownsWorker} from '../worker-ownership.ts';
+import {activationMarker, ownsWorker,lockWorkerStartup} from '../worker-ownership.ts';
 import {startHeartbeat} from './update-progress.ts';
 import {workerLogger} from '../runtime/worker-log.ts';
 import {describeOpen, installedWorkerProtocol, onceOnlyNames, onceOnlyRefusal, openWorkflows, replayOnRelease, temporalReader, workerProtocol, type OpenWorkflow} from './update-carry-over.ts';
@@ -45,7 +45,8 @@ import {linuxListeningPorts} from '../platform/linux-listeners.ts';
 import {readLinuxProcess} from '../platform/linux-process-identity.ts';
 import {directAddress} from '../platform/temporal-address.ts';
 
-export interface CommandResult {ok: boolean; text: string}
+/** `error` is what a command that failed said on stderr. */
+export interface CommandResult {ok: boolean; text: string; error?: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
 export interface Goal {workflowId: string; state: string; title?: string}
 export interface CarryOver {
@@ -100,7 +101,8 @@ export interface InstallerSystem {
   openDashboard(profile: Installation): void;
   stopDashboard(profile: Installation): Promise<void>;
   worker(profile: Installation): WorkerInspection;
-  fixWorker(profile: Installation, diagnose?: boolean): Promise<boolean>;
+  /** `resuming`: `crucible resume`'s own start, which the pause gate lets through. */
+  fixWorker(profile: Installation, diagnose?: boolean, resuming?: boolean): Promise<boolean>;
   processes(checkout?: boolean): ProcessRow[];
   testLeftovers(report?: (message:string)=>void): Promise<TestService[]>;
   inspectCiExports: ReturnType<typeof remoteCi>['inspectExports'];
@@ -150,7 +152,7 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
     windowsVerbatimArguments: 'windowsVerbatimArguments' in launch && launch.windowsVerbatimArguments,
     timeout: command === process.execPath ? 360_000 : timeout,
     maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
-  return {ok: result.status === 0, text: (result.stdout ?? '').trim()};
+  return {ok: result.status === 0, text: (result.stdout ?? '').trim(), ...(result.status === 0 ? {} : {error: (result.stderr ?? '').trim() || result.error?.message || ''})};
 }
 
 const fileModule = (root: string, file: string) => pathToFileURL(join(root, file)).href;
@@ -755,13 +757,13 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       return [...users.map(({pid, executable}) => `Running process PID ${pid}${executable ? ` (${basename(executable)})` : ''}`),
         ...owners.map(({state, pid}) => `Worker PID ${pid} owns ${state}`)];
     },
-    async fixWorker(profile, diagnose = false) {
+    async fixWorker(profile, diagnose = false, resuming = false) {
       const worker = inspectWorker(profile);
       if (worker.running || !worker.canStart || !worker.intake) return worker.running;
       const {ensureTemporalWorker} = await import(pathToFileURL(installationWorkerEntry(profile.root, 'worker-startup.mjs')).href);
       return inEnvironment(profile, env, async () => {
         const store = new FactoryStore(join(profile.state, 'factory.sqlite'), {readOnly: true});
-        try { await ensureTemporalWorker(store, profile.state, worker.intake, {startOnly: true, diagnose}); return true; }
+        try { await ensureTemporalWorker(store, profile.state, worker.intake, {startOnly: true, diagnose, resuming}); return true; }
         finally { store.close(); }
       });
     },
@@ -779,7 +781,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       return (await loadActivation(profile.root)).runningGoals(states);
     },
     async stopFactory(profile, states) {
-      const stopped: string[] = [];
+      const stopped: string[] = [], gates: {close(): void}[] = [];
+      // A start under way holds its state's startup lock: wait for it, so no worker appears after this look at the processes.
+      for (const state of new Set([profile.state, ...states])) if (existsSync(join(state, 'factory.sqlite')))
+        gates.push((await lockWorkerStartup(state))!);
+      try {
       const rows = () => inspectActivationProcesses(profile.root, system.processes(), profile.state, states);
       for (const process of rows().filter(item => item.kind === 'worker')) {
         // The exit is a requested stop, so the worker log does not report a crash.
@@ -795,6 +801,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
         if (hadDashboard) stopped.push(state === profile.state ? 'dashboard' : `dashboard (${state})`);
       }
       return [...new Set(stopped)];
+      } finally { for (const gate of gates) gate.close(); }
     },
     async checkUpgradeDashboard(profile) {
       const processes = await inspectActivationPort(profile.answers.Q9.port,

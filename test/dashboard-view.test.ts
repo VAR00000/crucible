@@ -5,10 +5,15 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,graphLayers,graphLayout,graphNode,isLong,linkCurves,liveRows,phaseOf,PHASES,projectBlocks,projectGraph,projectTickets,queueRow,repairLabel,richText,since,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,ticketStage,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,graphLayers,graphLayout,graphNode,isLong,linkCurves,liveRows,phaseOf,PHASES,projectBlocks,projectGraph,projectTickets,queueRow,repairLabel,richText,since,splitProgress,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,ticketStage,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard/dashboard-model.ts';
+import type {SuperagentAction} from '../src/superagent/superagent-queue.ts';
+import {commandAuthority} from '../src/superagent/superagent-authority.ts';
+import {prepareUsage} from '../src/dashboard/dashboard-usage.ts';
+import {decisionStory,eventStory,listenerStory} from '../tools/dashboard/superagent-view.js';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
-import {nowBoard,outcomeStatus,ownerCases,pipelineLanes,queueGroups,spendShort,ticketStatusItem} from '../tools/dashboard/view.js';
+import {outcome as outcomeFacts} from './dashboard-facts.ts';
+import {dayName,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerCases,primaryOwnerCase,pipelineLanes,queueGroups,spendShort,ticketStatusItem} from '../tools/dashboard/view.js';
 
 test('the shared What’s new page renders each release as an article with its changes and actions',()=>{
   class Element {
@@ -72,6 +77,12 @@ test('a goal row in a ticket list is labelled Goal and titled by its tickets',()
     outcome('b',{ticket:{label:'#16',url:'',title:''},title:'Remove unreferenced legacy files',state:'queued',phase:'not-started'})]});
   const row=queueRow(split);
   assert.deepEqual([row.ticket,row.title,row.activity],['Goal','Draft the architecture record · Remove unreferenced legacy files','0 of 2 delivered']);
+  // Search finds a goal by every one of its tickets, also those its row does not show.
+  const long=queueRow(goal('many','builder',{title:planning,outcomes:[1,2,3,4].map(n=>
+    outcome('k'+n,{ticket:{label:'#'+(30+n),url:'',title:''},title:'Ticket number '+['one','two','three','four'][n-1]}))}));
+  assert.doesNotMatch(long.title,/four/);
+  for (const search of ['#34','number four','#31']) assert.equal(queueGroups([long],{search}).length,1,search);
+  assert.equal(queueGroups([long],{search:'#35'}).length,0);
   const single=goal('s','builder',{title:planning,outcomes:[outcome('a',{ticket:{label:'#14',url:'',title:''},title:'Draft the architecture record',state:'delivered'})]});
   assert.deepEqual([queueRow(single).ticket,queueRow(single).title],['#14','Draft the architecture record']);
   const unplanned=queueRow(goal('p','builder',{title:planning+'.\nMore detail.',state:'stopped'}));
@@ -95,6 +106,31 @@ test('incomplete needs keep available questions and never require a primary need
   const entry = {needs:[{kind:'question',question:'Which format?'}]} as unknown as GoalView;
   assert.deepEqual(ownerCases(entry).map(card=>[card.question,card.reply]),[['Which format?',true]]);
   assert.doesNotThrow(()=>ownerCases({outcomes:[{need:{kind:'blocked'}}]} as unknown as GoalView));
+});
+
+test('the row of a ticket that needs the owner says what for, without its number again',()=>{
+  const line = (need:object,outcomes:object[]=[]) => needLine(ownerCases({id:'g',title:'Totals',needsYou:true,actions:['reply'],outcomes,needs:[{suggestions:[],...need}]} as unknown as GoalView)[0]!);
+  const ticket = [{key:'a',title:'Totals',ticket:{label:'AB#12'}}];
+  assert.equal(line({kind:'owner-decision',outcome:'a',summary:'AB#12 needs your decision. The lint check cannot run.'},ticket),'Needs your decision. The lint check cannot run.');
+  assert.equal(line({kind:'re-planning',outcome:'a',summary:'AB#12: the Orchestrator asks: Round or not?'},ticket),'The Orchestrator asks: Round or not?');
+  assert.equal(line({kind:'question',question:'I could not read item 12 (https://dev.azure.com/acme/Shop/_workitems/edit/12).',summary:'The Orchestrator asks: I could not read it.'}),'I could not read item 12.');
+  assert.equal(line({kind:'question',question:'Suggested route: diagnosing-bugs - it is slow.',summary:'The Orchestrator suggests to find the cause first: It is slow.'}),
+    'The Orchestrator suggests to find the cause first: It is slow.');
+  // A list shows no Markdown, and a long text starts where it asks something.
+  assert.equal(line({kind:'question',question:'Add **`lightest(cart)`** to [the cart](https://example.test/cart)?'}),'Add lightest(cart) to the cart?');
+  // Between two pieces of code stands no code, also after a lone backtick; a sign alone keeps its quotes (rehearsal fault 420).
+  assert.equal(line({kind:'question',question:'Split it: exporting `sum(list)`; `src/lists/mean.mjs` exporting `mean(list)`?'}),
+    'Split it: exporting sum(list); src/lists/mean.mjs exporting mean(list)?');
+  assert.equal(line({kind:'question',question:'Is `cut the title, exporting `sum(list)`; `src/mean.mjs` with `.` right?'}),
+    'Is cut the title, exporting sum(list); src/mean.mjs with “.” right?');
+  // A path or a file name keeps its first letter (rehearsal fault 218).
+  assert.equal(line({kind:'question',question:'test/cart.test.mjs:5 asserts total(...). Keep it?'}),'test/cart.test.mjs:5 asserts total(...). Keep it?');
+  assert.equal(line({kind:'question',question:'1. `cart.mjs` or the page?'}),'cart.mjs or the page?');
+  assert.equal(line({kind:'question',question:'keep it?'}),'Keep it?');
+  const story='1. The request wants `total(cart)` to return 0 for an empty cart, e.g. for the start page. The project rule says that an empty cart is an error, and three callers rely on that error today.';
+  assert.equal(line({kind:'question',question:story+'\n\nWhich do you want? (a) Keep the error. (b) Return 0. I recommend (a).'}),
+    story.slice(3).replaceAll('`','')+'\n\nWhich do you want? (a) Keep the error. (b) Return 0. I recommend (a).','the reason stays in front of the question');
+  assert.equal(line({kind:'question',question:story}),story.slice(3).replaceAll('`',''),'nothing is cut where nothing is asked');
 });
 
 test('a question can arrive in the need, goal, ticket ask or rule summary',()=>{
@@ -128,6 +164,51 @@ test('dashboard renderers use view rules for tracker labels, needs and step text
   assert.deepEqual(violations,[]);
 });
 
+test('one ticket and one request have one status, round and cost on every page (DASHBOARD-006)',()=>{
+  const now=Date.now();let tickets=0,rows=0,delivered=0;
+  for(const [name,view] of Object.entries(fixtureStates(now))){
+    const lists=[...view.needsYou,...view.running,...view.drafts,...view.history],said=new Map<string,string>();
+    const facts=(goal:GoalView)=>JSON.stringify([goal.state,goal.step,goal.rounds,goal.spend,goal.outcomes.map(item=>[item.key,item.state,item.step,item.rounds])]);
+    const status=(goal:GoalView,outcome:OutcomeView)=>outcomeStatus(outcome,outcomeCase(goal,outcome)).label;
+    // Deliveries count from the first recorded day on, so one old run stands before them all.
+    const usage=prepareUsage([{project:'',goal:'',role:'developer',model:'',day:'2000-01-01'} as unknown as Parameters<typeof prepareUsage>[0][number]],view,now,(goal,outcome)=>queueRow(goal,outcome).status);
+    for(const goal of lists){
+      assert.equal(facts(goal),said.get(goal.id)??facts(goal),`${name}: ${goal.id} is told in two ways`);
+      said.set(goal.id,facts(goal));
+      for(const outcome of goal.outcomes){
+        tickets++;
+        assert.equal(queueRow(goal,outcome).status,status(goal,outcome),`${name}: the row of ${goal.id} ${outcome.key}`);
+      }
+    }
+    for(const item of usage.history){
+      delivered++;
+      const goal=lists.find(entry=>entry.id===item.goal)!,outcome=goal.outcomes.find(entry=>entry.key===item.ticket)!;
+      assert.deepEqual([item.status,item.repairs],[status(goal,outcome),outcome.rounds],`${name}: Usage and ${item.title}`);
+    }
+    // A pause, a standstill and a stuck question are said on Now as such, in place of the status.
+    if('standstill' in view)continue;
+    for(const {id,rows:shown} of nowBoard(view,projectBlocks(view,now),new Map(),now))for(const row of shown){
+      const {outcome,chip}=row,goal=lists.find(item=>item.id===row.goal?.id);
+      if(!goal||['Paused','Stuck'].includes(chip.label)||goal.waitsForGoal)continue;
+      rows++;
+      const own=outcome?[status(goal,outcome)]:[goalStatus(goal,goal.draft?undefined:primaryOwnerCase(ownerCases(goal))).label,...goal.outcomes.map(item=>status(goal,item))];
+      assert.ok(own.includes(chip.label),`${name}: Now says ${chip.label} of ${row.id}, its page ${own.join(' or ')}`);
+      if(id==='running')assert.equal(row.spend,spendShort(goal.spend),`${name}: the cost of ${row.id}`);
+    }
+  }
+  assert.ok(tickets>200&&rows>100&&delivered>50,`${tickets} tickets, ${rows} rows and ${delivered} deliveries were compared`);
+});
+
+test('fewer and fewer places read a fact out of one of Crucible’s own sentences (DASHBOARD-007)',()=>{
+  // A test or a comparison on the words of a step, note, detail, reason or summary, where a field could carry the fact.
+  const word = '(?:step|note|detail|reason|summary|headline)';
+  const reads = new RegExp([`\\.(?:test|exec)\\((?:[^()]|\\([^()]*\\))*?\\b${word}\\b(?!\\.(?!replace|trim))`,`\\b${word}\\??\\.(?:startsWith|endsWith|includes|match|replace)\\(`,
+    `\\b${word}\\s*[!=]==\\s*['\`A-Z]`,`\\]\\.includes\\((?:\\w+\\??\\.)*${word}\\)`].join('|'),'g');
+  const count = (file:string) => readFileSync(new URL('../'+file,import.meta.url),'utf8').match(reads)?.length;
+  // These numbers only fall. Rather than raise one, let the code that knows the fact hand it on in a field, such as `wait` or `ci.state`.
+  assert.deepEqual({model:count('src/dashboard/dashboard-model.ts'),page:count('tools/dashboard/view.js')},{model:57,page:33});
+});
+
 test('the shared detail view reads the delivery and its retained evidence',async t=>{
   const state = mkdtempSync(join(tmpdir(),'hf-dashboard-detail-view-'));
   t.after(()=>rmSync(state,{recursive:true,force:true}));
@@ -144,7 +225,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
   await t.test('runs are labelled separately and their total uses unrounded times',()=>{
     assert.deepEqual(checkResults(ticket!),{
-      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','mutation: not configured','coverage: not configured'],total:'47 s',
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','Mutation tests: not set up for this project','Coverage: not set up for this project'],total:'47 s',
     });
   });
   await t.test('a passed review can have a finding or follow-up',()=>{
@@ -193,6 +274,117 @@ function matrixSnapshot(kind:MatrixKind,labelled:boolean,company:'alone'|'siblin
   return dashboardView([goalView(facts,now)],{...context,projects:[]});
 }
 
+const pauseNow=Date.parse('2026-12-26T10:30:00Z'),stamp=(minute:number)=>new Date(Date.parse('2026-12-26T09:00:00Z')+minute*60_000).toISOString();
+const wall=(value:string)=>new Date(value).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+const pauseFacts=(fields:Partial<GoalFacts>):GoalFacts=>({id:'g',project:'a',projectName:'A',title:'Round',target:'main',pending:false,noWork:false,
+  turns:[],tickets:[],admitted:true,status:'RUNNING',outcomes:[],...fields});
+const shopTicket=(label:string)=>({label,title:'Round '+label,url:'https://dev.azure.com/acme/shop/_workitems/edit/'+label.slice(3)});
+const worked=(label:string,fields:Partial<OutcomeFacts>={}):OutcomeFacts=>outcomeFacts({key:label,title:'Round '+label,ticket:shopTicket(label),
+  events:[{stage:'Working',at:stamp(1),directory:'a/developer'}],...fields});
+
+test('a paused ticket says who paused it, since when, that nothing is lost and how to go on (rehearsal fault 82)',()=>{
+  const next=(pause:GoalFacts['pause'])=>goalView(pauseFacts({paused:'user',pause,outcomes:[worked('AB#215')]}),pauseNow).outcomes[0]!.next;
+  assert.equal(next({by:'owner',since:stamp(29)}),`You paused this at ${wall(stamp(29))}. This is no fault, and nothing is lost. To go on, tell your superagent: resume AB#215.`);
+  assert.equal(next({by:'owner',since:stamp(29),crucible:true}),`You paused Crucible at ${wall(stamp(29))}. This is no fault, and nothing is lost. To go on, run crucible resume.`);
+  assert.match(next({by:'scout',since:stamp(29)})!,/^The superagent scout paused this at /);
+  // Nothing is made up where the record is silent.
+  assert.equal(next({by:'unknown'}),'This was paused. This is no fault, and nothing is lost. To go on, tell your superagent: resume AB#215.');
+});
+
+test('while a pause takes hold, the row and the ticket name who is still at work (rehearsal fault 416)',()=>{
+  const shown=(fields:Partial<GoalFacts>)=>{
+    const goal=goalView(pauseFacts({workers:[{id:'w',role:'developer',cli:'claude',model:'claude-haiku-5-5'}],pausedAt:stamp(20),pause:{by:'owner',since:stamp(20)},...fields}),pauseNow);
+    const view=dashboardView([goal],{...context,projects:[]});
+    const row=(standstill=false)=>nowBoard({...view,standstill} as typeof view,projectBlocks(view,pauseNow),new Map(),pauseNow).find(section=>section.id==='running')!.rows[0]!;
+    return {goal,view,row,next:goal.next!};
+  };
+  const at=(label:string,fields:Partial<OutcomeFacts>={})=>worked(label,{workerActive:true,...fields});
+  const pausing=shown({paused:'pausing',outcomes:[at('AB#412')]});
+  assert.deepEqual([pausing.row().currentStep,pausing.row().who],['Pausing','Developer · claude-haiku-5-5']);
+  assert.match(pausing.next,/^The Developer finishes its step, then nothing more starts\. You paused this at /);
+  assert.equal(pausing.goal.outcomes[0]!.pipeline.find(step=>step.name==='Developer')!.state,'current');
+  assert.equal(pausing.row(true).who,'Nobody: work stands still','without the worker nobody works on it');
+  // A pause of one ticket, or of all of Crucible, stops the agent.
+  assert.match(shown({outcomes:[at('AB#412',{paused:true,pausing:true})]}).next,/^The Developer stops, then nothing more starts\. /);
+  // Several tickets are one row, which names the one at work.
+  const split=shown({paused:'pausing',outcomes:[worked('AB#411',{workerActive:false}),at('AB#412')]});
+  assert.equal(split.row().who,'AB#412 Developer · claude-haiku-5-5');
+  assert.match(split.next,/^The Developer finishes its step/);
+  const check={stage:'Checking',at:stamp(3),directory:'a/check-1',check:{phase:'candidate' as const,position:1,total:1,name:'test',tier:'fast' as const,startedAt:stamp(3)}};
+  const checking=shown({paused:'pausing',outcomes:[worked('AB#412',{events:[check]})]});
+  assert.equal(checking.row().who,'Runner');
+  assert.match(checking.next,/^The running check finishes, then nothing more starts\. /);
+  assert.equal(shown({paused:'pausing',outcomes:[worked('AB#412',{workerActive:false})]}).row().who,'Crucible');
+  // Only a complete pause has nobody at work.
+  const paused=shown({paused:'user',outcomes:[at('AB#412')]});
+  assert.deepEqual([paused.row().currentStep,paused.row().who],['Paused','Nobody: it waits']);
+  assert.match(paused.next,/^You paused this at /);
+  pausing.view.factoryPause={since:stamp(25),by:'owner'};
+  stilled(pausing.view);
+  assert.deepEqual([pausing.row().currentStep,pausing.row().who],['Paused','Nobody: it waits']);
+  assert.match(pausing.goal.next!,/^Crucible is paused\./);
+});
+
+test('a request kept during a pause says that it waits for crucible resume (rehearsal fault 88)',()=>{
+  const shown=goalView(pauseFacts({admitted:false,status:undefined,pending:true,waitsForResume:true}),pauseNow);
+  assert.deepEqual([shown.state,shown.step,shown.needsYou,shown.active],['waiting','Waits for crucible resume',false,true]);
+  assert.match(shown.next!,/This is kept and starts by itself after crucible resume\.$/);
+});
+
+test('while Crucible is paused and no worker runs, no step runs and no clock counts (rehearsal fault 89)',()=>{
+  const goal=goalView(pauseFacts({outcomes:[worked('AB#215')]}),pauseNow);
+  const view=dashboardView([goal],{...context,projects:[],factoryPause:{since:stamp(5),by:'owner'}});
+  const badges=()=>pipelineLanes(view.running[0]!.outcomes[0]!).flatMap(lane=>lane.steps).filter(step=>step.marker==='running');
+  assert.ok(badges().length,'the last read shows the Developer at work');
+  stilled(view);
+  assert.deepEqual(badges(),[]);
+  const [shown]=view.running,[ticketShown]=shown!.outcomes;
+  assert.deepEqual([shown!.state,ticketShown!.state,ticketShown!.step],['waiting','waiting','Paused']);
+  const developer=ticketShown!.pipeline.find(step=>step.name==='Developer')!;
+  assert.equal(stepDuration(developer,pauseNow),stepDuration(developer,pauseNow+600_000));
+});
+
+test('a pause says that a started check waits, tells two runs of one check apart, and names every way out (rehearsal faults 98 and 404)',()=>{
+  const check=(stage:string,position:number,at:number,startedAt?:string)=>({stage,at:stamp(at),directory:'a/check-'+position,
+    check:{phase:'candidate' as const,position,total:2,name:'test',tier:'fast' as const,checkWorkspace:'clean' as const,...(startedAt?{startedAt}:{}),...(stage==='CheckPassed'?{runMs:1000}:{})}});
+  const events=[check('CheckPassed',1,20,stamp(19)),check('Checking',2,21,stamp(21))];
+  const checks=(fields:Partial<GoalFacts>)=>goalView(pauseFacts({outcomes:[worked('AB#281',{events})],...fields}),pauseNow).outcomes[0]!.pipeline.find(step=>step.checkRuns)!;
+  const paused=checks({paused:'user',pausedAt:stamp(25),pause:{by:'owner',since:stamp(25)}});
+  assert.deepEqual([paused.state,paused.note,paused.checkRuns!.map(run=>run.result)],['waiting','Fast check (clean checkout) waits',['passed','waiting']]);
+  assert.deepEqual(paused.checkRuns!.map(run=>run.repeat),[undefined,'run again']);
+  // While the pause still takes hold, the check does run.
+  assert.equal(checks({paused:'pausing',pausedAt:stamp(25)}).checkRuns![1]!.result,'running');
+  // The same for a pause of all of Crucible, from the last read before it.
+  const view=dashboardView([goalView(pauseFacts({outcomes:[worked('AB#281',{events})]}),pauseNow)],{...context,projects:[],factoryPause:{since:stamp(25),by:'owner'}});
+  stilled(view);
+  const shown=view.running[0]!.outcomes[0]!;
+  assert.deepEqual(shown.pipeline.find(step=>step.checkRuns)!.checkRuns!.map(run=>run.result),['passed','waiting']);
+  assert.match(shown.next!,/To go on, run crucible resume on the computer that runs Crucible\.$/);
+  const way=(ownerProjects:string[])=>resumeWay({superagent:{registrations:[{superagent:{ownerProjects}}]}});
+  assert.match(way(['*']),/^tell your superagent “resume Crucible”, or run `crucible resume`/);
+  assert.doesNotMatch(way(['shop']),/superagent/);
+});
+
+test('a goal delivered except for what the owner cancelled, with a passed final review, is finished (rehearsal fault 90)',()=>{
+  const delivered=(label:string)=>worked(label,{receipt:{status:'Delivered'},deliveryMatch:'exact',events:[{stage:'Delivered',at:stamp(60),directory:'a/developer'}]});
+  const dropped=(by?:string)=>worked('AB#3',{cancelled:true,...(by?{cancellation:{by,at:stamp(79)}}:{})});
+  const shown=(fields:Partial<GoalFacts>,third=dropped('owner'))=>goalView(pauseFacts({status:'COMPLETED',closedAt:stamp(80),aggregatePassed:true,
+    outcomes:[delivered('AB#1'),delivered('AB#2'),third],...fields}),pauseNow);
+  const goal=shown({});
+  assert.deepEqual([goal.state,goal.result,goal.step],['delivered','completed',`Finished: 2 delivered, 1 cancelled by you at ${wall(stamp(79))}`]);
+  assert.deepEqual(goal.pipeline.filter(step=>['Tickets','Final review'].includes(step.name)).map(step=>step.state),['done','done']);
+  assert.equal(outcomeStatus(goal.outcomes[0]!).label,'Delivered');
+  assert.equal(goalStatus(goal).label,'Finished');
+  assert.doesNotMatch(JSON.stringify(pipelineLanes(goal)),/Stopped/);
+  // The same words as on the cancelled ticket: a superagent only passes the owner's word on.
+  assert.equal(shown({},dropped('scout')).step,`Finished: 2 delivered, 1 cancelled by you, passed on by scout at ${wall(stamp(79))}`);
+  // Only the record says who cancelled.
+  assert.equal(shown({},dropped()).step,'Finished: 2 delivered, 1 cancelled');
+  // A goal that was itself cancelled, or whose final review did not pass, keeps its state.
+  assert.equal(shown({status:'CANCELLED'}).state,'stopped');
+  assert.equal(shown({aggregatePassed:undefined}).state,'stopped');
+});
+
 test('Needs you contract covers combinations from goal facts',async t=>{
   for (const kind of needKinds) for (const labelled of [false,true]) {
     for (const company of ['alone','sibling','same ticket'] as const) {
@@ -233,6 +425,44 @@ test('Needs you contract covers combinations from goal facts',async t=>{
       }
     }
   }
+});
+
+test('Now, the menu and the Needs you page count the same needs, whatever their kind',()=>{
+  const same = (name:string,view:DashboardView&{standstill?:boolean},expected?:number) => {
+    const blocks = projectBlocks(view,now), cards = blocks.flatMap(block=>block.attention);
+    const needs = nowBoard(view,blocks,new Map(),now).find(section=>section.id==='needs')!;
+    const badge = needsTotal(view,blocks);
+    assert.deepEqual([needs.count,needs.rows.length],[badge,cards.length],name);
+    // What stops all work is one more in every count; a pause is none.
+    for (const calm of [false,true]) {
+      const stopped = {...view,stop:{calm}}, count = nowBoard(stopped,blocks,new Map(),now).find(section=>section.id==='needs')!.count;
+      assert.deepEqual([count,needsTotal(stopped,blocks)],calm?[badge,badge]:[badge+1,badge+1],name);
+    }
+    assert.deepEqual(needs.rows.map(row=>row.wants).sort(),cards.map(needLine).sort(),name);
+    assert.equal(new Set(needs.rows.map(row=>row.id)).size,cards.length,name+': each need has a row of its own');
+    if (expected!==undefined) assert.equal(badge,expected,name);
+  };
+  for (const kind of needKinds) for (const company of ['alone','sibling','same ticket'] as const) for (const answered of [false,true])
+    same([kind,company,answered].join(' '),matrixSnapshot(kind,true,company,answered));
+  for (const [name,state] of Object.entries(fixtureStates(now))) same(name,state);
+  // Needs that offer no answer here, on a running, a stopped and a paused ticket.
+  const need = (kind:NeedKind,extra:Partial<Need>={}):Need => ({kind,attention:true,summary:'Something waits.',suggestions:[],...extra});
+  const outcome = {key:'a',title:'Ticket a',state:'waiting',phase:'external-wait',step:'CI stopped on Azure Pipelines',rounds:0,pipeline:[],repairs:[]} as OutcomeView;
+  for (const kind of [...needKinds,'cost-budget','dependent-continuation'] as NeedKind[]) for (const state of ['waiting','stopped'] as const)
+    for (const actions of [['pause','cancel'],['resume','cancel']] as GoalView['actions'][]) for (const several of [false,true]) {
+      const entry = goal('g','a',{state:'waiting',active:true,needsYou:true,step:'Waiting',actions,needs:[need(kind,{outcome:'a'})],
+        outcomes:[{...outcome,state},...several?[{...outcome,key:'b',title:'Ticket b'}]:[]]});
+      same([kind,state,actions[0],several].join(' '),{...context,projects:[],banners:[],running:[entry],needsYou:[entry],drafts:[],recent:[],history:[]} as unknown as DashboardView,1);
+    }
+});
+
+test('the longest wait stands first under Needs you',()=>{
+  const asks = (id:string,minutes?:number) => goal(id,'a',{state:'question',step:'Waiting for your reply',needsYou:true,actions:['reply'],outcomes:[],startedAt:undefined,
+    since:minutes===undefined?undefined:before(minutes),needs:[{kind:'question',attention:true,question:'Which `format`?',summary:'',suggestions:[]}]});
+  const view = {...context,projects:[],banners:[],running:[],needsYou:[asks('new',1),asks('unknown'),asks('old',9),asks('middle',4)],drafts:[],recent:[],history:[]} as unknown as DashboardView;
+  const rows = nowBoard(view,projectBlocks(view,now),new Map(),now).find(section=>section.id==='needs')!.rows;
+  assert.deepEqual(rows.map(row=>[row.goal!.id,row.updated,row.wants]),[['old',before(9),'Which format?'],['middle',before(4),'Which format?'],
+    ['new',before(1),'Which format?'],['unknown',undefined,'Which format?']]);
 });
 
 test('the first need stays unanswered when the second need is answered',()=>{
@@ -309,6 +539,25 @@ test('pipeline lanes group repairs, keep proposals neutral, and name the current
   assert.equal(steps.find(step=>step.name==='Checks')?.connected,true);
 });
 
+test('a run that ended gets a stopped last step whose time does not grow',()=>{
+  for (const state of ['stopped','blocked'] as const) {
+    const last = pipelineLanes({state,step:'Cancelled',since:'2026-01-15T10:00:00.000Z',pipeline:[{name:'Planning',state:'done'}]})
+      .flatMap(lane=>lane.steps).at(-1)!;
+    assert.deepEqual([last.marker,last.reason,stepDuration(last)],['stopped',undefined,''],state);
+  }
+});
+
+test('ticket findings list what is still open, not what a later repair fixed',()=>{
+  const failed = (name:string,finding:string)=>({name,state:'failed' as const,findings:[finding]});
+  const done = (name:string)=>({name,state:'done' as const});
+  const item = (...pipeline:object[])=>({state:'running',pipeline}) as unknown as Parameters<typeof ticketFindings>[0];
+  assert.deepEqual(ticketFindings(item(done('Developer'),failed('Verifier','Old defect'),done('Repair 1'),done('Verifier'),failed('Checks','Open defect'))).lines,['Open defect']);
+  assert.deepEqual(ticketFindings(item(failed('Checks','Fixed check'),done('Repair 1'),done('Verifier'),done('Checks'))).lines,[]);
+  assert.deepEqual(ticketFindings(item(failed('Verifier','Still open'),{name:'Repair 1',state:'current'})).lines,['Still open']);
+  // A split goal's summary step counts tickets; that count is no finding.
+  assert.deepEqual(ticketFindings(item({name:'Tickets',state:'failed',note:'2 of 5 delivered'})),{lines:[],empty:'No findings recorded.'});
+});
+
 test('pipeline lanes preserve step results through pauses and select one current step',()=>{
   const lanes = pipelineLanes({step:'Paused',state:'waiting',pipeline:[
     {name:'Developer',state:'waiting'}, {name:'Merged',state:'todo'}
@@ -341,7 +590,7 @@ test('approval chips and current steps use the same answer state',()=>{
       approval:{invocation:'worker',thread:'thread',requestId:1,method:'item/commandExecution/requestApproval',role:'Developer',answered},
       pipeline:[{name:'Waiting for you',state:'waiting',owner:true}]};
     const request = goal('approval','a',{outcomes:[item],needsYou:true,
-      need:{kind:'approval',outcome:item.key,summary:'Approval requested',suggestions:[]}});
+      needs:[{kind:'approval',outcome:item.key,summary:'Approval requested',suggestions:[]}]});
     const card = ownerCases(request)[0]!;
     assert.deepEqual([outcomeStatus(item,card).label,...pipelineLanes(item,card).flatMap(lane=>lane.steps)
       .filter(step=>step.current).map(step=>step.name)],answered?['Waiting','Waiting']:['Needs you','Waiting for you']);
@@ -352,7 +601,7 @@ test('a partial dashboard snapshot keeps the project usable and marks unavailabl
   const missingSuggestions = {key:'capture',title:'Capture',state:'waiting',step:'Waiting for your decision',rounds:0,repairs:[],
     pipeline:[{name:'Checks',state:'unrecognized'}],need:{kind:'re-check',outcome:'capture',summary:'Check stopped'}};
   const unknownKind = {...missingSuggestions,key:'other',need:{kind:'unrecognized',outcome:'other',summary:'Unknown hold',suggestions:[]}};
-  const snapshot = {running:[{...goal('partial','a'),outcomes:undefined},{...goal('split','a'),outcomes:[missingSuggestions,unknownKind]}],
+  const snapshot = {running:[{...goal('partial','a'),outcomes:undefined},{...goal('split','a'),outcomes:[missingSuggestions,unknownKind],needs:[missingSuggestions.need,unknownKind.need]}],
     needsYou:[],history:[],projects:[{id:'a',name:'A'}]} as unknown as Pick<DashboardView,'running'|'needsYou'|'history'|'projects'>;
   const split = snapshot.running[1]!;
   await t.test('missing outcomes',()=>{
@@ -384,35 +633,19 @@ test('queue filtering and sorting retain project groups and do not mutate rows',
     {id:'three',project:'a',ticket:'#2',title:'Source import',status:'Running',role:'Developer',activity:'Testing',updated:before(4)},
     {id:'four',project:'b',ticket:'#9',title:'Reports',status:'Delivered',role:'',activity:'Merged',updated:before(5)}
   ];
-  assert.deepEqual(queueGroups(rows,['a','b'],{search:' source ',status:'Running',sort:'ticket'}).map(group=>group.rows.map(row=>row.id)),[['three','one'],['two']]);
-  assert.deepEqual(queueGroups(rows,['a','b'],{project:'b',sort:'updated',descending:true}).map(group=>group.rows.map(row=>row.id)),[['two','four']]);
-  assert.deepEqual(queueGroups(rows,['a','b'],{search:'reviewing'}).map(group=>group.rows.map(row=>row.id)),[['one']]);
+  assert.deepEqual(queueGroups(rows,{search:' source ',status:'Running',sort:'ticket'},row=>row.project).map(group=>group.rows.map(row=>row.id)),[['two'],['three','one']]);
+  assert.deepEqual(queueGroups(rows,{project:'b',sort:'updated',descending:true}).map(group=>group.rows.map(row=>row.id)),[['two','four']]);
+  assert.deepEqual(queueGroups(rows,{search:'reviewing'}).map(group=>group.rows.map(row=>row.id)),[['one']]);
   assert.deepEqual(rows.map(row=>row.id),['one','two','three','four']);
 });
 
 test('queue sorting by project orders the project groups by name and keeps rows newest first',()=>{
   const row = (id:string,project:string,projectName:string,updated:string) => ({id,project,projectName,ticket:'#'+id,title:id,status:'Running',role:'',activity:'',updated});
   const rows = [row('one','a','Zeta',before(3)),row('two','b','Alpha',before(2)),row('three','a','Zeta',before(1)),row('four','c','mid',before(4))];
-  const order = (descending:boolean) => queueGroups(rows,['a','b','c'],{sort:'project',descending}).map(group=>[group.id,group.rows.map(item=>item.id)]);
+  const order = (descending:boolean) => queueGroups(rows,{sort:'project',descending},row=>row.project).map(group=>[group.label,group.rows.map(item=>item.id)]);
   assert.deepEqual(order(false),[['b',['two']],['c',['four']],['a',['three','one']]]);
   assert.deepEqual(order(true),[['a',['three','one']],['c',['four']],['b',['two']]]);
-  assert.deepEqual(queueGroups(rows,['a','b','c'],{search:'zeta',sort:'project'}).map(group=>group.id),['a']);
-});
-
-test('default Now order uses running state, start time, ticket number and row identity',()=>{
-  const row = {project:'a',title:'Report',status:'Running',role:'Developer',activity:'Editing',running:true};
-  const rows = [
-    {...row,id:'z/#2',ticket:'#2',startedAt:before(5),updated:before(1)},
-    {...row,id:'a/#10',ticket:'#10',startedAt:before(5),updated:before(2)},
-    {...row,id:'a/#2',ticket:'#2',startedAt:before(5),updated:before(3)},
-    {...row,id:'a/#20',ticket:'#20',startedAt:before(7),updated:before(4)},
-    {...row,id:'missing-start',ticket:'#1',updated:before(1)},
-    {...row,id:'waiting',ticket:'#1',startedAt:before(8),updated:before(0),running:false,status:'Waiting'},
-  ];
-  const order = (items:typeof rows) => queueGroups(items,['a'],{sort:'running',descending:true})[0]!.rows.map(item=>item.id);
-  const expected = ['a/#20','a/#2','z/#2','a/#10','missing-start','waiting'];
-  assert.deepEqual(order(rows),expected);
-  assert.deepEqual(order(rows.toReversed()),expected);
+  assert.deepEqual(queueGroups(rows,{search:'zeta',sort:'project'},row=>row.project).map(group=>group.label),['a']);
 });
 
 test('durations and times read as a person says them',()=>{
@@ -430,9 +663,25 @@ test('durations and times read as a person says them',()=>{
   assert.match(clock(before(5000),now),/^\d+ \w+ \d\d:\d\d$/);
 });
 
+test('yesterday is the calendar day before, also in the night after the clocks went forward',t=>{
+  const zone = process.env.TZ;
+  t.after(()=>{if (zone===undefined) delete process.env.TZ;else process.env.TZ=zone;});
+  process.env.TZ='Europe/Berlin';
+  // 29 March 2026 had 23 hours.
+  const night = new Date(2026,2,30,0,30).getTime();
+  assert.equal(clock(new Date(2026,2,29,12,0).toISOString(),night),'yesterday 12:00');
+  assert.equal(clock(new Date(2026,2,28,23,40).toISOString(),night),'28 Mar 23:40');
+});
+
+test('a run that failed, timed out or was terminated is named so, not Stopped',()=>{
+  const ended = (result:GoalView['result'],step:string) => queueRow(goal('a','p',{state:'stopped',result,step})).status;
+  assert.deepEqual([ended('failed','Run failed'),ended('timed-out','Run timed out'),ended('terminated','Terminated'),ended('cancelled','Cancelled'),ended('completed','Delivery not confirmed')],
+    ['Failed','Timed out','Terminated','Cancelled','Stopped']);
+});
+
 test('a current step runs until now, a finished step uses its end, a step not started has no time',()=>{
   assert.equal(stepDuration({name:'Verifier',state:'current',at:before(2)},now),'2 min 00 s');
-  assert.equal(stepDuration({name:'Developer',state:'done',at:before(10),end:before(4)},now),'6 min 00 s');
+  assert.equal(stepDuration({name:'Developer',state:'done',at:before(10),end:before(4)},now),'6 min');
   assert.equal(stepDuration({name:'Checks',state:'todo'},now),'');
   assert.deepEqual(['done','current','failed','waiting','todo'].map(stepIcon),['✓','●','✕','⏸','']);
 });
@@ -443,8 +692,10 @@ test('every status has a word and an icon, so it reads without colour',()=>{
   assert.equal(goalStatus(goal('a','p',{state:'question',needsYou:true,actions:['reply','discard']})).label,'Your reply');
   assert.equal(goalStatus(goal('a','p',{state:'question',actions:['start','reply','discard']})).label,'Plan ready');
   assert.equal(goalStatus(goal('a','p',{state:'question',draft:true})).label,'Draft');
-  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for provider limit, resumes ~15:10'})).label,'Provider limit');
-  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for the provider connection, next try ~15:10'})).label,'No connection');
+  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for provider limit, resumes ~15:10',wait:{on:'limit'}})).label,'Provider limit');
+  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for the provider connection, next try ~15:10',wait:{on:'connection'}})).label,'No connection');
+  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for the Codex limit, resumes ~15:10',wait:{on:'limit',cli:'codex'}})).label,'Codex limit');
+  assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for Copilot, next try 15:10',wait:{on:'connection',cli:'copilot'}})).label,'No connection');
   assert.equal(goalStatus(goal('a','p',{state:'blocked',needsYou:true})).label,'Blocked');
   assert.equal(goalStatus(goal('a','p',{state:'stopped',step:'Cancelled'})).label,'Cancelled');
 });
@@ -782,12 +1033,22 @@ test('a project too big for the screen keeps every request wide enough to read, 
   }
 });
 
+test('a split request never counts a superseded ticket as delivered, and a repair reads "repair N" in its row (P55, P60)',()=>{
+  const item = (key:string,extra:Partial<OutcomeView>):OutcomeView => ({key,title:key,state:'delivered',step:'Superseded',rounds:0,pipeline:[],repairs:[],...extra});
+  const view = (outcomes:OutcomeView[],extra:object={}) => ({id:'g',state:'finished',actions:[],rounds:0,outcomes,...extra}) as unknown as GoalView;
+  assert.equal(splitProgress(view([item('a',{}),item('b',{})])),'0 delivered, 2 superseded');
+  assert.equal(splitProgress(view([item('a',{}),item('b',{step:'Delivered'}),item('c',{state:'blocked',step:'Blocked'})])),'1 delivered, 1 superseded · 1 blocked');
+  assert.equal(splitProgress(view([item('a',{step:'Delivered'}),item('b',{state:'running',step:'Working'})])),'1 of 2 delivered · 1 running');
+  const repairing = item('a',{state:'running',phase:'repairing',step:'Developer repairing (repair 2)',rounds:2});
+  assert.equal(figure(view([repairing],{state:'running'}),now),'repairing (repair 2)');
+});
+
 test('the main page reads one row per live ticket, one figure per request and one status line per project',()=>{
   const outcome = (key:string,extra:Partial<OutcomeView>):OutcomeView => ({key,title:key,state:'queued',step:'',rounds:0,pipeline:[],repairs:[],...extra});
-  const split = goal('s','ledger-lab',{state:'running',active:true,step:'#26: developer repairing (round 1)',startedAt:before(90),
+  const split = goal('s','ledger-lab',{state:'running',active:true,step:'#26: developer repairing (repair 1)',startedAt:before(90),
     tickets:[{label:'#19',url:'',title:''},{label:'#26',url:'',title:''}],
     outcomes:[outcome('a',{ticket:{label:'#19',url:'',title:''},state:'delivered',phase:'delivered',step:'Delivered'}),
-      outcome('b',{ticket:{label:'#26',url:'',title:''},title:'Remove ambient timezone lookup',state:'running',phase:'repairing',step:'Developer repairing (round 1)',rounds:1,since:before(12),
+      outcome('b',{ticket:{label:'#26',url:'',title:''},title:'Remove ambient timezone lookup',state:'running',phase:'repairing',step:'Developer repairing (repair 1)',rounds:1,since:before(12),
         tail:{role:'Developer',text:'Running rg -n -i \'quota|reset\' src/ledger_lab',at:before(0.1)}}),
       outcome('c',{ticket:{label:'#21',url:'',title:''},dependsOn:['b'],phase:'waits-for-ticket',step:'Waiting for #26'})]});
   const rows = liveRows(split);
@@ -905,10 +1166,16 @@ test('work in progress has one row per running goal with its stage, who works on
   };
   const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
   assert.deepEqual(row('r1'),{ticket:'#8',stage:'Developer working',who:'Developer · claude-haiku-5-5',since:at(5.5),spend:'$0.42'});
-  assert.deepEqual(row('r2'),{ticket:'#17',stage:'Developer repairing (round 1)',who:'Developer',since:at(3.8),spend:'$1.50+'});
+  assert.deepEqual(row('r2'),{ticket:'#17',stage:'Developer repairing (repair 1)',who:'Developer',since:at(3.8),spend:'$1.50+'});
   // m1 has several tickets and one live: the row names the goal, the ticket goes with its stage (#974).
   assert.deepEqual(row('m1'),{ticket:'Goal',stage:'#21 Check 2 of 3 running',who:'#21 Runner',since:at(1.2),spend:'None recorded'});
   assert.equal(row('w1').who,'Nobody: it waits');
+  // `crucible status` says the same words, so a chat can tell the owner what the page says (portal fault 425).
+  const lines = pageLines(snapshot,now), waits = rows.find(item=>item.id==='w1')!;
+  assert.deepEqual(lines.r1,[{ticket:'#8',step:'Developer working',who:'Developer · claude-haiku-5-5',since:at(5.5)}]);
+  assert.deepEqual([lines.w1![0]!.step,lines.w1![0]!.who,lines.w1![0]!.since],[waits.currentStep,waits.who,waits.since]);
+  const [asked] = board.find(section=>section.id==='needs')!.rows;
+  assert.ok(asked?.wants&&lines[asked.goal!.id]!.some(line=>line.who==='You'&&line.waitsFor===asked.wants&&line.since===asked.updated));
   assert.match(row('w1').stage??'',/^Waiting for provider limit, resumes/);
   assert.equal(row('p1').who,'Orchestrator');
   assert.equal(spendShort(spent(0,{costStatus:'unknown',usageStatus:'unknown'})),'Unknown');
@@ -920,6 +1187,37 @@ test('work in progress has one row per running goal with its stage, who works on
   assert.deepEqual([wip!.id,wip!.ticket,wip!.currentStep,wip!.who],
     ['phone-run','Goal','#101 Fast check (clean checkout) running · #102 Verifier reviewing','#101 Runner · #102 Verifier']);
   assert.equal(wip!.outcome,undefined,'the row opens the whole goal');
+});
+
+test('while all work stands still, an open ticket says the same as its row, and its clock is stopped',()=>{
+  const goal = structuredClone(fixtureStates(now).busy!).running.find(item=>item.id==='r1')!, outcome = goal.outcomes[0]!, status = outcomeStatus(outcome);
+  const since = new Date(Date.parse(outcome.pipeline.find(step=>step.state==='current')!.at!)+60_000).toISOString();
+  const value = lastKnown(outcome,status);
+  assert.deepEqual([value.currentText,value.label,value.tone],['Last known: '+status.currentText,'Waiting','waiting']);
+  const lanes = pipelineLanes(outcome), still = stillLanes(lanes,since).flatMap(lane=>lane.steps), step = still.find(item=>item.current)!;
+  assert.deepEqual([step.marker,step.currentStatus,stepDuration(step,now),stepDuration(step,now+3600_000)],['waiting',undefined,'1 min','1 min']);
+  assert.ok(!still.some(item=>item.marker==='running'));
+  assert.ok(lanes.flatMap(lane=>lane.steps).some(item=>item.marker==='running'),'the snapshot itself is left as it was');
+  // What waits, or ended, reads as before.
+  const done = {...outcome,state:'delivered'}, delivered = outcomeStatus(done as never);
+  assert.equal(lastKnown(done,delivered),delivered);
+});
+
+test('while all work stands still, no row claims that somebody works, and rows that wait or are paused stay as they are',()=>{
+  const snapshot = structuredClone(fixtureStates(now).busy!);
+  const rows = (view:DashboardView&{standstill?:boolean}) => new Map(nowBoard(view,projectBlocks(view,now),new Map(),now).find(section=>section.id==='running')!.rows
+    .map(row=>[row.id,[row.currentStep,row.who,row.chip.label,row.chip.tone]]));
+  const before = rows(snapshot), still = rows({...snapshot,standstill:true});
+  assert.deepEqual(still.get('r1'),['Last known: Developer working','Nobody: work stands still','Waiting','waiting']);
+  assert.deepEqual(still.get('m1'),['Last known: #21 Check 2 of 3 running','Nobody: work stands still','Waiting','waiting']);
+  assert.deepEqual(still.get('p1')!.slice(1),['Nobody: work stands still','Waiting','waiting']);
+  assert.deepEqual(still.get('w1'),before.get('w1'));
+  assert.deepEqual(rows({...snapshot,standstill:false}),before);
+  const paused = structuredClone(snapshot), goal = paused.running.find(item=>item.id==='r1')!;
+  Object.assign(goal,{state:'waiting',step:'Paused',actions:['resume','cancel']});
+  Object.assign(goal.outcomes[0]!,{state:'waiting',step:'Paused',phase:'paused'});
+  assert.deepEqual(rows({...paused,standstill:true}).get('r1'),rows(paused).get('r1'));
+  assert.equal(rows(paused).get('r1')![2],'Paused');
 });
 
 // The portal walk (#974) found a multi-ticket goal titled by one of its tickets on Now, and a settled plan waiting on
@@ -960,6 +1258,33 @@ test('a ticket listed under Needs you stays out of its goal\'s work-in-progress 
   assert.ok(wip.every(row=>!/owner's capture|Validated dataset/.test([row.title,row.currentStep].join(' '))),JSON.stringify(wip.map(row=>row.currentStep)));
 });
 
+test('running work keeps its row and its place when a later goal delivered the same ticket (portal fault 149)',()=>{
+  const view = structuredClone(fixtureStates(now)['phone-run']!), open = view.running.find(goal=>goal.id==='phone-run')!;
+  const outcome = open.outcomes[0]!, twin = structuredClone(open);
+  Object.assign(twin,{id:'twin',active:false,needsYou:false,state:'delivered',result:'delivered',startedAt:new Date(now-60_000).toISOString(),endedAt:new Date(now-30_000).toISOString()});
+  twin.outcomes = [{...outcome,state:'delivered',step:'Delivered',deliveredAt:twin.endedAt!}];
+  const line = projectBlocks(view,now)[0]!.line;
+  view.history = [twin,...view.history];
+  assert.ok(outcome.ticket?.url,'the fixture has a ticket');
+  const board = nowBoard(view,projectBlocks(view,now),new Map(),now), ids = (section:string) => board.find(item=>item.id===section)!.rows.map(row=>row.goal?.id);
+  assert.ok(ids('running').includes('phone-run'));
+  assert.ok(!ids('running').includes('twin'));
+  assert.equal(projectBlocks(view,now)[0]!.line,line,'the counts stay');
+  const entry = projectTickets(view,open.project).tickets.find(item=>item.outcome.ticket?.url===outcome.ticket!.url)!;
+  assert.equal(entry.goal!.id,'phone-run','the graph shows the run at work');
+});
+
+test('since you last looked lists every result, also No change and cancelled ones (portal fault 202)',async()=>{
+  const {sinceLastLooked} = await import('../tools/dashboard/view.js');
+  const view = {...structuredClone(fixtureStates(now).blocked!),at:new Date(now).toISOString()}, base = view.history.find(goal=>goal.result==='delivered')!;
+  const ended = (id:string,change:Partial<GoalView>) => ({...structuredClone(base),id,title:id,endedAt:new Date(now-60_000).toISOString(),...change});
+  view.history = [ended('same',{step:'Already satisfied'}),ended('off',{result:'cancelled',state:'stopped',step:'Cancelled'}),ended('done',{})];
+  view.running = [];view.needsYou = [];
+  const feed = sinceLastLooked(view,new Date(now-3_600_000).toISOString(),projectBlocks(view,now));
+  assert.deepEqual(feed.items.filter(item=>!item.row).map(item=>[item.goal,item.kind]).sort(),[['done','delivered'],['off','cancelled'],['same','unchanged']]);
+  assert.deepEqual([feed.counts.delivered,feed.counts.unchanged,feed.counts.cancelled],[1,1,1]);
+});
+
 test('since you last looked lists deliveries, failures and owner-authority decisions after this browser last looked (#980)',async()=>{
   const {sinceLastLooked}=await import('../tools/dashboard/view.js');
   const start=Date.UTC(2026,0,15,12),at=(minutes:number)=>new Date(start-minutes*60_000).toISOString();
@@ -989,12 +1314,41 @@ test('since you last looked lists deliveries, failures and owner-authority decis
   assert.equal(decided.text,'Run Developer again');
   assert.equal(decided.goal,'b1');
   assert.equal(feed.items[2]!.goal,'b1');
-  assert.deepEqual(feed.counts,{delivered:1,failed:1,decided:2});
+  assert.deepEqual(feed.counts,{delivered:1,unchanged:0,cancelled:0,ended:0,failed:1,said:0,decided:2});
+  // Portal faults 126, 137 and 171: what the owner said is no decision for them, a refused command decided nothing, and each row names its request.
+  view.superagent.log.unshift(row(9,1,{authority:'owner',action:'submit',result:'refused'}),row(8,2,{authority:'owner',event:'e1',decision:'Start delivery of the settled plan.',
+    reason:'The owner said: start the delivery as planned.'}),row(7,3,{authority:'owner',action:'discard',goal:'gone',result:'ok',decision:'Discarded “Add modulo” before it started. Nothing was built.'}));
+  view.superagent.events=[{event:{id:'e1',goal:'b1'}} as never];
+  const passed=sinceLastLooked(view,at(5),blocks);
+  assert.deepEqual(passed.items.map((item:{kind:string;title:string})=>[item.kind,item.title]),[['said','Add --format json to the report'],
+    ['cancelled','Discarded “Add modulo” before it started. Nothing was built.']]);
+  assert.equal(passed.items[1]!.said,true);
+  view.superagent.log.splice(0,3);
+  // Portal fault 305: a cancel that the owner gave in the chat counts at once, and as one act also when the request itself has ended.
+  view.superagent.log.unshift(row(9,2,{authority:'owner',action:'cancel',goal:'b1',result:'ok',decision:'Cancelled “Add --format json to the report”.'}));
+  const said=()=>{const {items,counts}=sinceLastLooked(view,at(5),blocks);return [items.map((item:{kind:string;said?:boolean})=>[item.kind,item.said]),counts.said,counts.cancelled];};
+  assert.deepEqual(said(),[[['cancelled',true]],0,1]);
+  const {needsYou,history}=view,ended=[...needsYou,...view.running].find(item=>item.id==='b1')!;
+  view.needsYou=needsYou.filter(item=>item!==ended);view.history=[{...ended,state:'stopped',result:'cancelled',endedAt:at(1)},...history];
+  assert.deepEqual(said(),[[['cancelled',true]],0,1]);
+  // A reason of its own makes it the superagent's decision, still in one line.
+  for(const reason of ['Nobody needs it any more.','The owner said nothing about this, so I chose to stop it.']){
+    view.superagent.log[0]!.reason=reason;
+    assert.deepEqual(said(),[[['cancelled',false]],0,1],reason);
+  }
+  view.superagent.log[0]!.reason='The owner said: cancel it.';
+  assert.deepEqual(said(),[[['cancelled',true]],0,1]);
+  view.superagent.log.shift();
+  assert.deepEqual(said(),[[['cancelled',undefined]],0,1],'cancelled in a terminal');
+  Object.assign(view,{needsYou,history});
   // A first look from this browser reads the last 24 hours; the newest look shows nothing new.
   const first=sinceLastLooked(view,undefined,blocks);
   assert.equal(first.first,true);
   assert.equal(first.counts.delivered,3);
   assert.deepEqual(sinceLastLooked(view,view.at,blocks).items,[]);
+  // Planning that failed stands right above this list, so the list cannot say that nothing failed.
+  const planning={...view,needsYou:[...view.needsYou,goal('p','ledger-lab',{state:'question',step:'Planning failed',since:at(5),outcomes:[]})]};
+  assert.deepEqual(sinceLastLooked(planning,at(8),[...blocks,{id:'ledger-lab'}]).items.map((item:{kind:string;text:string})=>[item.kind,item.text]),[['failed','Planning failed']]);
   // A project the page hides (?project=) leaves its goals out.
   assert.deepEqual(sinceLastLooked(view,at(120),[]).items.map((item:{kind:string})=>item.kind),['decided']);
 });
@@ -1010,6 +1364,20 @@ test('Needs you says no chat is connected only when superagent state was read',a
   assert.deepEqual(answerWhere(build,needChats(unread)),{chat:'unknown',text:'Answer in your superagent chat.'});
   assert.deepEqual(needChats(none),[]);
   assert.match((answerWhere(build,needChats(none)) as {text:string}).text,/^No superagent chat connected\. Connect one from your chat with crucible superagent connect/);
+  // One failed message does not disconnect a chat: the page still names it.
+  assert.equal((answerWhere(build,[{superagent:'scout',tool:'claude',session:'scout-chat',unreachable:true}]) as {text:string}).text,
+    'Answer in your superagent chat: Claude chat “scout-chat”. Crucible’s last message did not reach it, so write to it yourself.');
+  // A paused chat still holds the question: its name stays, with the command after which it takes the answer.
+  const said = (...chats:object[]) => (answerWhere(build,chats) as {text:string}).text;
+  const paused = {superagent:'scout',tool:'claude',session:'scout-chat',paused:true};
+  assert.equal(said(paused),'Answer in your superagent chat: Claude chat “scout-chat”. scout is paused, so it only takes your answer after crucible superagent resume scout.');
+  assert.equal(said({...paused,paused:'all'},{...paused,superagent:'helper',session:'helper-chat',paused:'all'}),
+    'Answer in your superagent chat: Claude chat “scout-chat” or Claude chat “helper-chat”. Crucible is paused, so your answer is only taken after crucible resume.');
+  // Portal fault 84: a chat without owner authority cannot pass on a ruling in the owner's own words.
+  const bound = {superagent:'scout',tool:'claude',session:'scout-chat',offeredOnly:'shop'};
+  assert.equal(said(bound),'Answer in your superagent chat: Claude chat “scout-chat”. It may only choose one of the answers listed here. '+
+    'To let it take an answer in your own words, first run this in your own terminal: crucible superagent permissions scout --grant owner --project shop.');
+  assert.doesNotMatch(said(bound,{...bound,superagent:'helper',session:'helper-chat',offeredOnly:undefined}),/only choose/);
   assert.match((answerWhere(build,[],['service','side','service']) as {text:string}).text,/^No superagent chat connected for service or side\. Connect one/);
   assert.deepEqual(answerWhere(build,[],['service'],true),{chat:'none',text:'No superagent chat connected for service.'});
 });
@@ -1026,6 +1394,11 @@ test('rows of projects with different superagent chats each say where they are a
   assert.deepEqual(answerPlaces([row('service'),row('side')]),{shared:{chats:[],projects:['service','side']},rows:[]});
   assert.deepEqual(answerPlaces([unread]),{shared:{chats:undefined,projects:[]},rows:[]});
   assert.deepEqual(answerPlaces([]),{rows:[]});
+  // A sign-in is settled at the computer: it sends nobody to a chat, and raises no alarm about one.
+  const signIn = {projectName:'day',goal:{id:'g',needsYou:true,needs:[{kind:'external-wait',id:'sign-in:codex',attention:true,noAnswer:true,summary:'Codex is signed out.',suggestions:[]}]}};
+  assert.equal(answerPlaces([signIn]).shared,undefined);
+  assert.deepEqual(answerPlaces([signIn,row('day','scout')]).shared,{chats:chats('scout'),projects:['day']});
+  assert.equal(ownerWaits({needsYou:[signIn.goal]} as never),false);
 });
 
 test('a phone on its side sees the whole project in low rows, with one short line per ticket that never runs into the next ticket (#1234)',()=>{
@@ -1052,4 +1425,85 @@ test('the Fit view of an upright phone uses as many columns as show the project 
   assert.equal(new Set(tall.blocks.map(block=>block.x)).size,1);
   assert.ok(new Set(whole.blocks.map(block=>block.x)).size>1);
   assert.ok(fit.height*fit.scale.all<=stage.height&&fit.width*fit.scale.all<=stage.width);
+});
+
+test('a work item with a request in planning is listed once on Now, and one without a request has no empty step (#1234)',()=>{
+  const snapshot = structuredClone(fixtureStates(now).question!);
+  const goal = [...snapshot.needsYou,...snapshot.running].find(item=>!item.outcomes.length&&item.needsYou)!;
+  const issue = (id:number)=>({identity:'item-'+id,label:'AB#'+id,url:'https://dev.azure.com/example/items/'+id,title:'Item '+id,dependencies:[]});
+  const {dependencies:_,...link} = issue(7);
+  goal.tickets = [{...link,requested:true}];
+  const board = nowBoard(snapshot,projectBlocks(snapshot,now),new Map([[goal.project,{issues:[issue(7),issue(8)]}]]),now);
+  const rows = (id:string)=>board.find(section=>section.id===id)!.rows;
+  assert.ok(rows('needs').some(row=>row.goal?.id===goal.id));
+  const queued = rows('queued').filter(row=>row.id.startsWith('tracker/'));
+  assert.deepEqual(queued.map(row=>[row.ticket,row.role]),[['AB#8','']]);
+});
+
+test('a list caption names today and yesterday, and gives the date of an earlier day (#1234)',()=>{
+  const now = new Date(2026,11,26,9,0).getTime();
+  assert.deepEqual([new Date(2026,11,26,0,5),new Date(2026,11,25,23,55),new Date(2026,11,9,12),new Date(2025,11,31,12)].map(day=>dayName(day.toISOString(),now)),
+    ['Today','Yesterday','9 December','31 December 2025']);
+  assert.equal(dayName(undefined,now),'No date');
+});
+
+test('a recent decision says what, on which question, by whom and why, and never guesses a question (#1234)',()=>{
+  const row={id:1,time:'2026-12-26T07:00:00.000Z',superagent:'lookout',event:'e',action:'answer',decision:'Use JSON.',reason:'The API reads JSON.',result:'handled',goal:'g'} as SuperagentAction;
+  const events=[{event:{id:'e',goal:'g',project:'p',reason:'A ticket needs an owner decision.'}}] as unknown as NonNullable<Parameters<typeof decisionStory>[1]>['events'];
+  const goal=(extra:object)=>({history:[{id:'g',project:'p',title:'Reports',outcomes:[],...extra}]}) as unknown as DashboardView;
+  const lines=(...args:Parameters<typeof decisionStory>)=>Object.fromEntries(decisionStory(...args).lines);
+  const talk=(...answers:string[])=>goal({conversation:answers.flatMap(text=>[{role:'assistant',text:'JSON or CSV?'},{role:'user',text}])});
+  assert.deepEqual(lines(row,{events,view:talk('Use JSON.')}),{'What was decided':'Use JSON.','The question':'JSON or CSV?',
+    'Decided by':'Your superagent lookout',Why:'The API reads JSON.','How it ended':'Done.'});
+  // Other words, the same words twice, or a ticket's answer: the question is not known, so what the event says stands there.
+  for(const [entry,view] of [[row,talk('Use JSON. And blue.')],[row,talk('Use JSON.','Use JSON.')],[{...row,outcome:'a'},talk('Use JSON.')],[row,goal({})]] as const){
+    const said=lines(entry,{events,view});
+    assert.deepEqual([said['The question'],said['What it was about']],[undefined,'A ticket needs an owner decision.']);
+  }
+  assert.deepEqual([decisionStory(row,{events,view:goal({})}).about,decisionStory(row).about],['Reports · p','']);
+  // The row that a command under owner authority leaves.
+  for(const [reason,about] of [['Project shop','shop'],['Project (all projects)','(all projects)'],['Projects a, b','a, b']] as const){
+    const command=decisionStory({...row,event:null,goal:undefined,action:'cancel',decision:'As owner',reason,result:'requested',authority:'owner'});
+    assert.deepEqual([command.title,command.about,command.href],['Asked to cancel work',about,undefined]);
+    assert.deepEqual(command.lines,[['Decided by','Your superagent lookout, with your authority'],['How it ended','It was asked for. This entry does not hold how it ended.']]);
+  }
+  // The owner decided: the superagent's reason opens with their words, or the answer carries their decisions (portal fault 51).
+  for(const reason of ['Owner replied proceed in the scout chat','The owner said: "Use JSON."'])
+    assert.equal(lines({...row,reason})['Decided by'],'You. Your superagent lookout passed it on.');
+  assert.equal(lines({...row,decision:"The owner's own decisions for this round, relayed by superagent lookout:\n\nQ1: JSON"})['Decided by'],'You. Your superagent lookout passed it on.');
+  for(const reason of ['The owner did not reply, so the default stands.','The owner asked for JSON in the request.'])
+    assert.equal(lines({...row,reason})['Decided by'],'Your superagent lookout');
+  // A claim's name is not a reason (portal fault 50).
+  assert.equal(lines({...row,action:'release claim',reason:'lookout'}).Why,undefined);
+  const refused=decisionStory({...row,action:'superagent claim',decision:null,reason:'Missing permission.',result:'refused'});
+  assert.equal(refused.title,'Tried to take an event on');
+  assert.equal(Object.fromEntries(refused.lines)['What went wrong'],'Missing permission.');
+});
+
+test('every command that changes something has its own words among the recent decisions (#1234)',()=>{
+  const row={id:1,time:'2026-12-26T07:00:00.000Z',superagent:'lookout',event:null,decision:null,reason:null,result:'ok'};
+  // Reads, and work on this computer that only the owner's terminal does.
+  const plain=/^(status|conversation|tray|uninstall|(setup|env|remote-run|watch) .*|schedule list|superagent (brief|log|list|heartbeat|install|limits|reset-session|remove))$/;
+  for(const action of Object.keys(commandAuthority).filter(name=>!plain.test(name)))
+    assert.doesNotMatch(decisionStory({...row,action}).title,/^Ran the command “/,action);
+  assert.equal(decisionStory({...row,action:'uninstall'}).title,'Ran the command “uninstall”');
+});
+
+test('a listener says only what it hears and how it stands (#1234)',()=>{
+  const say=(entry:object)=>Object.fromEntries(listenerStory({name:'ear',events:['needs-owner','stalled','banner','idle'],method:'superagent',paused:false,...entry} as unknown as Parameters<typeof listenerStory>[0]));
+  assert.match(say({reach:{state:'listening'}})['Listens to']!,/^All projects\. It hears when a ticket needs a decision or stands still, Crucible has a warning and Crucible has no work left\.$/);
+  // A warning belongs to no project, so a listener for one project never gets it.
+  assert.equal(say({project:'shop',reach:{state:'listening'}})['Listens to'],'Everything in shop. It hears when a ticket needs a decision or stands still.');
+  assert.equal(say({method:'command',reach:{state:'registered'}}).Now,'Crucible runs it as soon as something happens.');
+  assert.match(say({method:'webhook',reach:{state:'registered'}}).Now!,/hears nothing/);
+  assert.match(say({reach:{state:'chat-unreachable',reachable:true}}).Now!,/still arrive another way/);
+});
+
+test('an event names its request, what is asked and its warning (portal faults 53 and 164)',()=>{
+  const event={id:'e',time:'2026-12-26T07:00:00.000Z',kind:'needs-owner' as const,project:'p',goal:'g',ticket:null,reason:'An Orchestrator planning reply is needed.'};
+  const view={needsYou:[{id:'g',project:'p',projectName:'Shop',title:'Add subtract',outcomes:[],needs:[{kind:'question',question:'Which sign?',summary:'A question',suggestions:[]}]}]} as unknown as DashboardView;
+  assert.deepEqual(eventStory({event,status:'pending'},view),{name:'Add subtract',project:'Shop',href:'#detail=g',asked:'Which sign?',text:event.reason});
+  assert.equal(eventStory({event,status:'handled'},view).asked,'','a handled event was about an earlier question');
+  assert.equal(eventStory({event,status:'pending'}).name,undefined);
+  assert.equal(eventStory({event:{...event,kind:'banner',goal:null,reason:'The dashboard raised a warning.',detail:'The disk is almost full.'},status:'pending'},view).text,'The disk is almost full.');
 });

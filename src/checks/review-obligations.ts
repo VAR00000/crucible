@@ -9,17 +9,18 @@ import {securitySignalKinds,deployments} from '../contracts/review.ts';
 export {securitySignalKinds} from '../contracts/review.ts';
 
 const text=(value:unknown)=>typeof value==='string'&&!!value.trim();
-const shape='security needs {signals:[{kind,where}],deployment,review,reason}: kind is untrusted-input, secrets, outbound-network or outside-writes; deployment public, private or local; review required or not-required with the reason';
+export const securityShape='A settled brief needs brief.security. security needs {signals:[{kind,where}],deployment,review,reason}: kind is untrusted-input, secrets, outbound-network or outside-writes; deployment public, private or local; review required or not-required with the reason. '+
+  'Copy this and change what is not true here: "security":{"signals":[],"deployment":"private","review":"not-required","reason":"No outside input, secrets, network or outside writes"}. A signal reads {"kind":"untrusted-input","where":"src/form.ts"}';
 
 export function validSecurity(value:unknown):SecurityReview|undefined{
   if(value===undefined||value===null)return;
   const item=value as Record<string,unknown>;
   if(!item||typeof item!=='object'||Array.isArray(item)||Object.keys(item).some(key=>!['signals','deployment','review','reason'].includes(key))
     ||!Array.isArray(item.signals)||!deployments.includes(item.deployment as never)||!['required','not-required'].includes(item.review as string)||!text(item.reason))
-    throw Error(shape);
+    throw Error(securityShape);
   const signals=item.signals.map(signal=>{
     const {kind,where}=(signal??{}) as Record<string,unknown>;
-    if(!securitySignalKinds.includes(kind as never)||!text(where)||Object.keys(signal).some(key=>key!=='kind'&&key!=='where'))throw Error(shape);
+    if(!securitySignalKinds.includes(kind as never)||!text(where)||Object.keys(signal).some(key=>key!=='kind'&&key!=='where'))throw Error(securityShape);
     return {kind:kind as SecuritySignalKind,where:(where as string).trim()};
   });
   return {signals,deployment:item.deployment as SecurityReview['deployment'],review:item.review as SecurityReview['review'],reason:(item.reason as string).trim()};

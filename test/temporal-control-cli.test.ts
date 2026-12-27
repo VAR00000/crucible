@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {test} from 'node:test';
-import {Connection,WorkflowClient} from '@temporalio/client';
+import {ApplicationFailure} from '@temporalio/common';
+import {Connection,WorkflowClient,WorkflowNotFoundError,WorkflowUpdateFailedError} from '@temporalio/client';
 import {FactoryStore} from '../src/store.ts';
 import {controlRoutedAssignment,routedAssignmentStatus} from '../src/work/temporal-assignment-status.ts';
 
@@ -109,6 +110,39 @@ test('CLI status gives the selected outcome revision accepted by amend, pause an
     assert.equal(accepted.status,0,accepted.stderr);
     assert.equal(JSON.parse(accepted.stdout).controlRevision,index+9);
   }
+});
+
+test('a control that reaches a goal which has just ended says so in plain words',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'crucible-late-control-'));
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  t.after(()=>{store.close();rmSync(root,{recursive:true,force:true});});
+  execFileSync('git',['init','-q','-b','main'],{cwd:root,windowsHide:true});
+  store.registerProject({id:'fixture',repo:root,target:'main',checks:[]});
+  store.fenceDrainedRepository(root,'fixture');
+  store.selectTemporalRoute(root,'fixture');
+  const intake=store.createIntake('fixture','Control the goal');
+  const admission={workflowId:'goal',runId:'goal-run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0,workflowType:'goalWorkflow' as const};
+  store.updateIntake(intake.id,intake.revision,{temporalAdmission:admission});
+  let status='RUNNING',ends='COMPLETED',result:unknown=[{key:'a',status:'Delivered'}];
+  const late=()=>new WorkflowNotFoundError('workflow execution already completed','goal','goal-run');
+  let failure:Error=late();
+  const client={options:{namespace:'default'},getHandle:()=>({
+    describe:async()=>({...admission,type:'goalWorkflow',memo:{assignmentFingerprint:'fixture'},status:{name:status}}),
+    result:async()=>result,startUpdate:async()=>{status=ends;throw failure;},
+  })} as unknown as WorkflowClient;
+  const send=(command:Parameters<typeof controlRoutedAssignment>[3])=>{status='RUNNING';return controlRoutedAssignment(client,store,intake.id,command);};
+  const control={updateId:'late',expectedRevision:0};
+  await assert.rejects(send({kind:'pause',...control}),{message:'This work has been delivered, so there is nothing left to pause. Nothing was changed. For more work, send a new request.'});
+  await assert.rejects(send({kind:'resume',...control}),/has been delivered, so there is nothing left to resume/);
+  result={outcomes:[{key:'a',status:'Blocked'}]};
+  await assert.rejects(send({kind:'amend',instruction:'x',...control}),/has already ended, so there is nothing left to change/);
+  ends='CANCELLED';
+  await assert.rejects(send({kind:'pause',...control}),/was cancelled, so there is nothing left to pause/);
+  failure=new WorkflowUpdateFailedError('Workflow Update failed',ApplicationFailure.nonRetryable('closed','AcceptedUpdateCompletedWorkflow'));
+  await assert.rejects(send({kind:'pause',...control}),/was cancelled, so there is nothing left to pause/);
+  // A goal that still runs keeps the reason of its failure.
+  ends='RUNNING';failure=late();
+  await assert.rejects(send({kind:'pause',...control}),/already completed/);
 });
 
 test('outcome control retries keep their parent identity through dispatch and bind child updates to the exact run',async t=>{

@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +11,7 @@ import { Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { notifySlotChange, waitForActivityAdmission, waitForGoalAdmission, waitForSlotChange } from '../src/temporal/goal-admission.ts';
 import { acquireGoalSlot } from '../src/temporal/goal-preparation.ts';
 import { acquireSourceSlot, releaseSourceSlot } from '../src/temporal/source-slots.mjs';
+import { CostLedger, costLedgerFile, normalizedCostState } from '../src/checks/cost-budget.ts';
 import { GitDelivery } from '../src/project/git.ts';
 
 test('six hours of machine pressure stays inside one activity with bounded retries', async () => {
@@ -103,8 +104,8 @@ test('a stale heartbeat cannot release a retry’s grant', async t => {
   assert.equal(await second.acquire('2'), true);
 });
 
-function goalManifest(project: {repo:string}) {
-  const path = join(project.repo, 'goal.json'), bytes = JSON.stringify({ project });
+function goalManifest(project: {repo:string}, route?: object) {
+  const path = join(project.repo, 'goal.json'), bytes = JSON.stringify({ project, route });
   writeFileSync(path, bytes);
   return { path, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
@@ -264,6 +265,44 @@ test('a held outcome with a slash in its key gives up capacity', async t => {
     return { needs: { kind: 'decision' } };
   })(), true);
   assert.deepEqual(queries, [`${held.workflowId}/outcome/${key}`]);
+});
+
+test('a ticket that waits for a budget gives up its place to another request until it is re-checked', async t => {
+  const { project, slot } = await goalSlots(t);
+  const key = 'api/ui', held = slot('goal/group/held', key), next = slot('goal/group/next'), later = slot('goal/group/later');
+  const route = { admission: 'temporal' as const, attempt: '1', state: join(project.repo, 'factory.sqlite') };
+  const manifest = goalManifest(project, route), runs = [held, next, later];
+  using database = new DatabaseSync(join(project.repo, '.git', 'herdr-factory-owner.sqlite'));
+  database.exec('CREATE TABLE ownership (id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL)');
+  database.prepare('INSERT INTO ownership VALUES (1,?)').run(JSON.stringify(route));
+  const acquire = (item: typeof held) => goalActivity(manifest, item, (workflowId, runId) =>
+    runs.some(run => isRun(run, workflowId, runId)) ? 'RUNNING' : 'TERMINATED');
+  assert.equal(await acquire(held)(), true);
+  await assert.rejects(acquire(next)(), { message: 'Waiting for admission' });
+
+  const state = realpathSync.native(project.repo), policy = { goal: { tokens: 10 } };
+  const scope = { state: normalizedCostState(state), project: 'test', repository: state, goal: 'held', ticket: key, role: 'developer' as const };
+  const ledger = new CostLedger(costLedgerFile(state));
+  t.after(() => ledger.close());
+  ledger.admit('spent', scope, 'claude', policy);
+  ledger.observe('spent', [{ input: 8, output: 4, cached: 0, cacheCreation: 0 }], policy);
+  // The turn that the budget stops can belong to a child of the ticket's workflow.
+  const wake = { workflowId: `${held.workflowId}/outcome/${key}/attempt/1`, runId: randomUUID(), invocationId: 'turn' };
+  assert.equal(ledger.admit('turn', scope, 'claude', policy, undefined, true, wake).admitted, false);
+  const sibling = { ...held, owner: `${held.workflowId}/${held.runId}/sibling` };
+  await assert.rejects(acquire(sibling)(), { message: 'Waiting for admission' }, 'the same budget stop would hold its sibling too');
+  database.exec('CREATE TABLE IF NOT EXISTS dispatch_slots (owner TEXT PRIMARY KEY,kind TEXT NOT NULL,ticket TEXT NOT NULL,at INTEGER NOT NULL)');
+  database.prepare("INSERT INTO dispatch_slots VALUES ('check','local',?,1)").run(`${held.workflowId}/outcome/${key}`);
+  await assert.rejects(acquire(next)(), { message: 'Waiting for admission' }, 'its checks still run');
+  database.exec('DELETE FROM dispatch_slots');
+  assert.equal(await acquire(next)(), true, 'another request starts while the first waits for its budget, also when a sibling of the first queued before it');
+
+  await releaseSourceSlot(project, route, next.owner);
+  ledger.recheckHolds(scope.state, scope.goal, key);
+  await assert.rejects(acquire(later)(), { message: 'Waiting for admission' }, 'a re-checked ticket counts again');
+  await releaseSourceSlot(project, route, held.owner);
+  await assert.rejects(acquire(later)(), { message: 'Waiting for admission' }, 'the sibling queued first');
+  assert.equal(await acquire(sibling)(), true);
 });
 
 test('migration clears legacy grants and waiters before admitting a fresh goal at concurrency one', async t => {

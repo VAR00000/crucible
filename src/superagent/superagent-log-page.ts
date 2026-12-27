@@ -4,9 +4,11 @@
  */
 import type {SuperagentAction} from './superagent-queue.ts';
 
+/** Taking an event on and giving it back is bookkeeping, not a decision. */
+const bookkeeping:ReadonlySet<string>=new Set(['claim','release claim','renew claim','override claim']);
 /** Read-only actions: the default view leaves them out, except when they were refused. */
 export const readOnlyActions:ReadonlySet<string>=new Set(['list','list schedules','heartbeat','status','watch','watch list','watch wait','watch ack','log','brief','show','notes']);
-export const readOnlyAction=(row:Pick<SuperagentAction,'action'|'result'>)=>readOnlyActions.has(row.action)&&row.result!=='refused';
+export const readOnlyAction=(row:Pick<SuperagentAction,'action'|'result'>)=>(readOnlyActions.has(row.action)||bookkeeping.has(row.action))&&row.result!=='refused';
 /** The newest rows every poll carries, for the events' outcomes and for decision links. */
 export const logWindow=50;
 export const logPageSize=20,logPageMax=100;
@@ -62,6 +64,8 @@ export function windowLog<T extends {log:SuperagentAction[]}>(snapshot:T|undefin
     // Read-only calls (status, watch wait) are contact, not actions: the panel's last-contact time covers them.
     if(readOnlyAction(row))continue;
     const rows=recentActions[row.superagent]??=[];
+    // An answer leaves one row when it is sent and one with how it ended: the newer one tells both.
+    if(row.result==='submitted'&&row.event&&rows.some(newer=>newer.event===row.event&&newer.action===row.action))continue;
     if(rows.length<recentActionCount)rows.push(row);
   }
   return {...snapshot,log:snapshot.log.slice(0,logWindow),logTotal:snapshot.log.length,logHead:snapshot.log[0]?.id??null,outcomes,recentActions};

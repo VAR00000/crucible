@@ -2,7 +2,7 @@
 // Computed when the page asks, never stored. No I/O: dashboard.ts reads the ledger and passes the snapshot. Period boundaries are
 // inclusive UTC dates.
 import type {DashboardView,GoalView,OutcomeView} from './dashboard-model.ts';
-import type {CostLedger} from '../checks/cost-budget.ts';
+import {inputIncludesCache,type CostLedger} from '../checks/cost-budget.ts';
 import type {UsageReportSettings} from '../checks/usage-report.ts';
 
 export type UsageRow=ReturnType<CostLedger['usagePage']>['rows'][number];
@@ -12,7 +12,7 @@ export type Dates=[first:string,last:string];
 interface Ticket {goal:Pick<GoalView,'id'|'project'|'title'>; outcome:OutcomeView}
 /** A recorded row with what its ticket tells about it. `minutes` is the row's part of its run's time, so it adds up like tokens. */
 interface Row extends UsageRow {size:string; status:string; outcome:string; verdict?:Review; key:string; minutes:number|null; spans:Span[]|null}
-interface Delivery {key:string; goal:string; project:string; ticket:string; title:string; size:string; at:string; developer:string; verifier:string;
+interface Delivery {key:string; goal:string; project:string; ticket:string; title:string; size:string; status:string; at:string; developer:string; verifier:string;
   /** It began before the first recorded day, so a part of its use is missing. */ cut:boolean;
   /** What its biggest run read. */ largest:number|null;
   repairs:number; first:boolean|null; verified:boolean|null; tokens:number|null; usd:number|null;
@@ -38,8 +38,10 @@ const ratio=(value:number|null,count:number)=>count&&value!=null?value/count:nul
 const known=(value:number|null|undefined):value is number=>Number.isFinite(value);
 const ticketKey=(row:{project:string;goal:string;ticket?:string})=>JSON.stringify([row.project,row.goal,row.ticket??null]);
 const valueOf=(row:Row,key:Filter)=>String(row[key]??'Unknown');
+/** The nearest rank, except for the median of an even number of values: that is the average of the two in the middle. */
 export function quantile(values:(number|null)[],p=.5):number|null {
-  const sorted=values.filter(known).sort((a,b)=>a-b);
+  const sorted=values.filter(known).sort((a,b)=>a-b),half=sorted.length/2;
+  if(p===.5&&half&&Number.isInteger(half))return (sorted[half-1]!+sorted[half]!)/2;
   return sorted[Math.ceil(p*sorted.length)-1]??null;
 }
 /** Null when nothing has a value, so nothing recorded never reads as zero. */
@@ -103,7 +105,10 @@ function verdictOf(row:UsageRow,reviews:Review[],attempts:UsageRow[]=[]):Review|
   })?undefined:verdict;
 }
 const outcomeOf=(row:UsageRow,verdict?:Review)=>row.running?'Running':row.interrupted?'Interrupted':verdict?(verdict.pass?'Accepted':'Rejected'):row.finishedAt?'Completed':'Unknown';
-const statusOf=(outcome?:OutcomeView)=>outcome?outcome.state[0]!.toUpperCase()+outcome.state.slice(1):'Unknown';
+/** The word every other page shows for a ticket: `queueRow` of the page's own display rules. */
+export type StatusWord=(goal:GoalView,outcome:OutcomeView)=>string;
+/** Every word for a ticket that ended without a delivery. */
+const stops=new Set(['Stopped','Cancelled','Failed','Timed out','Terminated']);
 const deliveredTicket=(outcome:OutcomeView)=>outcome.state==='delivered'&&!!outcome.deliveredAt&&outcome.step!=='Superseded'&&outcome.step!=='Already satisfied'&&!outcome.handLandingNotice;
 
 function totals(rows:Row[]) {
@@ -137,11 +142,15 @@ function ticketTime(outcome:OutcomeView,rows:Row[],now:number) {
 const ownSteps=(outcome:OutcomeView)=>(outcome.pipeline??[]).filter(step=>step.at&&step.end&&(step.owner||/check|test|^CI\b/i.test(step.name)));
 
 /** Join recorded usage with every ticket this installation knows, earlier runs of the same issue included. Done once for each read. */
-export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'needsYou'|'history'>,now:number) {
-  const tickets=new Map<string,Ticket>(),goals=new Map<string,GoalView>();
+export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'needsYou'|'history'>,now:number,statusWord:StatusWord) {
+  const tickets=new Map<string,Ticket>(),goals=new Map<string,GoalView>(),statuses=new Map<string,string>();
   for(const goal of [...view.running,...view.needsYou,...view.history])if(!goal.draft&&!goals.has(goal.id)){
     goals.set(goal.id,goal);
-    for(const outcome of goal.outcomes??[])tickets.set(ticketKey({project:goal.project,goal:goal.id,ticket:outcome.key}),{goal,outcome});
+    for(const outcome of goal.outcomes??[]){
+      const key=ticketKey({project:goal.project,goal:goal.id,ticket:outcome.key});
+      tickets.set(key,{goal,outcome});
+      statuses.set(key,statusWord(goal,outcome));
+    }
   }
   const attempts=Map.groupBy(data.filter(row=>row.role==='verifier'&&row.ticket&&!row.parallel&&!row.interrupted&&row.startedAt),row=>ticketKey(row));
   const slices=Map.groupBy(data,row=>row.invocation+' '+row.day);
@@ -151,7 +160,7 @@ export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'
     const again=row.activity==='Verification'&&Date.parse(reviews[0]?.end??'')<=Date.parse(row.startedAt??'');
     // Models that worked in one run share its time by their tokens, so that a chart by model does not count it twice.
     const slice=slices.get(row.invocation+' '+row.day)!,used=slice.reduce((total,part)=>total+(part.tokens??0),0);
-    return {...row,key,activity:again?'Re-verification':row.activity,size:row.ticket?outcome?.plannedSize??'Unknown':'Shared',status:row.ticket?statusOf(outcome):'Shared',
+    return {...row,key,activity:again?'Re-verification':row.activity,size:row.ticket?outcome?.plannedSize??'Unknown':'Shared',status:row.ticket?statuses.get(key)??'Unknown':'Shared',
       outcome:outcomeOf(row,verdict),verdict,spans,minutes:spans?lasted(spans)*(used?(row.tokens??0)/used:1/slice.length):null};
   });
   const lifetime=Map.groupBy(rows,row=>row.key),history:Delivery[]=[];
@@ -161,7 +170,7 @@ export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'
     if(!deliveredTicket(outcome)||Date.parse(outcome.deliveredAt!)<began)continue;
     const cut=Date.parse(outcome.dispatchedAt??'')<began,runs=lifetime.get(key)??[],direct=totals(runs),review=reviewsOf(outcome)[0];
     const models=(role:string)=>unique(runs.filter(row=>row.role===role).map(row=>row.model)).sort().join(' + ')||'Unknown';
-    history.push({key,cut,goal:goal.id,project:goal.project,ticket:outcome.key,title:outcome.title,size:outcome.plannedSize??'Unknown',at:outcome.deliveredAt!,
+    history.push({key,cut,goal:goal.id,project:goal.project,ticket:outcome.key,title:outcome.title,size:outcome.plannedSize??'Unknown',status:statuses.get(key)!,at:outcome.deliveredAt!,
       developer:models('developer'),verifier:models('verifier'),repairs:outcome.rounds,first:review?!!review.pass&&outcome.rounds===0:null,verified:review?!!review.pass:null,
       tokens:cut||direct.partial.tokens?null:direct.tokens,usd:cut||direct.partial.usd?null:direct.usd,largest:cut?null:largestInput(runs),...ticketTime(outcome,runs,now),...(cut?{agent:null,waiting:null}:{})});
   }
@@ -190,7 +199,7 @@ export function usageSelection({rows:all,tickets,lifetime,history}:Prepared,[fir
   const rows=selected.filter(row=>row.day>=first&&row.day<=last&&!(until<DAY&&Date.parse(row.startedAt??'')>end));
   const included=Map.groupBy(selected,row=>row.key),narrowed=wanted.length>0;
   // A delivery without any recorded run is kept only when its own facts answer every filter.
-  const facts=(ticket:Delivery):Partial<Record<Filter,string>>=>({project:ticket.project,goal:ticket.goal,ticket:ticket.ticket,size:ticket.size,status:'Delivered'});
+  const facts=(ticket:Delivery):Partial<Record<Filter,string>>=>({project:ticket.project,goal:ticket.goal,ticket:ticket.ticket,size:ticket.size,status:ticket.status});
   const delivered=history.filter(ticket=>Date.parse(ticket.at)>=Date.parse(first)&&Date.parse(ticket.at)<end&&
     (!narrowed||included.has(ticket.key)||!lifetime.has(ticket.key)&&wanted.every(([key,value])=>facts(ticket)[key]===value))).map(ticket=>{
     // The direct use counts the runs the filters leave. What a ticket is compared with stays whole.
@@ -218,10 +227,10 @@ export function previousUsage(prepared:Prepared,[first,last]:Dates,filters:Usage
   return usageSelection(prepared,dates,filters,last===iso(prepared.now)?prepared.now%DAY:DAY);
 }
 
-/** Equal steps over a period, up to now: hours of one day, quarters of up to seven days while every row says when it began, else days. */
+/** Equal steps over a period, up to now: hours of one day, quarters of up to three days while every row says when it began, else days. */
 export function usageSlots(rows:Pick<Row,'day'|'startedAt'>[],[first,last]:Dates,now=Infinity,most=42) {
   const start=Date.parse(first<'0002'?rows.reduce((a,row)=>row.day<a?row.day:a,last):first),end=Date.parse(last)+DAY,days=(end-start)/DAY;
-  const placed=days<=7&&rows.every(row=>row.startedAt?.slice(0,10)===row.day);
+  const placed=days<=3&&rows.every(row=>row.startedAt?.slice(0,10)===row.day);
   const step=placed?(days===1?DAY/24:DAY/4):Math.ceil(days/most)*DAY,count=Math.max(1,Math.ceil((Math.min(end,now)-start)/step));
   return {start,end,step,count,at:(row:Pick<Row,'day'|'startedAt'>)=>Math.floor(((placed?Date.parse(row.startedAt!):Date.parse(row.day))-start)/step)};
 }
@@ -233,19 +242,20 @@ function split<T>(count:number,items:T[],at:(item:T)=>number):T[][] {
 
 /** Signals worth a look, each with its evidence. They say what was used, never what could be saved. */
 export function usageSignals(prepared:Prepared,rows:Row[],{comparisonDays,minimumSamples,outlierMultiple,verificationShare}:Omit<UsageReportSettings,'historyDays'>) {
-  const signals:({title:string;evidence:string;tokens:number|null}&ReturnType<typeof placeOf>)[]=[];
+  const signals:({title:string;evidence:string;tokens:number|null;partial:boolean}&ReturnType<typeof placeOf>)[]=[];
   const records=new Map(prepared.history.map(ticket=>[ticket.key,ticket])),cohorts=Map.groupBy(prepared.history.map(ticket=>({...ticket,time:Date.parse(ticket.at)})),ticket=>JSON.stringify([ticket.project,ticket.size]));
   for(const [key,own] of Map.groupBy(rows.filter(row=>row.ticket),row=>row.key)){
     const outcome=prepared.tickets.get(key)?.outcome,total=totals(own),place=placeOf(prepared,key);
-    const add=(title:string,evidence:string,used=own)=>signals.push({title,evidence,...place,tokens:sum(used,row=>row.tokens)});
+    const add=(title:string,evidence:string,used=own)=>signals.push({title,evidence,...place,tokens:sum(used,row=>row.tokens),partial:totals(used).partial.tokens});
     const interrupted=own.filter(row=>row.interrupted),recovery=own.filter(row=>row.activity==='Recovery'),repairs=own.filter(row=>row.activity==='Repairs'),review=own.filter(row=>row.role==='verifier');
     const runs=(list:Row[],one:string)=>{const count=totals(list).runs;return count+' '+one+(count===1?'':'s');};
     if(interrupted.length)add('Interrupted run',runs(interrupted,'run')+' stopped before finishing.',interrupted);
     if(recovery.length)add('Recovery',runs(recovery,'retry or correction run')+' after a failed or unusable one.',recovery);
-    if(outcome?.repeated)add('Recurring finding','The same invariant was rejected in '+outcome.repeated.times+' reviews in a row: '+outcome.repeated.rule+'.',repairs.length?repairs:own);
+    if(outcome?.repeated)add('Recurring finding','The same rule was broken in '+outcome.repeated.times+' reviews in a row: '+outcome.repeated.rule+'.',repairs.length?repairs:own);
     else if(outcome?.recurringRepairCount)add('Recurring finding',outcome.recurringRepairCount+' repairs addressed a finding that came back.',repairs.length?repairs:own);
     else if(outcome&&outcome.rounds>1)add('Several repairs',outcome.rounds+' repair rounds. Compare their findings before drawing conclusions.',repairs.length?repairs:own);
-    if(outcome?.state==='stopped')add('Stopped without delivery','Its last step was '+outcome.step+'.');
+    // A report that is ready is what was asked for, so it is no stop.
+    if(outcome?.state==='stopped'&&outcome.step!=='Report ready')add('Stopped without delivery','Its last step was '+outcome.step+'.');
     if(!total.partial.tokens&&total.tokens&&own.some(row=>row.role==='developer')){
       const share=(sum(review,row=>row.tokens)??0)/total.tokens;
       if(share>verificationShare)add('High verification share','Verifiers used '+Math.round(100*share)+'% of these tokens, above '+Math.round(100*verificationShare)+'%.',review);
@@ -266,10 +276,17 @@ export function usageSignals(prepared:Prepared,rows:Row[],{comparisonDays,minimu
   }
   return signals.sort((a,b)=>(b.tokens??0)-(a.tokens??0));
 }
-/** What the biggest run read, cached or not. Codex counts cached reads inside its input. */
+/** What the biggest run read, cached or not. */
 function largestInput(rows:Row[]):number|null {
-  const read=rows.map(row=>row.input==null?null:row.input+(row.provider==='codex'?0:(row.cached??0)+(row.writes??0))).filter(known);
+  const read=rows.map(row=>row.input==null?null:row.input+(inputIncludesCache(row.provider)?0:(row.cached??0)+(row.writes??0))).filter(known);
   return read.length?read.reduce((a,b)=>Math.max(a,b)):null;
+}
+
+const reads=['fresh','writes','cached'] as const;
+/** How much of what agents read came from the cache. Requests that did not report it are left out of both sides. `none`: nothing was read. */
+function cacheUse(rows:Row[]) {
+  const part=(key:typeof reads[number])=>rows.length?sum(rows,row=>row.reads?.[key]):0,cached=part('cached'),all=sum(rows,row=>row.reads&&row.reads.cached+row.reads.writes+row.reads.fresh);
+  return {fresh:part('fresh'),writes:part('writes'),cached,share:ratio(cached,all??0),none:!rows.length||all===0,partial:rows.some(row=>row.running||!row.reads||row.reads.partial)};
 }
 
 /** Developer models, or Developer and Verifier pairs, over the deliveries of the period. */
@@ -284,14 +301,14 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
   const {dates,filters,metric,dimension,limit}=query,{now}=prepared,result=usageSelection(prepared,dates,filters),{rows,total,delivered}=result;
   const value=(list:Row[],key:Metric=metric)=>sum(list,row=>row[key]);
   /** Entries of a chart, the largest first. */
-  const entries=(key:Filter,list=rows)=>[...Map.groupBy(list,row=>valueOf(row,key))].map(([name,own])=>({name,value:value(own)})).sort((a,b)=>(b.value??0)-(a.value??0));
+  const entries=(key:Filter,list=rows)=>[...Map.groupBy(list,row=>valueOf(row,key))].map(([name,own])=>({name,value:value(own),partial:totals(own).partial[metric]})).sort((a,b)=>(b.value??0)-(a.value??0));
   const cut=<T>(list:T[])=>({rows:list.slice(0,limit),more:Math.max(0,list.length-limit)});
   const signals=query.tab==='Overview'||query.tab==='Optimization'?usageSignals(prepared,rows,settings):[];
 
   const cards=()=>{
     const prior=query.compare&&query.period!=='All time'?previousUsage(prepared,dates,filters):undefined,bins=usageSlots(rows,dates,now,14);
     const parts=split(bins.count,rows,bins.at),closed=split(bins.count,delivered,ticket=>Math.floor((Date.parse(ticket.at)-bins.start)/bins.step));
-    return {values:headline(result),...(prior?{prior:headline(prior)}:{}),firstKnown:result.firstKnown,lines:bins.count<2?[]:[parts.map(part=>value(part,'tokens')),parts.map(part=>value(part,'usd')),
+    return {values:headline(result),...(prior?{prior:headline(prior),priorPartial:prior.total.partial}:{}),firstKnown:result.firstKnown,lines:bins.count<2?[]:[parts.map(part=>value(part,'tokens')),parts.map(part=>value(part,'usd')),
       closed.map(list=>list.length),parts.map((part,index)=>ratio(value(part,'tokens'),closed[index]!.length)),
       closed.map(list=>ratio(list.filter(ticket=>ticket.first).length,list.length))]};
   };
@@ -299,31 +316,39 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
   const trend=()=>{
     const {at,...bins}=usageSlots(rows,dates,now);
     return {...bins,running:bins.start+bins.count*bins.step>now,
-      keys:entries(dimension).map(({name,value:amount})=>({name,value:amount,values:split(bins.count,rows.filter(row=>valueOf(row,dimension)===name),at)
-        .map(part=>part.length?value(part):0)}))};
+      keys:entries(dimension).map(key=>{
+        const parts=split(bins.count,rows.filter(row=>valueOf(row,dimension)===key.name),at);
+        return {...key,values:parts.map(part=>part.length?value(part):0),floors:parts.map(part=>totals(part).partial[metric])};
+      })};
+  };
+  /** What agents read over the same steps as the trend, and how much of it came from the cache. */
+  const cache=()=>{
+    const {at,...bins}=usageSlots(rows,dates,now),steps=split(bins.count,rows,at).map(cacheUse),all=cacheUse(rows);
+    return {...bins,running:bins.start+bins.count*bins.step>now,share:all.share,partial:all.partial,none:all.none,shares:steps.map(({share,partial,none})=>({share,partial,none})),
+      keys:reads.map(name=>({name,value:all[name],values:steps.map(step=>step[name])}))};
   };
   const projects=()=>[...Map.groupBy(rows,row=>row.project)].map(([id,own])=>{
     const all=totals(own),closed=delivered.filter(ticket=>ticket.project===id);
     return {id,...all,delivered:closed.length,effective:ratio(all.tokens,closed.length),first:ratio(closed.filter(ticket=>ticket.first).length,closed.filter(ticket=>ticket.first!=null).length)};
-  }).sort((a,b)=>(b.tokens??0)-(a.tokens??0));
+  }).sort((a,b)=>(b[metric]??0)-(a[metric]??0));
   /** Up to seven days by hour. Runs without a start time have no place here and are counted. */
   const hours=()=>{
     const timed=(row:Row)=>row.startedAt?.slice(0,10)===row.day,placed=rows.filter(timed),end=Date.parse(dates[1]);
     const first=Math.max(end-6*DAY,placed.reduce((a,row)=>Math.min(a,Date.parse(row.day)),end));
-    return {first,last:end,missing:totals(rows.filter(row=>!timed(row))).runs,cells:[...Map.groupBy(placed.filter(row=>Date.parse(row.day)>=first),row=>row.startedAt!.slice(0,13))]
-      .map(([hour,own])=>({hour,value:value(own)??0})).filter(cell=>cell.value)};
+    return {first,last:end,timed:!!placed.length,missing:totals(rows.filter(row=>!timed(row))).runs,cells:[...Map.groupBy(placed.filter(row=>Date.parse(row.day)>=first),row=>row.startedAt!.slice(0,13))]
+      .map(([hour,own])=>({hour,value:value(own)??0,partial:totals(own).partial[metric]})).filter(cell=>cell.value)};
   };
   /** Project to role to activity. Small projects share one stream, so it stays readable. */
   const flow=()=>{
     const all=entries('project').filter(entry=>entry.value).map(entry=>entry.name),kept=new Set(all.slice(0,all.length>7?6:7));
     return [...Map.groupBy(rows,row=>JSON.stringify([kept.has(row.project)?row.project:null,row.role,row.activity]))]
-      .map(([key,own])=>({path:JSON.parse(key) as [string|null,string,string],value:value(own)??0})).filter(entry=>entry.value);
+      .map(([key,own])=>({path:JSON.parse(key) as [string|null,string,string],value:value(own)??0,partial:totals(own).partial[metric]})).filter(entry=>entry.value);
   };
   /** One line for a goal, with its shared work beside the tokens, and one for each ticket below it when there are several. */
   const tickets=()=>{
     const line=(key:string,own:Row[],shared:Row[])=>{
       const found=prepared.tickets.get(key)?.outcome,{tokens,usd,partial}=totals(own),one=found&&prepared.lifetime.get(key);
-      return {...placeOf(prepared,key),size:own.find(row=>row.ticket)?.size??null,status:own.find(row=>row.ticket)?.status??null,tokens,usd,partial,shared:sum(shared,row=>row.tokens),
+      return {...placeOf(prepared,key),size:own.find(row=>row.ticket)?.size??null,status:own.find(row=>row.ticket)?.status??null,tokens,usd,partial,shared:sum(shared,row=>row.tokens),sharedPartial:totals(shared).partial.tokens,
         repairs:found?.rounds??null,elapsed:found?ticketTime(found,one??[],now).elapsed:null,last:own.reduce((a,row)=>(row.startedAt??row.day)>a?row.startedAt??row.day:a,'')};
     };
     const order=<T extends ReturnType<typeof line>>(list:T[])=>list.sort((a,b)=>{
@@ -343,7 +368,7 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
     partial:row.running||row.usageStatus!=='complete',outcome:row.outcome});
   const breakdown=()=>[...Map.groupBy(rows,row=>query.group==='ticket'?row.key:valueOf(row,query.group))].map(([key,own])=>({
     ...(query.group==='ticket'?placeOf(prepared,key):{name:key,...(query.group==='goal'?{title:prepared.goals.get(key)?.title}:{})}),...totals(own),
-    input:sum(own,row=>row.input),cached:sum(own,row=>row.cached),writes:sum(own,row=>row.writes),output:sum(own,row=>row.output)})).sort((a,b)=>(b.tokens??0)-(a.tokens??0));
+    input:sum(own,row=>row.input),cached:sum(own,row=>row.cached),writes:sum(own,row=>row.writes),output:sum(own,row=>row.output),from:(({share,partial,none})=>({share,partial,none}))(cacheUse(own))})).sort((a,b)=>(b.tokens??0)-(a.tokens??0));
   const efficiency=()=>{
     // Nothing to measure is zero; something that nobody measured is not.
     const used=(test:(row:Row)=>unknown)=>{
@@ -353,7 +378,7 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
     const review=used(row=>row.role==='verifier'),development=used(row=>row.role==='developer'),elapsed=delivered.map(ticket=>ticket.elapsed);
     const rank={count:(row:Compared)=>-row.count,first:(row:Compared)=>-(row.first??-1),tokens:(row:Compared)=>row.tokens??Infinity,repairs:(row:Compared)=>row.repairs??Infinity}[query.rank];
     const {direct,directCost,effective,effectiveCost,first,verified,repairs}=result;
-    return {direct,directCost,effective,effectiveCost,first,verified,repairs,stopped:used(row=>row.status==='Stopped'),interrupted:used(row=>row.interrupted),
+    return {direct,directCost,effective,effectiveCost,first,verified,repairs,stopped:used(row=>stops.has(row.status??'')),interrupted:used(row=>row.interrupted),
       median:quantile(elapsed),slowest:quantile(elapsed,.95),measured:result.measured,
       review:{share:ratio(review.tokens,development.tokens??0),partial:review.partial||development.partial,unknown:review.tokens==null||development.tokens==null},
       comparison:usageComparison(delivered,query.pairs).sort((a,b)=>rank(a)-rank(b)),few:settings.minimumSamples,
@@ -361,9 +386,9 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
       spent:(['elapsed','agent','tests','waiting','owner'] as const).map(name=>({name,value:quantile(delivered.map(ticket=>ticket[name]))}))};
   };
   const body={
-    Overview:()=>({cards:cards(),trend:trend(),ring:entries('role'),projects:projects(),activity:entries('activity'),hours:hours(),signals:signals.slice(0,3),flow:flow()}),
+    Overview:()=>({cards:cards(),trend:trend(),cache:cache(),ring:entries('role'),projects:projects(),activity:entries('activity'),hours:hours(),signals:signals.slice(0,3),flow:flow()}),
     Tickets:()=>({tickets:cut(tickets())}),
-    Agents:()=>({trend:trend(),ring:entries('role'),breakdown:cut(breakdown()),runs:cut([...rows].sort((a,b)=>(b.startedAt??b.day).localeCompare(a.startedAt??a.day)).map(run))}),
+    Agents:()=>({trend:trend(),cache:cache(),ring:entries('role'),breakdown:cut(breakdown()),runs:cut([...rows].sort((a,b)=>(b.startedAt??b.day).localeCompare(a.startedAt??a.day)).map(run))}),
     Efficiency:()=>({efficiency:efficiency()}),
     Optimization:()=>({signals:cut(signals),hours:hours()}),
   }[query.tab]();
@@ -390,7 +415,9 @@ export function usageAnalysis(prepared:Prepared,query:UsageQuery,settings:UsageR
 export function ticketUsage(prepared:Prepared,goalId:string,ticket?:string) {
   const outcomes=prepared.goals.get(goalId)?.outcomes??[],outcome=outcomes.length===1?outcomes[0]:outcomes.find(item=>item.key===ticket),{now}=prepared;
   const single=ticket??outcome?.key,mine=prepared.rows.filter(row=>row.goal===goalId),common=mine.filter(row=>!row.ticket),own=mine.filter(row=>row.ticket&&(!single||row.ticket===single));
-  const summary=(rows:Row[])=>{const all=totals(rows);return {...all,tokens:rows.length?all.tokens:0,usd:rows.length?all.usd:0};};
+  // Zero only beside recorded use: with none for the ticket or its goal, nothing is known.
+  const none=common.length||own.length?0:null;
+  const summary=(rows:Row[])=>{const all=totals(rows);return {...all,tokens:rows.length?all.tokens:none,usd:rows.length?all.usd:none};};
   const runs=[...Map.groupBy([...common,...own],row=>row.invocation)].map(([id,rows])=>{
     const first=rows[0]!,last=rows.at(-1)!,verdict=rows.find(row=>row.verdict)?.verdict,spans=rows.flatMap(row=>row.spans??[]);
     return {id,at:first.startedAt??first.day,kind:'run' as const,role:first.role,activity:first.activity,outcome:last.outcome,models:unique(rows.map(row=>row.model)),...totals(rows),

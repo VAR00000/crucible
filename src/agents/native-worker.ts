@@ -38,8 +38,10 @@ export class NativeWorkerJournal {
   sessionInfo:{session:string;path:string;version?:string;cwd?:string}|undefined;
   complete=false;
   error:string|undefined;
-  /** The wait that the session's error asks for, when it is a limit or a lost connection. */
+  /** The wait that the session's error asks for, when it is a limit, a missing sign-in or a lost connection. */
   hold:ProviderHold|undefined;
+  /** The model has answered since this launch. */
+  answered=false;
   get assignmentStarted():boolean{return this.requested;}
   get completionSource():ObservedNativeJournal|undefined{
     const path=nativeWorkerJournalPath(this.session);
@@ -54,7 +56,7 @@ export class NativeWorkerJournal {
       const file=nativeWorkerJournalPath(session),length=statSync(file).size;this.replaying=true;
       while(this.offset<length){const before=this.offset;this.capture();if(this.offset<=before)throw Error('Retained native worker journal is unavailable; attachment made no progress');}
       if(!this.identified||this.partial||this.decoder.end()||statSync(file).size!==length)throw Error('Retained native worker journal is incomplete or changed during attachment');
-      this.replaying=false;this.requested=false;this.finalAnswer=false;this.complete=false;this.error=undefined;this.hold=undefined;
+      this.replaying=false;this.requested=false;this.finalAnswer=false;this.complete=false;this.error=undefined;this.hold=undefined;this.answered=false;
       // The agents of the process that ended run no more. One that gets a new message counts again.
       this.children.clear();this.initialChildTurns.clear();
     }
@@ -93,7 +95,8 @@ export class NativeWorkerJournal {
           if(event.agentId)throw Error('A ticket check delegated to another agent');
           if(event.type==='session.usage_record'){
             const usage=event.data?.usage;
-            this.budget.observe(usage?.apiCallId,probeTokens(usage?.inputTokens,probeTokens(usage?.outputTokens),usage?.cacheReadTokens));
+            // Copilot counts its cache reads and writes inside the input.
+            this.budget.observe(usage?.apiCallId,probeTokens(usage?.inputTokens,probeTokens(usage?.outputTokens)));
           }
         }
         const matches=event.type==='user.message'&&!event.agentId&&(!this.expectedPrompt||event.data?.content===this.expectedPrompt);
@@ -133,6 +136,7 @@ export class NativeWorkerJournal {
           this.complete=false;this.finalAnswer=false;
         }
         if(event.type==='assistant.message'){
+          this.answered=true;
           // A message that requests tools is intermediate even when it contains
           // prose. The runner validates the final answer's structured contract.
           this.finalAnswer=!event.data?.toolRequests?.length&&typeof event.data?.content==='string'&&!!event.data.content.trim();

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 
 export const promptBudgets={
   verifier:{label:'prompts/roles/verifier.md',characters:11_200},
-  planning:{label:'prompts/roles/planning.md',characters:11_200},
+  planning:{label:'prompts/roles/planning.md',characters:11_300},
 } as const;
 export type PromptBudgetName=keyof typeof promptBudgets;
 export interface PromptBudgetMeasure {name:PromptBudgetName;label:string;characters:number;cap:number;room:number}

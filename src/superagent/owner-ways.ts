@@ -6,9 +6,9 @@ import {ticketCloseFailure} from '../work/tickets.ts';
 
 /**
  * Ways out answered by `superagent answer` besides a hold's offered answers and rulings. `recheck` keeps its own permission; the rest are
- * the owner's. Start, Dispatch as is, Discard and Dismiss stay their own commands: they act on a plan revision or retire the goal.
+ * the owner's, and `not-now` keeps a settled plan under Drafts. Start, Dispatch as is, Discard and Dismiss stay their own commands: they act on a plan revision or retire the goal.
  */
-export const ownerWays=['recheck','retry','continue-dependants'] as const;
+export const ownerWays=['recheck','retry','continue-dependants','not-now'] as const;
 export type OwnerWay=typeof ownerWays[number];
 export const isOwnerWay=(answer:string|undefined):answer is OwnerWay=>ownerWays.includes(answer as OwnerWay);
 
@@ -20,7 +20,7 @@ export function stoppedTicket(receipts:Receipts,outcome:string):Receipts[number]
   const receipt=stopped.find(item=>item.key===outcome);
   const roots=receipt?blockedRoots(receipts,receipt.key):[];
   const cancelled=roots.filter(key=>receipts.some(item=>item.key===key&&(item.cancelled||item.status==='Cancelled')));
-  if(cancelled.length)throw Error(`${receipt!.key} did not start because it waits for ${cancelled.join(' and ')}, which was cancelled. Ask for this work in a new request.`);
+  if(cancelled.length)throw Error(`${receipt!.key} did not start because it waits for ${cancelled.join(' and ')}, which was cancelled. Once the goal has ended, crucible continue-dependants <intake-id> builds ${receipt!.key} without ${cancelled.length>1?'them':'it'}.`);
   if(roots.length)throw Error(`${receipt!.key} did not start because it waits for ${roots.join(' and ')}. Run ${roots.length>1?'those':'that'} again first; its dependents can continue after that delivery.`);
   if(receipt)return receipt;
   const own=stopped.filter(item=>!blockedRoots(receipts,item.key).length);

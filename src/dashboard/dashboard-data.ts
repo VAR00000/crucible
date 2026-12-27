@@ -1,5 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type CostPolicy} from '../checks/cost-budget.ts';
+import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type BudgetState,type CostPolicy} from '../checks/cost-budget.ts';
+import {budgetRaise,plainAmount} from '../checks/planning-budget.ts';
 import {withCostHolds,type CostHold} from './cost-hold-view.ts';
 import {goalCostPolicy} from '../runtime/invocation-cost.ts';
 import {caseTickets,matchesCaseIdentity} from '../checks/case-dispatch.ts';
@@ -7,6 +8,7 @@ import {withoutCaseBlocks} from '../checks/closed-cases.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {CiCheck,CiReceipt,CiRunProgress} from '../checks/ci-check.ts';
+import {readFactoryPause,readGoalPauses} from '../work/factory-pause.ts';
 import {readParallelism,readSlotWait} from '../runtime/machine-probe.ts';
 import {execFile} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
@@ -15,7 +17,7 @@ import {remoteIdentity} from '../project/publication-readback.ts';
 import {deliveryMatch} from '../project/delivery-match.ts';
 import {affectedChecksForCandidate} from '../project/startup.ts';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
-import {lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,watch,writeFileSync,type FSWatcher} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,watch,writeFileSync,type FSWatcher} from 'node:fs';
 import {mutationReportLimit} from '../checks/mutation-check.ts';
 import {basename,dirname,isAbsolute,join,relative} from 'node:path';
 import {canonicalPath,samePath} from '../platform/path-identity.ts';
@@ -24,29 +26,32 @@ import {codexLog,roleLog} from './dashboard-activity.ts';
 import {roleResult} from '../checks/role-result.ts';
 import {guardDenials,guardDenialsByRelease} from '../guard/mvp-guard-denial.ts';
 import {readableText} from '../platform/outcome-text.ts';
-import {approvalPresentation,readApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
+import {approvalPresentation,ownerWaiting,readApprovalAnswer,type NativeApprovalView} from '../guard/native-command-approvals.ts';
 import {FactoryStore,localLandingKey,unansweredPlannerChat,type Intake,type TemporalAdmission,type TicketLanding} from '../store.ts';
 import {readRemoteWriterRequests} from '../superagent/watch-queue.ts';
-import {remoteWriterFallbackFile} from '../agents/remote-writer.ts';
+import {remoteWriterFallbackFile,remoteWriterGuardFile,remoteWriterRunnerLabel,type RemoteWriterRequest} from '../agents/remote-writer.ts';
 import {RepositoryOwnership} from '../state/repository-ownership.ts';
-import {ticketCloseFailure,type TicketBinding} from '../work/tickets.ts';
+import {shownCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
-import {boundTicketIdentity} from '../project/tracker.ts';
+import {boundTicketIdentity,withoutRequestedIssueLine} from '../project/tracker.ts';
 import {azureWorkItem} from '../contracts/ticket-binding.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
+import {mainBranchOf,mainBranchRefs} from '../work/delivered-subjects.ts';
 import {ticketDecisions,ticketLedgerName} from '../work/ticket-verdict.ts';
-import {rounds} from '../work/ticket-status.ts';
+import {requestTitle,rounds,withoutHeader} from '../work/ticket-status.ts';
 import type {TemporalReportSnapshot} from '../work/temporal-workflow-reports.ts';
 import type {IntegratedDelivery} from '../temporal/ticket-integration.ts';
 import {projectFile} from './dashboard-actions.ts';
 import {checkRuns,checkTiming} from '../checks/check-budget.ts';
-import {currentEvidence,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckMeasure,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {currentEvidence,noVerdict,dashboardView,goalView,goalViewExpiry,markSuperseded,shortTitle,verdictView,type CheckMeasure,type CheckTime,type DashboardView,type GoalFacts,type GoalSpendMap,type GoalView,type Health,type OutcomeFacts,type Repair,type StepView,type TicketLink,type TimedEvent,type TriageTurnView} from './dashboard-model.ts';
+import {cliSignIn,type CliBackend} from '../agents/backend-config.ts';
 import {lastWorkerExit,readWorkerLog,workerLogger} from '../runtime/worker-log.ts';
-import {workerStartCommand,type WorkerSupervisor} from '../runtime/worker-supervision.ts';
+import {workerStartCommand,type WorkerStart,type WorkerSupervisor} from '../runtime/worker-supervision.ts';
 import {liveWorkerModel} from '../agents/native-worker-model.ts';
 import {archivedProjects} from '../project/dashboard-archive.ts';
 import {committedInvariants,invariantExcerpt} from '../checks/architecture.ts';
 import {loadProject} from '../project/project.ts';
+import {brokenProjectFile} from '../platform/configuration-file-error.ts';
 import {projectSetupFindings,projectSetupFiles} from '../project/project-setup-findings.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
@@ -92,14 +97,42 @@ function json<T>(path:string):T|undefined {
     return JSON.parse(readFileSync(path,'utf8').replace(/^﻿/,''));
   } catch {return;}
 }
-/** The wait that a worker records in its directory until it ends: its provider's usage limit, or no connection to it. */
+/** The wait of a request whose ticket cannot be read because its tracker is away. */
+function trackerWait(directory:string):TimedEvent|undefined {
+  const wait = json<{service?:string;since?:string}>(join(directory,'tracker-wait.json'));
+  if (wait?.service) return {stage:'Waiting',directory,offline:true,service:wait.service,...(validTime(wait.since)?{at:wait.since}:{}),
+    detail:`${wait.service} can't be reached, so the ticket of this request can't be read yet. Crucible tries again every 30 seconds, for up to an hour.`};
+}
+
+/**
+ * The wait that a worker records in its directory until it ends: its provider's usage limit, a missing sign-in, or no connection to it.
+ * A wait for a sign-in or a connection ends with the provider's first answer, not with the next try, which can fail again.
+ */
 export function providerWait(directory:string):TimedEvent|undefined {
-  const wait = json<{provider?:string;reason?:string;offline?:boolean;resumeAt?:string;since?:string;attempt?:number}>(join(directory,'provider-wait.json'));
-  const ended = json<{attempt?:number}>(join(directory,'provider-wait-ended.json'));
-  if (!wait?.attempt || wait.attempt<=(ended?.attempt??0)) return;
-  const cause = wait.offline ? ({codex:'Codex',copilot:'Copilot'}[wait.provider??'']??'Claude')+' cannot be reached: ' : 'Provider usage limit: ';
-  return {stage:'Waiting',directory,...(validTime(wait.since)?{at:wait.since}:{}),detail:cause+(wait.reason??'reached'),
-    ...(wait.offline?{offline:true}:{}),...(validTime(wait.resumeAt)?{resumeAt:wait.resumeAt}:{})};
+  const wait = json<{provider?:string;reason?:string;offline?:boolean;signedOut?:boolean;untilAnswered?:boolean;resumeAt?:string;since?:string;attempt?:number}>(join(directory,'provider-wait.json'));
+  // A worker of an older release records no answer after a lost connection.
+  const ended = json<{attempt?:number}>(join(directory,wait?.signedOut||wait?.untilAnswered?'provider-answered.json':'provider-wait-ended.json'));
+  // Claude Code tries again by itself for some minutes before it gives up and the wait begins.
+  const silent = json<{since?:string;ended?:boolean}>(join(directory,'provider-retry.json'));
+  if (!wait?.attempt || wait.attempt<=(ended?.attempt??0)) {
+    return silent&&!silent.ended ? {stage:'Waiting',directory,...(validTime(silent.since)?{at:silent.since}:{}),
+      detail:'Claude cannot be reached. Claude Code tries again by itself.',cli:'claude',offline:true} : undefined;
+  }
+  const cli:CliBackend = wait.provider==='codex'||wait.provider==='copilot' ? wait.provider : 'claude';
+  const cause = wait.signedOut ? cliSignIn[cli].name+' is signed out: ' : wait.offline ? cliSignIn[cli].name+' cannot be reached: ' : cliSignIn[cli].name+' usage limit: ';
+  const since = wait.offline&&silent&&!silent.ended&&validTime(silent.since)&&!(Date.parse(silent.since)>Date.parse(wait.since??'')) ? silent.since : wait.since;
+  // While the next try runs, its time is over.
+  const trying = json<{attempt?:number}>(join(directory,'provider-wait-ended.json'))?.attempt===wait.attempt;
+  return {stage:'Waiting',directory,...(validTime(since)?{at:since}:{}),detail:cause+(wait.reason??'reached'),cli,
+    ...(wait.offline?{offline:true}:{}),...(wait.signedOut?{signedOut:cli}:{}),...(validTime(wait.resumeAt)&&!trying?{resumeAt:wait.resumeAt}:{})};
+}
+/** How long the worker waited for its provider: that wait is over, so its time is no work. A worker of an older release records only its last wait. */
+export function providerWaited(directory:string):number|undefined {
+  const wait = json<{attempt?:number;since?:string}>(join(directory,'provider-wait.json')), ended = json<{attempt?:number;at?:string;waitedMs?:number}>(join(directory,'provider-wait-ended.json'));
+  // A wait that goes on counts from its own start. The tries for one missing sign-in share that start, so their earlier part is not counted twice.
+  const further = !!wait?.attempt&&wait.attempt!==ended?.attempt;
+  if (ended?.waitedMs!==undefined&&Number.isFinite(ended.waitedMs)&&!(further&&!(Date.parse(wait!.since??'')>=Date.parse(ended.at??'')))) return Math.max(0,ended.waitedMs);
+  return wait?.attempt&&wait.attempt===ended?.attempt&&validTime(wait.since)&&validTime(ended.at) ? Math.max(0,Date.parse(ended.at!)-Date.parse(wait.since!)) : undefined;
 }
 /** A finished check's retained report never changes, so its reading is kept per directory. */
 const checkMeasures=new Map<string,CheckMeasure|null>();
@@ -154,12 +187,30 @@ export function ticketAddressLabel(url=''):string|undefined {
   return issue?'#'+issue:item&&'AB#'+item;
 }
 
-/** The item a request named, shown as a link until a ticket binding carries it (a project with no tracker keeps it as a link only). */
-export function requestedIssueLink(issue:Intake['requestedIssue'],bindings:TicketBinding[]):TicketLink|undefined {
+/** The item a request named, shown beside the tickets unless one of them is bound to it (a project with no tracker keeps it as a link only). */
+export function requestedIssueLink(issue:Intake['requestedIssue'],bindings:TicketBinding[],item?:TicketBinding):TicketLink|undefined {
   if (!issue||bindings.some(({ticket})=>ticket&&(ticket.url===issue.url||issue.id!==undefined&&ticket.tracker===issue.tracker&&ticket.id===issue.id))) return;
   const tail=issue.id??new URL(issue.url).pathname.split('/').filter(Boolean).at(-1)??'';
   const label=issue.tracker==='github'?'#'+issue.id:issue.tracker==='azure-devops'?'AB#'+issue.id:/^\d+$/.test(tail)?'#'+tail:new URL(issue.url).hostname;
-  return {label,url:issue.url,title:'Requested item'+(issue.tracker?'':' (link only)'),...(issue.tracker?{}:{external:true as const}),requested:true};
+  return {label,url:issue.url,title:(item?.title!=='Requested item'&&item?.title)||issue.title||'Requested item'+(issue.tracker?'':' (link only)'),...(item?.settlement?.closed?{closed:true}:{}),...(issue.tracker?{}:{external:true as const}),requested:true};
+}
+
+/** An address as Crucible keeps it for a source: without the query, the fragment, a closing slash or the sentence's own punctuation. */
+function plainAddress(text=''):string {
+  const address=text.replace(/[\]),.;!?]+$/,'');
+  return URL.canParse(address)?address.replace(/[?#].*$/,'').replace(/\/$/,''):address;
+}
+/**
+ * A request that is little more than a work item's address ("Build this: <address>"), or that names the item beside a few words
+ * (`--issue`), is named by that item, as far as its title is known.
+ */
+export function workItemTitle(request:string|undefined,{sources=[],requestedIssue}:Pick<Intake,'sources'|'requestedIssue'>,requested?:TicketLink):string|undefined {
+  const own=withoutHeader(withoutRequestedIssueLine(request??'').split(/\r?\n/)).join('\n'),[found,...others]=own.match(/https?:\/\/[^\s<>()]+/g)??[];
+  const address=plainAddress(found??requestedIssue?.url),label=ticketAddressLabel(address);
+  if (!label||others.length||[...new Intl.Segmenter(undefined,{granularity:'word'}).segment(own.replace(found??'',''))].filter(word=>word.isWordLike).length>3) return;
+  const title=sources.findLast(source=>source.url===address&&source.title)?.title??
+    (requestedIssue?.url===address?requestedIssue.title??(requested?.title!=='Requested item'?requested?.title:undefined):undefined);
+  return title??(label.startsWith('#')?'Issue '+label:'Work item '+label);
 }
 
 /** Fill gaps in the workflow window with terminal receipts from the same delivery scope. */
@@ -228,6 +279,18 @@ function retainedReviewScope(native:string,directory:string|undefined,candidate:
   }catch{return;}
 }
 
+/** The target's commit and the files in conflict, from the retained output of Crucible's own merge (`prepareSourceReconciliation`). */
+function targetConflict(root:string,verification:{base?:unknown;directory?:unknown;findings?:unknown[]}|undefined):Pick<Repair,'target'> {
+  const {base,directory,findings}=verification??{};
+  if(typeof base!=='string'||!/^[0-9a-f]{40,64}$/.test(base)||typeof directory!=='string'||
+    !/^Reconcile the candidate with the current target/.test(String(findings?.[0])))return {};
+  const path=contained(root,directory,'stdout.log');
+  const files=new Set<string>();
+  if(path&&statSync(path).size<=1024*1024)for(const [,merged,removed] of readFileSync(path,'utf8')
+    .matchAll(/^CONFLICT (?:\([^)]*\): Merge conflict in (.+?)|\(modify\/delete\): (.+?) deleted in .+)\r?$/gm))files.add(merged??removed!);
+  return {target:{commit:base,files:[...files].slice(0,5)}};
+}
+
 /** The findings the repairing Developer received: the evidence JSON appended to its input after "Repair evidence:". */
 export function repairEvidence(directory:string):Omit<Repair,'round'|'at'>|undefined {
   let input:string;
@@ -245,7 +308,8 @@ export function repairEvidence(directory:string):Omit<Repair,'round'|'at'>|undef
     const check = findings.some((item:string)=>/^(Required check |Check failed after a passed review)/.test(item));
     const merge = findings.some((item:string)=>/^Reconcile the candidate with the current target/.test(item)) || !!evidence?.verification?.reconciliation;
     // A rejection recorded in the Developer's own directory came before any review: the Factory could not take the submission.
-    return {cause:merge?'Merge':check||evidence?.verification?.checkFailure?'Check':submissionRejection(evidence?.verification)?'Submission':'Verifier',findings};
+    return {cause:merge?'Merge':check||evidence?.verification?.checkFailure?'Check':submissionRejection(evidence?.verification)?'Submission':'Verifier',findings,
+      ...targetConflict(dirname(directory),evidence?.verification)};
   } catch {return;}
 }
 /** Long findings keep their start and the end of any command output, which is where failures show. */
@@ -306,9 +370,20 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
 }
 
 /** The open budget waits of a state. A foreground Orchestrator session shows its own wait in its terminal; a re-checked one resumes. */
-export const openCostHolds=(state:string):CostHold[]=>readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state))
+export const openCostHolds=(state:string,policyOf?:(goal:string)=>CostPolicy|undefined):CostHold[]=>readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state))
   .filter(hold=>!hold.recheck&&!hold.id.startsWith('foreground:'))
-  .map(hold=>({id:hold.id,...(hold.since?{since:hold.since}:{}),goal:hold.scope.goal,...(hold.scope.ticket?{ticket:hold.scope.ticket}:{}),reason:hold.reason})))??[];
+  .map(hold=>{
+    const policy=policyOf?.(hold.scope.goal),raise=policy&&budgetRaise(ledger.suggestRaise(hold.scope,policy),hold.scope.project);
+    return {id:hold.id,...(hold.since?{since:hold.since}:{}),goal:hold.scope.goal,...(hold.scope.ticket?{ticket:hold.scope.ticket}:{}),reason:hold.reason,
+      ...(policy?{limits:reachedLimits(ledger.budgets(hold.scope,policy),hold.scope.project)}:{}),...(raise?{raise}:{})};
+  }))??[];
+/** The limits that still stop a held turn, as they are set now; none when the owner raised them or a new day began. */
+const reachedLimits=(budgets:BudgetState[],project:string):NonNullable<CostHold['limits']>=>budgets.filter(budget=>budget.state==='held').map(({scope,role,limits,spend})=>({
+  of:scope==='machine'?'the limit for this computer':scope==='project'?`the limit for project ${project}`:`${scope==='role'?`the ${role}'s part of `:''}the limit for one request in project ${project}`,
+  daily:scope==='project'||scope==='machine',
+  used:costUnits.filter(unit=>limits[unit]!==undefined&&spend[unit]>=limits[unit]).map(unit=>plainAmount(unit,spend[unit])).join(' and '),
+  limit:costUnits.filter(unit=>limits[unit]!==undefined&&spend[unit]>=limits[unit]).map(unit=>plainAmount(unit,limits[unit]!)).join(' and ')}));
+const costUnits=['tokens','usd'] as const;
 
 /** A Verifier's verdict JSON; a verdict recorded against the author's directory belongs to its sibling Verifier. */
 /** The largest Verifier log the dashboard parses; a larger one reads as no valid verdict. */
@@ -468,11 +543,9 @@ export function timedEvents(native:string,events:NonNullable<Report['progress']>
       ...(typeof remoteWriterFallback==='string'?{remoteWriterFallback:remoteWriterFallback.replace(/\s+/g,' ').trim().slice(0,600)}:{}),
       ...(event.candidate?{candidate:event.candidate}:{}),...(event.base?{base:event.base}:{}),...(check?{check}:{}),...(event.resumeAt?{resumeAt:event.resumeAt}:{}),
       ...(event.ci?{ci:event.ci}:{}),...(event.policyHash?{policyHash:event.policyHash}:{}),
-      ...(progress?.lockWait&&event.stage==='Waiting for CI'?{detail:progress.lockWait}:
-        progress?.github?{github:progress.github,ci:{...event.ci!,url:progress.url},...(event.stage==='Waiting for CI'?{at:progress.at}:{})}:
-        progress&&event.stage==='Waiting for CI'?{at:progress.at,detail:progress.state==='queued'?'The configured pipeline is waiting for a runner.':
-        progress.state==='running'?'The configured pipeline is running.':'The configured pipeline completed without a usable result.',
-        ci:{...event.ci!,url:progress.url}}:{}),
+      ...(progress?.lockWait&&event.stage==='Waiting for CI'?{detail:progress.lockWait,ci:{...event.ci!,state:'locked'}}:
+        progress?.github?{github:progress.github,ci:{...event.ci!,url:progress.url,...(progress.ended?{state:'ended'}:{})},...(event.stage==='Waiting for CI'?{at:progress.at}:{})}:
+        progress&&event.stage==='Waiting for CI'?{at:progress.at,ci:{...event.ci!,url:progress.url,state:progress.state}}:{}),
       ...(triage?{triage}:{}),
       ...(['Verified','Rejected'].includes(event.stage)?(verdict=>verdict?{verdict}:{})(readVerdict(native,event.directory,event.stage==='Rejected',repo)):{})} as TimedEvent;
   });
@@ -486,9 +559,9 @@ function ciRunProgress(native:string,event:NonNullable<Report['progress']>[numbe
     !event.ci||!event.candidate||!event.base)return;
   const path=contained(native,event.directory,'ci-progress.json');
   const progress=path?json<CiRunProgress>(path):undefined;
+  // Each wait has an identity of its own, so times need no comparison: the file is written before the workflow shows what it says (portal fault 430).
   if(!progress||progress.identity!==event.invocation||progress.candidate!==event.candidate||progress.base!==event.base||
-    progress.name!==event.ci.name||!validTime(progress.at)||
-    event.stage==='Waiting for CI'&&validTime(event.at)&&Date.parse(progress.at)<Date.parse(event.at))return;
+    progress.name!==event.ci.name||!validTime(progress.at))return;
   if(typeof progress.lockWait==='string'&&
     /^waiting for the export lock \(held by (?:(?:AB)?#\d+|a local ticket|CI branch cleanup), since [\d:T.Z-]+\)$/.test(progress.lockWait))return progress;
   if((typeof progress.github?.status==='string'||['queued','running','unavailable'].some(state=>state===progress.state))&&
@@ -571,7 +644,7 @@ export function ticketRelatedSteps(native:string,events:TimedEvent[],active:stri
     const contribution = contributionName(directory)??'Helper '+basename(dirname(directory));
     const verdict = typeof raw?.pass==='boolean' ? readVerdict(native,directory,!raw.pass||factoryRejects(raw,retainedReviewInput(native,directory)),repo) : undefined;
     return [{id,name:contribution+' · Verifier',contribution,state:!end?'current':verdict?.pass?'done':'failed',at,end,verdict,
-      note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?'no valid verdict':undefined}];
+      note:verdict?(verdict.pass?'passed: ':'rejected: ')+verdict.summary:end?noVerdict:undefined}];
   });
   const integrated = new Map<string,StepView>();
   for (const event of events) {
@@ -656,6 +729,17 @@ export function earlierInvocations(native:string,events:TimedEvent[],repo?:strin
   return rebuilt.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
 }
 
+/** Names the cloud and session of each hosted Developer. The run branch, kept in its own folder, finds the request also after the goal ended. */
+export function hostedDevelopers(native:string,events:TimedEvent[],requests:readonly RemoteWriterRequest[]):TimedEvent[] {
+  if(!requests.length)return events;
+  return events.map(event=>{
+    const path=event.stage==='Working'&&contained(native,event.directory,remoteWriterGuardFile);
+    const branch=path?json<{branch?:string}>(path)?.branch:undefined;
+    const request=branch?requests.find(item=>item.runBranch===branch):undefined;
+    return request?{...event,hosted:{runner:remoteWriterRunnerLabel[request.runner??'claude'],...(request.sessionUrl?{url:request.sessionUrl}:{})}}:event;
+  });
+}
+
 export const missingRetry = 30*60_000;
 export function runNotFound(error:unknown):boolean {
   for (let cause=error as {message?:unknown;cause?:unknown}|undefined,depth=0; cause&&depth<5; cause=cause.cause as typeof cause,depth++) {
@@ -690,8 +774,10 @@ export class DashboardData {
   private classified?:{facts:GoalFacts[];changes:unknown;goals:GoalView[];at:number;expires:number};
   private readonly views=new Map<boolean,{goals:GoalView[];context:Omit<Parameters<typeof dashboardView>[1],'at'>;view:DashboardView}>();
   private recovery?:string;
+  private workerStart?:WorkerStart;
   private needsRetention=true;
   private readonly stallCiReads=new StallCiReads();
+  private readonly idleSince=new Map<string,{since:string;seen:number}>();
   private readonly pendingStallReports=new Map<string,Report>();
   readonly reports = new Map<string,Sample<Report>>();
   readonly missing = new Map<string,number>();
@@ -707,7 +793,9 @@ export class DashboardData {
     if (this.activity.size>400) this.activity.delete(this.activity.keys().next().value!);
     return [...list];
   }
-  readonly pushed = new Map<string,boolean>();
+  readonly pushed = new Map<string,{refs:string;branches:string[]}>();
+  private readonly remotes = new Map<string,{at:number;refs:Promise<string|undefined>}>();
+  private readonly mainBranches = new Map<string,Promise<{main?:string;remote:boolean}>>();
   private readonly azureRepositories = new Map<string,Promise<string|undefined>>();
   readonly reading = new Set<string>();
   private readonly workerRecoveryProblems = new Map<string,string>();
@@ -727,6 +815,7 @@ export class DashboardData {
   private readonly spendCache=new Map<string,{expires:number;value:GoalSpendMap[string]|undefined}>();
   /** The last budget waits read: a ledger that cannot be read for a moment does not close and reopen them. */
   private costHolds:CostHold[]=[];
+  private remoteWriterRequests:RemoteWriterRequest[]=[];
   /**
    * Recorded agent spend per goal, ticket and repair round (#619), as `crucible status --json` reports it. Each goal is read
    * again at most every 10 s, with one ledger connection per refresh and one policy read per project file.
@@ -891,9 +980,9 @@ export class DashboardData {
         {...outcome,checkTime:{...outcome.checkTime}}:outcome)}));
     markSuperseded(current);
     checkTrends(current);
-    const selected=current.filter(goal=>goal.admitted||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.deliveryStartProblem||
+    const selected=current.filter(goal=>goal.admitted||goal.withdrawn||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.deliveryStartProblem||
       goal.caseHold||goal.caseOverrides?.length||
-      goal.ready&&(goal.continuedDependants||goal.ticketsTaken));
+      goal.ready&&(goal.continuedDependants||goal.ticketsTaken||goal.lastSpeaker==='assistant'&&goal.ownerPending));
     const goals=selected.map(goal=>goalView(goal,at));
     const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
     if(reuse)this.classified={facts,changes,goals,at,expires};
@@ -984,13 +1073,46 @@ export class DashboardData {
     const base = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/issues\/\d+$/.exec(ticket?.url??'')?.[1]??await this.azureRepository(repo);
     const short = {sha:sha.slice(0,10)};
     if (!base) return short;
-    if (!this.pushed.has(sha)) {
-      try {
-        const {stdout} = await run(installedGit(repo),['-C',repo,'branch','-r','--contains',sha],{env:projectGitEnvironment(),windowsHide:true,timeout:5000});
-        this.pushed.set(sha,!!stdout.trim());
-      } catch {this.pushed.set(sha,false);}
-    }
-    return this.pushed.get(sha) ? {...short,url:`${base}/commit/${sha}`} : short;
+    return (await this.remoteBranches(repo,sha))?.length ? {...short,url:`${base}/commit/${sha}`} : short;
+  }
+
+  /** What the remote branches of a repository point at, read at most once a minute; undefined when Git did not say. */
+  private remoteRefs(repo:string):Promise<string|undefined> {
+    const known = this.remotes.get(repo);
+    if (known&&Date.now()-known.at<60_000) return known.refs;
+    const refs = run(installedGit(repo),['-C',repo,'for-each-ref','--format=%(objectname) %(refname)','refs/remotes'],
+      {env:projectGitEnvironment(),windowsHide:true,timeout:5000,maxBuffer:64*1024*1024}).then(({stdout})=>stdout,()=>undefined);
+    this.remotes.set(repo,{at:Date.now(),refs});
+    // A failure is no answer: the next look asks again.
+    void refs.then(value=>{if (value===undefined&&this.remotes.get(repo)?.refs===refs) this.remotes.delete(repo);});
+    return refs;
+  }
+
+  /**
+   * The remote branches with this commit, as this repository last saw them; undefined when Git did not say. A push can come later, so one
+   * that is missing is looked for again once the remote branches changed.
+   */
+  private async remoteBranches(repo:string,sha:string,wanted?:string):Promise<string[]|undefined> {
+    const key = JSON.stringify([repo,sha]), known = this.pushed.get(key);
+    if (known&&(wanted?known.branches.includes(wanted):known.branches.length)) return known.branches;
+    const refs = await this.remoteRefs(repo);
+    if (refs===undefined) return;
+    if (known?.refs===refs) return known.branches;
+    const branches = await run(installedGit(repo),['-C',repo,'branch','-r','--contains',sha],{env:projectGitEnvironment(),windowsHide:true,timeout:5000})
+      .then(({stdout})=>stdout.split(/\r?\n/).map(line=>line.trim()).filter(Boolean),()=>undefined);
+    if (branches) this.pushed.set(key,{refs,branches});
+    return branches;
+  }
+
+  /** Where a delivery stands beyond its target branch here: the main branch it left alone, and whether origin has it. */
+  private async landing(repo:string,sha:string,target:string,exact:boolean):Promise<NonNullable<OutcomeFacts['landing']>> {
+    let refs = this.mainBranches.get(repo);
+    if (!refs) this.mainBranches.set(repo,refs=run(installedGit(repo),['-C',repo,...mainBranchRefs],{env:projectGitEnvironment(),windowsHide:true,timeout:5000})
+      .then(({stdout})=>mainBranchOf(stdout)).catch(()=>({remote:false})));
+    const {main,remote} = await refs;
+    if (!remote) this.mainBranches.delete(repo); // the first push may still come
+    const branches = remote&&exact ? await this.remoteBranches(repo,sha,'origin/'+target) : undefined;
+    return {...(main?{main}:{}),...(branches?{pushed:branches.includes('origin/'+target)}:{})};
   }
 
   async refresh(supervisor?:WorkerSupervisor,watcherWarning?:string,options:{
@@ -1033,9 +1155,9 @@ export class DashboardData {
       const running = this.health.value?.runs ?? new Set<string>();
       let worker:Health['worker'] = 'down';
       try {worker = owner && store.runnerIsAlive() ? 'up' : 'down';} catch {worker = 'unknown';}
-      if(observe)this.recovery=undefined;
+      if(observe)this.recovery=this.workerStart=undefined;
       if(observe && supervisor && (worker==='down'||this.workerRecoveryProblems.size))try{
-        const {activeWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('../work/temporal-assignment-status.ts');
+        const {activeWorkerIntake,keptWorkerIntake,workerIntakeCandidates,workerIntakeHasRoute}=await import('../work/temporal-assignment-status.ts');
         const candidates=workerIntakeCandidates(store);
         const eligible=new Set(candidates.map(({id})=>id));
         let candidate:string|undefined;
@@ -1056,7 +1178,9 @@ export class DashboardData {
           const unacknowledged=candidates.filter(({retained})=>!retained.runId&&!this.bindingUnavailable(retained));
           if(!candidate && unacknowledged.length)
             candidate=await activeWorkerIntake(store,unacknowledged).catch(()=>undefined);
+          candidate??=keptWorkerIntake(store);
           this.recovery=supervisor.update(this.state,store,candidate);
+          if(this.recovery)this.workerStart=supervisor.start;
         }
       }catch(error){
         workerLogger(this.state)('observation-error',{detail:String(error)});
@@ -1084,7 +1208,10 @@ export class DashboardData {
             reason:`Workflow run ${runId} was not found; Temporal answered with ${value.runId?'run '+value.runId:'no run'}.`});
           else {
             if(options.watchStalls)this.pendingStallReports.set(runId,value);
-            const progress = value.progressUnavailable && prior?.progress?.length ?
+            // A run that was stopped has no result to rebuild its tickets from, so what they did until then is kept.
+            const progress = !value.progress && value.status!=='RUNNING' && prior?.progress ?
+              prior.progress.map(({needs:_needs,status:_status,activityWait:_wait,legacyCheck:_check,...item})=>({...item,paused:false})) :
+              value.progressUnavailable && prior?.progress?.length ?
               [...value.progress??[],...prior.progress.filter(item=>
                 (value.unavailableOutcomes?.includes(item.key)??true)&&!value.progress?.some(current=>current.key===item.key))] : value.progress;
             const report={...value,progress};
@@ -1119,11 +1246,12 @@ export class DashboardData {
       if(!options.readOnly&&(!reuse||this.needsRetention))this.needsRetention=!this.retain();
       const log=readWorkerLog(this.state);
       const health:Health = {temporal:this.health.unavailable?'down':this.health.value?'up':'unknown',temporalAddress:this.runtime.address,worker,longPathWarning:this.longPathWarning,watcherWarning,
-        workerRecovery:worker==='down'?this.recovery:undefined,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
-        workerLogWarning:log.unavailable?'Worker log unavailable.':undefined};
+        workerRecovery:worker==='down'?this.recovery:undefined,workerStart:worker==='down'?this.workerStart:undefined,lastWorkerExit:lastWorkerExit(log.events,{includeClean:false}),
+        workerLogWarning:log.unavailable&&!(log.absent&&!store.runnerOwner())?'Worker log unavailable.':undefined};
       const names = new Map(projects.map(project=>[project.id,projectLabel(project)]));
       const sampled=Date.now();
       const bindings=store.dashboardTickets();
+      this.remoteWriterRequests=readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState});
       const facts=await this.readFacts(store,intakes,projects,names,bindings,reuse,sampled,watchOnly);
       const goals=await this.classify(store,intakes,facts,bindings,reuse,sampled);
       const archived=watchOnly?[]:archivedProjects(this.state);
@@ -1140,20 +1268,26 @@ export class DashboardData {
       }
       let budgetBanners:string[]=[];
       if(!options.copiedState)try{
-        this.costHolds=openCostHolds(this.state);
+        this.costHolds=openCostHolds(this.state,goal=>{
+          const intake=intakes.find(item=>item.id===goal);
+          try{return intake&&goalCostPolicy(store,intake);}catch{return;} // An unreadable settings file leaves the recorded reason.
+        });
         budgetBanners=readCostLedger(this.state,ledger=>costBanners(ledger,normalizedCostState(this.state),new Date(sampled).toISOString(),
           projects.map(project=>canonicalPath(project.repo)),new Set([...goals.filter(goal=>goal.endedAt||goal.hidden),...intakes.filter(intake=>intake.dashboardDismissedAt)].map(goal=>goal.id))))??[];
       }catch{budgetBanners=['Agent spend is unavailable.'];}
       const spend=options.copiedState?undefined:this.spendByGoal(store,intakes,sampled);
-      const context={budgetBanners,...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
-        remoteWriterRequests:readRemoteWriterRequests(this.state,{project:options.project,goal:options.intake},{copiedState:options.copiedState}),
+      const pause=options.copiedState?undefined:readFactoryPause(this.state);
+      const context={budgetBanners,...(pause?{factoryPause:{since:pause.since,by:pause.by,...(pause.phase==='pausing'?{pausing:true as const}:{}),...(worker!=='down'?{working:true as const}:{})}}:{}),...(spend?{spend}:{}),...(this.costHolds.length?{costHolds:this.costHolds}:{}),state:this.state,build:this.build,release,versionLabel,temporalUi:this.temporalUi,health,
+        remoteWriterRequests:this.remoteWriterRequests,
         whatsNew:watchOnly?undefined:pendingWhatsNew(this.state,release??null),
         projects:watchOnly?[]:await Promise.all(projects.map(async project=>{
           const file = projectFile(this.state,project);
           let configured=project;
-          if(file)try{configured=loadProject(file,undefined,this.state);}catch{/* Keep the registered project visible. */}
+          let broken:string|undefined;
+          // The registered project stays visible.
+          if(file)try{configured=loadProject(file,undefined,this.state);}catch{broken=brokenProjectFile(file,project.id);}
           const missing=missingProjectFolder(project);
-          const warnings=missing?[missing]:projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
+          const warnings=missing??broken?[(missing??broken)!]:projectSetupFindings(configured,await projectSetupFiles(configured.repo)).map(finding=>finding.line);
           const summary={id:project.id,name:names.get(project.id)!,...(warnings.length?{warnings}:{}),...(missing?{missing:true as const}:{})};
           if(options.readOnly)return summary;
           // The scheduler's last decision for this project, while it is recent.
@@ -1178,7 +1312,6 @@ export class DashboardData {
           const turn=intake.temporalTurn,worker=intake.temporalTurnInvocation;
           const project=intake.temporalProject??byProject.get(intake.project);
           const directory=(path:string)=>contained(this.artifactRoot(intake.id),path);
-          const ownerWaiting=(dir:string)=>pendingApprovals(dir).some(approval=>!approval.answered)||!!terminalPrompt(dir);
           if(!intake.temporalAdmission){
             if(turn?.runId&&this.turnEnds.has(turn.runId))stalls.set(intake.id,{samples:[]});
             else if(goal?.active&&turn?.runId&&worker&&running.has(turn.runId)&&!this.bindingUnavailable(turn)){
@@ -1196,10 +1329,10 @@ export class DashboardData {
             }
             return;
           }
-          if(!goal?.active||report?.status!=='RUNNING')return;
+          if(!goal?.active||report?.status!=='RUNNING'){if(report)this.idleSince.delete(report.runId);return;}
           const captured=retainedGoalCapture(this.routeState??this.state,intake)?.project??project;
           const sample=await collectStalls(goal,report,captured,{state:store.filename,now:Date.parse(at),
-            directory,ownerWaiting,ciReads:this.stallCiReads,workerSince:this.workerSeen?.since});
+            directory,ownerWaiting,ciReads:this.stallCiReads,idleSince:this.idleSince,workerSince:this.workerSeen?.since});
           if(sample)stalls.set(goal.id,sample);
         }));
         for(const [run,report] of reportsForStalls)if(this.pendingStallReports.get(run)===report)this.pendingStallReports.delete(run);
@@ -1237,6 +1370,14 @@ export class DashboardData {
     return [...delivered];
   }
 
+  /** Who paused this goal and since when: the installation's pause record, or the goal's own. */
+  private pauseOf(intake:string):{by:string;since?:string;crucible?:true} {
+    const factory=readFactoryPause(this.state);
+    if(factory?.goals.some(goal=>goal.intake===intake))return {by:factory.by,since:factory.since,crucible:true};
+    const note=readGoalPauses(this.state)[intake];
+    return note?{by:note.by,since:note.at}:{by:'unknown'};
+  }
+
   async goalFacts(store:FactoryStore,intake:Intake,projectName:string,bindings=store.tickets(intake.id),
     landings:ReadonlyMap<string,TicketLanding>=store.ticketLandings(intake.project),
     stacked:(project:string)=>string[]=this.deliveredPools(store)):Promise<GoalFacts> {
@@ -1251,7 +1392,7 @@ export class DashboardData {
     const delivery=deliveryState(intake,project,Date.now(),report);
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
     const tickets = bindings.map(ticketLink).filter((item):item is TicketLink=>!!item);
-    const requested = requestedIssueLink(intake.requestedIssue,bindings);
+    const requested = requestedIssueLink(intake.requestedIssue,bindings,intake.requestedIssue&&store.requestedTicket(intake.id));
     if (requested) tickets.push(requested);
     const native = this.artifactRoot(intake.id);
     const lastSpeaker = messages.at(-1)?.role;
@@ -1259,9 +1400,12 @@ export class DashboardData {
     const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
     const title = (admission?.runId ? single?.title : undefined)
-      ?? shortTitle(withoutCaseBlocks(intake.brief?.outcome??'').trim() || firstUser || 'Crucible goal',Infinity);
+      ?? shortTitle(withoutCaseBlocks(intake.brief?.outcome??'').trim() || intake.retryFrom?.title || workItemTitle(firstUser,intake,requested) || requestTitle(firstUser) || 'Crucible goal',Infinity);
     const retained = !intake.plan && (report?.receipts.length??0)>1 ? retainedPlan(this.routeState??this.state,intake) : undefined;
     const plan = intake.plan ?? retained?.plan ?? (intake.brief ? [{key:'outcome',outcome:intake.brief.outcome,acceptance:intake.brief.acceptance,dependencies:[] as string[],ticket:intake.brief.ticket}] : []);
+    // The new plan's own words: a request often opens with what is already done (portal fault 324).
+    const [planned,...more]=plan, asked=planned&&!more.length&&!intake.retryFrom&&
+      shortTitle(withoutCaseBlocks((planned.ticket&&'title' in planned.ticket?planned.ticket.title:undefined)||planned.outcome).trim(),120)||undefined;
     const children = report?.progress ?? [];
     const unavailableOutcomes = new Set(report?.unavailableOutcomes);
     const keys = [...new Set([...plan.map(item=>item.key),...children.map(child=>child.key),
@@ -1285,7 +1429,7 @@ export class DashboardData {
       const item = plan.find(entry=>entry.key===key);
       const child = children.find(entry=>entry.key===key);
       const binding = bindings.find(entry=>entry.outcome===key);
-      const closeFailure=ticketCloseFailure(binding);
+      const closeFailure=shownCloseFailure(binding);
       const receipt:GoalOutcomeReceipt|undefined = report?.receipts.find(entry=>entry.key===key)??(binding?.settlement?.outcome==='Superseded'&&binding.settlement.closed
         ?{key,status:'Superseded',replacement:binding.settlement.replacement}:undefined);
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
@@ -1347,7 +1491,8 @@ export class DashboardData {
           }
         }
       }
-      const events = measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]);
+      const events = hostedDevelopers(native,measuredChecks(native,[...earlierInvocations(native,deliveryEvents,project?.repo),...deliveryEvents]),
+        this.remoteWriterRequests.filter(request=>request.goal===intake.id));
       // Every Developer invocation after the first is a repair, numbered in the order they ran, unless it takes over an interrupted one.
       const repairs:Repair[] = [];
       const resumed = new Set(rounds(events).filter(round=>round.resumed).map(([working])=>working!.directory));
@@ -1358,6 +1503,10 @@ export class DashboardData {
         const evidence = repairEvidence(directory);
         if (evidence) repairs.push({round:index+1,at:events.find(event=>event.directory===directory&&event.stage==='Working')?.at,...evidence});
       });
+      for (const event of events) if (event.stage==='Working' && contains(native,event.directory)) {
+        const waited = providerWaited(event.directory);
+        if (waited) event.waited = waited;
+      }
       const working = events.at(-1);
       if (report?.status==='RUNNING' && !receipt && working && contains(native,working.directory)) {
         const wait = providerWait(working.directory);
@@ -1409,7 +1558,8 @@ export class DashboardData {
       return {key,...(plannedSize?{plannedSize}:{}),acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
         ...(dispatchedAt?{dispatchedAt}:{}),
         ...(caseList!==undefined?{caseList}:{}),
-        ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const}:{}),
+        ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const,
+          ...(binding?.settlement?.outcome==='Cancelled'?{cancellation:{at:binding.settlement.at,...(binding.settlement.by?{by:binding.settlement.by}:{})}}:{})}:{}),
         ...(ticket?{ticket}:{}),...(manualLanding?{manualLanding}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
         ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
@@ -1421,8 +1571,7 @@ export class DashboardData {
           ?{mutation:'not configured' as const}:{}),
         ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
           ?{coverage:'not configured' as const}:{}),
-        ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,
-          satisfied:binding.settlement.alreadySatisfied===true||binding.settlement.outcome==='Delivered'}}:{}),
+        ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,...(binding.settlement.nextTry?{nextTry:binding.settlement.nextTry}:{})}}:{}),
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
         ...(receipt?{receipt:{status:receipt.status,failureCode:receipt.failureCode,...(receipt.waiting?{waiting:receipt.waiting}:{}),...(receipt.reason?{reason:receipt.reason}:{}),
@@ -1440,14 +1589,20 @@ export class DashboardData {
           status:stop.verification?.status,resumeCondition:stop.verification?.resumeCondition}}:{}),
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
-        ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket)}:{}),
-        mergedCommit:verifiedMerge,deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
+        ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket),landing:await this.landing(project.repo,delivered,project.target,match==='exact')}:{}),
+        mergedCommit:verifiedMerge,...(receipt?.unchanged||settlement?.unchanged?{unchanged:true as const}:{}),deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
         ...(delivered&&project?(timing=>timing?{checkTime:timing}:{})(deliveryCheckTime(native,events,project,delivered)):{}),
         ...(child?{temporal:temporal(child.workflowId,child.runId)}:{})};
     }));
     const turns = turnsOf(intake).map(turn=>({at:runStartedAt(turn.runId),end:turn.runId?this.turnEnds.get(turn.runId):undefined}));
     const turnDirectory = intake.temporalTurnInvocation?.directory;
     const planning = intake.pending && turnDirectory ? roleLog(turnDirectory) : undefined;
+    // The turn begins with the owner's words; its agent starts later, after a wait for a place or for the budget.
+    // Until it runs the turn has no start, first not even a directory. A copy of the state never has one, so it says nothing there.
+    const planner = intake.pending && (!this.routeState || turnDirectory && statSync(turnDirectory,{throwIfNoEntry:false}))
+      ? (turnDirectory?json<{startedAt?:string}>(join(turnDirectory,'started.json')):undefined)??{} : undefined;
+    // Its places on the machine are counted under the planning run, also for a turn whose first reply had to be corrected.
+    const plannerSlot = intake.pending && intake.temporalTurn ? readSlotWait(this.state,intake.temporalTurn.workflowId.split('/')[0]!) : undefined;
     const workers=report?.status==='RUNNING'&&!ended ? [...new Set([...launched,
       ...(report.invocations??[]).map(item=>item.directory).filter(directory=>contains(native,directory))])].flatMap(directory=>liveWorkerModel(directory)??[])
       : intake.pending&&intake.temporalTurnInvocation ? [liveWorkerModel(intake.temporalTurnInvocation.directory,intake.temporalTurnInvocation.id)].flatMap(worker=>worker??[]) : [];
@@ -1472,7 +1627,7 @@ export class DashboardData {
     const caseOverrides=intake.caseOverrides?.map(override=>({
       ...override,key:caseOutcomes.find(ticket=>matchesCaseIdentity(ticket,override.key))?.key??override.key,
     }));
-    return {id:intake.id,project:intake.project,projectName,title,target:project?.target??'the target branch',...(permission?{permission}:{}),
+    return {id:intake.id,project:intake.project,projectName,title,...(asked?{asked}:{}),target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
       ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
@@ -1482,14 +1637,16 @@ export class DashboardData {
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
       starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
       deliveryStartUnissued:delivery.kind==='queued',
+      ...(delivery.kind==='queued'&&intake.temporalTurn?.startProblem?{startProblem:intake.temporalTurn.startProblem}:{}),
       ...(!admission&&intake.ready&&!intake.start&&intake.brief?.dependencies.length?{planDependsOn:intake.brief.dependencies}:{}),
       ...(delivery.kind==='waiting'?{startWait:{goal:delivery.goal,title:delivery.title,since:intake.startWait?.since}}:{}),
       deliveryStartProblem:deliveryStartProblem(delivery),
-      ownerPending:messages.at(-1)?.ownerPending,caseHold:intake.caseHold,caseOverrides,
-      caseOverrideAllowed:!!intake.caseHold&&!intake.native?.discussionOnly&&!intake.native?.codexGoalPaused&&!!store.temporalRouteForIntake(intake.id),
+      ...(intake.selfStarted?{selfStarted:true as const}:{}),ownerPending:messages.at(-1)?.ownerPending,caseHold:intake.caseHold,caseOverrides,
+      caseOverrideAllowed:!!intake.caseHold&&!intake.native?.discussionOnly&&!intake.native?.codexGoalPaused&&existsSync(store.project(intake.project).repo)&&!!store.temporalRouteForIntake(intake.id),
       planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
       ...(intake.planningReadbackFailureRevision===intake.revision?{planningReadbackFailed:true as const}:{}),
       dismissed:!!intake.dashboardDismissedAt,
+      ...(intake.withdrawn?{withdrawn:intake.withdrawn}:{}),
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
       noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,
       turns,ticketsAt,tickets,admitted:delivery.kind==='running'||delivery.kind==='ended'&&!!delivery.admission,status:report?.status,
@@ -1497,13 +1654,18 @@ export class DashboardData {
         : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
       paused,...(paused&&admission?.runId?{pausedAt:this.pausedSince.get(admission.runId)}:{}),
+      ...(paused?{pause:this.pauseOf(intake.id)}:{}),
+      ...(intake.waitsForResume&&!admission&&(intake.pending?!intake.temporalTurn?.runId&&!intake.temporalTurn?.startIssued:intake.ready&&intake.start)&&
+        readFactoryPause(this.state)?{waitsForResume:true as const}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,
       ...(unavailableReason?{unavailableReason}:{}),...(unread?{unread:true as const}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
       aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateConformance:report?.aggregateConformance,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
-      ...(route?{route}:{}),...(round=>round?{ownerRound:round}:{})(ownerRound(intake)),conversation:messages.map(message=>({role:message.role,text:message.content.trim().slice(0,8000)})),
+      ...(route?{route}:{}),...(round=>round?{ownerRound:round}:{})(ownerRound(intake)),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
+      ...(plannerSlot?{plannerSlot}:{}),...(planner?planner.startedAt?{plannerStartedAt:planner.startedAt}:{plannerWaits:true as const}:{}),
+      ...((wait=>wait?{plannerWait:wait}:{})(planner&&turnDirectory?(intake.temporalTurnIssue?trackerWait:providerWait)(turnDirectory):undefined)),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),
       // A split request that resolves a parent ticket names it, so the project graph can show the parent resolved.
       ...((label=>label&&plan.length>1?{parent:{label,url:intake.brief!.ticket!.ref!,title:intake.brief!.ticket!.title??''}}:{})(ticketAddressLabel(intake.brief?.ticket?.ref))),

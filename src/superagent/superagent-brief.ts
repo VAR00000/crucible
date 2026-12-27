@@ -5,14 +5,20 @@ import type {DashboardView} from '../dashboard/dashboard-model.ts';
 import {failedPlanningAnswers,openIntakeQuestion,ownerRound,ownerRoundShape,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,type OwnerRound} from '../work/intake-workflow.ts';
 import {LESSONS_FILE} from '../checks/lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
-import {FactoryStore} from '../store.ts';
-import {holdsAdmittingStartGrant,ownerOnlyAnswer,ownsProject,planOnlyRefusal} from './superagent-start.ts';
-import {ownerNotice} from './watch-events.ts';
+import {FactoryStore,type Intake} from '../store.ts';
+import {deliveredSubjects} from '../work/delivered-subjects.ts';
+import {holdsAdmittingStartGrant,ownerOnlyAnswer,ownsProject,passesOwnerDecision,planOnlyRefusal} from './superagent-start.ts';
+import {costBudgetReason,ownerNotice} from './watch-events.ts';
+import {costHoldNow} from '../dashboard/cost-hold-view.ts';
 import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {deliveryCancelledBeforeStart} from '../project/delivery-start.ts';
 import {goalOrchestrator} from '../work/goal-orchestrator.ts';
 import {projectFile} from '../dashboard/dashboard-actions.ts';
 import {isOwnerWay} from './owner-ways.ts';
+
+/** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
+const deliveryFacts=(store:FactoryStore,intake:Intake)=>({delivered:deliveredSubjects(store,intake),request:intake.messages.find(message=>message.role==='user')?.content,
+  note:'The request is what the owner wrote. If it asks for something after the delivery, do that now; otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';
@@ -31,11 +37,17 @@ export const failedAgainShape=(round:boolean)=>`Planning failed ${repeatedAnswer
   (round?'Send the same ownerDecisions again only once the cause is fixed. ':'The same answer is refused now; answer with what the owner says. ');
 
 /** Planning holds have no offered answers: the superagent writes its reply as a decision. */
-export const planningReplyShape='A planning question offers no answer ids. Write your reply as {"decision":"<reply, such as proceed or start>","reason":"<evidence>"} and use the answer command.';
+export const planningReplyShape='A planning question offers no answer ids besides the brief\'s `ways`. Write your reply as {"decision":"<reply, such as proceed or start>","reason":"<evidence>"} and use the answer command. A choice that drops or discards the request is no reply: run the command under `cancel.request` instead, because an answer ends nothing.';
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
-export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string;planningFailed?:boolean;failedAgain?:boolean}={}){
+/** The commands that call the work of a hold off. An answer never does: it sends the ticket on. */
+export function cancelCommands(goal:string,outcome:string|undefined,started:boolean,suffix:string):{ticket?:string;request:string}{
+  return started?{...outcome?{ticket:`crucible cancel --intake ${goal} ${outcome}${suffix}`}:{},request:`crucible cancel --intake ${goal}${suffix}`}
+    :{request:`crucible discard ${goal}${suffix}`};
+}
+
+export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string;planningFailed?:boolean;failedAgain?:boolean;started?:boolean;delivery?:ReturnType<typeof deliveryFacts>}={}){
   const {projectFile:registeredFile}=context;
   const {event,hold,holdType,outcome,work,resolution}=superagents.event(id,actor,now);
   if(actor)superagents.markStaleGoalEvent(event,actor.name);
@@ -79,44 +91,72 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
   if(actionable&&hold&&!cancelledStart&&!repeated&&(holdType==='ticket'&&(!refusesRuling||offersAnswers)||holdType==='planning'&&(planningAnswer||pendingDecision?.action==='answer')||holdType==='final-review'&&offersAnswers)&&(!permissions||permissions.includes('answer')))
     commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
   // Every way out of the Needs you item is an answer too (#973): {"answer":"<way>","reason":"<evidence>"}.
-  const recheckable=actionable&&!!hold&&(holdType==='final-review'||current&&ticket?.needsOwner==='recheck'&&!ticket.recheckWithheld||pendingDecision?.action==='recheck'&&!(current&&ticket?.recheckWithheld))&&(!permissions||permissions.includes('recheck'));
+  // Going on with a ticket that contradicts itself says that neither passage has to change, which the recheck permission alone does not cover.
+  const contradicts=current&&!!ticket?.conflicts;
+  const recheckable=actionable&&(!contradicts||!actor||passesOwnerDecision(superagents,actor.name,event.project))&&(event.reason===costBudgetReason||!!hold&&(holdType==='final-review'||current&&(ticket?.needsOwner==='recheck'||ticket?.goOn)&&!ticket.recheckWithheld||pendingDecision?.action==='recheck'&&!(current&&ticket?.recheckWithheld)))&&(!permissions||permissions.includes('recheck'));
   const cards=goal?(goal.needs??(goal.need?[goal.need]:[])).filter(card=>!card.answered&&(outcome===undefined||card.outcome===undefined||card.outcome===outcome)):[];
-  const ways=[...new Map(cards.flatMap(card=>card.suggestions).filter(item=>isOwnerWay(item.action))
-    .filter(item=>item.action==='recheck'?recheckable:actionable&&(!actor||asOwner&&(!permissions||permissions.includes('answer'))))
-    .map(item=>[item.action,{answer:item.action,label:item.label,why:item.why??null,outcome:item.outcome??null}])).values()];
+  const ways=[...new Map(cards.flatMap(card=>card.suggestions).map(item=>({...item,way:item.answer==='not-now'?item.answer:item.action})).filter(item=>isOwnerWay(item.way))
+    .filter(item=>item.way==='recheck'?recheckable:actionable&&(item.way!=='not-now'||!!actor&&event.kind==='needs-owner')&&(!actor||asOwner&&(!permissions||permissions.includes('answer'))))
+    .map(item=>[item.way,{answer:item.way,label:item.label,why:item.why??null,outcome:item.outcome??null}])).values()];
   if(recheckable&&!ways.some(way=>way.answer==='recheck'))ways.unshift({answer:'recheck',label:'Re-check',why:null,outcome:outcome??null});
-  if(ways.length&&!commands.some(command=>command.startsWith('crucible superagent answer ')))commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
-  // A cost budget wait (#1015) has no hold to answer: the owner raises the limit, then the plain re-check starts the held turn.
-  if(actionable&&(!actor||asOwner||permissions?.includes('recheck'))&&cards.some(card=>card.kind==='cost-budget'))
+  // The owner raises the limit of a cost budget wait (#1015) first, then Re-check starts the held turn.
+  const budget=actionable?cards.find(card=>card.kind==='cost-budget'):undefined;
+  if(budget?.command&&(!actor||asOwner))commands.push(budget.command+suffix);
+  if(ways.length&&(event.kind==='needs-owner'||event.kind==='goal-ended')&&!commands.some(command=>command.startsWith('crucible superagent answer ')))commands.push(`crucible superagent answer ${id} decision.json${suffix}`);
+  // The same start as a command, also where the event itself takes no answer, such as an escalation (portal fault 180).
+  const again=ways.find(way=>way.answer==='retry');
+  if(again?.outcome)commands.push(`crucible retry --intake ${goal!.id} ${again.outcome}${suffix}`);
+  // The page's own first way, from the same field: Crucible repairs the target branch as a request of its own, and this hold waits for it (portal fault 325).
+  const repair=actionable&&hold?cards.flatMap(card=>card.suggestions).find(item=>item.request):undefined;
+  const repairWay=repair&&{answer:null,label:repair.label,why:repair.why??null,outcome:outcome??null,message:repair.request!,
+    commands:[`crucible intake ${quote(registeredFile??'<project.json>')} message.txt${suffix}`,
+      ...actor?[`crucible superagent defer ${id} --reason "Waits for the repair" --until-goal <goal-id of the repair>${suffix}`]:[]],
+    note:'When the owner chooses this way, in any words, do it now and ask nothing more. Write `message` to message.txt and send it with the first command. '+
+      (actor?'Then set this hold aside with the second; until the repair runs, use --until with a time in an hour. ':'')+
+      'Do not answer this hold before the repair is delivered. Once it is, the owner has decided the rest already: ask nothing, and '+(recheckable?'answer it with {"answer":"recheck","reason":"<what was delivered>"}.'
+        :'answer it so that the work goes on: with the offered answer for that, or with {"decision":"This is put right outside the ticket. Keep the acceptance as written and go on.","reason":"<what was delivered>"}.')+
+      ' When the repair ends without a delivery, tell the owner.'};
+  if(budget&&(!actor||asOwner||permissions?.includes('recheck')))
     commands.push(`crucible recheck --intake ${goal!.id}${actor?' --reason "<the limit the owner raised>"':''}${suffix}`);
   // A ruling the person types in the chat answers a ticket hold as {"decision":...} under the amend grant (#767).
   const ruling=actionable&&hold&&holdType==='ticket'?refusesRuling
     ?(suggestions&&suggestions.length<offered!.suggestions.length?'One answer of this hold is the owner\'s and is not listed here. Escalate the hold before you choose another answer. ':'')+(offersAnswers?`This hold takes only its offered answers from a superagent: ${offeredAnswersOnly} Answer with {"answer":"<offered answer id>"}. `
       :'This hold offers no answer and takes no ruling from a superagent. ')+
-      (recheckable?'Answer {"answer":"recheck"} when the same candidate can be checked again. ':'')+
+      (recheckable?`Answer {"answer":"recheck"} when ${contradicts?'the owner says that neither passage has to change, because the cause lay outside the ticket and is put right':ticket?.goOn?'what was missing is there':'the same candidate can be checked again'}. `:'')+
       `A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate ${id}${actor?' --as '+quote(actor.name):''} --reason "<the ruling and evidence>".`
     :asOwner
-    ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command; it applies under the owner authority the owner delegated to you.'
+    ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command; it applies under the owner authority the owner delegated to you. '+
+      'What the owner typed about this ticket is their ruling, also when it changes the scope or the acceptance: pass it on now, and never ask them to call it a ruling or to say that they are the owner.'
     :(!permissions||permissions.includes('amend')
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
     :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`)
-    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:(actor&&context.failedAgain?failedAgainShape(!!round):'')+(round?(context.planningFailed?'The planning turn that carried the owner\'s decisions failed; the brief\'s question gives the reasons. Read the round again with crucible conversation '+event.goal+suffix+', and send the same ownerDecisions again once the cause is fixed. ':'')+ownerRoundShape(round):context.planningFailed?failedPlanningShape:planningReplyShape):cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:holdType==='planning'?context.planOnly??null:null;
+    :commands.some(command=>command.startsWith('crucible superagent answer '))&&holdType==='planning'?goal?.deliveryStartNeedsOwner?restartReplyShape:(actor&&context.failedAgain?failedAgainShape(!!round):'')+(round?(context.planningFailed?'The planning turn that carried the owner\'s decisions failed; the brief\'s question gives the reasons. Read the round again with crucible conversation '+event.goal+suffix+', and send the same ownerDecisions again once the cause is fixed. ':'')+ownerRoundShape(round):context.planningFailed?failedPlanningShape:context.planOnly??planningReplyShape):cancelledStart&&holdType==='planning'?cancelledStartShape:repeated?repeatedQuestionShape:holdType==='planning'?context.planOnly??null:null;
+  const cancel=actionable&&(hold||event.reason===costBudgetReason)&&event.kind==='needs-owner'&&event.goal?{...cancelCommands(event.goal,holdType==='planning'?undefined:outcome,context.started??true,suffix),
+    note:'Only these commands call the work off. An answer to this hold never does, "discard" and a choice that drops the request included: it sends the ticket on.'+
+      (actor&&!asOwner?' They need owner authority for the project; without it, the owner runs them in their own terminal.':' When the owner says cancel, drop it or do not deliver, run one now.')}:null;
   // Ask the Orchestrator needs owner authority: it is a new request (public #63).
   // An open owner round does not offer it: only the owner's decisions answer it, through its hold (public #77).
   if(asOwner&&actionable&&hold&&goal&&!round)
     commands.push(`crucible intake ${quote(registeredFile??'<project.json>')} message.txt${suffix}`);
+  // "Build it as the ticket says" acts on a plan revision, so it is a command of its own (portal fault 94).
+  const asIs=asOwner&&actionable&&holdType==='planning'?cards.flatMap(card=>card.suggestions).find(item=>item.action==='dispatch-as-is'):undefined;
+  if(asIs&&goal?.revision!==undefined)commands.push(`crucible delegate ${goal.id} ${goal.revision} --dispatch-as-is${suffix}`);
   if(actor&&work&&work.handled==null&&!ownerNotice(event.kind)&&permissions?.includes('watch')){
     commands.push(`crucible superagent complete ${id} --reason "<reason>"${suffix}`);
   }
-  return {event,hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
+  const costNow=event.reason===costBudgetReason?costHoldNow(goal,outcome):undefined;
+  return {event:costNow?{...event,reason:costNow.reason}:event,...costNow?{wayOut:costNow.wayOut}:{},hold:hold??null,holdType:holdType??null,handled:work?.handled!=null,resolution,
     goal:goal?{id:goal.id,project:goal.project,title:goal.title,state:goal.state,step:goal.step,reason:goal.reason,
       question:holdType==='planning'?goal.openPlanningQuestion??goal.question:undefined,finalReview:goal.finalReview,aggregateHold:goal.aggregateHold}:null,
-    ticket:ticket?{key:ticket.key,title:ticket.title,label:ticket.ticket?.label,state:ticket.state,step:ticket.step,reason:ticket.reason,
+    ...context.delivery?{delivery:context.delivery}:{},
+    // A chat that didn't find the work on main sent it again as a new request (portal fault 313).
+    ...hold&&(holdType==='ticket'||holdType==='final-review')?{keptWork:'The work done so far is kept in its own commit. It is not on the target branch and need not be: it gets there only with the delivery. Never send it again as a new request.'}:{},
+    ticket:ticket?{key:ticket.key,title:ticket.title,label:ticket.ticket?.label,state:ticket.state,step:ticket.step,reason:ticket.reason,next:ticket.next,
       holdClass:ticket.holdClass,acceptance:ticket.checklist}:null,
     reviews:ticket?.reviews??[],rulingReviews:ticket?.rulingSteps??[],findings:ticket?.findings??[],holdFindings:ticket?.holdFindings??[],recheckWithheld:current&&!!ticket?.recheckWithheld,proposal:proposal??null,
     resumeCondition:ticket?.finalReviewResumeCondition??(current||holdType==='final-review'?goal?.aggregateHold?.resumeCondition:undefined)??null,
     whyNotApplied:current?proposal?.failedAnswer?.reason??proposal?.review?.objection??ticket?.reason??null:null,
-    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ways,ownerRound:round??null,...asOwner&&hold&&goal&&!round?{orchestrator:goalOrchestrator}:{},ruling,rulingRefused:refusesRuling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
+    waitingBehind,priorOwnerDecisions,steering,permissions,commands,ways:[...repairWay?[repairWay]:[],...ways],cancel,ownerRound:round??null,...asOwner&&hold&&goal&&!round?{orchestrator:goalOrchestrator}:{},ruling,rulingRefused:refusesRuling,pendingDecision,notes:actor?superagents.notes(actor.name):[]};
 }
 
 export async function superagentBrief(state:string,superagents:SuperagentQueue,id:string,actor?:SuperagentActor,
@@ -128,14 +168,16 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
       running:[],needsYou:[],history:[],recent:[],drafts:[]},[]);
   }
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
-  let steering:string[]=[],planningAnswer=false,repeatedQuestion=false,failed=false,failedAgain=false,planOnly:string|undefined,registered:string|undefined,round:OwnerRound|undefined;
+  let steering:string[]=[],planningAnswer=false,owned=false,started=true,repeatedQuestion=false,failed=false,failedAgain=false,planOnly:string|undefined,registered:string|undefined,round:OwnerRound|undefined,delivery:ReturnType<typeof deliveryFacts>|undefined;
   try{
     const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
-    if(intake?.ready&&!intake.temporalAdmission)planOnly=planOnlyRefusal(store,actor,intake);
+    started=!intake||!!intake.temporalAdmission;
+    if(intake&&event.kind==='goal-ended'&&event.state==='delivered')delivery=deliveryFacts(store,intake);
+    if(intake?.ready&&!intake.temporalAdmission)planOnly=planOnlyRefusal(store,actor,intake,owned=!!actor&&ownsProject(superagents,actor.name,intake.project));
     // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824), unless the owner kept it (#1125).
     planningAnswer=!!intake&&!intake.dashboardDismissedAt&&(!!openIntakeQuestion(intake)||
       !intake.temporalAdmission&&!intake.native&&!intake.pending&&(!intake.ready||
-        !!actor&&!planOnly&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
+        !!actor&&(!planOnly||owned)&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project))));
     failed=!!intake&&planningFailed(intake);
     failedAgain=!!intake&&failedPlanningAnswers(intake)>=repeatedAnswerLimit;
     repeatedQuestion=!!intake&&!intake.dashboardDismissedAt&&!intake.pending&&repeatedPlanningRounds(intake)>=repeatedAnswerLimit;
@@ -149,7 +191,7 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
     const data=new DashboardData(state,ui,'superagent',()=>undefined);
     try {
       const view=await data.refresh(undefined,undefined,{project:event.project,intake:event.goal,readOnly:true});
-      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{projectFile:registered,repeatedQuestion,ownerRound:round,planOnly,planningFailed:failed,failedAgain});
+      return buildSuperagentBrief(superagents,id,actor,view,steering,Date.now(),planningAnswer,{projectFile:registered,repeatedQuestion,ownerRound:round,planOnly,planningFailed:failed,failedAgain,started,delivery});
     } finally {data.close();}
   }
   const view={state,at:new Date().toISOString(),build:'',temporalUi:ui,banners:[],projects:[],running:[],needsYou:[],history:[],recent:[],drafts:[]};

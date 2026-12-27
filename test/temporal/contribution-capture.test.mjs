@@ -67,7 +67,7 @@ test('unignored generated files are a repair round and a contribution the owner 
     assert.equal(bootstrap?.verification?.pass,true,'the bootstrap contributor ignored .runtime/ and .tools/ in its repair round');
     assert.equal(bootstrap?.repairs,1);
     assert.equal(result.contributionNotes?.length,1);
-    assert.match(result.contributionNotes[0],/Contribution docs is already in the owner candidate and did not pass on its own: Commit or discard these uncommitted changes to tracked files, then submit again: README\.md \(Stopped after 1 repair rounds\)$/);
+    assert.match(result.contributionNotes[0],/Contribution docs is already in the owner candidate and did not pass on its own: Commit or discard these uncommitted changes to tracked files, then submit again: README\.md \(Stopped after 1 repair round\)$/);
     for(const file of ['CONTRACT.md','bootstrap.md','docs.md'])assert.ok(existsSync(join(repo,file)),file);
     assert.ok(!existsSync(join(repo,'.runtime')),'generated directories stay out of the delivered candidate');
     assert.equal(readFileSync(join(repo,'README.md'),'utf8'),'Baseline.\n');

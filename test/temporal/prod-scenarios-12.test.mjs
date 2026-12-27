@@ -1,16 +1,11 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {Context} from '@temporalio/activity';
 import * as activities from '../../src/temporal/activities.mjs';
-import {defaultHerdrCorePath} from '../../src/agents/herdr-core-path.ts';
-import {processIdentity} from '../../src/platform/process-identity.ts';
-import {stopOwnedProcess} from '../../src/platform/windows-job.ts';
 import {readInvocationInput} from '../../src/contracts/invocation-input.ts';
 import {suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
 import {formatCaseBlock} from '../../src/checks/closed-cases.ts';
@@ -19,11 +14,11 @@ import {onceOnlyRefusal,openWorkflows,temporalReader} from '../../src/install/up
 import {pauseFactory,resumeFactory} from '../../src/work/factory-pause.ts';
 import {caseOutcome} from '../case-fixture.ts';
 import {herdrCoreSkip} from '../fixture-prerequisites.ts';
-import {scenario,goAsk,brief,withWorker} from './prod-harness.mjs';
-import {git,deliverEverything,startGoal,delivered} from './prod-roles.mjs';
+import {scenario,goAsk,withWorker} from './prod-harness.mjs';
+import {git,deliverEverything,startGoal} from './prod-roles.mjs';
 
 // Production scenarios, split from prod-scenarios-8.test.mjs, which reached the per-file time limit (15 min on Windows CI): the review of a
-// whole goal outlasts a restart and a usage limit (#1137), and a worker that dies at once does not hold its ticket for ever (#1164).
+// whole goal outlasts a restart and a usage limit (#1137).
 
 const fakeClaude=new URL('../fixtures/fake-claude.mjs',import.meta.url).href;
 
@@ -85,7 +80,7 @@ function realReviewer(t,s,limit){
 }
 const waitsForLimit=(s,goal)=>s.waitFor('the reviewer to wait for its limit',async()=>{
   const view=await s.poll(),ticket=lastTicket(s,view,goal);
-  return /provider limit/.test(ticket?.step??'')?ticket:undefined;
+  return /the Claude limit/.test(ticket?.step??'')?ticket:undefined;
 },240_000);
 
 test('prod scenario: the whole-goal reviewer reaches a usage limit that resets after its own time limit; it waits, goes on and the goal delivers (#1137)',{skip:herdrCoreSkip,timeout:600_000},async t=>{
@@ -97,7 +92,7 @@ test('prod scenario: the whole-goal reviewer reaches a usage limit that resets a
   await withWorker(s,async()=>{
     const goal=await startGoal(s,s.config,twoParts);
     const ticket=await waitsForLimit(s,goal);
-    assert.match(ticket.step,/^Final review waiting for provider limit, resumes ~\d\d:\d\d$/);
+    assert.match(ticket.step,/^Final review waiting for the Claude limit, resumes ~\d\d:\d\d$/);
     assert.equal(ticket.needsOwner,undefined);
     assert.equal(reviewers[0].timeoutMs,40_000);
     await deliversUnasked(s,goal);
@@ -197,118 +192,5 @@ test('prod scenario: a wrong result noted in a rejected review reaches the final
     assert.ok(finals[0].includes(defect),'the review of the whole request judges it');
     assert.ok(!finals[0].includes('one-row range'));
     assert.ok(!repairs[0].includes(defect),'a note does not widen the repair');
-  });
-});
-
-/**
- * A power-off in the first second of a worker: it wrote its start record and is gone before its containment receipt. Core lists its
- * terminal as finished after the restart.
- */
-async function losePowerAtStart(invocation){
-  const write=(name,value)=>writeFileSync(join(invocation.directory,name),JSON.stringify(value)),pidFile=join(invocation.directory,'pid');
-  const core=async(...args)=>JSON.parse((await promisify(execFile)(process.env.HERDR_CORE_PATH??defaultHerdrCorePath(),args,{windowsHide:true})).stdout);
-  write('invocation.json',invocation);
-  write('containment-required.json',{id:invocation.id,version:2});
-  const {address}=await core('run','--json','--bg','--no-parent','--label',`factory-invocation=${invocation.id}`,process.execPath,'-e',
-    `require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000)`);
-  const until=async check=>{for(const end=Date.now()+20_000;!await check();await delay(50))assert.ok(Date.now()<end,'The lost worker was not observed');};
-  await until(()=>existsSync(pidFile)&&readFileSync(pidFile,'utf8'));
-  const wrapperPid=Number(readFileSync(pidFile,'utf8')),wrapperIdentity=processIdentity(wrapperPid);
-  write('started.json',{id:invocation.id,wrapperPid,wrapperIdentity,startedAt:new Date().toISOString()});
-  stopOwnedProcess(wrapperPid,wrapperIdentity);
-  await until(async()=>(await core('get','--json',address)).state==='finished');
-}
-
-/** Loses the first worker of each kind this way, and Crucible with it. The next worker process finds what is left, through the real activity. */
-function losingPower(s,kinds){
-  const lost=new Map(),runs=[];
-  deliverEverything(s,invocation=>{
-    const kind=invocation.agent?.role??(invocation.checkName?'check':undefined);
-    runs.push([kind,invocation.id]);
-    if(lost.get(kind)?.id===invocation.id)return activities.executeInvocation(invocation);
-    if(lost.has(kind)||!kinds.includes(kind))return;
-    return (async()=>{
-      await losePowerAtStart(invocation);
-      lost.set(kind,invocation);
-      const {cancelled}=Context.current();
-      return await cancelled;
-    })();
-  });
-  return {lost,runs:kind=>new Set(runs.filter(run=>run[0]===kind).map(run=>run[1])).size};
-}
-
-async function submit(s){
-  s.replies.push({message:goAsk,notes:'Use JSON.',brief,ready:true,start:false,ownerPending:true});
-  await s.owner(['intake',s.config,s.request,'--json']);
-  const [goal]=s.store.intakes();
-  await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
-  return goal;
-}
-
-// Hard-project run tarn-2 (#1164): the power went less than a second after the Developer of a ticket started. After the restart the ticket
-// said "Developer working" for 50 minutes with no process, and its launch had failed the same way 118 times.
-test('prod scenario: the power goes in the first second of a Developer and of a check, and each starts again by itself after the restart',{timeout:300_000},async t=>{
-  const s=await scenario(t),power=losingPower(s,['developer','check']);
-  let goal;
-  await s.worker.runUntil(async()=>{
-    goal=await submit(s);
-    await s.waitFor('the Developer to be lost',()=>power.lost.has('developer'));
-  });
-  await (await s.newWorker()).runUntil(()=>s.waitFor('the Developer to finish and the check to be lost',()=>power.lost.has('check')));
-  await withWorker({...s,worker:await s.newWorker()},async()=>{
-    await delivered(s,goal);
-    assert.equal(power.runs('developer'),2,'the lost Developer and one fresh one');
-    assert.ok(power.runs('check')>1,'the lost check ran again as a new run');
-    assert.ok(!(await s.poll()).needsYou.some(item=>item.id===goal.id));
-    assert.ok(!s.queue.superagents.snapshot().events.some(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id),'nobody was asked');
-  });
-});
-
-// The same run: the pause stayed at "Pausing", because it waited for the launch that never settled.
-test('prod scenario: a pause settles after the power went in the first second of a Developer, and the resumed goal delivers',{timeout:300_000},async t=>{
-  const s=await scenario(t),power=losingPower(s,['developer']);
-  const host={state:s.state,actor:'owner',now:()=>new Date(),sleep:ms=>delay(ms),print:()=>{},
-    goals:()=>runningGoalControls([s.state]),pauseGoal:(goal,id)=>setGoalPaused(goal,true,id),resumeGoal:(goal,id)=>setGoalPaused(goal,false,id),
-    onceOnly:()=>onceOnlySteps([s.state]),...queueControls(s.state,'owner'),
-    stopProcesses:async()=>['worker'],startProcesses:async()=>['worker'],setAutostart:async()=>[]};
-  let goal;
-  await s.worker.runUntil(async()=>{
-    goal=await submit(s);
-    await s.waitFor('the Developer to be lost',()=>power.lost.has('developer'));
-  });
-  await (await s.newWorker()).runUntil(async()=>{
-    const paused=await pauseFactory(host,{timeoutMs:60_000,pollMs:500});
-    assert.equal(paused.status,'paused',paused.summary);
-    await s.waitFor('the ticket to be paused',async()=>s.goalOf(await s.poll(),goal.id)?.outcomes[0].step==='Paused'||undefined);
-  });
-  await withWorker({...s,worker:await s.newWorker()},async()=>{
-    assert.equal((await resumeFactory(host)).status,'resumed');
-    await delivered(s,goal);
-    assert.equal(power.runs('developer'),2,'the lost Developer and one fresh one');
-  });
-});
-
-// A launch that fails for good was tried again without an end and without a word. After its tries it counts as interrupted (the activity's
-// own test), so each role runs again as a new run a few times and then asks, with the reason, instead of ending the goal.
-test('prod scenario: a Developer, a check and a Verifier that can never start each ask with the reason, and the answer runs them again',{timeout:300_000},async t=>{
-  const s=await scenario(t);
-  let broken='developer';
-  deliverEverything(s,invocation=>(invocation.agent?.role??(invocation.checkName?'check':undefined))===broken
-    ?{state:'interrupted',directory:invocation.directory,launchFailure:'the disk is full'}:undefined);
-  await withWorker(s,async()=>{
-    const goal=await submit(s);
-    for(const [kind,label,next] of [['developer','Run the Developer again','check'],['check','Re-check','verifier'],['verifier','Run the review again']]){
-      assert.equal(broken,kind);
-      const {need,way}=await s.waitFor(`the ${kind} to ask`,async()=>{
-        const view=s.goalOf(await s.poll(),goal.id),needs=view?.needs??(view?.need?[view.need]:[]);
-        for(const need of needs)for(const way of need.suggestions??[])if(way.label===label)return {need,way};
-      },120_000);
-      assert.match(JSON.stringify(need),/the disk is full/,'the hold names the reason');
-      broken=next;
-      const event=s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
-      assert.ok(event,'the superagent hears of it');
-      await s.owner(['superagent','answer',event.event.id,s.wayFile(way.answer??'recheck','The disk has room again.'),'--json']);
-    }
-    await delivered(s,goal);
   });
 });

@@ -7,8 +7,8 @@ import type { Invocation } from '../agents/herdr.ts';
 import { validateSourceArtifact, type IssueSource } from '../project/issues.ts';
 import { readScopedInvocationArtifact } from '../contracts/invocation-input.ts';
 import { applyCasePlanning } from '../checks/case-dispatch.ts';
-import { intakeProject } from '../work/intake-workflow.ts';
-import { isGoAhead, keepPlannedSizes, keepsPlanOnly, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
+import { intakeProject, startNeedsWord } from '../work/intake-workflow.ts';
+import { isGoAhead, keepPlannedSizes, keepsPlanOnly, ownTrackerLinks, replyOwnerPending, saidByOwner, validateIntakeReply } from '../work/planning.ts';
 import type { FactoryStore, Intake, TemporalAdmission } from '../store.ts';
 import { matchesTemporalAssignment } from '../work/temporal-assignment-status.ts';
 import { boundedPlanningResumeDirectory } from '../work/temporal-planning-artifact.ts';
@@ -94,7 +94,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     : execution.status.name === 'COMPLETED' ? await handle.result().catch(error => {
       if (nativeIssue || readbackUnavailable(error)) throw error;
       return { finding: unavailable + ' from the completed Temporal run.' };
-    }) : { finding: 'Temporal planning run ended with status ' + execution.status.name };
+    }) : { finding: ['CANCELLED', 'TERMINATED'].includes(execution.status.name) ? 'Planning was stopped before it had a result.' : 'Planning ended before it had a result.' };
   const result = rawResult && typeof rawResult === 'object' ? rawResult :
     { finding: unavailable + ' because Temporal did not return a reply.' };
   const directory = 'path' in result ? await recordedPlanningDirectory(handle, turn).catch(error => {
@@ -152,7 +152,8 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     return fail(unavailable + ' because the saved reply is missing or invalid.');
   }
   const project=intakeProject(store,latest);
-  const { message, notes, ready, start, brief, plan, ownerPending, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
+  const { message: written, notes, ready, start, brief, plan, ownerPending, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
+  const said = ownTrackerLinks(written, latest);
   if(ready&&latest.continuationOf)try{assertContinuationScope(store,{...latest,brief,plan});}
   catch(error){return fail((error as Error).message);}
   // "proceed" or "skip" on a suggested route or scope line asks for the work to be done; some models settle it without start.
@@ -160,10 +161,14 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const goAhead = ready && isGoAhead(prompt?.content);
   // Only the owner's words end a plan-only request, so a start that a superagent's answer brought does not count here.
   const planOnly = keepsPlanOnly({ asked, before: latest.planOnly, start: start && !prompt?.superagentDecision, goAhead });
-  const starting = !prompt?.superagentDecision && !planOnly && (start || goAhead);
+  // A link alone waits for one word, whatever the planner settled.
+  const held = start && !goAhead && startNeedsWord(latest, project);
+  const starting = !prompt?.superagentDecision && !planOnly && !held && (start || goAhead);
+  const message = held && ready ? said + '\n\nNothing is started yet, because the request is only a link. Say start, and it begins.' : said;
   const pending = replyOwnerPending({ready,start,starting,goAhead,ownerPending});
   const changes = {
-    pending: false, ready, start: starting, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, ...keepPlannedSizes(latest,{brief,plan}), caseHold, caseAnswers, lastError: undefined,
+    pending: false, ready, start: starting, selfStarted: starting && !goAhead && pending !== true && !latest.retryFrom && !latest.continuationOf &&
+      latest.messages.filter(item => item.role === 'user').length === 1 ? true as const : undefined, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, ...keepPlannedSizes(latest,{brief,plan}), caseHold, caseAnswers, lastError: undefined,
     // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(pending!==undefined?{ownerPending:pending}:{}) }],

@@ -79,7 +79,7 @@ for(const cli of ['claude','codex','copilot'])
     assert.match(launches[1].stdin,/Recover the interrupted native assignment/);
     assert.equal(launches[1].nativeResume?.session,'session-1','the retry continues the stopped native session');
     assert.equal(events.filter(event=>event.stage==='Working').length,2);
-    assert.equal(stepOfLastRun(events),'Developer working');
+    assert.equal(stepOfLastRun(events),'Developer goes on');
   });
 
 // Three runs in all: the third vanish holds, whatever the backend.
@@ -92,7 +92,7 @@ for(const cli of ['claude','codex','copilot'])
     assert.equal(result.state,'completed');
     assert.equal(launches.length,4,'three interrupted runs, then the run the owner asked for');
     assert.match(launches[3].stdin,/Owner: the previous Developer runs were interrupted/);
-    assert.equal(stepOfLastRun(events),'Developer working');
+    assert.equal(stepOfLastRun(events),'Developer goes on');
   });
 
 test('a Developer that never started three times holds with the reason (#1164)',async()=>{

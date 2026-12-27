@@ -62,7 +62,7 @@ export function stuckStates({view,store,events,settling=new Set(),now=Date.now()
     // A role whose process vanished runs again or holds for the owner; it never ends the goal. Live run 2 of public #65-#74: a Verifier killed at
     // the power-off came back "Independent verifier did not complete successfully" (no verdict read) and the goal ended Blocked without a rerun.
     if(!goal.needsYou&&!goal.needs?.length&&!goal.need&&['blocked','stopped'].includes(goal.state)&&
-      /ended interrupted|(?:Developer|Verifier) ended without a result twice|Independent verifier did not complete successfully/i.test(`${goal.reason??''} ${goal.headline??''}`))
+      /ended interrupted|(?:Developer|Verifier) ended without a result twice|Independent verifier did not complete successfully|The Verifier stopped before it gave a verdict/i.test(`${goal.reason??''} ${goal.headline??''}`))
       problems.push(`ended Blocked by an interrupted role with no hold (live run): ${describe(goal)}`);
     // Live run: a power-off killed the check that was starting and the goal stayed at "Checks starting" for good. The step is a moment between
     // the passed review and the first check's own event; a check that did not report within ten minutes was lost with its process.

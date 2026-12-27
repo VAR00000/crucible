@@ -65,11 +65,14 @@ export async function admitDispatch({repo,owner,kind,ticket,parallelism,sample,s
   }finally{database.close();}
 }
 
-/** Tickets that only wait for a cloud Developer: nothing of theirs runs on this machine (#1250). */
-export async function cloudTickets(repo){
+/** What the tickets with an admitted invocation do: some only wait for a cloud Developer (#1250), the others run something on this machine. */
+export async function dispatchedTickets(repo){
   const database=await dispatchDatabase(repo);
-  try{return new Set(database.prepare("SELECT ticket FROM dispatch_slots GROUP BY ticket HAVING MIN(kind='remote')=1").all().map(row=>row.ticket));}
-  finally{database.close();}
+  try{
+    const rows=database.prepare("SELECT ticket,MIN(kind='remote') cloud FROM dispatch_slots GROUP BY ticket").all();
+    const of=cloud=>new Set(rows.filter(row=>row.cloud===cloud).map(row=>row.ticket));
+    return {cloud:of(1),here:of(0)};
+  }finally{database.close();}
 }
 
 export async function dispatchKind(repo,owner){

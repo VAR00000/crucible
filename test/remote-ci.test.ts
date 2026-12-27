@@ -17,7 +17,7 @@ import {test,type TestContext} from 'node:test';
 import type {WorkflowClient} from '@temporalio/client';
 import {loadProject, requiredProjectChecks} from '../src/project/project.ts';
 import {GitDelivery} from '../src/project/git.ts';
-import {ciEvidenceText,remoteCi,type CiProvider,type CiRunQuery} from '../src/checks/remote-ci.ts';
+import {ciEvidenceText,pushProblem,remoteCi,type CiProvider,type CiRunQuery} from '../src/checks/remote-ci.ts';
 import {githubActionsCi} from '../src/checks/github-actions-ci.ts';
 import {hostedCi} from '../src/checks/hosted-ci.ts';
 import {ciBranch,type CiCheck,type CiInspection,type CiReceipt,type CiRequest,type CiRun} from '../src/checks/ci-check.ts';
@@ -296,6 +296,17 @@ test('a new export reclaims a holder after its monotonic lifetime and fences its
       return 'acquired';
     },true,undefined,{attempt:'next',ticket:'#31',lifetimeMs:10_000}),'acquired');
   }finally{release.resolve();await completed;}
+});
+
+test('public export says when the run ended without a result and a new attempt has to start',async t=>{
+  const {request,createDriver,signal}=await exportFixture(t,'passed');
+  const run={id:1,attempt:1,url:'https://github.com/fixture/public/actions/runs/1'};
+  const responses:CiInspection[]=[{status:'unavailable',reason:'Lost runners.',completed:true,run:{...run,github:{status:'completed',conclusion:'failure'}}},
+    {status:'pending',run:{...run,attempt:2,github:{status:'in_progress'}}},{status:'passed',conclusion:'success',run:{...run,attempt:2,github:{status:'completed',conclusion:'success'}}}];
+  const ended:unknown[]=[];
+  const result=await createDriver(async()=>responses.shift()!).runExport(request,Date.now()+60_000,signal,(_run,stopped)=>ended.push(stopped));
+  assert.equal(result.status,'passed');
+  assert.deepEqual(ended,[true,false,false]);
 });
 
 test('public export forwards the provider queue and running observations',async t=>{
@@ -997,6 +1008,11 @@ test('only the exact temporary ref is pushed and cleanup preserves a ref moved b
     `refs/heads/${ciBranch(ci,retry.identity)}\nrefs/heads/main`);
   assert.equal(await driver.cleanup(retry,destination,signal),undefined);
   assert.deepEqual(pending(),[]);
+  // The provider's own answer reaches the caller.
+  writeFileSync(join(bare,'hooks','pre-receive'),'#!/bin/sh\necho "writes need a review" >&2\nexit 1\n',{mode:0o755});
+  assert.match((await driver.push({...request,identity:'00000000-0000-4000-8000-000000000003'},destination,signal))!,
+    /^GitHub refuses the push: a rule of the repository does not allow it\..*begin with crucible\/ci\/\. GitHub said: .*hook declined/);
+  rmSync(join(bare,'hooks','pre-receive'));
   const second=join(root,'second.git');
   mkdirSync(second);
   await git.command(second,'init','--bare','-b','main');
@@ -1277,6 +1293,44 @@ test('an unavailable CI service returns a wait without exposing its response bod
   assert.doesNotMatch(JSON.stringify(response),/private response detail/);
 });
 
+test('a refused push says who refuses it, why and what to do, and an unreachable host is a wait',()=>{
+  const github={repository:'acme/widgets'},azure={repository:'acme/My%20shop/web'},token='ghp_'+'a1B2'.repeat(9);
+  const said=(stderr:string,destination=github)=>pushProblem(Object.assign(Error('Command failed: git push'),{stderr}),destination,'crucible/ci');
+  assert.equal(said(`remote: Permission to acme/widgets.git denied to builder.\nfatal: unable to access 'https://builder:${token}@github.com/acme/widgets.git/': The requested URL returned error: 403\n`),
+    'GitHub refuses the push: the account that Crucible pushes with may not write to acme/widgets. Give that account the right to write there. GitHub said: Permission to acme/widgets.git denied to builder.');
+  const addressed=said(`fatal: unable to access 'https://builder:${token}@github.com/acme/widgets.git/': The requested URL returned error: 403\n`);
+  assert.match(addressed,/^GitHub refuses the push: the account/);
+  assert.ok(!addressed.includes(token),addressed);
+  assert.match(said("remote: TF401027: You need the Git 'CreateBranch' permission to perform this action.\n",azure),
+    /^Azure DevOps refuses the push: the account that Crucible pushes with may not write to acme\/My shop\/web\..* said: TF401027/);
+  for(const [text,destination,service] of [["fatal: could not read Username for 'https://github.com': terminal prompts disabled",github,'GitHub'],
+    ["fatal: Authentication failed for 'https://dev.azure.com/acme/My%20shop/_git/web/'",azure,'Azure DevOps'],[['git','github.com: Permission denied (publickey).'].join('@'),github,'GitHub']] as const)
+    assert.match(said(text,destination),new RegExp('^'+service+' refuses the push: the Git sign-in on the computer that runs Crucible is missing or no longer valid\\. Sign in'));
+  assert.match(said('remote: error: GH013: Repository rule violations found for refs/heads/crucible/ci/1.'),/^GitHub refuses the push: a rule of the repository does not allow it.*begin with crucible\/ci\//);
+  for(const text of ["fatal: unable to access 'https://github.com/acme/widgets.git/': Could not resolve host: github.com",
+    "fatal: unable to access 'https://github.com/acme/widgets.git/': Failed to connect to github.com port 443 after 21 ms: Couldn't connect to server",
+    "fatal: unable to access 'https://github.com/acme/widgets.git/': Received HTTP code 403 from proxy after CONNECT",
+    "fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 503"])
+    assert.equal(said(text),"Can't push to GitHub, because it can't be reached.",text);
+  assert.equal(pushProblem({killed:true},azure,'ci'),"Can't push to Azure DevOps, because it can't be reached.");
+  assert.match(pushProblem({stderr:'remote: Permission to acme/timeout.git denied to builder.'},{repository:'acme/timeout'},'ci'),/^GitHub refuses/);
+  assert.match(said('error: something else'),/^Could not push .* Git said: something else$/);
+});
+
+test('GitHub Actions says that the workflow is switched off when the push starts no run',async()=>{
+  const paths:string[]=[];
+  const inspect=(state:string|undefined)=>githubActionsCi(async input=>{
+    const path=new URL(String(input)).pathname;
+    paths.push(path);
+    if(path.endsWith('/runs'))return Response.json({total_count:0,workflow_runs:[]});
+    return state?Response.json({name:'Build',path:'.github/workflows/build.yml',state}):new Response(null,{status:502});
+  },{}).inspect({repository:'acme/widgets',workflow:'build.yml',candidate:'b'.repeat(40),branch:'ci/one'},undefined,new AbortController().signal);
+  for(const state of ['disabled_manually','disabled_inactivity'])assert.deepEqual(await inspect(state),{status:'unavailable',switchedOff:true,
+    reason:'The build build.yml is switched off on GitHub. Switch it on (https://github.com/acme/widgets/actions/workflows/build.yml), then choose Re-check.'});
+  assert.equal(paths[1],'/repos/acme/widgets/actions/workflows/build.yml');
+  for(const state of ['active',undefined])assert.deepEqual(await inspect(state),{status:'pending'},'the wait goes on');
+});
+
 test('GitHub Actions distinguishes a queued run from an executing run',async()=>{
   const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
   for(const status of ['queued','waiting','requested','in_progress']){
@@ -1285,6 +1339,27 @@ test('GitHub Actions distinguishes a queued run from an executing run',async()=>
     const result=await provider.inspect({repository,workflow:'ci.yml',candidate,branch},undefined,new AbortController().signal);
     assert.equal(result.status,'pending');
     assert.deepEqual(result.run?.github,{status});
+  }
+});
+
+test('a GitHub run counts as queued while every job of it still waits',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'in_progress',run_started_at:'2026-12-25T13:17:28Z'};
+  const see=async(jobs:object[]|undefined,known?:Parameters<ReturnType<typeof githubActionsCi>['inspect']>[1])=>{
+    const paths:string[]=[];
+    const found=await githubActionsCi(async input=>{
+      const path=new URL(String(input)).pathname;paths.push(path);
+      return path.endsWith('/jobs')?jobs?Response.json({total_count:jobs.length,jobs}):new Response(null,{status:502}):Response.json(known?row:{workflow_runs:[row]});
+    },{}).inspect({repository,workflow:'ci.yml',candidate,branch},known,new AbortController().signal);
+    return {found,paths};
+  };
+  const {found}=await see([{status:'completed',conclusion:'skipped'},{status:'queued'},{status:'waiting'}]);
+  assert.ok(found.status==='pending'&&found.queued);
+  assert.deepEqual(found.run?.github,{status:'queued'});
+  for(const jobs of [[{status:'in_progress'},{status:'queued'}],[{status:'completed',conclusion:'success'},{status:'queued'}],[],undefined]){
+    const {found:runs}=await see(jobs,found.run);
+    assert.equal(runs.run?.github?.status,'in_progress');
+    assert.equal((await see([{status:'queued'}],runs.run)).paths.length,1,'once it runs, its jobs are not asked for again');
   }
 });
 
@@ -1348,4 +1423,27 @@ test('a CI check requires explicit safe publication settings and a local check',
     assert.throws(() => config([local, {...ci, ...change}]), /CI check/);
   }
   assert.throws(() => config([ci]), /local check/);
+});
+
+test('a hosted check hands on what its build is doing as a state, beside the words',async t=>{
+  const globals=globalThis as unknown as Record<symbol,unknown>,key=Symbol.for('fixture.remote-ci.activities');
+  const run={id:1,attempt:1,url:'https://github.com/example/public/actions/runs/1'};
+  const answers:CiInspection[]=[{status:'pending'},{status:'pending',run,queued:true},{status:'pending',run},
+    {status:'unavailable',completed:true,reason:'The run was cancelled.',run},{status:'unavailable',reason:'The CI service did not respond.'},{status:'passed',conclusion:'success',run}];
+  globals[key]={resolveRemoteCi:async()=>({url:'x',repository:'example/public'}),pushRemoteCi:async()=>undefined,
+    inspectRemoteCi:async()=>answers.shift(),removeRemoteCi:async()=>undefined,recordRemoteCi:async()=>{}};
+  t.after(()=>{delete globals[key];});
+  const hook=registerHooks({resolve(specifier,context,next){
+    if(!/workflow$|retired-patches/.test(specifier)||!context.parentURL?.includes('/ci-workflow.ts?states'))return next(specifier,context);
+    return {url:'data:text/javascript,'+encodeURIComponent(`export const proxyActivities=()=>globalThis[Symbol.for('fixture.remote-ci.activities')];
+      export const CancellationScope={nonCancellable:fn=>fn(),current:()=>({consideredCancelled:false})};
+      export const isCancellation=()=>false,condition=()=>true,uuid4=()=>'',sleep=async()=>{},retiredPatch=()=>true;`),shortCircuit:true};
+  }});
+  let workflow:typeof import('../src/temporal/ci-workflow.ts');
+  try{workflow=await import('../src/temporal/ci-workflow.ts?states' as string);}
+  finally{hook.deregister();}
+  const states:unknown[]=[];
+  await workflow.runRemoteCheck({check:{kind:'ci',name:'full',provider:'github-actions',remote:'origin',branchPrefix:'ci',workflow:'ci.yml'},candidate:'a'.repeat(40),base:'b'.repeat(40),
+    policyHash:'p',directory:'d',identity:'i',repo:'r',target:'main',cwd:'r'},'verifier',undefined,60_000,(_reason,_run,_attempt,state)=>states.push(state));
+  assert.deepEqual(states,['starting','pushed','queued','running','ended',undefined]);
 });

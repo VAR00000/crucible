@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
@@ -871,7 +871,7 @@ export class GitDelivery {
       if (await this.command(path, 'symbolic-ref', '--quiet', 'HEAD') !== `refs/heads/${target}`) {
         throw Error('Target worktree switched branches before integration');
       }
-      const dirty=await this.trackedChanges(path);
+      const dirty=await this.trackedChanges(path,{base,candidate});
       if(dirty.length)throw new TargetWorktreeDirty(dirty);
       const collisions = await this.targetCollisions(path, base, candidate);
       if (collisions.length) throw new TargetCollision(collisions);
@@ -892,12 +892,53 @@ export class GitDelivery {
     await this.command(path, 'hook', 'run', '--ignore-missing', 'post-merge', '--', '0').catch(() => {});
   }
 
-  private async trackedChanges(path:string):Promise<string[]>{
+  private async trackedChanges(path:string,delivery?:{base:string;candidate:string}):Promise<string[]>{
     const status=await this.command(path,'status','--porcelain','-z','--untracked-files=no','--no-renames');
-    return status.split('\0').filter(Boolean).map(entry=>entry.slice(3));
+    const entries=status.split('\0').filter(Boolean),paths=entries.map(entry=>entry.slice(3));
+    // Settings that only `crucible setup` wrote stay as they are and stop no delivery that leaves their file alone.
+    const saved=delivery&&entries.length?await this.savedSettings(path):undefined;
+    if(!saved||![' M ','M  '].some(state=>entries.includes(state+saved.path)))return paths;
+    const kept=await Promise.all([delivery!.base,delivery!.candidate].map(commit=>this.command(path,'rev-parse','--verify',`${commit}:${saved.path}`)
+      .then(blob=>blob===saved.committed,()=>false)));
+    return kept.every(Boolean)?paths.filter(name=>name!==saved.path):paths;
   }
 
-  private async checkedOutTarget(project:GitProject):Promise<string|undefined>{
+  private async savedSettingsNote(folder:string):Promise<string>{
+    return this.command(folder,'rev-parse','--path-format=absolute','--git-path','crucible-saved-settings.json');
+  }
+
+  /** The project file, when all that is uncommitted in it is what `crucible setup` last wrote there. Any other edit makes it the owner's. */
+  async savedSettings(folder:string):Promise<{path:string;committed:string}|undefined>{
+    try{
+      const {path,committed,sha256}=JSON.parse(readFileSync(await this.savedSettingsNote(folder),'utf8'));
+      const root=await this.command(folder,'rev-parse','--show-toplevel');
+      if(typeof path==='string'&&typeof committed==='string'&&
+        createHash('sha256').update(readFileSync(join(root,path))).digest('hex')===sha256)return {path,committed};
+    }catch{/* Nothing was saved, or it cannot be told from the owner's own change. */}
+  }
+
+  /**
+   * Saves new text of the project file and remembers it as Crucible's own, unless the owner had an uncommitted change in it.
+   * True when it is remembered.
+   */
+  async saveSettings(file:string,text:string,write:()=>void):Promise<boolean>{
+    const folder=dirname(file);
+    const note=await (async()=>{
+      const path=(await this.command(folder,'ls-files','-z','--full-name','--',basename(file))).split('\0')[0];
+      if(!path)return;
+      const committed=await this.command(folder,'rev-parse','--verify','HEAD:'+path);
+      const clean=!await this.command(folder,'status','--porcelain','--untracked-files=no','--',basename(file));
+      const saved=clean?undefined:await this.savedSettings(folder);
+      if(clean||saved?.path===path&&saved.committed===committed)
+        return {file:await this.savedSettingsNote(folder),value:{path,committed,sha256:createHash('sha256').update(text).digest('hex')}};
+    })().catch(()=>undefined);
+    write();
+    if(!note)return false;
+    try{writeFileSync(note.file,JSON.stringify(note.value)+'\n');return true;}
+    catch{return false;}
+  }
+
+  async checkedOutTarget(project:GitProject):Promise<string|undefined>{
     const checkedOut=(await this.worktreeRecords(project.repo)).filter(record=>record.includes(`branch refs/heads/${project.target}`));
     if(checkedOut.length>1)throw Error('Target checked out in multiple worktrees');
     if(!checkedOut.length)return;
@@ -906,9 +947,9 @@ export class GitDelivery {
     return path;
   }
 
-  async targetChanges(project:GitProject):Promise<string[]>{
+  async targetChanges(project:GitProject,delivery:{base:string;candidate:string}):Promise<string[]>{
     const path=await this.checkedOutTarget(project);
-    return path?this.trackedChanges(path):[];
+    return path?this.trackedChanges(path,delivery):[];
   }
 
   async publish(project: GitProject, candidate: string, base: string): Promise<void> {

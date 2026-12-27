@@ -74,9 +74,10 @@ async function observedExit(state:string,pid:number,identity:string) {
   }
 }
 
-export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:boolean;reason?:string} {
+/** `absent`: there is no log at all, which is no fault while no worker has ever started. */
+export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:boolean;reason?:string;absent?:true} {
   const events:WorkerEvent[]=[];
-  let reason:string|undefined;
+  let reason:string|undefined,missing=0;
   for(const name of ['worker.log.1','worker.log']) {
     let fd:number|undefined;
     try {
@@ -98,12 +99,13 @@ export function readWorkerLog(state:string):{events:WorkerEvent[];unavailable:bo
       }
     } catch (error) {
       const {code,message}=error as NodeJS.ErrnoException;
+      if(code==='ENOENT')missing++;
       if(name==='worker.log'||code!=='ENOENT')reason??=name+' could not be read ('+(code??message)+')';
     } finally {
       if(fd!==undefined)try {closeSync(fd);}catch(error){reason??=name+' could not be closed ('+(error as Error).message+')';}
     }
   }
-  return {events,unavailable:reason!==undefined,reason};
+  return {events,unavailable:reason!==undefined,reason,...(missing===2?{absent:true}:{})};
 }
 
 export function workerEvents(state:string):WorkerEvent[] {

@@ -93,13 +93,13 @@ Claude Code, Codex and Copilot CLI all work as connected chats and as woken sess
 | `stalled` | A ticket or CI run made no progress past its limit. It also arrives when one of Crucible's own steps failed ten times in a row, is paused in Temporal, or is taken by no worker. It closes by itself when the work moves again. |
 | `banner` | A dashboard warning appears, such as a stopped worker or a failing Temporal server. |
 | `goal-ended` | A goal finished, failed, was cancelled or stopped. |
-| `idle` | No goals are running any more (overall superagents only). |
+| `idle` | No goals are running any more and nothing waits for you (overall superagents only). |
 | `scheduled` | One of the identity's schedules fired, with its note. |
 | `escalation` | A superagent missed a deadline or hit a wake limit, so you are told. |
 | `hold-resolved` | Someone else answered a hold this superagent had claimed. |
 | `progress` | A ticket was delivered (opt in with `--events`; it never wakes anyone). |
 
-Deadlines keep a silent superagent from stalling work. By default it has ten minutes to pick an event up and sixty minutes to handle it. A missed deadline marks the event **Unhandled** on the dashboard and records an escalation for you. The hold itself still waits for your answer until its own owner deadline (seven days by default), and you can give that answer in the chat.
+Deadlines keep a silent superagent from stalling work. By default it has ten minutes to pick an event up and sixty minutes to handle it. A missed deadline marks the event **Unhandled** on the dashboard and records an escalation for you. A question that waits for you is no missed event there: it says **Waits for you since** and the time. The hold itself still waits for your answer until its own owner deadline (seven days by default), and you can give that answer in the chat.
 
 A message can get lost when your chat's model is at a usage limit or its connection drops. Crucible repeats a question that the chat did nothing about after 15 minutes, then less and less often. After an update, each connected chat reads the release notes, tells you what is new and loads its new skills.
 

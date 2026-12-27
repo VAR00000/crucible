@@ -16,11 +16,13 @@ import {factoryWorkflows,sharedTemporalService} from './service.mjs';
 const startTemporal=sharedTemporalService();
 const incomplete='Error: Incomplete response returned, reason: max_output_tokens';
 const exhausted='The model returned an incomplete response twice.';
+const died='RoleProcessKilled: Claude Code ended before it gave a result (exit code 143)';
 const vanished='The Verifier ended without a result twice: its process was interrupted, for example by a host restart or a stop.';
 const changed='The model returned an incomplete response after changing files.';
 
 for(const [name,failures,role='verifier',edit] of [['one incomplete response',[incomplete]],['two incomplete responses',[incomplete,incomplete]],
-  ['a missing result',[null]],['two missing results',[null,null]],['a missing final answer',['Error: Codex role completed without a final answer']],
+  ['a missing result',[null]],['two missing results',[null,null]],
+  ['a Verifier that ended with an exit code',[died]],['two Verifiers that ended with an exit code',[died,died]],['a missing final answer',['Error: Codex role completed without a final answer']],
   ['an unrelated CLI failure',['Error: Invalid configuration for max_output_tokens']],
   ['an incomplete intake turn',[incomplete],'intake'],
   ['a Developer turn limit with a clean worktree',['Error: Claude worker turn failed (error_max_turns): '],'developer'],
@@ -68,7 +70,7 @@ for(const [name,failures,role='verifier',edit] of [['one incomplete response',[i
         }
         mkdirSync(invocation.directory,{recursive:true});
         if(failures[index]!==null)writeFileSync(join(invocation.directory,'result.json'),JSON.stringify({
-          id:invocation.id,exitCode:failures[index]?-1:0,failure:failures[index],
+          id:invocation.id,exitCode:failures[index]?-1:0,failure:failures[index],...(failures[index]===died?{failureCode:'ROLE_PROCESS_KILLED'}:{}),
         }));
         return {...readInvocationResult(invocation),directory:invocation.directory};
       },
@@ -89,7 +91,7 @@ for(const [name,failures,role='verifier',edit] of [['one incomplete response',[i
       const handle=await client.workflow.start('goalWorkflow',{workflowId:taskQueue,taskQueue,args:[{path:root,sha256:'fixture'}]});
       const child=client.workflow.getHandle(taskQueue+'/outcome/review');
       let ask;
-      if(role==='verifier'&&failures.length===2&&failures[0]===null){
+      if(role==='verifier'&&failures.length===2&&[null,died].includes(failures[0])){
         // A Verifier gone twice holds with its own answer, and the answer runs the review again without the Developer.
         let report;
         for(const deadline=Date.now()+15_000;!report?.needs&&Date.now()<deadline;await new Promise(resolve=>setTimeout(resolve,100)))
@@ -114,7 +116,7 @@ for(const [name,failures,role='verifier',edit] of [['one incomplete response',[i
           edit==='untracked'?'partial edit\n':'original\npartial edit\n');
         return;
       }
-      if(failures[0]!==incomplete&&failures[0]!==null&&role==='verifier'){
+      if(![incomplete,null,died].includes(failures[0])&&role==='verifier'){
         assert.equal(attempts.length,1,JSON.stringify(receipt));
         assert.equal(receipt.status,'Blocked');
         assert.equal(result.verification.directory,attempts[0].directory);

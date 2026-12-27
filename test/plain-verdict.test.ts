@@ -172,6 +172,24 @@ test('a retained pass that still lists an object finding is not read as the deli
   assert.equal(retained('object',[{evidence:'README.md lost its title'}]),undefined,'the same reading as the activity that rejects it');
 });
 
+test('a verdict says which criteria an amendment changed, and a position that does not exist is not believed (#1244)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-amended-verdict-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const candidate='a'.repeat(40);
+  const amended=(name:string,amendedCriteria:unknown)=>{
+    const directory=join(root,name,'verifier');
+    claudeVerdict(directory,{candidate,pass:true,findings:[],criteria:[{met:true,note:'seen'},{met:true,note:'seen'}],evidence:[],amendedCriteria});
+    writeFileSync(join(root,name,'outcome-key.txt'),'k');
+    const stdin=ROLE_ASSIGNMENT+JSON.stringify({role:'verifier',acceptance:['First','Second']})+ROLE_EVIDENCE+'\n\nVerification candidate:\n'+JSON.stringify({candidate});
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:name,agent:{role:'verifier'},directory,stdin}));
+    writeFileSync(join(directory,'result.json'),JSON.stringify({id:name,state:'completed',exitCode:0}));
+    const verdict=ticketVerdictInGoal(root,'k',[],{directory});
+    assert.deepEqual(verdict?.met,[true,true]);
+    return verdict?.amended;
+  };
+  assert.deepEqual([amended('second',[2]),amended('none',[]),amended('missing',undefined),amended('outside',[3]),amended('words',['Second'])],
+    [[2],[],undefined,undefined,undefined]);
+});
+
 test('bound source verdicts require all note conversion conditions',async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-closed-cases-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const git=new GitDelivery();

@@ -808,8 +808,9 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
   const item=(key:string,kind:WatchCandidate['event']['kind'],reason=key):WatchCandidate=>({
     key,event:{kind,project:'p',goal:'g',ticket:null,reason},
   });
-  const observe=(candidates:WatchCandidate[])=>queue.observe({
-    time:new Date(now).toISOString(),complete:true,active:['g'],uncertain:[],candidates,
+  // A complete look at running work closes an idle notice, so these come with an incomplete one.
+  const observe=(candidates:WatchCandidate[],complete=true)=>queue.observe({
+    time:new Date(now).toISOString(),complete,active:['g'],uncertain:[],candidates,
   });
   try{
     queue.register({name:'keep-unread'});
@@ -820,10 +821,11 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
     const backlog=Array.from({length:260},(_,i)=>item('banner-'+i,'banner','Same warning'));
     observe([item('resolved','needs-owner'),...backlog.slice(0,258)]);
     // Close the second hold before the phone sees it, with the open hold beyond the old batch limit.
-    observe([...backlog,item('idle-one','idle','Same idle'),item('idle-two','idle','Same idle'),item('open','needs-owner')]);
+    observe([...backlog,item('open','needs-owner')]);
     store.observe(queue);
     assert.equal((await store.deliver()).sent,1);
     assert.deepEqual(messages,['open']);
+    observe([item('idle-one','idle','Same idle'),item('idle-two','idle','Same idle')],false);
     const open=queue.wakeEventsAfter(0).holds.find(event=>event.hold)!;
     const db=new DatabaseSync(dashboardNotificationsFile(directory),{readOnly:true});
     try{
@@ -838,10 +840,10 @@ test('phone scans past the backlog for open holds, skips resolved holds, and cou
     assert.deepEqual(messages,[
       'open','Same warning (260 events)','Nothing is running.',
     ]);
-    observe([item('later-idle-one','idle','Later idle')]);
+    observe([item('later-idle-one','idle','Later idle')],false);
     store.observe(queue);
     now++;
-    observe([item('later-idle-two','idle','Later idle')]);
+    observe([item('later-idle-two','idle','Later idle')],false);
     store.observe(queue);
     assert.equal((await store.deliver()).sent,1);
     assert.deepEqual(messages.slice(3),['Nothing is running.']);

@@ -34,6 +34,8 @@ function active(element, tip, action) {
   element.addEventListener('keydown',event=>{if (event.key==='Enter'||event.key===' ') {event.preventDefault();action(event);}});
   return element;
 }
+/** A part of a whole in percent; a small one does not read as nothing. */
+const portion = percent => percent<.05?'<0.1%':percent.toFixed(1)+'%';
 let gradients = 0;
 /** `span` gives the start and the end in the chart's own units, which a level thread needs: it has no height of its own. */
 function fade(color, from, to, across=false, span) {
@@ -80,7 +82,8 @@ const hour = time => new Date(time).toISOString().slice(11,16);
 /** What a step of the trend is called: its hour, its day or its days. */
 export const moment = ({start,end,step}) => index => {
   const from = start+index*step;
-  return step>=day?monthDay(from)+(step>day?' to '+monthDay(Math.min(end,from+step)-day):''):monthDay(from)+' '+hour(from)+' UTC';
+  const to = Math.min(end,from+step)-day;
+  return step>=day?monthDay(from)+(to>from?' to '+monthDay(to):''):monthDay(from)+' '+hour(from)+' UTC';
 };
 
 export function spark(values, color, name) {
@@ -90,18 +93,18 @@ export function spark(values, color, name) {
     soft(...lit(line,color,1.5),...light(...points.at(-1),color,2.1)));
 }
 
-export function ring(entries, {format,label,color,choose,caption}) {
+export function ring(entries, {format,least,label,color,choose,caption}) {
   const all = entries.reduce((total,{value})=>total+(value??0),0);
   const arc = {cx:98,cy:98,r:80,transform:'rotate(-90 98 98)',pathLength:100,fill:'none'}, glow = [];
   let offset = 0;
-  const parts = entries.filter(({value})=>value).map(({name,value})=>{
+  const parts = entries.filter(({value})=>value).map(({name,value,partial})=>{
     const part = value*100/all, start = offset, dashes = Math.max(.2,part-.8)+' 100';
     offset += part;
     glow.push(node('circle',{...arc,stroke:color(name),'stroke-width':24,'stroke-opacity':.1,'stroke-dashoffset':-start,'stroke-dasharray':dashes}));
-    return active(node('circle',{...arc,stroke:color(name),'stroke-width':15,'stroke-dasharray':dashes,'stroke-dashoffset':-start}),`${label(name)}\n${format(value)} · ${part.toFixed(1)}%`,()=>choose(name));
+    return active(node('circle',{...arc,stroke:color(name),'stroke-width':15,'stroke-dasharray':dashes,'stroke-dashoffset':-start}),`${label(name)}\n${least(format(value),partial)} · ${portion(part)}`,()=>choose(name));
   });
   if (!parts.length) parts.push(node('circle',{cx:98,cy:98,r:80,fill:'none',stroke:'var(--line)','stroke-width':15}));
-  return chart(196,196,caption+' by role',soft(...glow),...parts,text(98,97,format(entries.some(({value})=>value!=null)?all:null),{'text-anchor':'middle','font-size':27,'font-weight':600,fill:plain}),
+  return chart(196,196,caption+' by role',soft(...glow),...parts,text(98,97,least(format(entries.some(({value})=>value!=null)?all:null),entries.some(({partial})=>partial)),{'text-anchor':'middle','font-size':27,'font-weight':600,fill:plain}),
     text(98,119,caption,{'text-anchor':'middle'}));
 }
 
@@ -109,32 +112,50 @@ export function ring(entries, {format,label,color,choose,caption}) {
  * `trend` holds equal steps from `start`, and for each key its value in every step; null is a step that nobody measured, and leaves a gap in the
  * line. With `inspect` a finger that moves across the chart reads one step after the other, in place of the note under a pointer; the callback
  * gets the step, or nothing. The legend then chooses, and the chart does not.
+ * `wide` is for a chart that takes the whole width of the page, so its words keep the size of the other charts.
  */
-export function timeline(trend, {format,axis=format,round=ceiling,label,color,choose,zoom,area,compact,inspect}) {
-  const {start:from,end:until,step,count} = trend, W = compact?395:765, H = compact?240:296, L = 58, R = W-10, B = H-30;
+export function timeline(trend, {format,least=value=>value,axis=format,round=ceiling,label,color,choose,zoom,area,compact,wide,inspect,name='Usage over time'}) {
+  const {start:from,end:until,step,count} = trend, W = compact?395:wide?1120:765, H = compact?240:296, L = 58, R = W-10, B = H-30;
   const at = index => from+index*step, sums = Array.from({length:count},(_,index)=>trend.keys.reduce((total,{values})=>total+(values[index]??0),0)), top = Math.max(...sums);
   if (!top) return null;
   const max = round(top), width = (R-L)/count, line = area&&count>1;
   const x = index => line?L+(R-L)*index/(count-1):L+width*(index+.5), y = value => B-(B-14)*value/max;
   const when = moment(trend);
-  const root = chart(W,H,'Usage over time. Select a date to look closer, or drag across the chart.');
+  const root = chart(W,H,name+'. Select a date to look closer, or drag across the chart.');
   root.classList.add('ur-timeline');
   for (let part=0;part<=4;part++) root.append(node('path',{d:`M${L} ${y(max*part/4)}H${R}`,stroke:'var(--line-strong)','stroke-dasharray':'3 5'}),
     text(L-8,y(max*part/4)+4,axis(max*part/4),{'text-anchor':'end'}));
-  const said = (key,values,index) => `${label(key)} · ${format(values[index])}\n${when(index)}${trend.running&&index===count-1?', so far':''}\nTotal ${trend.keys.some(({values})=>values[index]==null)?'≥ ':''}${format(sums[index])}`;
+  const value = ({values,floors},index) => least(format(values[index]),floors?.[index]);
+  const said = (key,index) => `${label(key.name)} · ${value(key,index)}\n${when(index)}${trend.running&&index===count-1?', so far':''}\nTotal ${trend.keys.some(({values,floors})=>values[index]==null||floors?.[index])?'≥ ':''}${format(sums[index])}`;
   const cross = node('path',{class:'ur-cross',d:'M0 0',stroke:plain,'stroke-dasharray':'4 4','pointer-events':'none'}), brush = node('rect',{y:14,height:B-14,fill:plain,'fill-opacity':.12,width:0});
   const lights = [], edges = [];
   let base = sums.map(()=>0), dragged = false;
   const pick = key => () => {if (!dragged) choose(key);};
-  for (const {name:key,values} of [...trend.keys].reverse()) {
+  for (const series of [...trend.keys].reverse()) {
+    const {name:key,values} = series;
     const next = base.map((value,index)=>value+(values[index]??0)), shade = color(key);
     edges.push([shade,next,values]);
     if (line) {
-      const {fill,defs} = fade(shade,.34,.03), runs = known(values), along = (run,line) => run.map(index=>[x(index),y(line[index])]);
+      const {fill,defs} = fade(shade,.2,.02), runs = known(values), along = (run,line) => run.map(index=>[x(index),y(line[index])]);
       const below = base, areas = runs.filter(run=>run.length>1).map(run=>smooth(along(run,next))+' '+smooth(along(run,below).reverse()).replace('M','L')+'Z').join('');
       const shape = active(node('path',{d:areas||'M0 0',fill}),label(key),inspect?undefined:pick(key));
       if (inspect) shape.removeAttribute('data-tip');
-      else shape.addEventListener('pointermove',event=>shape.setAttribute('data-tip',said(key,values,slot(event))));
+      else {
+        // The keyboard reads what the pointer reads: the name holds every step, and the arrows walk them.
+        shape.setAttribute('aria-label',label(key)+': '+values.map((_,index)=>when(index)+' '+value(series,index)).join(', '));
+        let read = count-1;
+        const show = index => {read = index;shape.setAttribute('data-tip',said(series,index));mark(index);};
+        shape.addEventListener('pointermove',event=>shape.setAttribute('data-tip',said(series,slot(event))));
+        shape.addEventListener('focus',()=>{if (shape.matches(':focus-visible')) show(read);});
+        shape.addEventListener('blur',()=>mark());
+        shape.addEventListener('keydown',event=>{
+          const by = {ArrowLeft:-1,ArrowRight:1}[event.key];
+          if (!by) return;
+          event.preventDefault();
+          show(Math.max(0,Math.min(count-1,read+by)));
+          shape.dispatchEvent(new Event('focusin',{bubbles:true}));
+        });
+      }
       root.append(defs,shape,soft(...runs.flatMap(run=>lit(smooth(along(run,next)),shade))));
       if (values.at(-1)) lights.push(...light(x(count-1),y(next.at(-1)),shade));
     } else {
@@ -143,7 +164,7 @@ export function timeline(trend, {format,axis=format,round=ceiling,label,color,ch
       next.forEach((value,index)=>{
         if (value<=base[index]) return;
         const box = {x:x(index)-width*.36,width:width*.72}, height = Math.max(.8,y(base[index])-y(value)-.7);
-        const bar = active(node('rect',{...box,y:y(value),height,rx:Math.min(4,box.width/2,height/2),fill}),said(key,values,index),inspect?undefined:pick(key));
+        const bar = active(node('rect',{...box,y:y(value),height,rx:Math.min(4,box.width/2,height/2),fill}),said(series,index),inspect?undefined:pick(key));
         if (inspect) bar.removeAttribute('data-tip');
         root.append(bar);
       });
@@ -152,12 +173,19 @@ export function timeline(trend, {format,axis=format,round=ceiling,label,color,ch
   }
   root.append(soft(...lights));
   // Dates below the chart: each one narrows the report to itself.
-  const hourly = until-from===day, each = hourly?1:Math.max(1,day/step), parts = Math.ceil(count/each), labels = Math.min(parts,compact?4:hourly?6:7);
+  const hourly = until-from===day, each = hourly?1:Math.max(1,day/step), parts = Math.ceil(count/each), labels = Math.min(parts,compact&&parts>7?4:hourly?6:7);
   for (let part=0;part<labels;part++) {
-    const slotAt = Math.floor(part*parts/labels)*each, begin = at(slotAt), middle = L+(R-L)*(slotAt+Math.min(count,slotAt+each))/2/count;
+    const slotAt = Math.floor(part*parts/labels)*each, begin = at(slotAt), after = Math.min(count,slotAt+each);
+    // Under the points of an area, in the middle of the bars.
+    const middle = line?x((slotAt+after-1)/2):L+(R-L)*(slotAt+after)/2/count;
     const name = hourly?hour(begin):monthDay(begin), to = Math.min(until,begin+each*step)-day;
     const mark = text(middle,B+22,name,{'text-anchor':'middle'});
-    root.append(hourly?mark:active(mark,'Show '+name+(to>from?' to '+monthDay(to):''),()=>zoom([iso(begin),iso(to)])));
+    if (hourly) {root.append(mark);continue;}
+    const tip = 'Show '+name+(to>begin?' to '+monthDay(to):''), show = ()=>zoom([iso(begin),iso(to)]);
+    // The words alone are too low for a finger: a target below the plot reaches at least 24 pixels on the narrowest chart.
+    const wide = Math.min(70,(R-L)/labels), target = node('rect',{class:'ur-hit',x:middle-wide/2,y:B+2,width:wide,height:42,fill:'transparent','data-tip':tip,'aria-hidden':'true'});
+    target.addEventListener('click',show);
+    root.append(target,active(mark,tip,show));
   }
   const points = soft();
   root.append(cross,points,brush);
@@ -169,11 +197,12 @@ export function timeline(trend, {format,axis=format,round=ceiling,label,color,ch
     inspect?.(index);
   };
   const local = event => {const box = root.getBoundingClientRect();return (event.clientX-box.left)*W/box.width;};
-  const slot = event => Math.max(0,Math.min(count-1,line?Math.round((local(event)-L)/(R-L)*(count-1)):Math.floor((local(event)-L)/width)));
+  const slotOf = px => Math.max(0,Math.min(count-1,line?Math.round((px-L)/(R-L)*(count-1)):Math.floor((px-L)/width)));
+  const slot = event => slotOf(local(event));
   let start;
   root.addEventListener('pointerdown',event=>{
     dragged = false;start = event.pointerType==='touch'||hourly?undefined:local(event);
-    if (event.pointerType==='touch'&&!event.target.closest('text')) mark(slot(event));
+    if (event.pointerType==='touch'&&!event.target.closest('text,.ur-hit')) mark(slot(event));
   });
   root.addEventListener('pointermove',event=>{
     const x0 = local(event);
@@ -188,7 +217,7 @@ export function timeline(trend, {format,axis=format,round=ceiling,label,color,ch
   root.addEventListener('pointercancel',()=>mark());
   root.addEventListener('pointerup',event=>{
     if (dragged&&start!==undefined) {
-      const ends = [start,local(event)].sort((a,b)=>a-b).map(value=>Math.max(0,Math.min(count-1,Math.floor((value-L)/width))));
+      const ends = [start,local(event)].sort((a,b)=>a-b).map(slotOf);
       zoom([iso(at(ends[0])),iso(Math.min(until-1,at(ends[1]+1)-1))]);
     }
     start = undefined;
@@ -197,19 +226,19 @@ export function timeline(trend, {format,axis=format,round=ceiling,label,color,ch
 }
 
 /** Up to seven days by hour of the day. */
-export function heatmap({first,last,cells}, {format,zoom,compact}) {
+export function heatmap({first,last,cells}, {format,least,zoom,compact}) {
   if (!cells.length) return null;
   const days = Array.from({length:Math.round((last-first)/day)+1},(_,index)=>first+index*day), W = compact?380:560, L = compact?50:62, size = (W-L)/24;
-  const values = new Map(cells.map(({hour,value})=>[hour,value])), max = Math.max(...values.values());
+  const values = new Map(cells.map(({hour,value})=>[hour,value])), floors = new Set(cells.filter(cell=>cell.partial).map(cell=>cell.hour)), max = Math.max(...values.values());
   const root = chart(W,days.length*size+20,'Activity by hour of the day'), shine = halo(palette[0]), lights = [];
   root.append(shine.defs);
   days.forEach((time,line)=>{
     root.append(text(0,(line+.5)*size+4,monthDay(time)));
     for (let at=0;at<24;at++) {
-      const value = values.get(iso(time)+'T'+String(at).padStart(2,'0'))??0, box = {x:L+at*size+1.5,y:line*size+1.5,width:size-3,height:size-3,rx:3};
+      const key = iso(time)+'T'+String(at).padStart(2,'0'), value = values.get(key)??0, box = {x:L+at*size+1.5,y:line*size+1.5,width:size-3,height:size-3,rx:3};
       root.append(node('rect',{...box,fill:'var(--surface-2)'}));
       if (value) root.append(active(node('rect',{...box,fill:palette[0],'fill-opacity':(.16+.84*Math.sqrt(value/max)).toFixed(2)}),
-        `${monthDay(time)}, ${String(at).padStart(2,'0')}:00 UTC\n${format(value)}`,()=>zoom([iso(time),iso(time)])));
+        `${monthDay(time)}, ${String(at).padStart(2,'0')}:00 UTC\n${least(format(value),floors.has(key))}`,()=>zoom([iso(time),iso(time)])));
       // The busiest hours glow.
       if (value>max*.3) lights.push(node('circle',{cx:box.x+box.width/2,cy:box.y+box.height/2,r:size*1.15,fill:shine.fill,opacity:(value/max*.7).toFixed(2)}));
     }
@@ -220,11 +249,11 @@ export function heatmap({first,last,cells}, {format,zoom,compact}) {
 }
 
 /** Project to role to activity, every stream as wide as its use. A stream without a project holds the small ones. */
-export function flow(streams, {format,label,color,choose}) {
+export function flow(streams, {format,least,label,color,choose}) {
   if (!streams.length) return null;
-  const OTHER = 'Other projects', amounts = streams.map(({path:[project,...rest],value})=>[project??OTHER,...rest,value]);
+  const OTHER = 'Other projects', amounts = streams.map(({path:[project,...rest],value,partial})=>[project??OTHER,...rest,value,partial]);
   const keys = ['project','role','activity'], W = 940, gap = 20, total = amounts.reduce((value,item)=>value+item[3],0);
-  const layers = keys.map((key,index)=>[...Map.groupBy(amounts,item=>item[index])].map(([value,list])=>({value,amount:list.reduce((a,item)=>a+item[3],0)})).sort((a,b)=>b.amount-a.amount));
+  const layers = keys.map((key,index)=>[...Map.groupBy(amounts,item=>item[index])].map(([value,list])=>({value,amount:list.reduce((a,item)=>a+item[3],0),partial:list.some(item=>item[4])})).sort((a,b)=>b.amount-a.amount));
   const deepest = Math.max(...layers.map(layer=>layer.length)), H = 372, scale = (H-46-(deepest-1)*gap-6)/total;
   const root = chart(W,H,'Usage flow from project through role to activity'), places = [16,462,916];
   layers.forEach((layer,index)=>{
@@ -233,14 +262,14 @@ export function flow(streams, {format,label,color,choose}) {
   });
   const named = (index,value) => value===OTHER?OTHER:label(keys[index],value), shade = (index,value) => value===OTHER?others:color(keys[index],value), names = document.createDocumentFragment();
   for (const index of [0,1]) for (const from of layers[index]) for (const to of layers[index+1]) {
-    const amount = amounts.filter(item=>item[index]===from.value&&item[index+1]===to.value).reduce((a,item)=>a+item[3],0);
+    const within = amounts.filter(item=>item[index]===from.value&&item[index+1]===to.value), amount = within.reduce((a,item)=>a+item[3],0);
     if (!amount) continue;
     const height = amount*scale, a = from.x+8, b = to.x, middle = (a+b)/2, y = from.out, z = to.into;
     const {fill,defs} = fade([shade(index,from.value),shade(index+1,to.value)],1,1,true,[a,b]);
     from.out += height;to.into += height;
     root.append(defs,active(node('path',{class:'ur-stream',fill,
       d:`M${a} ${y}C${middle+58} ${y} ${middle-58} ${z} ${b} ${z}v${height}C${middle-58} ${z+height} ${middle+58} ${y+height} ${a} ${y+height}Z`}),
-      `${named(index,from.value)} → ${named(index+1,to.value)}\n${format(amount)} · ${(100*amount/total).toFixed(1)}%`,
+      `${named(index,from.value)} → ${named(index+1,to.value)}\n${least(format(amount),within.some(item=>item[4]))} · ${portion(100*amount/total)}`,
       ()=>choose({...(from.value===OTHER?{}:{[keys[index]]:from.value}),[keys[index+1]]:to.value})));
     // A few of the loom's threads, which change places on their way and never leave their stream.
     const count = Math.max(1,Math.min(9,Math.round(height/12))), seed = root.childElementCount, share = (k,turn) => (.5+.46*Math.sin(k*2.39+turn*1.7+seed))*height;
@@ -252,7 +281,7 @@ export function flow(streams, {format,label,color,choose}) {
     names.append(text(places[index]+(end?8:0),16,['PROJECT','ROLE','ACTIVITY'][index],{'text-anchor':end?'end':'start','letter-spacing':1.8,'font-size':12}));
     for (const item of layer) names.append(active(node('g',{},node('rect',{class:'ur-post',x:item.x,y:item.y,width:8,height:item.height,fill:shade(index,item.value),color:shade(index,item.value),rx:Math.min(3,item.height/2)}),
       text(item.x+(end?-10:17),item.y+item.height/2+5,named(index,item.value),{class:'ur-stream-name','text-anchor':end?'end':'start',fill:plain,'font-size':15,'font-weight':600})),
-      named(index,item.value)+'\n'+format(item.amount),item.value===OTHER?undefined:()=>choose({[keys[index]]:item.value})));
+      named(index,item.value)+'\n'+least(format(item.amount),item.partial),item.value===OTHER?undefined:()=>choose({[keys[index]]:item.value})));
   });
   root.append(names);
   return root;

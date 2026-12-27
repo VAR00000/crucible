@@ -11,7 +11,7 @@ import {roleInvocationPolicy} from '../guard/role-invocation-policy.ts';
 import {supplyTemporalEvidenceReader} from '../checks/recovery-evidence.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliedInvariants,suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
-import {currentRuleNumbers,namedRules,numberedRules} from '../checks/architecture.ts';
+import {committedInvariants,currentRuleNumbers,namedRules,numberedRules} from '../checks/architecture.ts';
 import {ownerChangedRules} from '../checks/findings-ledger.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
@@ -24,6 +24,22 @@ export function bindContributionReview(input,base){
   return input.slice(0,start)+JSON.stringify({...task,base,assignment:{...task.assignment,base}},null,2)+input.slice(end);
 }
 
+/**
+ * A requirements wait. A recorded invariant can be its second side, unless this ticket may change it. Without `acceptedBrief`, on a first attempt,
+ * only such a contradiction counts: the Developer may read a ticket another way, never a recorded invariant.
+ */
+function requirementsWait(invocation,base,value,acceptedBrief){
+  const input=readInvocationInput(invocation),task=suppliedAssignment(input),{changesDecision}=suppliedInvariants(task);
+  const invariants=committedInvariants(invocation.cwd,base),changed=[...changesDecision,...ownerChangedRules(input,invariants)];
+  const rules=invariants.filter(item=>!changed.includes(item.index));
+  if(acceptedBrief)return assignmentWait(value,[acceptedBrief.outcome,...acceptedBrief.acceptance],rules);
+  if(!rules.length||!task)return;
+  try{
+    const waiting=assignmentWait(value,[task.outcome,...task.acceptance],rules);
+    return waiting.conflictRules&&waiting;
+  }catch{return;}
+}
+
 export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief,allowRulingRequest){
   try{
     const returned=roleResult(invocation.directory);
@@ -33,8 +49,9 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
         return {finding:'A ruling request must name the mechanism, undefined term and covered inputs.'};
       return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
     }
-    if((acceptedBrief&&returned.waiting!==undefined)||returned.waiting?.kind==='external'){
-      const waiting=assignmentWait(returned.waiting,acceptedBrief?[acceptedBrief.outcome,...acceptedBrief.acceptance]:[]);
+    const waiting=returned.waiting?.kind==='requirements'?requirementsWait(invocation,base,returned.waiting,acceptedBrief)
+      :acceptedBrief&&returned.waiting!==undefined||returned.waiting?.kind==='external'?assignmentWait(returned.waiting,[]):undefined;
+    if(waiting){
       const guard=waiting.kind==='external'?blockedByMvpGuard(invocation,returned.waiting.guardDenial):undefined;
       if(guard?.failure)return {failureCode:CRUCIBLE_GUARD_DENIED,failure:guard.failure};
       const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);

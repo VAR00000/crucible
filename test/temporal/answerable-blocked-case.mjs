@@ -201,7 +201,16 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       assert.ok(report.needs.ask?.suggestions.length);
     }
     if(amend)assert.match(report.needs.findings[0],/owner ruling/);
-    if(conflict)assert.match(report.needs.findings.join(' '),/accepted requirements conflict/);
+    if(conflict){
+      assert.match(report.needs.findings.join(' '),/accepted requirements conflict/);
+      assert.deepEqual([report.needs.conflicts,report.needs.lastAnswer],[['Keep the file unchanged.','Change the file.'],undefined]);
+      // An answer that settles neither side brings the question back, and the hold says which answer that was.
+      const answer=join(root,'half-answer.txt');writeFileSync(answer,'The file is fine.');
+      await cli('amend','--intake',intake.id,String(report.controlRevision),randomUUID(),answer,'first');
+      report=await waitForHold(report.needs.id);
+      assert.deepEqual(report.needs.conflicts,['Keep the file unchanged.','Change the file.']);
+      assert.match(report.needs.lastAnswer,/The file is fine\./);
+    }
     assert.equal((await handle.describe()).status.name,'RUNNING');
     assert.ok((await handle.query('controlState')).waitingFor.some(item=>item.outcome==='second'&&item.prerequisites[0].key==='first'));
     if(ticket){
@@ -210,7 +219,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       const comments=trackerTools.calls().filter(call=>call.args[1]==='comment');
       assert.equal(comments.length,1);
       assert.equal(comments[0].args[2],ticket.url);
-      assert.match(comments[0].stdin,/blocked[\s\S]*Re-check or a decision is needed/i);
+      assert.match(comments[0].stdin,/blocked[\s\S]*Re-check it once the cause is gone\. Otherwise a decision is needed/i);
       assert.deepEqual((await runningGoals([state]))[0].blockedTickets,[{key:'first',url:ticket.url}]);
       assert.equal(store.tickets(intake.id)[0].settlement,undefined);
     }
@@ -332,7 +341,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     assert.deepEqual(result.outcomes.map(item=>item.status),['Delivered','Delivered'],JSON.stringify(result));
     if(ticket)assert.equal(trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin)).length,1);
     const roles=readFileSync(runs,'utf8').trim().split(/\r?\n/);
-    if(amend||conflict||race)assert.equal(roles.filter(role=>role==='first-developer').length,amend?2:3,'an amendment runs the Developer again');
+    if(amend||conflict||race)assert.equal(roles.filter(role=>role==='first-developer').length,amend?2:conflict?4:3,'an amendment runs the Developer again');
     if(rulingCap){
       assert.equal(roles.filter(role=>role==='first-developer').length,4,'each amendment authorizes one new attempt');
       assert.match(JSON.stringify(readFindingsLedger(triages[0].location).entries),/restored inputs/);

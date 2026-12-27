@@ -128,6 +128,7 @@ async function reapClosedSlots(database,route,routeKey,waiter){
 // Only the newest Activity attempt can clean up its reservation on cancellation.
 // `admission(granted,queued)` returns the machine's current limit on granted slots, read before the transaction
 // because it may ask the granted tickets whether they wait for the owner; it bounds the slot beside the configured capacity.
+// `passOver(workflowId)` names the goals whose queued slots cannot start now, so that they do not hold up the ones behind them.
 export async function acquireSourceSlot(project,route,owner,admission,waiter){
   const {workflowId,runId,address,namespace}=waiter?.execution??{};
   if(typeof workflowId!=='string'||!workflowId||typeof runId!=='string'||!runId)throw Error('Source slot needs its Temporal run');
@@ -139,13 +140,13 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
     const capacity=project.concurrency??null,routeKey=JSON.stringify(route??null);
     if(!await migrateSlotDatabase(database,project,route,routeKey,waiter))return false;
     if(await reapClosedSlots(database,route,routeKey,waiter))return false;
-    let dynamic=Infinity,held=0;
+    let dynamic=Infinity,held=0,passOver=()=>false;
     if(admission){
       const granted=database.prepare('SELECT owner,workflowId,runId,address,namespace FROM temporal_outcome_slots WHERE granted=1').all();
       if(!granted.some(slot=>slot.owner===owner)){
         const queued=database.prepare('SELECT COUNT(*) queued FROM temporal_outcome_slots WHERE granted=0 AND owner<>?').get(owner).queued+1;
         const admitted=await admission(granted,queued);
-        if(typeof admitted==='number')dynamic=admitted;else{({limit:dynamic,held}=admitted);}
+        if(typeof admitted==='number')dynamic=admitted;else{({limit:dynamic,held,passOver=passOver}=admitted);}
       }
     }
     waiter.signal?.throwIfAborted();
@@ -165,7 +166,8 @@ export async function acquireSourceSlot(project,route,owner,admission,waiter){
     if(retained.granted){database.exec('COMMIT');return true;}
     const active=database.prepare('SELECT COUNT(*) used,MIN(capacity) capacity FROM temporal_outcome_slots WHERE granted=1').get();
     const limit=Math.min((capacity??Infinity)+held,(active.capacity??Infinity)+held,dynamic);
-    const next=database.prepare('SELECT owner FROM temporal_outcome_slots WHERE granted=0 ORDER BY sequence LIMIT 1').get();
+    const next=database.prepare('SELECT owner,workflowId FROM temporal_outcome_slots WHERE granted=0 ORDER BY sequence').all()
+      .find(slot=>slot.owner===owner||!passOver(slot.workflowId));
     const granted=next.owner===owner&&active.used<limit;
     if(granted)database.prepare('UPDATE temporal_outcome_slots SET granted=1 WHERE owner=?').run(owner);
     database.exec('COMMIT');

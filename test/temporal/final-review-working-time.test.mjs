@@ -54,7 +54,7 @@ async function goal(t,review,{workflows=bundle,recorded=true,wholeGoal=false,pre
       return {...await review?.(reviewers.length,Context.current().info.attempt)??done,directory:invocation.directory};
     },
     stopInvocation:invocation=>{stopped.push(invocation.id);return 'stopped';},
-    readDeliveryBase:()=>base,
+    readDeliveryBase:()=>base,workUndoesItself:()=>false,
     // An unchanged last ticket leaves the review to the goal itself.
     reviewCandidate:({cwd})=>({candidate:cwd==='second'&&!wholeGoal?candidate:base}),
     preparePolicy:()=>({checks:[],policyHash:'fixture'}),

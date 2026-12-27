@@ -145,6 +145,12 @@ export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:
   return `Your verdict reports ${reported} "criteria" ${reported===1?'entry':'entries'} for ${acceptance.length} current acceptance criteria. Reply again with only the complete JSON verdict, with exactly one {"met","note"} entry per criterion, in the order given.`;
 }
 
+/** The invariants the verdict reports as changed although neither the plan nor the owner named them (#1252). */
+export function unplannedChanges(invariants:readonly Invariant[],reported:unknown,changesDecision:readonly number[]):number[]{
+  const given=reports(reported,invariants);
+  return invariants.filter(({index})=>given.get(index)?.status==='changed'&&!changesDecision.includes(index)).map(item=>item.index);
+}
+
 /**
  * The factory's reading of the invariants verdict: any violation rejects; a change is accepted only when the ticket
  * names that decision, in its plan or in the owner's words on the running ticket, and the candidate updates
@@ -153,13 +159,13 @@ export function criteriaReminder(verdict:Record<string,unknown>|undefined,input:
 export function invariantFindings(invariants:readonly Invariant[],reported:unknown,
   options:{changesDecision:readonly number[];recordChanged:boolean}):string[]{
   if(!invariants.length)return [];
-  const given=reports(reported,invariants),findings:string[]=[];
+  const given=reports(reported,invariants),unplanned=unplannedChanges(invariants,reported,options.changesDecision),findings:string[]=[];
   const missing=invariants.filter(item=>!given.has(item.index)).map(item=>item.index);
   for(const invariant of invariants){
     const report=given.get(invariant.index);if(!report)continue;
     const quoted=`Architecture invariant ${invariant.index} ("${invariant.rule}")`,evidence=report.evidence?` Evidence: ${report.evidence}`:'';
     if(report.status==='violated')findings.push(`${quoted} is violated.${evidence}`);
-    else if(report.status==='changed'&&!options.changesDecision.includes(invariant.index))
+    else if(unplanned.includes(invariant.index))
       findings.push(`${quoted} is changed, but this ticket does not change that decision. Keep the invariant, unless the owner answers with a line that starts "Change the recorded invariant ${invariant.id??invariant.index}:".${evidence}`);
     else if(report.status==='changed'&&!options.recordChanged)
       findings.push(`${quoted} is changed by this ticket, but the candidate does not update ARCHITECTURE.md or docs/adr or docs/invariants to record the new decision.${evidence}`);

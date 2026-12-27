@@ -3,7 +3,7 @@ import {existsSync,readFileSync,statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {dirname,join} from 'node:path';
 import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,hasCostLimits,type CostScope,type CostWake} from '../checks/cost-budget.ts';
-import {costProjectFile,globalFile,invocationScope,policyFor} from '../checks/planning-budget.ts';
+import {budgetRaise,costProjectFile,globalFile,goalCostPolicy,invocationScope,policyFor} from '../checks/planning-budget.ts';
 export {goalCostPolicy,planningBudgetLine} from '../checks/planning-budget.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
 import {ProviderUsage,type UsageProvider} from '../agents/provider-usage.ts';
@@ -91,11 +91,21 @@ export function hasCostHold(store:FactoryStore,goal:string,workflowId:string){
  return readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state),goal).some(hold=>hold.wake?.workflowId===workflowId))??false;
 }
 
+/** The workflows of which a turn waits for a budget until the owner re-checks it. */
+export const costHeldWorkflows=(state:string):string[]=>readCostLedger(state,ledger=>
+ ledger.holds(normalizedCostState(state)).flatMap(hold=>hold.wake&&!hold.recheck?[hold.wake.workflowId]:[]))??[];
+
 /** Why this planning turn waits for a budget, until the owner re-checks it. */
 export function planningCostHold(store:FactoryStore,intake:Intake):string|undefined{
  const state=dirname(store.filename),workflowId=intake.pending?intake.temporalTurn?.workflowId:undefined;
  return workflowId===undefined?undefined:readCostLedger(state,ledger=>
   ledger.holds(normalizedCostState(state),intake.id).find(hold=>hold.wake?.workflowId===workflowId&&!hold.recheck)?.reason);
+}
+
+/** The new limit to offer the owner for the budget this planning turn waits for. */
+export function suggestedRaise(store:FactoryStore,intake:Intake){
+ const policy=goalCostPolicy(store,intake);
+ return budgetRaise(readCostLedger(dirname(store.filename),ledger=>ledger.suggestRaise(invocationScope(store,intake,'orchestrator'),policy))??{},intake.project);
 }
 
 export function invocationSpendReport(state:string,store?:FactoryStore,visible?:Intake[],restricted=false){

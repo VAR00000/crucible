@@ -17,6 +17,6 @@ export interface SourceSlotWaiter {
   client?:WorkflowClient;
   isLive(execution:SourceSlotExecution):Promise<boolean>;
 }
-export interface SourceAdmission {held:number;limit:number}
+export interface SourceAdmission {held:number;limit:number;passOver?:(workflowId:string)=>boolean}
 export function acquireSourceSlot(project:Project,route:TemporalRoute|undefined,owner:string,admission:((granted:SourceSlot[],queued:number)=>Promise<number|SourceAdmission>|number|SourceAdmission)|undefined,waiter:SourceSlotWaiter):Promise<boolean>;
 export function releaseSourceSlot(project:Project,route:TemporalRoute|undefined,owner:string,attempt?:string):Promise<void>;

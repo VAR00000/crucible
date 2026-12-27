@@ -16,6 +16,9 @@ import {parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from '../memory/c
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from '../contracts/owner-hold.ts';
 import type {CliBackend,BackendBinding} from '../contracts/record-types.ts';
 export type {CliBackend,BackendBinding} from '../contracts/record-types.ts';
+/** What the owner calls each CLI, and the command that signs it in. */
+export const cliSignIn:Record<CliBackend,{name:string;command:string}>={claude:{name:'Claude',command:'claude auth login'},
+ codex:{name:'Codex',command:'codex login'},copilot:{name:'Copilot',command:'copilot login'}};
 import type {FactoryRole,DecisionRole,BackendConfiguration} from '../contracts/backend-selection.ts';
 export type {FactoryRole,DecisionRole,BackendConfiguration,BackendSelection} from '../contracts/backend-selection.ts';
 import {CLI_BACKENDS,ROLES,DECISION_FALLBACKS,DECISION_ROLES,BACKEND_ROLES} from '../contracts/backend-selection.ts';

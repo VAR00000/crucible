@@ -4,7 +4,12 @@ export type RevisionedControl =
   {kind:'pause'|'resume';expectedRevision:number} |
   {kind:'amend';expectedRevision:number;instruction:string};
 
-export type OutcomeControlRequest = {key:string}&(RevisionedControl|{kind:'cancel'});
+/** What happens to the tickets that wait for a cancelled one: build them without it, or cancel them too (#1246). */
+export type DependentsChoice='build'|'cancel';
+export type OutcomeControlRequest = {key:string}&(RevisionedControl|{kind:'cancel';dependents?:DependentsChoice});
+export const outcomeDependentsQuery='outcomeDependents';
+/** The unfinished tickets that wait for one, and whether that one sets up the checks they all need. */
+export interface OutcomeDependents {keys:string[];setup:boolean}
 export type OutcomeControlRoute = {state:'dispatched';workflowId:string;runId:string};
 export type PendingOutcomeAcknowledgement = PauseAcknowledgement & {pendingAmendments:number};
 export type OutcomeControlState =

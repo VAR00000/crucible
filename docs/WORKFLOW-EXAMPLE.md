@@ -40,7 +40,7 @@ The superagent sends the request with ten acceptance criteria. From here on, the
 | **Developer** | An agent writes the code, the tests and the documentation in its own Git worktree. Your branch does not change. |
 | **Checks** | Crucible itself runs your four checks on the commit. An agent's word that they pass does not count. |
 | **Verifier** | A second agent, which did not write the code, reviews it against the request, the cases and the invariants. |
-| **Merged** | The commit reaches `main` only when the checks and the Verifier have passed. |
+| **Merged** | The commit reaches `main` only when the checks and the Verifier have passed. For another target branch the step is called **On** and that branch's name. |
 
 A failed check or a rejected review sends the ticket back to the Developer. Here everything passed in the first round. The Verifier still left three notes under **Findings**, such as a missing test for a refused key that is sent again.
 

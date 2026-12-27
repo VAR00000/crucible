@@ -70,11 +70,11 @@ test('prod scenario: a speed limit that the old version misses too costs no repa
     await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
     const need=await s.waitFor('the owner to be asked',async()=>{
       const goalView=JSON.stringify(s.goalOf(await s.poll(),goal.id)??{});
-      return goalView.includes('Repairs wait, because')?goalView:undefined;
+      return goalView.includes('The version before this change fails in the same way')?goalView:undefined;
     },120_000);
     assert.equal(developers.length,1,'the first work and no repair');
     assert.deepEqual(checks,['new','new','old'],'the candidate is checked twice, then the old version once');
-    assert.match(need,/Repairs wait, because the failure is in doubt\. The old version fails check the same way, so this change may not be the cause/);
+    assert.match(need,/The version before this change fails in the same way: the check check\./);
     writeFileSync(steady,'');
     const event=s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
     await s.owner(['superagent','answer',event.event.id,s.wayFile('recheck','The check measures steadily now.'),'--json']);
@@ -179,11 +179,11 @@ test('prod scenario: the acceptance answer of a submitted request plans on the c
     writeFileSync(settings,JSON.stringify({version:1,default:claude}));
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
     const submitted=await s.run.async(['submit',s.config,file],s.name);
-    assert.match(submitted.stderr,/What observable result should count as acceptance/);
+    assert.match(submitted.stderr,/What must be true when/);
     const [{id}]=s.store.intakes(),current=()=>s.store.intake(id);
     const asked=async()=>{
       const view=s.goalOf(await s.poll(),id),event=s.planningEvent(id);
-      assert.match(view?.question??'',/What observable result should count as acceptance/);
+      assert.match(view?.question??'',/What must be true when/);
       assert.ok(event,'the question reaches the superagent');
       await s.superagent(['superagent','claim',event]);
       return {view,event};

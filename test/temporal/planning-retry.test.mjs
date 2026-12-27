@@ -15,6 +15,7 @@ import {executeFixtureCommand,factoryWorkflows,service} from './service.mjs';
 import {reconcileIntakeTurn,recordedPlanningDirectory} from '../../src/temporal/intake-turn-client.ts';
 import {assignmentFingerprint,startRoutedIntakeTurn} from '../../src/temporal/assignment-client.ts';
 import {retainInvocationInput} from '../../src/contracts/invocation-input.ts';
+import {planningSource,planningSourceText} from '../../src/work/planning-source.ts';
 import {correctPlanningReply} from '../../src/work/planning-correction.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {GitDelivery} from '../../src/project/git.ts';
@@ -72,9 +73,11 @@ const order=withPublish({dependencies:[{on:'images',reason:'Runs after images'}]
 const input=withPublish({inputs:[{input:'Upload'}]});
 const team=withPublish({team:[{slice:'build',files:[],acceptance:['Build passes']}]});
 const obligation=withPublish({acceptance:['Deliver to main before starting another ticket.']});
+// Refused three times, a fresh planner gets the request once more, without the refusals (portal fault 217). It is never a loop.
 const scenarios=[
   {answers:[order,input,valid],errors:[/order is not a dependency/,/inputs needs/]},
-  {answers:[team,obligation,null],errors:[/team needs/,/only Crucible does/,/no structured result/]},
+  {answers:[team,obligation,null,valid],errors:[/team needs/,/only Crucible does/]},
+  {answers:[team,obligation,null,team,obligation,null],errors:[/team needs/,/only Crucible does/,/no structured result/]},
 ];
 
 test('planning correction and reply retention work with a fake Orchestrator and real artifacts',async()=>{
@@ -83,8 +86,9 @@ test('planning correction and reply retention work with a fake Orchestrator and 
     let attempt=0;
     const orchestrator=async instruction=>{
       const index=attempt++,directory=join(root,scenario+'-'+index);
-      if(index){
-        assert.match(instruction,errors[index-1]);
+      assert.equal(instruction===undefined,index%3===0);
+      if(instruction){
+        assert.match(instruction,errors[index%3-1]);
         const example=JSON.parse(instruction.split('\n').at(-1));
         assert.equal(example.plan[1].team[0].slice,'render');
       }
@@ -94,9 +98,10 @@ test('planning correction and reply retention work with a fake Orchestrator and 
       }));
       return activities.retainIntakeReply(directory);
     };
-    const reply=await correctPlanningReply(await orchestrator(),orchestrator);
-    assert.equal(attempt,3);
+    const reply=await correctPlanningReply(await orchestrator(),orchestrator,()=>orchestrator());
+    assert.equal(attempt,answers.length);
     if(errors.length===3){
+      assert.match(reply.finding,/^Planning failed after 6 refusals\./);
       for(const error of errors)assert.match(reply.finding,error);
     }else{
       const settled=JSON.parse(readFileSync(reply.path,'utf8'));
@@ -106,7 +111,55 @@ test('planning correction and reply retention work with a fake Orchestrator and 
   }
 });
 
-test('the same planning workflow corrects two refusals or reports every refusal at the limit',{skip: herdrCoreSkip, timeout:120_000},async t=>{
+test('a plan comes from the target branch: the owner\'s uncommitted work is named as in the way and never becomes acceptance',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-planning-source-')),repo=join(root,'repo'),git=new GitDelivery(),private_='The owner is still thinking about this line.';
+  mkdirSync(join(repo,'src'),{recursive:true});
+  await git.command(repo,'init','-b','main');
+  writeFileSync(join(repo,'src','math.mjs'),'export const add=(a,b)=>a+b;\n');
+  await git.command(repo,'add','.');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','base');
+  assert.equal(await planningSource({repo,target:'main'},join(root,'clean')),undefined,'a clean folder needs no word');
+  writeFileSync(join(repo,'src','math.mjs'),'export const add=(a,b)=>a+b;\n// '+private_+'\n');
+  writeFileSync(join(repo,'idea.txt'),'Sell the whole shop next summer.\n');
+  const source=await planningSource({repo,target:'main'},join(root,'target')),text=planningSourceText(source);
+  assert.deepEqual(source.files,[{path:'src/math.mjs'},{path:'idea.txt',absent:true}]);
+  assert.equal(readFileSync(join(root,'target','src/math.mjs'),'utf8'),'export const add=(a,b)=>a+b;\n');
+  assert.match(text,/read the committed text in .*target instead: "src\/math\.mjs"\. These do not exist in the project yet: "idea\.txt"/);
+  assert.ok(!text.includes(private_));
+  let turn=0;
+  const reply=async(acceptance,stdin='Add subtract.',notes='src/math.mjs has uncommitted changes.')=>{
+    const directory=join(root,'turn-'+turn++);
+    mkdirSync(directory);
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify(retainInvocationInput({id:'x',directory,cwd:repo,executable:'x',args:[],stdin,planningSource:source})));
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({message:'Planned.',notes,ready:true,start:true,brief:{outcome:'Add subtract',acceptance,dependencies:[]}}));
+    return activities.retainIntakeReply(directory);
+  };
+  for(const line of ['The uncommitted comment line in src/math.mjs is kept as it was','src/math.mjs still says: '+private_,'Sell the whole shop next summer.']){
+    const refused=await reply(['subtract(5, 3) returns 2',line]);
+    assert.equal(refused.correction,true,JSON.stringify(refused));
+    assert.match(refused.finding,/makes the owner's uncommitted work in (?:src\/math\.mjs|idea\.txt) part of the ticket/);
+    assert.ok(!refused.finding.includes(private_));
+  }
+  assert.ok((await reply(['subtract(5, 3) returns 2'])).path,'naming the file in notes is allowed');
+  const asked=line=>JSON.stringify({intake:{messages:[{role:'user',content:line}]}});
+  assert.ok((await reply(['src/math.mjs still says: '+private_],asked('Add this line:\nthe owner is still\nthinking about `this` line.'))).path,'what the owner asks for in the request is no secret');
+  const kept='The uncommitted comment line in src/math.mjs is kept as it was';
+  assert.ok((await reply([kept],asked(kept+'.'))).path,'also when it speaks of the uncommitted work');
+  writeFileSync(join(repo,'idea.txt'),'src/reports/subtract.test.mjs\n');
+  assert.ok((await reply(['src/reports/subtract.test.mjs covers subtract'])).path,'a path alone is no secret');
+  // A submodule with another commit is there, but has no text to show.
+  await git.command(repo,'checkout','--','.');
+  await git.command(repo,'update-index','--add','--cacheinfo','160000,'+'1'.repeat(40)+',lib');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','submodule');
+  await git.command(repo,'update-index','--cacheinfo','160000,'+'2'.repeat(40)+',lib');
+  mkdirSync(join(repo,'lib'));
+  await git.command(join(repo,'lib'),'init','-b','main');
+  await git.command(join(repo,'lib'),'-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','--allow-empty','-m','base');
+  const other=await planningSource({repo,target:'main'},join(root,'submodule'));
+  assert.deepEqual([other.files,other.more],[[{path:'idea.txt',absent:true}],1]);
+});
+
+test('the same planning workflow corrects two refusals, plans once more after three, and then reports every refusal',{skip: herdrCoreSkip, timeout:120_000},async t=>{
   const root=mkdtempSync(join(tmpdir(),'hf-planning-correct-')),taskQueue=randomUUID();
   const server=await fixtureService(t,root);if(!server)return;
   t.after(()=>server.close());
@@ -131,14 +184,15 @@ test('the same planning workflow corrects two refusals or reports every refusal 
       const invocation=retainInvocationInput({
         id,directory:join(parent,id),cwd:root,executable:process.execPath,args:['-e',script],stdin:'Original planning request.',timeoutMs:15000,
       });
-      const intake=store.createIntake('fixture','Original planning request.');
+      const intake=store.createIntake('fixture','Build the images and the page.');
       const handle=await startRoutedIntakeTurn(client,store,intake.id,intake.revision,taskQueue,invocation);
       const result=await handle.result();
       const settled=await reconcileIntakeTurn(client,store,intake.id);
       assert.equal(settled.pending,false);
       assert.deepEqual(settled.messages.filter(message=>message.role==='user'),intake.messages);
       const prompts=readFileSync(turns,'utf8').trimEnd().split(/\r?\n/).map(line=>JSON.parse(line));
-      assert.equal(prompts.length,3,JSON.stringify(result));
+      assert.equal(prompts.length,scenario.answers.length,JSON.stringify(result));
+      if(prompts.length>3)assert.equal(prompts[3],'Original planning request.','a fresh planner');
       assert.ok(prompts.every(prompt=>prompt.startsWith('Original planning request.')));
       for(const [i,error] of scenario.errors.slice(0,2).entries()){
         assert.match(prompts[i+1],error);

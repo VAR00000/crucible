@@ -20,7 +20,11 @@ export interface CiRun {
   github?: GitHubRunStatus;
 }
 /** The CI service's observation in GitHub's words, separate from the Runner's check verdict. Azure Pipelines uses it too. */
-export interface GitHubRunStatus {status:string; conclusion?:string; startedAt?:string}
+export interface GitHubRunStatus {status:string; conclusion?:string; startedAt?:string;
+  /** The agent pool of a queued build that has no agent online, and since when Crucible has seen it so. */noMachine?:{pool:string;since:string};
+  /** The service gave the run up, and no build machine ever took one of its jobs. */noMachineTook?:{pool?:string}}
+/** What Crucible knows of a CI wait: nothing pushed yet, pushed, how the build stands, or that a public export waits for its turn. */
+export type CiWaitState='starting'|'locked'|'pushed'|'queued'|'running'|'ended'|'unavailable';
 export interface CiJobEvidence {id?:number|string; name:string; steps?:string[]; tail?:string; logGap?:string}
 export interface CiRequest {
   check: CiCheck;

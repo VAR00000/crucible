@@ -4,7 +4,8 @@ import {test} from 'node:test';
 import type {Page} from 'playwright-core';
 import {join} from 'node:path';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {base,browser,fixture,held,now,offersInChat,open,overflow,resizeDashboard,root,shot,shots,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
+import {usageState} from './usage-fixture.ts';
+import {base,browser,fixture,held,nextDashboardPoll,now,offersInChat,open,openNeed,overflow,resizeDashboard,root,shot,shots,fixtureLink,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('on the first loaded mobile portrait frame, navigation clears the header and the Now heading',async t=>{
   if (skip()) return t.skip(skip() as string);
@@ -42,16 +43,29 @@ test('on the first loaded mobile portrait frame, navigation clears the header an
   } finally {await page.close();}
 });
 
-test('a dropped dashboard connection loads quietly, without the opening, until a fresh snapshot renders',async t=>{
+test('a failed poll hides nothing and keeps the focus; a return to the tab loads quietly and brings the page back even when it fails',async t=>{
   if (skip()) return t.skip(skip() as string);
   const page = await open('idle',{width:390,height:844,mobile:true});
   try {
     await tab(page,'Now');
+    const boot = page.locator('#boot'), heading = page.locator('#desktop h1').first(), indicator = page.locator('#updated');
+    const resume = () => page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+    const nav = page.getByRole('navigation',{name:'Dashboard',exact:true}).getByRole('button',{name:/^Now/});
+    await nav.focus();
     await page.route('**/api/dashboard',route=>route.abort('connectionreset'));
-    const boot = page.locator('#boot');
-    await boot.waitFor({timeout:6000});
-    assert.equal(await boot.locator('#boot-status').innerText(),'Loading…');
-    assert.equal(await page.locator('#opening').count(),0,'the opening belongs to a cold start');
+    await page.waitForFunction(()=>document.getElementById('updated')!.textContent==='Connecting…');
+    assert.equal(await boot.isVisible(),false,'a failed poll hides nothing');
+    assert.equal(await heading.isVisible(),true);
+    assert.equal(await nav.evaluate(node=>node===document.activeElement),true,'the focus stays');
+    assert.equal(await page.locator('#as-of').isVisible(),true,'the time of what is shown stays');
+    // The return to the tab hides the old content while it asks; when that fails, the content is back.
+    await resume();
+    await heading.waitFor();
+    assert.equal(await boot.isVisible(),false);
+    assert.equal(await indicator.innerText(),'Connecting…');
+    await page.clock.runFor(60_000);
+    await page.waitForFunction(()=>document.getElementById('updated')!.textContent!.startsWith('Offline'));
+    assert.equal(await heading.isVisible(),true,'nor does a long outage hide it');
     assert.equal(await page.evaluate(()=>document.elementFromPoint(20,innerHeight-10)?.closest('.desk-rail')!==null),true,'the navigation stays in reach');
     // Clear while it refreshes: the header and the navigation never go dark. elementFromPoint above skips a layer without taps.
     const clear = await page.evaluateHandle(()=>{
@@ -64,6 +78,8 @@ test('a dropped dashboard connection loads quietly, without the opening, until a
     const pending = page.waitForRequest('**/api/dashboard');
     await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
     await pending;
+    assert.equal(await boot.locator('#boot-status').innerText(),'Loading…');
+    assert.equal(await page.locator('#opening').count(),0,'the opening belongs to a cold start');
     assert.equal(await boot.isVisible(),true,'a pending refresh keeps the animation up');
     use('running');
     release();
@@ -103,7 +119,7 @@ test('the shared dark shell and the opening paint before data in both system the
   }
 });
 
-test('page and section titles are set in the served serif, and with reduced motion the opening stands still',async t=>{
+test('titles are set in Lora and the rest in Inter, and with reduced motion the opening stands still',async t=>{
   if (skip()) return t.skip(skip() as string);
   use('busy');
   const context = await browser!.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'}), page = await context.newPage();
@@ -119,16 +135,19 @@ test('page and section titles are set in the served serif, and with reduced moti
     release();
     await page.locator('#desktop h1').waitFor();
     assert.equal(await page.locator('#opening:visible').count(),0,'and it goes at once');
-    const titles = await page.locator('#desktop :is(h1,.now-board h2)').evaluateAll(nodes=>nodes.map(node=>getComputedStyle(node).fontFamily));
-    assert.ok(titles.length>3 && titles.every(family=>family.startsWith('"Source Serif 4"')),titles.join('\n'));
-    assert.doesNotMatch(await page.locator('#desktop .desk-rail h2').evaluate(node=>getComputedStyle(node).fontFamily),/Source Serif/,'the small label of the project list is no title');
-    // The policy allows the file and the browser can read it; the letters beyond Latin-1 load only when a title has them.
-    assert.deepEqual(await page.evaluate(async()=>{
-      await document.fonts.ready;
-      const state = () => [...document.fonts].map(font=>font.status), before = state();
-      await document.fonts.load('460 35px "Source Serif 4"','ő');
-      return [before,state()];
-    }),[['unloaded','loaded'],['loaded','loaded']]);
+    // Astra's typography (#1267): titles in Lora, everything else in Inter, both from Crucible itself.
+    const look = (part:string) => page.locator(part).evaluateAll(nodes=>[...new Set(nodes.map(node=>{const style = getComputedStyle(node);
+      return [style.fontFamily.split(',')[0],style.fontWeight,style.fontSize,style.color,style.webkitTextStrokeWidth].join(' ');}))]);
+    const title = (size:number) => [`Lora 400 ${size}px rgb(248, 243, 235) 0.34px`];
+    assert.deepEqual([await look('#desktop h1'),await look('#desktop .now-board h2')],[title(30),title(20)]);
+    await page.setViewportSize({width:651,height:844});
+    assert.deepEqual([await look('#desktop h1'),await look('#desktop .now-board h2')],[title(34),title(22)]);
+    await page.setViewportSize({width:1440,height:900});
+    assert.deepEqual(await look('#desktop .desk-rail h2'),['Inter 580 10px rgb(192, 196, 206) 0px'],'the small label of the project list is no title');
+    const weights = async(part:string) => [...new Set((await look(part)).map(style=>style.split(' ').slice(0,2).join(' ')))];
+    assert.deepEqual([await weights('body'),await weights('.desk-metric strong'),await weights('.desk-nav, .desk-chip, .desk-table th, .desk-ticket strong')],
+      [['Inter 470'],['Inter 690'],['Inter 580']]);
+    assert.deepEqual(await page.evaluate(async()=>{await document.fonts.ready;return [...document.fonts].map(font=>font.family+' '+font.status);}),['Lora loaded','Inter loaded']);
   } finally {await context.close();}
 });
 
@@ -339,45 +358,198 @@ test('the desktop running row summarizes speech and commands, with full text and
   } finally {await page.close();}
 });
 
-test('the detail sheet pulls down to close: a short pull springs back, a long one closes, a pull on scrolled content does not move it',async t=>{
+test('an open ticket is a page beside the menu, and closing it goes back to the same place of the page it came from (#1234)',async t=>{
   if (skip()) return t.skip(skip() as string);
-  const page = await open('repair-cap',{width:390,height:844});
+  for (const width of [390,1440]) {
+    const page = await open('busy',{width,height:500,mobile:width===390});
+    try {
+      await tab(page,'Now');
+      const row = page.locator('#now-running .desk-ticket').last();
+      await row.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(()=>scrollY);
+      assert.ok(before>0);
+      await row.click();
+      await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+      assert.equal(await page.evaluate(()=>scrollY),0,'the ticket starts at its top');
+      assert.equal(await page.getByRole('dialog').count(),0);
+      assert.equal(await page.locator('#sheet-close').innerText(),'‹ Now');
+      for (const shown of ['.top','.desk-rail']) assert.equal(await page.locator(shown).isVisible(),true,shown);
+      assert.equal(await page.locator('.desk-content h1').isVisible(),false);
+      assert.equal(await overflow(page),0);
+      await page.locator('#sheet-close').click();
+      await page.locator('#sheet').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>scrollY),before);
+      assert.equal(await row.evaluate(node=>node===document.activeElement),true);
+      // The menu leaves the ticket too, also for the page that is under it.
+      await row.click();
+      await page.locator('#sheet:not([hidden])').waitFor();
+      await tab(page,'Now');
+      await page.locator('#sheet').waitFor({state:'hidden'});
+      // Esc belongs to the notifications while they are open, and then to the ticket.
+      await row.click();
+      await page.locator('#sheet:not([hidden])').waitFor();
+      await page.locator('#bell').click();
+      await page.getByRole('dialog',{name:'Notifications'}).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog',{name:'Notifications'}).waitFor({state:'hidden'});
+      assert.equal(await page.locator('#sheet').isVisible(),true);
+      // Another page starts at its own top, and the focus stays on the menu.
+      await tab(page,'History');
+      assert.equal(await page.locator('#sheet').isVisible(),false);
+      assert.equal(await page.evaluate(()=>scrollY),0);
+      assert.match(await page.evaluate(()=>(document.activeElement as HTMLElement).innerText),/^History/);
+      // How long something waits goes on while the page is open.
+      await tab(page,'Needs you');
+      const age = page.locator('.desk-request time').last(), was = await age.innerText();
+      await page.clock.runFor(120_000);
+      await nextDashboardPoll(page);
+      assert.notEqual(await age.innerText(),was);
+    } finally {await page.close();}
+  }
+});
+
+test('a return to the tab gives back the focus and the caret that hiding the page dropped',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:1440,path:'/#history'});
   try {
-    await tab(page,'Needs you');
-    const drag = async (fromY:number, toY:number, x=195) => {
-      await page.mouse.move(x,fromY);await page.mouse.down();
-      for (let step = 1; step<=8; step++) {await page.mouse.move(x,fromY+(toY-fromY)*step/8);await page.waitForTimeout(30);}
-      await page.mouse.up();
-    };
-    await page.locator('.desk-case-title button').first().click();
-    await page.locator('#sheet:not([hidden])').waitFor();
-    const bar = (await page.locator('.sheet-bar').boundingBox())!, panel = (await page.locator('.sheet-panel').boundingBox())!;
-    await drag(bar.y+8,bar.y+8+panel.height*.1);
-    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.sheet-panel')!).transform==='none');
-    assert.equal(await page.locator('#sheet').isVisible(),true,'a short pull springs back');
-    assert.deepEqual(await page.locator('.sheet-panel').boundingBox(),panel);
-    // On content scrolled down, a downward drag is the content's, not a pull.
-    await page.locator('#sheet-body').evaluate(node=>{node.scrollTop = 300;});
-    const content = (await page.locator('#sheet-body').boundingBox())!;
-    await drag(content.y+120,content.y+120+panel.height*.5);
-    assert.equal(await page.locator('#sheet').isVisible(),true,'a drag on scrolled content does not close');
-    assert.deepEqual(await page.locator('.sheet-panel').boundingBox(),panel,'nor move the sheet');
-    // Scrolled to the top, the content pulls too; past a quarter of the sheet it closes.
-    await page.locator('#sheet-body').evaluate(node=>{node.scrollTop = 0;});
-    await drag(content.y+120,content.y+120+panel.height*.4);
+    const search = page.getByRole('searchbox',{name:'Search tickets'});
+    await search.fill('the');
+    await search.evaluate(node=>(node as HTMLInputElement).setSelectionRange(1,2));
+    for (const target of [search,page.locator('.desk-ticket').first()]) {
+      await target.focus();
+      const release = await held(page);
+      const pending = page.waitForRequest('**/api/dashboard');
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+      await pending;
+      // Hidden content takes no focus and is read by nobody.
+      await page.waitForFunction(()=>document.activeElement===document.body);
+      release();
+      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.equal(await target.evaluate(node=>node===document.activeElement),true);
+      await page.unrouteAll({behavior:'ignoreErrors'});
+    }
+    assert.deepEqual(await search.evaluate(node=>[(node as HTMLInputElement).selectionStart,(node as HTMLInputElement).selectionEnd]),[1,2]);
+  } finally {await page.close();}
+});
+
+test('Back returns to the place the reader was at, after the menu and after a link that loads another page',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('busy');
+  // Without the test clock, which hides from a page how it was navigated to.
+  const page = await browser!.newPage({viewport:{width:390,height:500},isMobile:true,hasTouch:true});
+  try {
+    await signIn(page);
+    for (const leave of [()=>page.locator('.desk-rail [data-desk-focus="projects"]').click(),()=>page.locator('#usage-link').click()]) {
+      await page.locator('[data-desk-row]').first().waitFor();
+      const place = await page.evaluate(()=>{scrollTo(0,document.documentElement.scrollHeight/3);return scrollY;});
+      assert.ok(place>50,'the page is long enough to scroll: '+place);
+      await leave();
+      await page.waitForURL(url=>url.pathname!=='/');
+      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(()=>scrollY),0,'another page starts at its top');
+      await page.goBack();
+      await page.locator('[data-desk-row]').first().waitFor();
+      await page.waitForFunction(place=>Math.abs(scrollY-place)<2,place);
+    }
+    // Usage is read again on the way back, and a reload has no height at first either.
+    writeFileSync(fixture,JSON.stringify(usageState(states.busy!,now)));
+    await page.goto(base+'/usage');
+    for (const away of [async()=>{await page.locator('.desk-rail [data-desk-focus="projects"]').click();await page.waitForURL(/projects/);await page.goBack();},()=>page.reload()]) {
+      await page.locator('.ur-timeline').first().waitFor();
+      const place = await page.evaluate(()=>{scrollTo(0,400);return scrollY;});
+      assert.equal(place,400);
+      await away();
+      await page.waitForFunction(place=>Math.abs(scrollY-place)<2,place);
+    }
+  } finally {await page.close();}
+});
+
+test('signing in on the page itself does not go back to a ticket kept on another page',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{path:'/projects'});
+  try {
+    const body = await page.evaluate(async()=>(await fetch('/api/dashboard',{headers:{'X-HF-Owner-Origin':localStorage.getItem('hf-owner-origin')!}})).json());
+    await page.route('**/api/dashboard',route=>route.fulfill({json:{...body,signedIn:'loopback',localSignIn:true}}));
+    await page.route('**/api/local-signin',route=>route.fulfill({json:{ok:true,nonce:'n',proof:'p'}}));
+    for (const [url,expected] of [['/#detail=q1','/projects'],['/projects#detail=q1','/projects#detail=q1']] as const) {
+      await page.goto(base+'/projects');
+      await page.getByRole('button',{name:'Sign in on this machine'}).waitFor();
+      await page.evaluate(url=>localStorage.setItem('hf-return',JSON.stringify({url,at:Date.now(),...url.startsWith('/#')?{section:'history'}:{}})),url);
+      await Promise.all([page.waitForEvent('load'),page.getByRole('button',{name:'Sign in on this machine'}).click()]);
+      assert.equal(page.url(),base+expected);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('hf-return')),null);
+    }
+  } finally {await page.close();}
+});
+
+test('a turned phone brings the opener into view when its ticket is closed',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:390,height:844,mobile:true,path:'/#history'});
+  try {
+    const rows = page.locator('.desk-ticket');
+    await rows.first().waitFor();
+    const row = rows.nth(Math.floor(await rows.count()/2));
+    await row.evaluate(node=>node.scrollIntoView({block:'end'}));
+    await row.click();
+    await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    await resizeDashboard(page,844,390);
+    await page.locator('#sheet-close').click();
     await page.locator('#sheet').waitFor({state:'hidden'});
-    // The handle closes the sheet as well.
-    await page.locator('.desk-case-title button').first().click();
-    await page.locator('#sheet:not([hidden])').waitFor();
-    await drag(bar.y+8,bar.y+8+panel.height*.4);
-    await page.locator('#sheet').waitFor({state:'hidden'});
-    // With reduced motion a short pull snaps back without a spring.
-    await page.emulateMedia({reducedMotion:'reduce'});
-    await page.locator('.desk-case-title button').first().click();
-    await page.locator('#sheet:not([hidden])').waitFor();
-    await page.mouse.move(195,bar.y+8);await page.mouse.down();await page.mouse.move(195,bar.y+38);await page.mouse.up();
-    assert.equal(await page.locator('.sheet-panel').evaluate(node=>getComputedStyle(node).transform),'none','back at once');
-    assert.equal(await page.locator('#sheet').isVisible(),true);
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const [top,bottom,limit] = await row.evaluate(node=>{
+      const box = node.getBoundingClientRect(), rail = document.querySelector('.desk-rail')!;
+      return [box.top,box.bottom,getComputedStyle(rail).position==='fixed'&&rail.getBoundingClientRect().top>innerHeight/2?rail.getBoundingClientRect().top:innerHeight];
+    });
+    assert.ok(top!>=0&&bottom!<=limit!,[top,bottom,limit].join());
+    assert.equal(await row.evaluate(node=>node===document.activeElement),true);
+  } finally {await page.close();}
+});
+
+test('a browser that blocks site data still shows the dashboard',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  use('busy');
+  const page = await browser!.newPage(), errors:string[] = [];
+  page.on('pageerror',error=>errors.push(error.message));
+  try {
+    await page.addInitScript(()=>{for (const name of ['localStorage','sessionStorage'])
+      Object.defineProperty(window,name,{get() {throw new DOMException('denied','SecurityError');}});});
+    await page.goto(fixtureLink());
+    await page.locator('#boot').waitFor({state:'hidden'});
+    await page.locator('[data-desk-row]').first().waitFor();
+    assert.deepEqual(errors,[]);
+  } finally {await page.close();}
+});
+
+test('a link opened while signed out keeps its ticket and project through the sign-in, and nothing else is followed',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:390,height:844});
+  try {
+    const project = states.busy!.projects[0]!.id, goal = states.busy!.running[0]!.id;
+    let out = true;
+    await page.route('**/api/dashboard',route=>out?route.fulfill({status:401,json:{signedOut:true}}):route.continue());
+    for (const address of ['/#detail='+goal,'/?project='+project]) {
+      out = true;
+      await page.goto('about:blank');
+      await page.goto(base+address);
+      await page.getByRole('heading',{name:'You are signed out'}).waitFor();
+      // Loading the signed-out page again, or an expired link, forgets nothing.
+      await page.reload();
+      await page.getByRole('heading',{name:'You are signed out'}).waitFor();
+      await page.goto(base+'/?signin=expired');
+      await page.getByRole('heading',{name:'You are signed out'}).waitFor();
+      out = false;
+      await signIn(page);
+      await page.locator('#boot').waitFor({state:'hidden'});
+      const url = new URL(page.url());
+      assert.equal(url.pathname+url.search+url.hash,address);
+      if (address.includes('#')) await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+    }
+    for (const url of ['//example.com/usage','https://example.com/','/nonsense?project=a','javascript:alert(1)']) {
+      await page.evaluate(url=>localStorage.setItem('hf-return',JSON.stringify({url,at:Date.now()})),url);
+      await signIn(page);
+      await page.locator('#boot').waitFor({state:'hidden'});
+      assert.equal(page.url(),base+'/',url);
+    }
   } finally {await page.close();}
 });
 
@@ -388,7 +560,8 @@ test('an archived project comes back to the project tabs with Show archived',asy
     const tabs = page.getByRole('navigation',{name:'Projects'}), workbench = tabs.locator('.desk-project-tab',{hasText:'rust-workbench'});
     await tabs.locator('.desk-project-tab',{hasText:'fixture-toolkit'}).waitFor();
     assert.equal(await tabs.locator('.desk-project-tab').count(),2);
-    assert.match(await tabs.locator('[aria-current=page]').innerText(),/rust-workbench\s+idle/);
+    assert.equal(await tabs.locator('[aria-current=page]').innerText(),'rust-workbench');
+    assert.match((await tabs.locator('[aria-current=page]').getAttribute('title'))!,/idle/i);
     // The owner archives it with crucible project archive (the page changes nothing, #976).
     const archived = structuredClone(states.busy!);
     archived.projects = archived.projects.map(project=>project.id==='rust-workbench'?{...project,archived:true}:project);
@@ -416,6 +589,29 @@ test('at 390 px worker activity, update age and project summary fit',async t=>{
     assert.ok(boxes.every((box,index)=>!index||box!.y>=boxes[index-1]!.y+boxes[index-1]!.height-1),JSON.stringify(boxes));
     assert.ok(boxes[2]!.height>400,'the graph gets most of the phone');
     assert.equal(await overflow(page),0);
+  } finally {await page.close();}
+});
+
+test('on a phone on its side the project tabs stand free beside the header buttons, and change the project',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:844,height:390,mobile:true,path:'/projects'});
+  try {
+    const tab = page.locator('.desk-project-tab',{hasText:'rust-workbench'});
+    await tab.waitFor();
+    for (const width of [568,640,844,932]) for (const [stopped,news] of [[false,false],[false,true],[true,true]]) {
+      await page.setViewportSize({width,height:390});
+      const {tabs,free} = await page.evaluate(([stopped,news])=>{
+        document.querySelector('#updated')!.innerHTML = stopped ? '<button type="button"><span class="status-long">Work is stopped</span><span class="status-short">Stopped</span></button>' : '';
+        document.querySelector<HTMLElement>('#whats-new-link')!.hidden = !news;
+        const box = document.querySelector('.desk-project-tabs')!.getBoundingClientRect();
+        const buttons = [...document.querySelectorAll('.top-nav > *,.top-tools > *')].filter(item=>item.checkVisibility()).map(item=>item.getBoundingClientRect().left);
+        return {tabs:box.width,free:Math.min(...buttons)-box.right};
+      },[stopped,news] as const);
+      assert.ok(tabs>=60 && free>=0,JSON.stringify({width,stopped,news,tabs,free}));
+    }
+    await page.setViewportSize({width:844,height:390});
+    await tab.click();
+    await page.locator('.desk-project-tab[aria-current=page]',{hasText:'rust-workbench'}).waitFor();
   } finally {await page.close();}
 });
 
@@ -456,6 +652,8 @@ test('at phone width the Orchestrator\'s question lists its answers, a decision 
     assert.equal(await overflow(page),0);
     await shot(page,'now-decided-team');
     await lead.locator('.desk-ticket').click();
+    const decisions = page.locator('.desk-context-section > summary',{hasText:/^Decisions$/});
+    await decisions.click();
     assert.match(await decided.locator('summary').innerText(),/^Orchestrator decided: One total market-data reader per record · overrules F4/);
     await decided.locator('summary').click();
     assert.match(await decided.innerText(),/Now refused: booleans as amounts; timezone-free timestamps[\s\S]*Overrules earlier findings: F4/);
@@ -476,27 +674,26 @@ test('at phone width the Orchestrator\'s question lists its answers, a decision 
     await page.keyboard.press('Escape');
     await tab(page,'Needs you');
     const need = page.locator('.desk-case').first();
-    assert.match(await need.innerText(),/the Orchestrator asks: Which Feed pubDate forms count as dated\?/);
-    assert.deepEqual(await need.locator('.action-amendment').allInnerTexts(),scenario.needsYou[0]!.need!.suggestions
-      .filter(item=>item.action==='amend').map(item=>item.text));
+    assert.match(await need.innerText(),/Which Feed pubDate forms count as dated\?/);
     await shot(page,'needs-question');
-    await offersInChat(need,'Keep the acceptance');
+    const asked = await openNeed(page,need);
+    assert.match(await asked.innerText(),/the Orchestrator asks: Which Feed pubDate forms count as dated\?/);
+    assert.deepEqual(await asked.locator('.action-amendment').allInnerTexts(),scenario.needsYou[0]!.need!.suggestions
+      .filter(item=>item.action==='amend').map(item=>item.text));
+    await offersInChat(asked,'Keep the acceptance');
+    await page.keyboard.press('Escape');
     await tab(page,'Now');
     await lead.locator('.desk-ticket').tap();
     await page.locator('#sheet:not([hidden])').waitFor();
+    if (!(await decided.isVisible())) await decisions.tap();
     if (!(await decided.locator('details').evaluate(node=>(node as HTMLDetailsElement).open))) await decided.locator('summary').tap();
     assert.match(await decided.innerText(),/D-0123abcd · revoked/);
     await shot(page,'sheet-open');
     await resizeDashboard(page,844,390);
     assert.match(await page.locator('#sheet-title').innerText(),/#8$/);
     assert.equal(await overflow(page),0);
-    const bar = (await page.locator('.sheet-bar').boundingBox())!, panel = (await page.locator('.sheet-panel').boundingBox())!;
-    const x = bar.x+bar.width/2;
-    await page.mouse.move(x,bar.y+8);await page.mouse.down();
-    for (let step = 1; step<=8; step++) {await page.mouse.move(x,bar.y+8+panel.height*.4*step/8);await page.waitForTimeout(30);}
-    await page.mouse.up();
+    await page.locator('#sheet-close').click();
     await page.locator('#sheet').waitFor({state:'hidden'});
-    await shot(page,'sheet-pulled-closed');
   } finally {await page.close();}
 });
 
@@ -593,7 +790,7 @@ test('the header keeps one row and the titles one size on every page of a phone 
       await title.waitFor();
       seen.push([await page.locator('.top').evaluate(node=>node.getBoundingClientRect().height),await title.evaluate(node=>getComputedStyle(node).fontSize)]);
     }
-    assert.deepEqual(seen,[[59,'31px'],[59,'31px'],[59,'31px']]);
+    assert.deepEqual(seen,[[55,'30px'],[55,'30px'],[55,'30px']]);
   } finally {await page.close();}
 });
 
@@ -628,7 +825,8 @@ test('a failed start replaces the opening by the offline page, and a link to a t
     await failing.getByRole('button',{name:'Retry'}).waitFor();
     assert.equal(await failing.locator('#opening').count(),0);
     await failing.unroute('**/api/dashboard');
-    await failing.getByRole('button',{name:'Retry'}).click();
+    // The page tries again by itself too, and on a slow machine it can be there before a pointer reaches the button.
+    await failing.locator('#boot-retry').evaluate(node=>(node as HTMLButtonElement).click());
     await failing.locator('#boot').waitFor({state:'hidden'});
     assert.equal(await failing.locator('#opening').count(),0,'and it does not start again');
   } finally {await failing.close();}

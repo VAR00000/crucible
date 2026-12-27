@@ -70,6 +70,8 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
       {key:'dependent',effect:'change',dependencies:['cancelled']},
       {key:'paused',effect:'change',dependencies:[]},
       {key:'resumed',effect:'change',dependencies:[]},
+      {key:'unwanted',effect:'change',dependencies:[]},
+      {key:'unwanted-too',effect:'change',dependencies:['unwanted']},
     ],
     readGoalConcurrency:()=>2,acquireGoalSlot:()=>true,releaseGoalSlot:()=>{},
     prepareGoalTicketCheck:async(_manifest,key,phase)=>{
@@ -127,7 +129,11 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
       assert.equal((await run('pause','1','pending-pause','paused')).controlRevision,2);
       assert.equal((await run('pause','0','pause-before-resume','resumed')).controlRevision,1);
       assert.equal((await run('resume','1','pending-resume','resumed')).controlRevision,2);
-      assert.equal((await run('cancel','cancelled')).status,'cancellation-requested');
+      assert.deepEqual((await run('cancel','unwanted','--dependents','cancel')).dependents,{choice:'cancel',outcomes:['unwanted-too'],tickets:['unwanted-too']});
+      // The command names what waits and cancels nothing without an answer. A client that never asked leaves the dependent held (#1246).
+      await assert.rejects(run('cancel','cancelled'),/This ticket waits for cancelled, so nothing was cancelled yet: dependent\./);
+      assert.equal((await run('status','cancelled')).outcomeDispatch,'pending');
+      assert.equal((await handle.executeUpdate('controlOutcome',{args:[{kind:'cancel',key:'cancelled'}]})).status,'cancellation-requested');
       while(!executed.some(invocation=>invocation.id==='resumed'))await delay(50,undefined,{signal:t.signal});
       assert.ok(!executed.some(invocation=>invocation.id==='paused'));
       const controlStatus=({controlRevision,control,outcome})=>({controlRevision,control,outcome});
@@ -158,6 +164,7 @@ test('real CLI controls pending and dispatched outcomes while a cancelled planni
     const result=await handle.result(),receipts=Array.isArray(result)?result:result.outcomes;
     assert.equal(receipts.find(receipt=>receipt.key==='cancelled')?.status,'Cancelled');
     assert.deepEqual(receipts.find(receipt=>receipt.key==='dependent')?.blockedBy,['cancelled']);
+    assert.deepEqual(['unwanted','unwanted-too'].map(key=>receipts.find(receipt=>receipt.key===key)?.status),['Cancelled','Cancelled']);
     const data=new DashboardData(state,'http://127.0.0.1','fixture',()=>undefined);
     t.after(()=>data.close());
     const view=await data.refresh(undefined,undefined,{readOnly:true,mode:'observe'});

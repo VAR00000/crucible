@@ -72,7 +72,7 @@ const startTemporal=sharedTemporalService({...activities,
   },
 });
 
-for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','kept branch','green acceptance','cancel',
+for (const mode of ['local failure','red repair','service recovery','service deadline','pipeline deadline','queued deadline','switched off','kept branch','green acceptance','cancel',
   'export retry succeeds','export retry fails']) {
   test(`hosted CI ${mode}`,{timeout:80_000},async()=>{
     const server=await startTemporal(),client=new Client({connection:server.connection, namespace: server.namespace});
@@ -123,6 +123,7 @@ for (const mode of ['local failure','red repair','service recovery','service dea
         notify();
         if(mode==='service deadline'||mode==='service recovery'&&polls===1)return {status:'unavailable',run,reason:'CI fixture service is unavailable.'};
         if(mode==='queued deadline')return {status:'pending',run,queued:true};
+        if(mode==='switched off')return {status:'unavailable',switchedOff:true,reason:'The build ci.yml is switched off on GitHub.'};
         if(mode==='pipeline deadline'||mode==='cancel')return {status:'pending',run};
         if(mode==='red repair'&&pushes.length===1)return {status:'failed',run,conclusion:'failure',
           jobs:[{name:'test',steps:['Run npm test'],tail:'AssertionError: remote fixture'}]};
@@ -182,6 +183,12 @@ for (const mode of ['local failure','red repair','service recovery','service dea
           assert.equal(result.verification?.checkFailure?.kind,'ci');
           assert.match(result.verification?.findings[0]??'',/took too long.*actions\/runs\/101 The run took longer than the 4 seconds this project allows.*timeoutMs/);
           assert.match(result.verification?.resumeCondition??'',/Re-check/);
+        }else if(mode==='switched off'){
+          // No build can come, so the ticket asks at once and not at the deadline.
+          assert.equal(polls,1);
+          assert.deepEqual([result.ciChecks?.[0]?.status,result.ciChecks?.[0]?.conclusion,result.repairs],['unavailable','switched off',0]);
+          assert.match(result.verification?.findings[0]??'',/^Required CI check Build remotely: switched off\. The build ci\.yml is switched off on GitHub\.$/);
+          assert.equal(result.verification?.resumeCondition,'Switch the build on, then choose Re-check.');
         }else if(mode==='queued deadline'){
           assert.equal(result.ciChecks?.[0]?.status,'unavailable');
           assert.equal(result.ciChecks?.[0]?.conclusion,'queued');

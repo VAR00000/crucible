@@ -4,7 +4,7 @@ import {globalConfigFile} from '../platform/state-home.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
 import {projectFileCandidates,type Project} from '../project/project.ts';
 import type {FactoryStore,Intake} from '../store.ts';
-import {hasCostLimits,normalizedCostState,plannedSpend,readCostLedger,readCostPolicy,type CostScope} from './cost-budget.ts';
+import {hasCostLimits,normalizedCostState,plannedSpend,readCostLedger,readCostPolicy,type CostLedger,type CostScope} from './cost-budget.ts';
 
 export const globalFile=()=>globalConfigFile(process.env.LOCALAPPDATA??'.');
 export const policyFor=(projectFile?:string)=>readCostPolicy(projectFile,globalFile());
@@ -16,10 +16,19 @@ export function invocationScope(store:Pick<FactoryStore,'project'|'filename'>,in
  return {state:normalizedCostState(dirname(store.filename)),project:project.id,repository,goal:intake.id,role,ticket,repair};
 }
 
-const plainAmount=(unit:'tokens'|'usd',value:number)=>unit==='usd'?'USD '+Number(value.toFixed(2)):Math.round(value).toLocaleString('en-US')+' tokens';
+export const plainAmount=(unit:'tokens'|'usd',value:number)=>unit==='usd'?'USD '+Number(value.toFixed(2)):Math.round(value).toLocaleString('en-US')+' tokens';
 const units=['tokens','usd'] as const;
 const amounts=(limit:{tokens?:number;usd?:number})=>
  units.filter(unit=>limit[unit]!==undefined).map(unit=>plainAmount(unit,limit[unit]!)).join(' and ');
+
+/** What the owner can answer to a budget stop, with the number in it, so that one message is enough (portal faults 306, 308 and 403). */
+export interface BudgetRaise {say:string;why:string;/** What sets it. */command:string}
+export function budgetRaise({goal,day,took,room,waiting=1}:ReturnType<CostLedger['suggestRaise']>,project:string):BudgetRaise|undefined{
+ const say=[goal&&`the limit of each request to ${amounts(goal)}`,day&&`the daily limit to ${amounts(day)}`].filter(Boolean).join(' and ');
+ const option=(name:string,limit?:{tokens?:number;usd?:number})=>limit?` --${name} ${limit.usd===undefined?limit.tokens:'usd:'+limit.usd}`:'';
+ return say?{say:`raise ${say}, then go on`,command:`crucible setup budget${option('goal',goal)}${option('day',day)} --project "${project}"`,why:`This leaves at least ${amounts(room!)} more than is used now${waiting>1?` for each of the ${waiting} requests that wait`:''}. `+
+  (took?`Requests like this took about ${amounts(took)} each in this project.`:'Nothing was built here in the last 30 days that shows what a request takes, so this is a guess with room to spare.')}:undefined;
+}
 
 /** The cost policy that applies to a goal: its project file over the global config. */
 export function goalCostPolicy(store:Pick<FactoryStore,'project'>,intake:Intake){

@@ -38,7 +38,7 @@ for (const {width,height} of layouts) test(`a push link opens the need, the fail
     // The delivery: a push that arrives while the page is open moves the sheet to the delivered goal.
     await page.evaluate(()=>{location.hash = 'detail=h1';});
     await inView(page,'#desk-detail .desk-current',/^Delivered to main\.$/);
-    assert.equal(await page.locator('#sheet-title').innerText(),'fixture-toolkit · Add --quiet option to suppress skipped-row warnings');
+    assert.equal(await page.locator('#sheet-title').innerText(),'fixture-toolkit · #16');
     assert.equal(await overflow(page),0);
     await shot(page,`push-delivery-${width}`);
     // From another dashboard page the push opens Now with the goal.
@@ -62,6 +62,16 @@ for (const {width,height} of layouts) test(`a push link opens the need, the fail
     await page.locator('#sheet-close').click();
     await page.locator('#sheet').waitFor({state:'hidden'});
     assert.doesNotMatch(page.url(),/detail=/);
+  } finally {await page.close();}
+  // One that a later request took over says so and leads there (portal fault 198).
+  page = await open('blocked',{width,height,mobile,errors,path:'/#detail=old',snapshot:{...structuredClone(states.blocked!),
+    gone:[{id:'old',title:'Add the format option',project:'fixture-toolkit',replacedBy:{id:'b1',title:'Add --format json to the report'}}]}});
+  try {
+    await inView(page,'#sheet-body .empty p',/^This request is closed: a later request took it over\.$/);
+    assert.equal(await page.locator('#sheet-title').innerText(),'Add the format option');
+    assert.equal(await overflow(page),0);
+    await page.locator('#sheet-body .empty button').click();
+    await inView(page,'#desk-detail .desk-ticket-owner .need-summary',/./);
   } finally {await page.close();}
   assert.deepEqual(errors,[]);
 });
@@ -93,7 +103,7 @@ for (const {width,height} of layouts) test(`the read-only pages offer no action 
     assert.deepEqual(await sideways('#now-needs, #now-since, #now-running, #now-needs *, #now-since *, #now-running *'),[]);
     assert.equal(await overflow(page),0);
     await tab(page,'Needs you');
-    await page.locator('.desk-case .answer-in-chat').first().waitFor();
+    await page.locator('.desk-content .answer-where').first().waitFor();
     assert.deepEqual(await affordances(),clean,'Needs you');
     assert.equal(await overflow(page),0);
     await page.goto(base+'/#detail=b1');

@@ -400,6 +400,23 @@ test('a Codex ticket role that loses the connection tries again in the same thre
  assert.equal(records.get('provider-wait').offline,true);
 });
 
+test('a Codex ticket role whose sign-in has run out waits in the same thread',async()=>{
+ const texts:string[]=[],records=new Map<string,any>(),waited:number[]=[],events=new CodexRoleEvents('root',()=>{});
+ const connection={request:async<T>(method:string,params:Record<string,any>):Promise<T>=>{
+  if(method==='thread/list')return {data:[],nextCursor:null} as T;
+  texts.push(params.input[0].text);const id='turn-'+texts.length;
+  events.accept({method:'turn/completed',params:{threadId:'root',turn:texts.length===1
+   ?{id,status:'failed',items:[],error:{message:'Your access token could not be refreshed. Please log out and sign in again.',codexErrorInfo:'unauthorized'}}
+   :{id,status:'completed',items:[{id:'a',type:'agentMessage',phase:'final_answer',text:'{"candidate":"abc1234","summary":"done"}'}]}}});
+  return {turn:{id}} as T;
+ }};
+ await collectCodexRole(connection,'root',{cli:'codex',model:testModel.modelId,reasoning:'low'},events,(name,value)=>records.set(name,value),undefined,
+  {sleep:async ms=>{waited.push(ms);}});
+ assert.match(texts[1]!,/^The sign-in to the provider works again/);
+ assert.deepEqual(waited,[60_000]);
+ assert.deepEqual([records.get('provider-wait').provider,records.get('provider-wait').signedOut],['codex',true]);
+});
+
 test('a Codex provider wait checks controls before starting a second turn',async()=>{
  const events=new CodexRoleEvents('root',()=>{});
  let starts=0;
@@ -432,4 +449,9 @@ test('a killed Codex server counts as a vanished role, although its connection i
  // A server that ends by itself and a connection lost while the server lives keep their failure.
  await assert.rejects(codexRoleEnd(agent,Promise.resolve({component:'child',code:1,signal:null}),never),/exited before role completion \(1\)/);
  await assert.rejects(codexRoleEnd(agent,never,lost,20),/^Error: Codex connection closed$/);
+ // A Verifier only reads: once its server is gone without a verdict it runs again, whatever the code. A connection lost while the server lives is still that.
+ const verifier={agent:{role:'verifier' as const,name:'Verifier'}};
+ for(const code of [1,143])
+  await assert.rejects(codexRoleEnd(verifier,later({component:'child',code,signal:null}),lost),{code:'ROLE_PROCESS_KILLED',message:`Codex ended before it gave a result (exit code ${code})`});
+ await assert.rejects(codexRoleEnd(verifier,never,lost,20),/^Error: Codex connection closed$/);
 });
