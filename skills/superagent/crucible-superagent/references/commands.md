@@ -35,7 +35,7 @@ These act on one goal. Each needs the permission named in [authority](authority.
 - Override a ticket decision (the ticket then asks how to continue): `crucible revoke --intake <intake-id> <outcome> <decision-id> --as <name>`.
 - Re-check a goal or outcome, or let a ticket go on that waited for something missing: `crucible recheck --intake <intake-id> [outcome] --as <name>`; for a held review answer its event with `{"answer":"recheck","reason":"<evidence>"}`: `crucible superagent answer <event> <decision.json> --as <name>`. When nothing waits and the work goes on already, the command says so and succeeds. When it says that a worker waits for a permission or at its terminal, tell the owner: a re-check does not answer that.
 - Continue dependent tickets after a delivered rerun, or the tickets of an ended goal that waited only for a cancelled one, without it: `crucible continue-dependants <intake-id> --as <name>`.
-- Close an unanswered plan or settled conversation before delivery starts: `crucible discard <intake-id> --as <name>`. It ends as **Cancelled**. A discarded request no longer shows in the list of `crucible status`. Remove finished work from Needs you, keeping its history: `crucible dismiss <intake-id> --as <name>`.
+- Close an unanswered plan or settled conversation before delivery starts: `crucible discard <intake-id> --as <name>`. It ends as **Cancelled**. It is refused once the request is being planned or built; when the owner calls such work off, in any language, use `crucible cancel`. A discarded request no longer shows in the list of `crucible status`. Remove finished work from Needs you, keeping its history: `crucible dismiss <intake-id> --as <name>`.
 
 ## Read and verify delivery
 

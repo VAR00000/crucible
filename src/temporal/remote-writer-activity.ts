@@ -199,7 +199,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
         'Follow the repository instructions. Report the checks you ran and their results. The local Runner will perform delivery checks and independent review.',
         typeof task?.outcome==='string'?task.outcome:spec.agent?.task||scope.ticket,
         ...(notes.length?[notes.map(note=>'- '+note).join('\n')]:[]),
-        ...(checks.length?['Run these required checks in the checkout:\n'+checks.join('\n')]:[]),
+        ...(checks.length?['Run these required checks in the checkout, each as a command of its own: the guard refuses a check with a pipe or a redirection.\n'+checks.join('\n')]:[]),
       ].join('\n\n');
       submitting=true;
       identify(withQueue(state,queue=>queue.requestRemoteWriter({project:scope.project,goal:scope.goal,ticket:scope.ticket,

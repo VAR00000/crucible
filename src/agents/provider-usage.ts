@@ -1,3 +1,4 @@
+import {CommandClock} from './command-time.ts';
 export type UsageProvider='codex'|'copilot'|'claude';
 export interface TokenSample {
  input?:number;
@@ -34,6 +35,7 @@ export class ProviderUsage {
  private readonly claudeTurns=new Map<number,{count:number;tokens:number}>();
  private readonly claudeRestored=new Map<number,ClaudeModelUsage>();
  private baselineFromLast:boolean;
+ readonly commands=new CommandClock();
  private readonly provider:UsageProvider;
  private readonly changed:(samples:TokenSample[],pending?:true)=>void;
  constructor(provider:UsageProvider,changed:(samples:TokenSample[],pending?:true)=>void=()=>{},resumed=false){
@@ -41,6 +43,7 @@ export class ProviderUsage {
  }
  samples(){return [...this.reported.values()];}
  beginDay(){
+  this.commands.reset();
   this.reported.clear();
   this.baselineFromLast=true;
   for(const [thread,total] of this.codexTotals)this.baselines.set(thread,total);
@@ -64,6 +67,29 @@ export class ProviderUsage {
   const observed=this.observedCodexTurns.has(this.codexTurn);
   this.observedCodexTurns.clear();
   if(observed&&this.reported.delete('codex-turn:'+this.codexAttempt))this.changed(this.samples());
+ }
+ /** One command of a Codex thread or its agents, as it starts or ends. */
+ codexItem(params:any,ended:boolean){
+  if(params?.item?.type!=='commandExecution'||!label(params.item.id))return;
+  const id=JSON.stringify([params.threadId,params.item.id]);
+  if(ended)this.commands.end(id);else this.commands.start(id);
+ }
+ /** Copilot's journal says when a tool started and ended. Reading a shell waits for the command in it. */
+ copilotTool(event:any){
+  const id=label(event?.data?.toolCallId),at=Date.parse(event?.timestamp);
+  if(!id)return;
+  if(event.type==='tool.execution_start'&&/^(read_)?(bash|powershell)$/.test(String(event.data.toolName)))this.commands.start(id,Number.isFinite(at)?at:undefined);
+  if(event.type==='tool.execution_complete')this.commands.end(id,Number.isFinite(at)?at:undefined);
+ }
+ private claudeCommands(row:any){
+  if(row?.type==='system'&&row.subtype==='background_tasks_changed'&&Array.isArray(row.tasks))
+   this.commands.background(row.tasks.filter((task:any)=>task?.task_type==='local_bash').map((task:any)=>String(task.task_id)));
+  const content=row?.message?.content;
+  if(!Array.isArray(content))return;
+  for(const block of content){
+   if(row.type==='assistant'&&block?.type==='tool_use'&&(block.name==='Bash'||block.name==='PowerShell')&&label(block.id))this.commands.start(block.id);
+   if(row.type==='user'&&block?.type==='tool_result')this.commands.end(String(block.tool_use_id));
+  }
  }
  /** `restored` is what the resumed session had used before this process; Claude Code counts on from there. */
  beginClaude(attempt:number,restored?:ClaudeModelUsage){
@@ -99,6 +125,7 @@ export class ProviderUsage {
  }
  claude(row:any,attempt:number){
   if(this.provider!=='claude')return;
+  this.claudeCommands(row);
   const prefix=attempt+':',agent=label(row?.parent_tool_use_id),channel=prefix+(agent??'');
   if(row?.type==='system'&&row.subtype==='background_tasks_changed'&&Array.isArray(row.tasks)){this.claudeBackground=row.tasks.length>0;return;}
   if(row?.type==='result'&&row.usage){this.claudeResult(row,attempt,prefix);return;}

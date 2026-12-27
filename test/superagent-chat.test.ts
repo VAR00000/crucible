@@ -748,6 +748,8 @@ test('each chat message names only the commands its event takes, and every quest
   assert.doesNotMatch(blocked,/superagent answer/);
   assert.match(text({kind:'goal-ended',state:'delivered',reason:'Goal delivered.',commit:'d22e311',verified:true}),/Commit: d22e311\nBuilt, checked and verified[^]*crucible superagent brief e+ --as lookout/);
   assert.doesNotMatch(text({kind:'goal-ended',state:'delivered',reason:'Goal delivered.'}),/verified/);
+  assert.match(text({kind:'goal-ended',state:'delivered',reason:'Goal delivered.',asked:'Add names(cart). Then open a pull request.'}),
+    /The owner's request was: "Add names\(cart\)\. Then open a pull request\."\nIf the request itself asks for something after its delivery/);
   // Portal fault 119: a budget warning speaks of the request and names the command with its title.
   const line='Cost budget [2026-12-23/abc] Goal 2b105e9c-1 verifier budget reached 80% of its limit. Goal 2b105e9c-1 is held. Goal 2b105e9c-1 verifier budget reached its limit.';
   const budget=text(dashboardBanner(line).event);

@@ -129,7 +129,7 @@ export async function cleanupFactoryWorktrees(options:{repo:string;target:string
     const path=worktree;
     const removed=await git.removeWorktree(repo,path,state,branch,commit,options.retire,()=>{
      if(!adapter.workspaceWritersStopped(owner.outcomeDirectory,path))throw new KeepWorktreeError('an invocation can still own the worktree');
-    });
+    },false,merged);
     if(removed==='busy'){result('kept','its cleanup lock or Codebase Memory graph lease is held');continue;}
     bytesFreed=removed;
     if(basename(path)==='work')removeEmptyWorktreeParent(state,dirname(path));
@@ -138,8 +138,9 @@ export async function cleanupFactoryWorktrees(options:{repo:string;target:string
    result('removed',reason);
   }catch(error){
    if(error instanceof UncommittedChangesError)result('kept','the worktree has uncommitted tracked edits');
-   else if(error instanceof KeepWorktreeError)result('kept',error.message);
-   else result('failed',error instanceof Error?error.message:String(error));
+   else if(error instanceof KeepWorktreeError){
+    bytesFreed=error.bytesFreed;result('kept',error.message);
+   }else result('failed',error instanceof Error?error.message:String(error));
   }
  }
  return results;

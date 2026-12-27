@@ -127,6 +127,10 @@ test('the shared intake guidance carries the route table once and reaches the Or
     assert.ok(prompt.includes('| Bug or regression | diagnosing-bugs'),'The planning turn receives the table');
     assert.match(prompt,/\| Very large work with unresolved decisions \| wayfinder/);
     assert.match(prompt,/map decisions breadth-first in `notes`/);
+    // Without this the plan's decisions are written into every ticket, and each Developer proves them again (fault 514).
+    assert.match(prompt,/The Developer gets them, so tickets don't repeat them/);
+    // Sentences that keep the acceptance of a big plan short. Without them it grew by a fifth (fault 516).
+    for(const rule of ["A method's example or optional step is not one.",'Acceptance is observable behaviour of the candidate.','Keep the agreed outcome complete.'])assert.ok(prompt.includes(rule),rule);
     assert.ok(prompt.includes(`[wayfinder](${join(snapshot.directory,'skills/wayfinder/SKILL.md').replaceAll('\\','/')})`));
     assert.match(prompt,/\[diagnosing-bugs\]\([^)]+SKILL\.md\)/);
     assert.match(prompt,/intakeWorkflow: suggest; judge by what the owner typed/);

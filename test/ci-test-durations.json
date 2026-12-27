@@ -485,6 +485,7 @@
   "test/update-progress.test.ts": 9,
   "test/upstream-pins.test.ts": 9,
   "test/usage-report.test.ts": 33,
+  "test/usage-versions.test.ts": 12,
   "test/verdict-candidate.test.ts": 13,
   "test/verification-preflight.test.ts": 15,
   "test/verification-slot.test.ts": 37,

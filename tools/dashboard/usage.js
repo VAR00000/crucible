@@ -336,8 +336,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     return panel(['Activity by hour','When runs began · '+name.toLowerCase()+' · UTC'],null,chart??blank(data.timed?'Nothing measured in this period.':'No run in this period has a recorded start time.'),
       chart&&data.missing?h('small',null,plural(data.missing,'invocation')+' without a recorded start time '+(data.missing===1?'is':'are')+' not shown.'):null);
   }
-  const signalList = list => list.length?h('ul',{class:'ur-signals'},list.map(signal=>h('li',null,icon('signal'),h('div',null,h('b',null,signal.title),' ',openTicket(signal),
-    ' ',h('small',null,projectName(signal.project)),h('p',null,signal.evidence)),h('strong',null,least(tokens(signal.tokens),signal.partial))))):blank('No signals in this period.');
+  const signalList = list => list.length?h('ul',{class:'ur-signals'},list.map(signal=>h('li',null,icon('signal'),h('div',null,h('b',null,signal.title),...(signal.goal?[' ',openTicket(signal),' ',h('small',null,projectName(signal.project))]:[' ',link('Compare versions',()=>change({tab:'Efficiency'}),'versions')]),h('p',null,signal.evidence)),signal.goal?h('strong',null,least(tokens(signal.tokens),signal.partial)):null))):blank('No signals in this period.');
   function streams(data) {
     const chart = flow(data,{format:metrics[choice.metric].format,least,label:(key,value)=>nameOf(key,value),color,choose});
     return panel(['Usage flow','Select a stream to look at that work alone'],pickMetric(),chart?box('scroll ur-flow',chart):blank('No matching usage in this period.'));
@@ -380,17 +379,34 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       ['First-pass delivery',percent(data.first)],['First verification',percent(data.verified)],['Stopped tickets',some(data.stopped)],['Repairs / delivery',count(data.repairs)],
       ['Median delivery',each(data.median,time)],['P95 delivery',each(data.slowest,time)],['Review / development',data.review.unknown?UNKNOWN:(data.review.partial&&data.review.share!=null?'≈ ':'')+percent(data.review.share)],['Interrupted runs',some(data.interrupted)]];
     const plot = data.points.length?scatter(data.points,{number:tokens,time,color,compact:small.matches,open:point=>openUsage({detail:point.goal,ticket:point.ticket})}):null;
-    const spent = {elapsed:'Elapsed',agent:'Agent time',tests:'Tests',waiting:'Other waiting',owner:'Waiting for you'};
+    const spent = {elapsed:'Elapsed',agent:'Agent time',tests:'Tests',waiting:'Other waiting',owner:'Waiting for you',commands:'Its commands'};
     return [box('stats',...stats.map(([name,value])=>h('div',null,h('span',null,name),h('b',null,value),name.startsWith('Direct')&&data.measured<delivered?h('small',null,data.measured+' of '+delivered+' measured'):null))),
       panel(['Delivery comparison','Whole direct use of the tickets delivered in this period'],[select('Size',[['','All sizes'],...[...sizes,UNKNOWN].map(size=>[size,size])],filters.size??'',size=>choose({size})),
         select('Rank by',[['count','Most delivered'],['first','Best first pass'],['tokens','Lowest tokens'],['repairs','Fewest repairs']],choice.rank,rank=>change({rank})),button(pairs?'Show Developers':'Compare pairs',()=>change({pairs:pairs?'0':'1'}),{focus:'pairs'})],
       grid([[pairs?'Developer → Verifier':'Developer',row=>row.name],['Delivered',row=>row.count],['First pass',row=>row.first,percent],['Median tokens',row=>row.tokens,tokens],
         ['Median time',row=>row.elapsed,time],['Repairs / ticket',row=>row.repairs,count],['Evidence',row=>row.measured<data.few?'Limited':'Enough',(value,row)=>(value==='Limited'?'Limited, ':'')+row.measured+' measured']],data.comparison)),
+      versionTable(data.versions),
       box('halves',panel(['Delivery time against tokens','Larger circles were planned as larger tickets'],null,plot??blank('No delivery with measured tokens and time.')),
         panel(['Time per delivery','Medians. Agents side by side add up in agent time.'],null,delivered?bars(data.spent,time,name=>palette[Object.keys(spent).indexOf(name)],name=>spent[name]):blank('No delivery in this period.')))];
   }
+  /** Every recorded delivery by the version that built it. Like for like compares only tickets of one kind. */
+  function versionTable({rows,mixed,unknown,few}) {
+    const against = change => {
+      if (!change) return ['Nothing earlier'];
+      return [!change.enough?'Too few to tell':change.clear?change.time.toFixed(1)+'× as long':'No clear change',
+        'from '+change.version+', '+change.count+' against '+change.earlier];
+    };
+    const left = [mixed&&mixed+' that an update came in between',unknown&&unknown+' without a known version'].filter(Boolean).join(' and ');
+    return panel(['Versions','All recorded deliveries, whatever the period. Working time leaves out the waiting for you.'+(left?' Not shown: '+left+'.':'')],null,
+      rows.length?grid([['Version',row=>row.version],['Delivered',row=>row.count],['Like for like',row=>against(row.change).join(' '),(value,row)=>{
+        const [word,sides] = against(row.change);
+        return h('span',{class:'ur-verdict'},h('b',{class:{slower:'bad',faster:'good'}[row.change?.clear]??''},word),sides?h('small',null,sides+' tickets'):null);
+      }],['Working time',row=>row.time,time],['Slowest tenth',row=>row.slowest,(value,row)=>row.few?'Under '+few+' tickets':time(value)],
+        ['Commands',row=>row.commands,time],['Thinking',row=>row.thinking,time],['Tokens',row=>row.tokens,tokens],['Repairs',row=>row.repairs,count],['First pass',row=>row.first,percent],
+        ['Acceptance',row=>row.demand,value=>value==null?UNKNOWN:Math.round(value).toLocaleString('en-US')+' chars']],rows):blank('No delivery with a known version yet.'));
+  }
   function optimization(data, {count:all}) {
-    table = {columns:[['Signal',row=>row.title],['Ticket',row=>row.name],['Project',row=>projectName(row.project)],['Evidence',row=>row.evidence],['Tokens',row=>row.tokens],floor('Tokens',row=>row.partial)],rows:data.signals.rows};
+    table = {columns:[['Signal',row=>row.title],['Ticket',row=>row.name??''],['Project',row=>row.project?projectName(row.project):''],['Evidence',row=>row.evidence],['Tokens',row=>row.tokens],floor('Tokens',row=>row.partial)],rows:data.signals.rows};
     return [panel(['Optimization opportunities · '+all,'A signal is work to look at, not a promised saving. Tokens of several signals can overlap.'],null,signalList(data.signals.rows),more(data.signals.more)),hours(data.hours)];
   }
 
@@ -410,7 +426,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
         download(whole.tab.toLowerCase()+'-'+span+'.csv',csv([columns.map(([name])=>name),...rows.map(row=>columns.map(([,value])=>value(row)))]),'text/csv');
       }),
       item('All records (CSV)',async()=>{
-        const {records} = await ask({export:1},disposed.signal), keys = ['day','startedAt','finishedAt',...Object.keys(fields),'tokens','input','cached','writes','output','usd','minutes','usageStatus','costStatus','running'];
+        const {records} = await ask({export:1},disposed.signal), keys = ['day','startedAt','finishedAt',...Object.keys(fields),'version','commandMs','tokens','input','cached','writes','output','usd','minutes','usageStatus','costStatus','running'];
         download('records-'+span+'.csv',csv([keys,...records.map(row=>keys.map(key=>row[key]))]),'text/csv');
       }),
       item('Full analysis (JSON)',async()=>download('analysis-'+span+'.json',JSON.stringify(await ask({export:1},disposed.signal),null,2),'application/json'))));
@@ -426,6 +442,8 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     'Planning and the final review belong to the goal. They are counted there once, not split over its tickets.',
     'First-pass delivery had no repair at all. First verification passed the first finished review, also when a check had failed before.',
     'Agent time adds up the time of every run, without waits for a usage limit or a budget, so two agents side by side count twice. Models that worked in one run share its time by their tokens. Other waiting is what remains of a ticket’s time after agents, tests and you.',
+    'Its commands is the part of an agent’s time in which its own commands ran, such as tests and measurements. Thinking is the rest. A command in the background counts too. Runs from before Crucible timed them, and hosted Developers, are unknown.',
+    'Versions compares only tickets of the same project, size, models and effort, each with every one of the earlier version. It says slower or faster from a quarter up, and only when chance hardly explains it. Canaries count with the version they lead to. It shows where to look and proves no cause: what you asked for changes too.',
     'Sizes were estimated when the ticket was planned. Older tickets have none and show Unknown.',
     'A hosted Developer works in the cloud and does not report its tokens. Its run counts as unknown, under a name such as Claude cloud, so its ticket shows ≥.',
     'Your superagent chat is your own session and not in this report. Neither are the short calls with which Crucible brings its messages to that chat, about 25,000 mostly cached tokens each.',
@@ -471,7 +489,7 @@ export function ticketUsage({h,loadUsage}) {
     const edges = tracks.flatMap(track=>track.spans.flatMap(({from,to})=>[from,to]));
     root.replaceChildren(h('div',{class:'ur-stats'},stat(single?'Direct tokens':'Tickets',least(tokens(direct.tokens),direct.partial.tokens)),
       stat('Shared by the goal',least(tokens(shared.tokens),shared.partial.tokens)),stat('Est. cost without shared work',least(money(direct.usd),direct.partial.usd)),
-      ...(times?[stat('Elapsed',time(times.elapsed)),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Tests',time(times.tests)),stat('Other waiting',time(times.waiting)),stat('Waiting for you',time(times.owner)),
+      ...(times?[stat('Elapsed',time(times.elapsed)),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Its commands',time(times.commands)),stat('Tests',time(times.tests)),stat('Other waiting',time(times.waiting)),stat('Waiting for you',time(times.owner)),
         stat('Most agents at once',String(times.peak??UNKNOWN))]:[stat('Agent time',least(time(direct.minutes),direct.partial.minutes))])),
     ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,compact:portrait.matches})]:[]),
     h('ol',{class:'ur-events'},events.map(event=>event.kind==='run'?run(event):h('li',null,h('time',{dateTime:event.at},stamp(event.at)),h('div',null,h('b',null,event.name),h('small',null,time(length(event))+(event.failed?' · failed':'')))))),

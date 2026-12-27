@@ -17,6 +17,7 @@ export const remoteWriterChatKinds="('"+remoteWriterKinds.join("','")+"')";
 type EventKind=WatchKind|typeof remoteWriterKinds[number];
 export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;/** Every ticket of the delivered goal passed its checks and Verifier. */verified?:true;
+  /** What the owner wrote, for what they want after the delivery: a chat did not look it up by itself (big run 154, fault 511). */asked?:string;
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;/** When a passing warning was first seen, before it lasted long enough to be told. */since?:string;superagent?:string;grantHolder?:string;checksHash?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
   /** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
   route?:string;audience?:'owner';
@@ -27,6 +28,11 @@ export type WatchEvent={id:string;time:string;collapsed?:number}&EventDetails;
 const deliveredCommit=(goal:GoalView)=>goal.outcomes.flatMap(outcome=>outcome.commit?.sha?[outcome.commit.sha]:[]).at(-1);
 
 const verifiedDelivery=(goal:GoalView)=>goal.outcomes.length>0&&goal.outcomes.every(outcome=>outcome.state==='delivered'&&!!outcome.commit?.sha&&outcome.step!=='Delivered (not verified)');
+/** The owner's request on one line. Of a long one the end stays, where people say what comes after the delivery. */
+function ownerRequest(goal:GoalView){
+  const text=goal.conversation?.find(message=>message.role==='user')?.text.replace(/\s+/g,' ').trim();
+  return text&&text.length>600?'… '+text.slice(-600):text;
+}
 /** An ending that asks nothing of anyone: the goal delivered, or the owner's own cancel or a replacement ended it. */
 export const endingAsksNothing=(event:{kind:EventKind;state?:string})=>event.kind==='goal-ended'&&['delivered','cancelled','superseded'].includes(event.state??'');
 export const ownerNotice=(kind:EventKind)=>kind==='needs-owner'||kind==='stalled';
@@ -77,6 +83,8 @@ export interface WatchObservation {
   candidates:WatchCandidate[];
   goals?:Record<string,{project:string;ticket:string|null}>;
   missing?:string[];
+  /** Requests whose work another request does. That one reports how it went. */
+  replaced?:string[];
   reconcile?:boolean;
   stallGoals?:Record<string,Pick<StallGoal,'unavailableOutcomes'|'strandedUnknown'|'partial'>>;
   uncertainStalls?:string[];
@@ -233,6 +241,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
   if(!view)return observation;
   observation.reconcile=!view.temporalDown;
   observation.missing=[];
+  observation.replaced=view.gone?.filter(goal=>goal.replacedBy).map(goal=>goal.id)??[];
   observation.waiting=view.needsYou.length>0;
   if(stalls){
     observation.stallGoals=Object.create(null);
@@ -328,7 +337,7 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     if(goal.result){
       const {key,legacyKeys}=endingIdentity(goal,run);
       candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goal.result==='cancelled'&&calledOff(goal)||goalReasons[goal.result],goal.tickets.length===1&&goal.outcomes.length<2?goal.tickets[0]!.label:undefined),state:goal.result,
-        ...(goal.result==='delivered'&&deliveredCommit(goal)?{commit:deliveredCommit(goal)}:{}),...(goal.result==='delivered'&&verifiedDelivery(goal)?{verified:true as const}:{})},
+        ...(goal.result==='delivered'&&deliveredCommit(goal)?{commit:deliveredCommit(goal)}:{}),...(goal.result==='delivered'&&verifiedDelivery(goal)?{verified:true as const}:{}),...(goal.result==='delivered'&&ownerRequest(goal)?{asked:ownerRequest(goal)}:{})},
         stable:true,history:true,occurredAt:goal.endedAt});
     }
   }

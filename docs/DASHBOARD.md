@@ -73,7 +73,7 @@ The tabs above the graph switch between projects, and **Project details** opens 
 | **Overview** | Where did the tokens go, and how did that change? |
 | **Tickets** | What did each goal and ticket use, with its shared work, repairs and time? |
 | **Agents** | Which roles, models and runs did the work? |
-| **Efficiency** | Which Developers, or Developer and Verifier pairs, deliver with fewer tokens and repairs? |
+| **Efficiency** | Which Developers, or Developer and Verifier pairs, deliver with fewer tokens and repairs? Did an update make tickets slower? |
 | **Optimization** | Which tickets are worth a look, and why? |
 
 Choose a project and a period at the top. Tap a role, project, model, activity or stream in a chart or table to see that work alone; tap it again, or its label at the top, to undo. Tap a day to look closer, or drag across the chart. A date you type applies on Enter or when you leave the field. With the keyboard, a mark of a chart shows its values when you tab to it, and the arrow keys walk through the days of an area chart. **Filters** has the rest, such as size and repair round. The address keeps your choices, so you can reload the page or save a view. The figures are read again about once a minute, and **as of** says when. They wait while you read a value with the keyboard. A ticket opens on its own **Usage** tab, which lists every run, check and wait in order. While the ticket runs, that tab is read again each minute too.
@@ -87,7 +87,10 @@ How to read the figures:
 - **Compare previous period** sets the figures against the same number of days before. A day that is still going is compared up to the same time of day.
 - **First-pass delivery** needed no repair at all. **First verification** passed its first finished review, even if a check had failed before.
 - **Agent time** adds up every run, so two agents side by side count twice. Models that worked in one run share its time by their tokens. **Elapsed** is the time on the clock. Tests, waiting for you and other waiting, such as for a usage limit, are separate.
+- **Its commands** is the part of the agent time in which the agents' own commands ran, such as tests and measurements, in the background too. The rest is thinking. Copilot doesn't tell how long a command goes on in the background, so there only the time the agent waits for it counts. Its commands are unknown for hosted Developers, for runs that were cut off and for runs from before 1.5.5.
 - **Size** (XS to XL) is what the Orchestrator estimated when it planned the ticket. Tickets from before this feature show **Unknown**.
+
+**Versions**, under Efficiency, shows how long tickets took on each Crucible version, over all recorded deliveries whatever the period. **Working time** leaves out the time a ticket waited for you. **Acceptance** is how much text the tickets' acceptance criteria hold, so you see when tickets asked for more. **Like for like** compares only tickets of the same project, size, models and effort with those of an earlier version, and says how many there are on each side, the newest 100 of a kind at most. With fewer than 8 on a side it says **Too few to tell**. It calls a version slower or faster only from a quarter up and when chance hardly explains it. A canary counts with the version it leads to. A ticket that an update came in between is left out, and older runs get their version from the record of your updates. A version that is clearly slower also appears under **Optimization**. It tells you where to look and proves no cause, because your requests change too, and a computer that is busy with other work makes any version look slow.
 
 **Optimization** compares a ticket with earlier deliveries of the same size in the same project, and only once there are enough of them. It also lists interrupted runs, retries, repeated repairs, stopped tickets and a high share of review. It gives you a reason to look, not a promise that the tokens could have been saved.
 

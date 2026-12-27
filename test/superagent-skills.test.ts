@@ -212,6 +212,7 @@ test('Codex and Copilot get the same standing instructions as Claude Code, and a
     installSuperagent(queue,state,root,{name:tool+'-agent',tool,...limits},env);
     const rules=readFileSync(files[tool],'utf8');
     assert.match(rules,/never edit product code or tests/i,tool);
+    assert.match(rules,/opening its pull request are not product changes: when the owner asks for that, do it yourself\. A request recorded in Crucible is the owner's order too/,tool);
     // Crucible's own workers on that CLI read the same file, so the block steps aside for them.
     assert.match(rules,/a session Crucible launched with a role or task assignment ignores them/,tool);
     assert.equal(rules.split('<!-- Crucible superagent -->').length,2,tool);
@@ -223,8 +224,8 @@ test('Codex and Copilot get the same standing instructions as Claude Code, and a
   assert.match(readFileSync(files.copilot,'utf8'),/^Personal Copilot instructions/);
   assert.match(readFileSync(files.claude,'utf8'),/^Mine\n/);
   // An update refreshes the block of an earlier release in place, for each tool, and gives a file without one none.
-  const current=readFileSync(files.codex,'utf8'),before=current.replace(/When the owner asks[^\n]*\n/,''),earlier=before.replace(/When the owner writes[^\n]*\n/,'');
-  for(const old of [before,earlier]){
+  const current=readFileSync(files.codex,'utf8'),in154=current.replace(/ Pushing a delivered branch[^\n]*?do what it asks\./,''),before=in154.replace(/When the owner asks[^\n]*\n/,''),earlier=before.replace(/When the owner writes[^\n]*\n/,'');
+  for(const old of [in154,before,earlier]){
     assert.notEqual(old,current);
     for(const file of Object.values(files))writeFileSync(file,readFileSync(file,'utf8').replace(current,()=>old));
     refreshInstalledSuperagentSkills(root,env,()=>undefined);

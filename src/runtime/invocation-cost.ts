@@ -139,7 +139,7 @@ export function workerUsage(invocation:Invocation){
  const path=costLedgerFile(binding.state);
  let model:string|undefined,effort:string|undefined,copilotSession:string|undefined;
  const start=binding.scope&&{scope:binding.scope,provider,at:statSync(file).mtime.toISOString()};
- let usageId=binding.id,usageDay=start?.at.slice(0,10),deferredStart:string|undefined;
+ let usageId=binding.id,usageDay=start?.at.slice(0,10),deferredStart:string|undefined,earlierCommands:number|undefined;
  const persist=(finished=false)=>{
   if(copilotSession)try{
    const choice=retainedNativeModel(invocation.directory,copilotSession);
@@ -147,13 +147,14 @@ export function workerUsage(invocation:Invocation){
   }catch{model=undefined;effort=undefined;}
   const ledger=new CostLedger(path);
   try{
+   earlierCommands??=ledger.commandMs(usageId);
    if(deferredStart){
     const next=ledger.readmit(binding.id,{},deferredStart,start).id;
     if(next!==usageId)ledger.finish(usageId,deferredStart);
     usageId=next;
     deferredStart=undefined;
    }
-   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider,start,finished);
+   usageDay=ledger.observe(usageId,usage.samples(),policy,undefined,model,effort,provider,start,finished,earlierCommands+usage.commands.ms());
    if(finished&&!limited)ledger.clear(binding.id);
   }finally{ledger.close();}
  };
@@ -167,16 +168,18 @@ export function workerUsage(invocation:Invocation){
  let waitingForBudget=false,paused=false;
  /** The worker waits for a usage limit or its connection. The next turn is the next work. */
  const pause=()=>{
+  usage.commands.stop();
   persist();
   const ledger=new CostLedger(path);
   try{ledger.pause(usageId);paused=true;}finally{ledger.close();}
  };
  const followUp=(signal?:AbortSignal)=>{
+  usage.commands.stop();
   const current=policyFor(binding.projectFile);
   const at=new Date().toISOString();
   if(!hasCostLimits(current)){
    turnLimited=false;
-   if(usageDay!==at.slice(0,10)){usage.beginDay();deferredStart=at;}
+   if(usageDay!==at.slice(0,10)){usage.beginDay();earlierCommands=0;deferredStart=at;}
    else if(paused){
     const ledger=new CostLedger(path);
     try{ledger.resume(usageId,at);}finally{ledger.close();}
@@ -191,7 +194,7 @@ export function workerUsage(invocation:Invocation){
     waitingForBudget=!decision.admitted;
     if(decision.admitted)turnLimited=hasCostLimits(limits);
     if(decision.admitted&&decision.id!==usageId){
-     usage.beginDay();
+     usage.beginDay();earlierCommands=0;
      ledger.finish(usageId);
      usageId=decision.id;
     }
@@ -211,6 +214,7 @@ export function workerUsage(invocation:Invocation){
   model=reported.resolvedModel??reported.modelId;effort=reported.reasoningEffort;
   if(turnLimited||observedUsage&&usage.samples().length)persist();
  },finish(){
+  usage.commands.stop();
   try{persist(true);}
   finally{if(waitingForBudget)clearInvocationCost(binding.state,invocation);}
  }};

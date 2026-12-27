@@ -407,6 +407,9 @@ class SelectionChanged extends Error {
   constructor(){super('Another request came in at the same moment. Nothing was changed by this one. Try again.');}
 }
 
+/** The refusal names the command that does call the work off, because a request under way is cancelled, not discarded. */
+export const notDiscarded=(id:string)=>`Only an unanswered plan or a settled conversation can be discarded. To call off a request that is being planned or built: crucible cancel --intake ${id}`;
+
 export class FactoryStore {
   private readonly database: DatabaseSync;
   private readonly repositories: RepositoryOwnership;
@@ -856,7 +859,7 @@ export class FactoryStore {
       if (current.revision !== revision) throw new Error('Stale intake revision');
       if(discard&&(current.temporalAdmission||current.job||current.jobs?.length||current.glassboxFollowups?.length||
         current.pending&&!unansweredPlannerChat(current)&&!isKeptRequest(current)||current.invocation||current.start))
-        throw Error('Only an unanswered plan or a settled conversation can be discarded.');
+        throw Error(notDiscarded(id));
       if (changes.temporalBackend?.admitted && current.temporalAdmission) throw new Error('The admitted Temporal backend is retained');
       if (changes.temporalProject) {
         if (current.temporalAdmission) throw new Error('The admitted Temporal project is retained');

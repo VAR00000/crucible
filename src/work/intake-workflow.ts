@@ -2,7 +2,7 @@
 import {captureDependants,goalProject} from './dependent-tickets.ts';
 import {stateLocation} from '../platform/path-identity.ts';
 import type {Project} from '../project/project.ts';
-import {isKeptRequest,unansweredPlannerChat,type FactoryStore,type Intake} from '../store.ts';
+import {isKeptRequest,notDiscarded,unansweredPlannerChat,type FactoryStore,type Intake} from '../store.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryCancelledBeforeStart,deliveryState} from '../project/delivery-start.ts';
@@ -197,7 +197,7 @@ export async function retireIntake(store:FactoryStore,intake:Intake,kind:'discar
     const state=deliveryState(intake);
     if(!(state.kind==='ended'&&state.failure)&&intake.messages.at(-1)?.role!=='assistant'&&!intake.lastError&&!intake.continuedDependantsOf&&
       !unansweredPlannerChat(intake)&&!keptTurn(intake))
-      return {ok:false,message:'Only an unanswered plan or a settled conversation can be discarded.'};
+      return {ok:false,message:notDiscarded(intake.id)};
   }else if(!await finishedIntake(store,intake))return {ok:false,message:'Only finished work can be dismissed.'};
   const at=new Date().toISOString();
   store.updateIntake(intake.id,intake.revision,

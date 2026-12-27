@@ -1,3 +1,4 @@
+import {ticketDemand} from '../work/ticket-demand.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type BudgetState,type CostPolicy} from '../checks/cost-budget.ts';
 import {budgetRaise,plainAmount} from '../checks/planning-budget.ts';
@@ -1555,7 +1556,8 @@ export class DashboardData {
       const caseList=originalCases===undefined&&caseReview?verificationCaseList(retainedReviewInput(native,caseReview.directory)):originalCases;
       const dispatchedAt=runStartedAt(child?.runId);
       const plannedSize=intake.plan?.find(entry=>entry.key===key)?.size??(!intake.plan&&key==='outcome'?intake.brief?.size:undefined);
-      return {key,...(plannedSize?{plannedSize}:{}),acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
+      const planned=item&&item.acceptance.filter((_,index)=>!('factoryObligations' in item&&item.factoryObligations?.includes(index)));
+      return {key,...(plannedSize?{plannedSize}:{}),...(planned?{demand:ticketDemand(planned,'ticket' in item?item.ticket?.body:undefined)}:{}),acceptance:item?.acceptance ?? [],...(item&&'factoryObligations' in item&&item.factoryObligations?.length?{factoryObligations:item.factoryObligations}:{}),...(finalReview?{finalReview}:{}),title:ticket?.title ?? binding?.title ?? item?.ticket?.title ?? (plan.length===1&&key==='outcome'?title:shortTitle(withoutCaseBlocks(item?.outcome??key))),
         ...(dispatchedAt?{dispatchedAt}:{}),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const,

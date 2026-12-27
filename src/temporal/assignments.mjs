@@ -1,6 +1,6 @@
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {GitDelivery} from '../project/git.ts';
+import {GitDelivery,UncommittedChangesError} from '../project/git.ts';
 import {roleResult} from '../checks/role-result.ts';
 import {assignmentWait} from '../work/assignment-result.ts';
 import {blockedByMvpGuard} from '../guard/mvp-guard-denial.ts';
@@ -26,18 +26,19 @@ export function bindContributionReview(input,base){
 
 /**
  * A requirements wait. A recorded invariant can be its second side, unless this ticket may change it. Without `acceptedBrief`, on a first attempt,
- * only such a contradiction counts: the Developer may read a ticket another way, never a recorded invariant.
+ * only such a contradiction counts: the Developer may read a ticket another way, never a recorded invariant. With an uncommitted draft there is
+ * no candidate that shows another reading, so there a contradiction within the ticket counts at once too.
  */
-function requirementsWait(invocation,base,value,acceptedBrief){
+async function requirementsWait(invocation,base,value,acceptedBrief){
   const input=readInvocationInput(invocation),task=suppliedAssignment(input),{changesDecision}=suppliedInvariants(task);
   const invariants=committedInvariants(invocation.cwd,base),changed=[...changesDecision,...ownerChangedRules(input,invariants)];
   const rules=invariants.filter(item=>!changed.includes(item.index));
   if(acceptedBrief)return assignmentWait(value,[acceptedBrief.outcome,...acceptedBrief.acceptance],rules);
-  if(!rules.length||!task)return;
-  try{
-    const waiting=assignmentWait(value,[task.outcome,...task.acceptance],rules);
-    return waiting.conflictRules&&waiting;
-  }catch{return;}
+  if(!task)return;
+  let waiting;
+  try{waiting=assignmentWait(value,[task.outcome,...task.acceptance],rules);}catch{return;}
+  const draft=await new GitDelivery().candidate(invocation.cwd).then(()=>false,error=>error instanceof UncommittedChangesError);
+  return waiting.conflictRules||draft?waiting:undefined;
 }
 
 export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief,allowRulingRequest){
@@ -49,7 +50,7 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
         return {finding:'A ruling request must name the mechanism, undefined term and covered inputs.'};
       return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
     }
-    const waiting=returned.waiting?.kind==='requirements'?requirementsWait(invocation,base,returned.waiting,acceptedBrief)
+    const waiting=returned.waiting?.kind==='requirements'?await requirementsWait(invocation,base,returned.waiting,acceptedBrief)
       :acceptedBrief&&returned.waiting!==undefined||returned.waiting?.kind==='external'?assignmentWait(returned.waiting,[]):undefined;
     if(waiting){
       const guard=waiting.kind==='external'?blockedByMvpGuard(invocation,returned.waiting.guardDenial):undefined;

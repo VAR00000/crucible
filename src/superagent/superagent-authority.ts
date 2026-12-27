@@ -83,7 +83,7 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   narrow:{ownerProject:true,does:'Narrows an outcome.',skill:commands},
   retry:{ownerProject:true,does:'Retries an outcome.',skill:commands},
   cancel:{permission:'cancel',ownerProject:true,does:'Cancels a goal or outcome.',skill:commands},
-  discard:{permission:'discard',ownerProject:true,does:'Discards a goal.',skill:commands},
+  discard:{permission:'discard',ownerProject:true,does:'Closes a plan or conversation that nothing was started for. A request under way is called off with `crucible cancel`.',skill:commands},
   dismiss:{permission:'dismiss',ownerProject:true,does:'Dismisses a goal from Needs you.',skill:commands},
   'continue-dependants':{ownerProject:true,does:'Lets dependent goals continue.',skill:commands},
   'setup budget':{ownerProject:true,does:'Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check.',skill:'crucible-superagent/references/budgets.md'},

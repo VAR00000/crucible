@@ -38,10 +38,12 @@ test('a message the planner chat never answered can only be discarded or cancell
   assert.equal(discarded.pending,false);assert.ok(discarded.dashboardDismissedAt);
 });
 
-test('a request that is still being planned cannot be discarded',async t=>{
+test('a request that is still being planned cannot be discarded, and the refusal names the command that calls it off',async t=>{
   const {store}=await fixture(t),intake=store.createIntake('sample','Add an export button');
-  assert.equal((await retireIntake(store,intake,'discard')).ok,false);
-  assert.throws(()=>store.updateIntake(intake.id,intake.revision,{ready:false},{discard:true}),/can be discarded/);
+  const refused=await retireIntake(store,intake,'discard');
+  assert.equal(refused.ok,false);
+  assert.ok(refused.message.endsWith('crucible cancel --intake '+intake.id));
+  assert.throws(()=>store.updateIntake(intake.id,intake.revision,{ready:false},{discard:true}),/can be discarded\. .*crucible cancel --intake /);
 });
 
 for(const hold of ['discussionOnly','codexGoalPaused'] as const)test(`a plan the planner chat held (${hold}) never starts delivery`,async t=>{

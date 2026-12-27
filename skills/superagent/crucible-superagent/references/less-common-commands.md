@@ -16,7 +16,7 @@ These work on many commands: `--as <name>` acts as your identity, `--state <dire
 | `crucible land <goal> --in-progress` | Shows in Up next that someone works on a goal's ticket outside Crucible. Add `--outcome <key>` when the goal has several. |
 | `crucible contract check` | Reads the project's `.factory/contract.yaml` (interfaces, invariants and open questions the tickets agreed on) and says which invariants have a passing check. |
 | `crucible architecture check` | Fails when `ARCHITECTURE.md` is missing or too long; `--words <n>` sets the limit. Useful as a `fast` check. |
-| `crucible cleanup` | Removes finished worktrees now instead of waiting for the worker. `--scratch` removes leftovers of Crucible's own test runs. |
+| `crucible cleanup` | Removes finished worktrees now instead of waiting for the worker. A delivered one with a file that exists nowhere else, such as `.env`, stays without its `node_modules`; ignored build output does not keep it. `--scratch` removes leftovers of Crucible's own test runs. |
 | `crucible release` | Frees a repository from this state folder, so another one can use it. Refused while work is unfinished. |
 | `crucible version` | The active version, channel and commit. |
 | `crucible whatsnew --since <version>` | Release notes of the versions after `<version>`: use it when the owner asks what changed. |

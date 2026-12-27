@@ -1,9 +1,9 @@
-import type {DashboardView,Decided,GoalView,Need,NeedChat} from './dashboard-model.ts';
-import type {SuperagentSnapshot} from '../superagent/superagent-queue.ts';
+import {settledPlan,type DashboardView,type Decided,type GoalView,type Need,type NeedChat} from './dashboard-model.ts';
+import {dayAndTime,type SuperagentSnapshot} from '../superagent/superagent-queue.ts';
 import {chatMissedLine,chatSessionMissing,chatUnreachableLine,dashboardBanner,isDashboardBannerSummary} from '../superagent/watch-events.ts';
 
 const deferralText=(deferred:NonNullable<SuperagentSnapshot['events'][number]['deferred']>)=>
-  `Deferred: ${deferred.reason}`+(deferred.goal?` (waits for goal ${deferred.goal} to land)`:deferred.until?` (until ${deferred.until})`:'');
+  `Deferred: ${deferred.reason}`+(deferred.goal?` (waits for goal ${deferred.goal} to land)`:deferred.until?` (until ${dayAndTime(deferred.until)})`:'');
 
 /** The kinds whose event holds a question, an approval or a ticket decision. Every other event names only its ticket. */
 const heldKinds:readonly Need['kind'][]=['question','approval','owner-decision','re-check','re-planning'];
@@ -64,7 +64,9 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
       if(!deferred)return need;
       // Any other deferred hold stays the owner's to answer, so it keeps its place in Needs you.
       return {...need,superagentHandling:deferralText(deferred.deferred),
-        ...(waiting&&deferred.hold.type==='planning'?{attention:false,deferred:true as const}:{})};
+        ...(waiting&&deferred.hold.type==='planning'?{attention:false,deferred:true as const,
+          // The owner put it aside, so it no longer waits for a go.
+          ...(need.summary===settledPlan&&!deferred.deferred.goal?{summary:'The plan is settled and kept for later. Nothing starts until you order it.'}:{})}:{})};
     };
     const outcomes=goal.outcomes.map(outcome=>{
       const answer=answers.get(JSON.stringify([goal.id,outcome.key]));
