@@ -8,7 +8,7 @@
 <p align="center">
   <sub><b>crucible</b> /ˈkruːsɪbəl/ <i>noun</i></sub>
   <br>
-  <sub><b>1.</b> a vessel for melting and refining metal &nbsp; <b>2.</b> a severe test that proves a thing's worth</sub>
+  <sub><b>1.</b> a vessel for melting and refining metal &nbsp; <b>2.</b>&nbsp;a&nbsp;severe&nbsp;test&nbsp;that&nbsp;proves&nbsp;a&nbsp;thing's&nbsp;worth</sub>
 </p>
 
 <p align="center">
