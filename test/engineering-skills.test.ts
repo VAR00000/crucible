@@ -197,6 +197,11 @@ test('Developer Waiting and Verifier rejection examples parse through the Tempor
   assert.match((await broken('developer-only-rule',['PRICE-001','Every price is a whole number'],half)).finding??'',/two different passages/);
   assert.match((await broken('developer-may-change',[half.acceptance[0]!,'PRICE-001'],half,{changesDecision:[namedInvariantIndex('PRICE-001')]})).finding??'',/two different passages/);
   assert.equal((await broken('developer-first-brief',[half.outcome,half.acceptance[0]!],undefined)).waiting,undefined,'a first attempt still reads the ticket the way that fits best');
+  // With an uncommitted draft nothing can be delivered, so the contradiction is heard instead of "commit or discard" (506).
+  writeFileSync(join(repo,'export.csv'),'draft\n');
+  const draft=await broken('developer-first-draft',[half.outcome,half.acceptance[0]!],undefined) as {candidate?:string;waiting?:{conflicts:string[]}};
+  assert.deepEqual([draft.waiting?.conflicts,draft.candidate],[[half.outcome,half.acceptance[0]],undefined]);
+  assert.equal((await broken('developer-draft-unquoted',['one side','another side'],undefined)).waiting,undefined);
   await git.command(repo,'reset','--hard',candidate);
   assert.match((await reported('developer-bare',{evidence:[]})).finding??'',/observed evidence\. The report said: A header makes the export nonempty/);
 

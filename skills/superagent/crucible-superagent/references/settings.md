@@ -81,7 +81,7 @@ These apply to every project of this installation. An unknown name is refused.
 | `holds` | 168 | As in the project. |
 | `dashboard` | this computer only | `origins` lists outside addresses for the dashboard, such as its Tailscale one. `tailscaleUsers` lists the logins that count as the owner. |
 | `codebaseMemoryLimits` | works for most | The code map's limits: `stallSeconds` (60), `perGraphSeconds` (1), `ceilingMinutes` (30), `attempts` (3), `hookRefreshSeconds` (60), and `minTrackedFiles` (100), below which there is no map. |
-| `usageReport` | works for most | The dashboard's Usage report: `historyDays` (0, all recorded usage; it hides older days and deletes nothing), `comparisonDays` (60) and `minimumSamples` (8) for the earlier deliveries a ticket is compared with, `outlierMultiple` (2, times the median) and `verificationShare` (0.55) above which a ticket is flagged. |
+| `usageReport` | works for most | The dashboard's Usage report: `historyDays` (0, all recorded usage; it hides older days and deletes nothing), `comparisonDays` (60) and `minimumSamples` (8) for the earlier deliveries a ticket is compared with (`minimumSamples` also for the tickets of each Crucible version under Efficiency, **Versions**), `outlierMultiple` (2, times the median) and `verificationShare` (0.55) above which a ticket is flagged. |
 | `projectDefaults` | from installation | What a newly registered project starts with: `parallelism`, `review`, `codebaseMemory`, `tracker`. |
 | `superagentChatCommand` | Claude Code itself | `executable` and `args` of another program that delivers messages to a Claude Code chat. |
 | `selfTarget` | none | Only for developing Crucible itself. Leave it alone. |

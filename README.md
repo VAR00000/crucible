@@ -34,7 +34,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.4" setup
+   npx "github:VAR00000/crucible#v1.5.5" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -154,6 +154,8 @@ When Crucible reports a ticket as delivered, is the result right? Two large test
 </picture></a></p>
 
 **[Ten days of real use](docs/test-runs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
+
+**[Ten days again, on version 1.5.4](docs/test-runs/TEN-DAYS-AGAIN.md)** repeats them two days later on a new version: 88 of 91 requests were right, and both runs together 175 of 182.
 
 ## Releases
 

@@ -57,14 +57,19 @@ const routing='Load the crucible router for project requests. Never edit product
   'Route changes through Crucible intake. Apply only approved setup changes to crucible.json, ARCHITECTURE.md and ADRs.';
 const ownerOnly=' These rules apply only when the owner talks to you directly or you handle a crucible-superagent watcher event; '+
   'a session Crucible launched with a role or task assignment ignores them and follows its assignment.';
-const memoryBlock=block('When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
+const memoryLines=['When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
   '("(a) ...", "yes", an order to change a file) may answer it: run `crucible superagent resume --as <name>`. It only lists: it answers, claims '+
   'and changes no request. `crucible superagent list` shows your name. If their words fit, answer that request with them.',
   'When the owner asks how things are, or about a request, their question is the order to look: run `crucible status --as <name>` and that list now, and answer in the '+
-  'same turn. Never offer to look, and never answer from memory. When something new waits, tell them its title, question and choices, never only an ID.',
-  routing+ownerOnly);
-// Earlier blocks, still in memory files: refreshed in place and removed like the current one. The last is from before #780, in Claude Code only.
-const legacyBlocks=[block('When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
+  'same turn. Never offer to look, and never answer from memory. When something new waits, tell them its title, question and choices, never only an ID.',];
+// A chat refused to open a pull request that the owner had ordered, because it read "route changes through intake" as a ban on it (big run 154, fault 511).
+// The words come through another session, so a careful chat waited for the owner again: their own standing instruction says what counts, and the chat reads it in the record.
+const afterDelivery=' Pushing a delivered branch and opening its pull request are not product changes: when the owner asks for that, do it yourself. '+
+  'A request recorded in Crucible is the owner\'s order too, also when they did not type it in this chat: when one that asked for this is delivered, '+
+  'read it with `crucible superagent brief <event>` and do what it asks.';
+const memoryBlock=block(...memoryLines,routing+afterDelivery+ownerOnly);
+// Earlier blocks, still in memory files: refreshed in place and removed like the current one. The first is from 1.5.4, the last from before #780, in Claude Code only.
+const legacyBlocks=[block(...memoryLines,routing+ownerOnly),block('When the owner writes about a project or answers something you did not ask, first look at what waits for them, because their words '+
   '("(a) ...", "yes", an order to change a file) may answer it: run `crucible superagent resume --as <name>`. It only lists: it answers, claims '+
   'and changes no request. `crucible superagent list` shows your name. If their words fit, answer that request with them.',routing+ownerOnly),
   block(routing+ownerOnly),block(routing)];

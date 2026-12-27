@@ -394,6 +394,7 @@ async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kep
   }
   assert.match(brief.cancel!.note,/An answer to this hold never does/);
   assert.equal(!!brief.cancel!.ticket,kind==='a ticket');
+  assert.match(brief.cancel!.request,/^crucible cancel --intake /,'one command calls work off, before and after the start');
   for(const way of ['ticket','request'] as const)if(brief.cancel![way]){
     const again=await raise();
     again.accepted(again.brief.cancel![way]!);
@@ -683,4 +684,6 @@ test('each event shows its own question, and every open need that no event cover
   // Every choice of the page is listed, also one the owner only says, such as "Not now" (portal faults 325, 432 and 433).
   goal.needs![1]!.suggestions.unshift({label:'Let Crucible repair main first',action:'compose',request:'Repair it.'},{label:'Not now',action:'compose'},{label:'Answer',action:'answer'});
   assert.deepEqual(list('second').listed[0]![2],['Let Crucible repair main first','Not now','Re-check']);
+  goal.needs![1]!.suggestions=[{label:'Answer',action:'answer'},{label:'Discard',action:'discard'}];
+  assert.deepEqual(list('second').listed[0]![2],['An answer in the owner\'s own words','Discard'],'a question that only an answer solves does not offer Discard alone');
 });

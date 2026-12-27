@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import {missingWorkspaceTools, type WorkspaceVerification} from '../guard/workspace-tools.ts';
 import {isCheckCheckout,type CheckCheckout} from '../checks/check-stages.ts';
 import {insidePath,samePath} from '../platform/path-identity.ts';
-import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,withCheckoutRemovalLock,type CheckoutRemoval} from '../platform/remove-owned-directory.ts';
+import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,removeOwnedDirectory,withCheckoutRemovalLock,type CheckoutRemoval} from '../platform/remove-owned-directory.ts';
 import {HerdrAdapter} from '../agents/herdr.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
@@ -23,6 +23,8 @@ const checkLock = (owner:string) => `herdr-factory-check-${owner}`;
 const checkoutIdentity=ownedDirectoryIdentity;
 const lockedWorktree=(record:string[])=>record.find(field=>field==='locked'||field.startsWith('locked '));
 const disposableDirectories=['node_modules','.venv','__pycache__','.pytest_cache','.runtime','.tools'];
+// Where build tools write. Only counts where the project's own .gitignore ignores the whole directory.
+const buildDirectories=['dist','build','target','bin','obj','coverage','.next','.nuxt','.output','.svelte-kit','.turbo'];
 const factoryDirectories=['.factory/bootstrap','.factory/venv','.factory/cache'];
 type WorktreeRetirement=(worktree:string,remove:()=>Promise<void>)=>Promise<'busy'|void>;
 
@@ -63,7 +65,19 @@ export class UncommittedChangesError extends Error {
     this.name='UncommittedChanges';this.paths=paths;
   }
 }
-export class KeepWorktreeError extends Error {}
+export class KeepWorktreeError extends Error {
+  readonly bytesFreed:number=0;
+}
+/** Files in the worktree exist nowhere else, so it stays. `bytesFreed` counts the dependency directories removed from it. */
+class LeftoverFilesError extends KeepWorktreeError {
+  readonly count:number;
+  override readonly bytesFreed:number;
+  constructor(count:number,bytesFreed=0,failed=0){
+    super(`has files that exist nowhere else (${count})${bytesFreed?'; removed only its dependency and cache folders':''}${
+      failed?`; could not remove ${failed} of its dependency and cache folders`:''}`);
+    this.count=count;this.bytesFreed=bytesFreed;
+  }
+}
 export class GitDelivery {
   private readonly alternateObjects?:string;
   constructor(alternateObjects?:string) {this.alternateObjects=alternateObjects;}
@@ -287,13 +301,13 @@ export class GitDelivery {
   }
 
   async removeWorktree(repo:string,path:string,state:string,branch:string,commit:string,
-    retire?:WorktreeRetirement,verifyNoWriters?:()=>void,discard=false):Promise<number|'busy'>{
+    retire?:WorktreeRetirement,verifyNoWriters?:()=>void,discard=false,delivered=false):Promise<number|'busy'>{
     if(!insidePath(state,path)||!insidePath(state,path+'.cleanup'))throw Error('Worktree is outside this Crucible state');
-    return withCheckoutRemovalLock(state,path,remove=>this.retireAssignmentWorktree(repo,path,state,branch,commit,remove,retire,verifyNoWriters,discard));
+    return withCheckoutRemovalLock(state,path,remove=>this.retireAssignmentWorktree(repo,path,state,branch,commit,remove,retire,verifyNoWriters,discard,delivered));
   }
 
   private async retireAssignmentWorktree(repo:string,path:string,state:string,branch:string,commit:string,
-    remove:CheckoutRemoval,retire?:WorktreeRetirement,verifyNoWriters?:()=>void,discard=false):Promise<number|'busy'>{
+    remove:CheckoutRemoval,retire?:WorktreeRetirement,verifyNoWriters?:()=>void,discard=false,delivered=false):Promise<number|'busy'>{
     const registration=async()=>{
       const records=await this.worktreeRecords(repo);
       const record=records.find(fields=>fields[0]?.startsWith('worktree ')&&samePath(fields[0].slice(9),path));
@@ -313,8 +327,14 @@ export class GitDelivery {
       }else intent=expected;
     }
     const bytes=await this.removeOwnedWorktree(repo,path,state,identity,registration,remove,undefined,verifyNoWriters,{
-      retire,discard,
+      retire,discard,delivered,
       mark:()=>{if(intent)writeFileSync(marker,intent,{flag:'wx',flush:true});},
+    }).catch(async error=>{
+      if(!delivered||!(error instanceof LeftoverFilesError))throw error;
+      verifyNoWriters?.();
+      if(checkoutIdentity(path)!==identity)throw Error('Worktree changed cleanup ownership');
+      const {bytes,failed}=await this.removeDependencies(path,state);
+      throw new LeftoverFilesError(error.count,bytes,failed);
     });
     if(bytes!=='busy')rmSync(marker,{force:true});
     return bytes;
@@ -399,18 +419,73 @@ export class GitDelivery {
     await this.isolated(path,'clean','-ffdxq','--','.',...(await this.leftoverPathspecs(path)).specs);
   }
 
-  private async assertAssignmentFiles(path:string,tracked:Set<string>,manifest?:Map<string,string>):Promise<void>{
+  /** The directories that a committed .gitignore ignores by name. Local excludes and rules such as `local/*`, which name no directory, do not count. */
+  private async ignoredByProject(path:string,directories:string[],tracked:Set<string>):Promise<Set<string>>{
+    const ignored=new Set<string>();
+    if(!directories.length)return ignored;
+    const running=execute(installedGit(path),['-c','core.longpaths=true','check-ignore','--verbose','-z','--stdin'],{cwd:path,
+      env:this.environment({GIT_CEILING_DIRECTORIES:dirname(path)}),windowsHide:true,timeout:60000,maxBuffer:8*1024*1024});
+    running.child.stdin!.on('error',()=>{}); // The exit below carries the failure.
+    // Without a trailing slash: `dist/*` would match `dist/`, although it ignores only the contents and may have exceptions.
+    running.child.stdin!.end(directories.map(name=>name+'\0').join(''));
+    const {stdout}=await running.catch(error=>{if(error.code===1)return {stdout:''};throw error;});
+    const fields=stdout.split('\0');
+    for(let index=0;index+3<fields.length;index+=4)
+      if(tracked.has(fields[index]!)&&!/^!|(?:^|\/)\*+\/?$/.test(fields[index+2]!))ignored.add(fields[index+3]!);
+    return ignored;
+  }
+
+  /** Dependencies and caches of a delivered worktree that stays for its other files. A file still in use leaves its folder for the next sweep. */
+  private async removeDependencies(path:string,state:string):Promise<{bytes:number;failed:number}>{
+    const tracked=new Set((await this.isolated(path,'ls-files','-z')).split('\0').filter(Boolean));
+    const directories=(await this.isolated(path,'-c','core.fsmonitor=false','ls-files','--others','--ignored',
+      '--exclude-per-directory=.gitignore','--directory','-z')).split('\0')
+      .filter(name=>name.endsWith('/')&&disposableDirectories.includes(basename(name))).map(name=>name.slice(0,-1));
+    let bytes=0,failed=0;
+    for(const name of await this.ignoredByProject(path,directories,tracked)){
+      try{bytes+=await removeOwnedDirectory(state,join(path,name));}
+      catch{failed++;}
+    }
+    return {bytes,failed};
+  }
+
+  private async assertAssignmentFiles(path:string,tracked:Set<string>,manifest?:Map<string,string>,delivered=false):Promise<void>{
     const {specs,allowed}=await this.leftoverPathspecs(path);
     // Without standard excludes Git lists both ignored and untracked files. Exclude descendants, not files
     // that merely have the same name as a disposable directory.
-    const files=await this.command(path,'-c','core.fsmonitor=false','ls-files','--others','-z','--','.',...specs);
-    const count=files.split('\0').filter(Boolean).length;
-    if(count)throw new KeepWorktreeError(`has files that exist nowhere else (${count})`);
+    // Build output can hold a hundred thousand files, whose names alone exceed the usual limit.
+    const {stdout:files}=await execute(installedGit(path),['-c','core.longpaths=true','-c','core.fsmonitor=false','ls-files','--others','-z','--','.',...specs],
+      {cwd:path,env:this.environment(),windowsHide:true,timeout:60000,maxBuffer:64*1024*1024});
+    let leftovers=files.split('\0').filter(Boolean);
+    const builds:string[]=[];
+    if(delivered&&leftovers.length){
+      const outputs=new Set<string>();
+      for(const file of leftovers){
+        const parts=file.split('/');
+        parts.slice(0,-1).forEach((part,index)=>{if(buildDirectories.includes(part))outputs.add(parts.slice(0,index+1).join('/'));});
+      }
+      const parents=[...outputs].map(name=>name.split('/').slice(0,-1).join('/')).filter(Boolean);
+      const ignored=await this.ignoredByProject(path,[...new Set([...outputs,...parents])],tracked);
+      // An ignored parent says that the project keeps that folder private, not that this one is build output.
+      builds.push(...[...outputs].filter(name=>ignored.has(name)&&!ignored.has(name.split('/').slice(0,-1).join('/'))));
+      // A repository inside build output can hold commits, so it stays. Git lists one with a .git as a directory, a bare one as files.
+      const repositoryParts=new Map<string,Set<string>>();
+      for(const file of leftovers)for(const match of file.matchAll(/(?<=\/)(?:(?:HEAD|config|packed-refs)$|(?:objects|refs)(?=\/))/g)){
+        const directory=file.slice(0,match.index);
+        repositoryParts.set(directory,(repositoryParts.get(directory)??new Set()).add(match[0]));
+      }
+      const bare=[...repositoryParts].filter(([,parts])=>parts.size>1).map(([directory])=>directory);
+      leftovers=leftovers.filter(file=>file.endsWith('/')||bare.some(dir=>file.startsWith(dir))||!builds.some(dir=>file.startsWith(dir+'/')));
+    }
+    if(leftovers.length)throw new LeftoverFilesError(leftovers.length);
     // Git can collapse or skip entries. Independently justify every leaf in the manifest.
     if(manifest)for(const [name,stamp] of manifest){
       if(stamp.startsWith('d:')||name==='.git'||tracked.has(name))continue;
       const ancestors=name.split('/').slice(0,-1);
       if(ancestors.some(part=>disposableDirectories.includes(part))||allowed.some(dir=>name.startsWith(dir+'/')))continue;
+      // Git lists nothing of a damaged repository.
+      if(name.split('/').includes('.git'))throw new KeepWorktreeError('has a Git repository that cannot be verified');
+      if(builds.some(dir=>name.startsWith(dir+'/')))continue;
       throw new KeepWorktreeError('Worktree changed during cleanup: a file cannot be verified');
     }
   }
@@ -421,7 +496,7 @@ export class GitDelivery {
 
   private async removeOwnedWorktree(repo:string,path:string,state:string,identity:string|undefined,
     registration:()=>Promise<string[]|undefined>,removeDirectory:CheckoutRemoval,expectedLock?:string,verifyNoWriters?:()=>void,
-    assignment?:{mark:()=>void;retire?:WorktreeRetirement;discard?:boolean},objectOnly=false):Promise<number|'busy'>{
+    assignment?:{mark:()=>void;retire?:WorktreeRetirement;discard?:boolean;delivered?:boolean},objectOnly=false):Promise<number|'busy'>{
     const removeRegistration=async(record:string[])=>{
       const registeredPath=record[0]!.slice(9);
       if(expectedLock&&lockedWorktree(record)===expectedLock)await this.command(repo,'worktree','unlock','--',registeredPath);
@@ -445,7 +520,7 @@ export class GitDelivery {
         // Discarding runs only here, after the ownership checks above and under the removal lock, never in a folder Git might resolve elsewhere.
         if(assignment?.discard&&!capture)await this.discardWorktreeChanges(path);
         const tracked=await this.assertTrackedFilesClean(path);
-        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest);
+        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest,assignment.delivered);
       }
       return {record,manifest};
     };

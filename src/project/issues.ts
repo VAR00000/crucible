@@ -134,13 +134,15 @@ function installedCli(tool:'gh'|'az',cwd:string,projects:readonly string[],faile
   if(path)return {path,fromCache:false};
 }
 
-const sharedReadVariables=['SystemRoot','WINDIR','TEMP','TMP','APPDATA','LOCALAPPDATA','USERPROFILE','HOME','XDG_CONFIG_HOME','HTTPS_PROXY','NO_PROXY'];
+const sharedReadVariables=['SystemRoot','WINDIR','TEMP','TMP','APPDATA','LOCALAPPDATA','USERPROFILE','HOME','XDG_CONFIG_HOME','HTTPS_PROXY','NO_PROXY',
+  // Behind a company proxy the certificates to trust are named by one of these. The Azure CLI also takes the one of curl.
+  'SSL_CERT_FILE','SSL_CERT_DIR','REQUESTS_CA_BUNDLE','CURL_CA_BUNDLE'];
 function readEnvironment(tool:'gh'|'az',cwd:string):NodeJS.ProcessEnv {
   const pick=(names:string[])=>Object.fromEntries([...sharedReadVariables,...names].map(name=>[name,process.env[name]]));
   if(tool==='gh')return {...pick(['GH_CONFIG_DIR','GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN']),
     PATH:cwd,NoDefaultCurrentDirectoryInExePath:'1',GH_PROMPT_DISABLED:'1',GH_NO_UPDATE_NOTIFIER:'1'};
   // The Azure CLI is a script: its launcher needs the system's own tools, and its sign-in lives in its config folder or the user's keyring.
-  return {...pick(['AZURE_CONFIG_DIR','AZURE_EXTENSION_DIR','AZURE_DEVOPS_EXT_PAT','AZURE_DEVOPS_CACHE_DIR','REQUESTS_CA_BUNDLE','SSL_CERT_FILE',
+  return {...pick(['AZURE_CONFIG_DIR','AZURE_EXTENSION_DIR','AZURE_DEVOPS_EXT_PAT','AZURE_DEVOPS_CACHE_DIR',
     'ProgramData','ProgramFiles','USERNAME','COMSPEC','PATHEXT','DBUS_SESSION_BUS_ADDRESS','XDG_RUNTIME_DIR']),
     PATH:process.platform==='win32'?cwd:'/usr/local/bin:/usr/bin:/bin',NoDefaultCurrentDirectoryInExePath:'1'};
 }

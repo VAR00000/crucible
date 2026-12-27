@@ -92,6 +92,8 @@ export interface Tail {role:string; text:string; at?:string; /** The raw shell c
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
 export interface OutcomeFacts {
   plannedSize?:import('../store.ts').TicketSize;
+  /** How much the planned ticket asks for. */
+  demand?:import('../work/ticket-demand.ts').TicketDemand;
   /** The ticket workflow's own status of a running ticket (#972). */
   status?:import('../work/ticket-status.ts').TicketStatus;
   mutation?:'not configured';
@@ -317,6 +319,8 @@ export interface OutcomeView {
   /** What a person has to put right before the hosted build goes on, and since when: a run that ended without a result, or a refused push. */
   ciEnded?:string;
   plannedSize?:import('../store.ts').TicketSize;
+  /** How much the planned ticket asks for. */
+  demand?:import('../work/ticket-demand.ts').TicketDemand;
   mutation?:'not configured';
   coverage?:'not configured';
   caseList?:ClosedCase[];
@@ -1143,6 +1147,7 @@ function afterChecks(facts:OutcomeFacts, goal:Partial<Pick<GoalFacts,'outcomes'|
 
 const clock = (value?:string) => valid(value)
   ? new Date(value).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}) : undefined;
+export const settledPlan='The plan is settled and waits for your go.';
 /** The same with its day, unless that is today: "at 08:09", "on 20 Dec at 08:09". */
 const moment = (value:string|undefined,now:number) => !valid(value) ? ''
   : (new Date(value).toDateString()===new Date(now).toDateString()?'':' on '+new Date(value).toLocaleDateString('en-GB',{day:'numeric',month:'short'}))+' at '+clock(value);
@@ -1328,7 +1333,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const replacement=facts.receipt?.replacement??(check?.outcome==='superseded'?check.replacement?.url:undefined);
   const caseList=effectiveCaseList(facts.caseList===undefined?briefCaseList(facts):facts.caseList,
     facts.decided?.filter(item=>item.status==='active').map(item=>item.text)??[]);
-  const base = {key:facts.key,...(facts.plannedSize?{plannedSize:facts.plannedSize}:{}),title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
+  const base = {key:facts.key,...(facts.plannedSize?{plannedSize:facts.plannedSize}:{}),...(facts.demand?{demand:facts.demand}:{}),title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
     ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),
@@ -2091,7 +2096,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
   if (goal.state==='question') {
     if (goal.actions.includes('start')&&!goal.actions.includes('reply')) return {kind:'dependent-continuation',summary:'The retained plan is ready to start.',
       suggestions:[start,{label:'Discard',action:'discard',rare:true,why:discarding}]};
-    if (goal.actions.includes('start')) return {kind:'question',question:goal.question,summary:'The plan is settled and waits for your go.',
+    if (goal.actions.includes('start')) return {kind:'question',question:goal.question,summary:settledPlan,
       suggestions:ordered([start,
         {label:'Answer',action:'answer',why:'Change the plan before it starts.'},
         {label:'Not now',action:'compose',answer:'not-now',why:'Say so, and your superagent keeps the plan under Drafts. Nothing starts until you order it.',text:`Not now: keep the plan for ${named()} for later.`},discard])};

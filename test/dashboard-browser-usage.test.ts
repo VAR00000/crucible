@@ -87,6 +87,11 @@ test('Usage says what is unknown, compares like with like and exports what it sh
     const enough=await page.locator('td[data-label="Evidence"]').allInnerTexts();
     assert.match(enough[0]!,/^\d\d measured$/);
     assert.match(enough.at(-1)!,/^Limited, \d measured$/);
+    const versions=page.locator('.ur-panel').filter({has:page.getByRole('heading',{name:'Versions',exact:true})});
+    assert.deepEqual(await versions.locator('td[data-label="Version"]').allInnerTexts(),['1.5.4','1.5.3','1.5.2'],'canaries count with the version they lead to');
+    assert.match(await versions.locator('td[data-label="Like for like"]').first().innerText(),/^No clear change\s+from 1\.5\.3, \d\d against \d\d tickets$/);
+    assert.equal(await versions.locator('td[data-label="Like for like"]').last().innerText(),'Nothing earlier');
+    assert.match(await versions.locator('td[data-label="Commands"]').first().innerText(),/\d/);
     await page.getByRole('button',{name:'Compare pairs'}).click();
     await drawn(page);
     assert.ok((await page.locator('td[data-label="Developer → Verifier"]').allInnerTexts()).includes('house-model → claude-opus-5-6'));

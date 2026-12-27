@@ -113,6 +113,8 @@ export type WakeAdmission={run:WakeRun;launcher:SuperagentLauncher;session:strin
 export type WakeResult='finished'|'failed'|'timed-out'|'stopped'|'interrupted';
 
 const iso=(value:number)=>new Date(value).toISOString();
+/** A day and time as a person writes it: "3 Jan 2027, 05:47". */
+export const dayAndTime=(value:number|string)=>new Date(value).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
 const time=(value:number|null|undefined)=>value==null?null:iso(value);
 export const superagentName=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 export const superagentRun=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -2141,7 +2143,7 @@ export class SuperagentQueue {
       this.db.prepare(`UPDATE watch_superagent_work SET deferred_at=?,deferred_by=?,deferred_reason=?,deferred_goal=?,deferred_until=?,
         handling_due=NULL,intent=NULL,intent_by=NULL WHERE seq=?`).run(now,actor.name,input.reason,input.goal??null,input.until??null,seq);
       this.append({superagent:actor.name,event:id,action:'defer',reason:input.reason,
-        decision:(input.notNow?'Not now. ':'')+(input.goal!==undefined?`Until goal ${input.goal} ends.`:`Until ${iso(input.until!)}.`),result:'ok',
+        decision:(input.notNow?'Not now. ':'')+(input.goal!==undefined?`Until goal ${input.goal} ends.`:`Until ${dayAndTime(input.until!)}.`),result:'ok',
         ...input.notNow?{authority:'owner' as const}:{}},now);
       return {goal:input.goal,until:input.until!==undefined?iso(input.until):undefined};
     });

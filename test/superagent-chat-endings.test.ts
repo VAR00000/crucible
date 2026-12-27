@@ -73,7 +73,7 @@ test('a connected chat gets one message per finished goal, in sequence, while a 
   const delivered=sent.find(item=>item.ids.includes(endings[0]!.id))!.text;
   assert.match(delivered,/State: delivered/);
   assert.match(delivered,/Commit: abc1234g1/);
-  assert.match(delivered,/If the request itself asks for something after its delivery, such as a pull request, do that\. Otherwise just say that it is delivered\./,'no order that nobody gave (portal fault 421)');
+  assert.match(delivered,/If the request itself asks for something after its delivery, such as a pull request, that is the owner's order too: read it in Crucible's record with that brief command, then do it now, pushing the branch first\. Otherwise just say that it is delivered\./,'no order that nobody gave (portal fault 421)');
   assert.match(delivered,/a repair that a held ticket waits for, .* answer its hold now, as its brief says, and ask nothing\. Find it with: crucible superagent resume --as /,'the waiting ticket goes on by itself (portal fault 326)');
   assert.doesNotMatch(delivered,/superagent claim/,'a delivered ending is information, nothing to claim');
   assert.match(sent.find(item=>item.ids.includes(endings[4]!.id))!.text,/superagent claim/,'a failed ending still needs a look');

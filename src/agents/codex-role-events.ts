@@ -112,13 +112,16 @@ export class CodexRoleEvents {
     }
    }
   }
-  if(event.method==='thread/tokenUsage/updated'&&this.usage){
+  if(['thread/tokenUsage/updated','item/started','item/completed'].includes(event.method)&&this.usage){
    let id=params?.threadId;
    const visited=new Set<string>();
    while(typeof id==='string'&&id!==this.thread&&!visited.has(id)){
     visited.add(id);id=this.nativeParents.get(id);
    }
-   if(id===this.thread)this.usage.codex(params);
+   if(id===this.thread){
+    if(event.method==='thread/tokenUsage/updated')this.usage.codex(params);
+    else this.usage.codexItem(params,event.method==='item/completed');
+   }
   }
   if(params?.threadId!==this.thread)return;
   if(event.method==='thread/tokenUsage/updated')this.budget?.observe(this.thread,params.tokenUsage?.total?.totalTokens);

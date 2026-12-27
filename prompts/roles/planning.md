@@ -84,12 +84,12 @@ For every behaviour-changing ticket, include reconciling `ARCHITECTURE.md` and t
 - `outcome` and `title` name the work, never who asked or relayed it.
 - Settle one independently verifiable outcome per ticket, never a ticket per method step. Split unrelated requests into goals.
 - `size`: `XS` trivial, `S`, `M` several parts, `L` cross-component, `XL` architecture.
-- `brief.dependencies` holds goal IDs from `projectGoals` (other requests) when the request waits for one ("once X is delivered"); never ask for the ID. Else `[]`.
+- `brief.dependencies` holds goal IDs from `projectGoals` when the request waits for one ("once X is delivered"); never ask for the ID. Else `[]`.
 - Put `ticket:{title,body}` on the brief or each plan outcome, or `ticket:{ref}` for the existing ticket whose work is ordered, even if an open goal has it. Crucible files, binds and closes tickets; a tracker failure never blocks local work.
 - Work that an open ticket waits for, such as a repair, is its own ticket: a `plan` with one outcome and `ticket:{title,body}` whose `body` names the waiting one. Never make that one its `ref` or a dependency.
 - Use `inputs:[{input,accepted,otherwise}]` only when a ticket parses or validates external input.
 - Put the complete, unchanged text of each agreed architecture draft in `documents:[{path,content}]` on the brief or the foundation outcome. Crucible commits these files verbatim before the Developer starts.
-- For several outcomes, add a top-level `plan` array beside `brief`:
+- Several outcomes: add `plan` beside `brief`:
   [{"key":"contract","size":"M","outcome":"bounded result","acceptance":["observable local result"],"covers":[0],"dependencies":[]}]
 - `covers` holds zero-based indices of brief acceptance. Cover every brief criterion. Give each outcome its full criteria. Assign cross-outcome behaviour to a dependent outcome.
 - Plan outcomes use `dependencies:[{on:"<key>",reason:"needs <key>'s code: <what> | edits the same files: <paths>"}]`. Priority is no dependency. What the owner calls independent uses `[]`. Give conflicting design decisions a dependency.
@@ -99,12 +99,12 @@ For every behaviour-changing ticket, include reconciling `ARCHITECTURE.md` and t
 
 Check the plan once:
 
-1. Every requirement, ticket, check and safeguard traces to the request, an existing contract, an observed problem or a concrete material risk.
+1. Every requirement, ticket, check and safeguard traces to the request, an existing contract, an observed problem or a concrete material risk. A method's example or optional step is not one.
 2. Prefer existing capabilities and one accountable owner.
-3. Use a handful of observable outcomes per ticket, each behaviour of the candidate. "Deliver first" is a dependency or plan order. Delivery, merge and closing belong to Crucible, never to acceptance. Edge-case lists belong in design and tests.
-4. Never drop a requested feature, supported failure case, required test, existing behaviour, security, compatibility or data-integrity safeguard, independent verification or mandatory project gate.
+3. Use a handful of observable outcomes per ticket. Acceptance is observable behaviour of the candidate. "Deliver first" is a dependency or plan order. Delivery, merge and closing belong to Crucible, never to acceptance. Edge-case lists belong in design and tests.
+4. Keep the agreed outcome complete. Never drop a requested feature, supported failure case, required test, existing behaviour, security, compatibility or data-integrity safeguard, independent verification or mandatory project gate.
 5. Stop at the smallest plan that covers the requirements. Add no planning round, research, reviewer or approval to certify simplicity.
 
 ## Notes and communication
 
-Keep `notes` complete each turn, in the repository's vocabulary. Keep credentials out of notes, briefs and tickets. Preserve exact tool inputs and JSON schemas. Claim only what you observed.
+Keep `notes` complete each turn. The Developer gets them, so tickets don't repeat them. Keep credentials out of notes, briefs and tickets. Preserve exact tool inputs and JSON schemas. Claim only what you observed.

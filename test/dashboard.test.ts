@@ -1393,7 +1393,7 @@ test('a deferred ticket hold stays in Needs you for the owner and shows its reas
   assert.equal(cards.filter(card=>card.attention).length,2);
   const marked=cards.filter(card=>'superagentHandling' in card.content&&card.content.superagentHandling);
   assert.equal(marked.length,1);
-  assert.equal((marked[0]!.content as {superagentHandling:string}).superagentHandling,`Deferred: The owner waits for the fix (until ${until})`);
+  assert.equal((marked[0]!.content as {superagentHandling:string}).superagentHandling,'Deferred: The owner waits for the fix (until '+new Date(until).toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+')');
   assert.equal(projectBlocks(shown).find(item=>item.id===goal.project)!.needsCount,projectBlocks(view).find(item=>item.id===goal.project)!.needsCount);
 });
 
@@ -1427,6 +1427,9 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
   assert.equal(run(['superagent','defer',hold.event.id,'--reason','The owner keeps it for later','--until',new Date(now+7*86_400_000).toISOString()],name).status,0);
   const later=dashboard();
   assert.deepEqual([later.needsYou.some(goal=>goal.id==='q3'),later.drafts.some(goal=>goal.id==='q3')],[false,true]);
+  const kept=later.drafts.find(goal=>goal.id==='q3')!;
+  assert.equal(kept.need?.summary,'The plan is settled and kept for later. Nothing starts until you order it.');
+  assert.match(kept.step,/\(until \d{1,2} \w+ \d{4}, \d\d:\d\d\)$/);
   assert.equal(run(['superagent','claim',hold.event.id],name).status,0);
   assert.equal(run(['superagent','defer',hold.event.id,'--reason','Waits for goal-x','--until-goal','goal-x'],name).status,0);
   // A failed planning turn is no settled plan: deferred, it stays the owner's to see (#1197).

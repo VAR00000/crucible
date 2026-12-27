@@ -4,6 +4,8 @@
 import type {DashboardView,GoalView,OutcomeView} from './dashboard-model.ts';
 import {inputIncludesCache,type CostLedger} from '../checks/cost-budget.ts';
 import type {UsageReportSettings} from '../checks/usage-report.ts';
+import {releaseVersion} from '../contracts/release-version.ts';
+import {MIXED_VERSION,effortOf,usageVersions,versionSignal,type UsageVersions,type VersionedDelivery} from './dashboard-usage-versions.ts';
 
 export type UsageRow=ReturnType<CostLedger['usagePage']>['rows'][number];
 type Review=NonNullable<OutcomeView['reviews']>[number];
@@ -12,11 +14,12 @@ export type Dates=[first:string,last:string];
 interface Ticket {goal:Pick<GoalView,'id'|'project'|'title'>; outcome:OutcomeView}
 /** A recorded row with what its ticket tells about it. `minutes` is the row's part of its run's time, so it adds up like tokens. */
 interface Row extends UsageRow {size:string; status:string; outcome:string; verdict?:Review; key:string; minutes:number|null; spans:Span[]|null}
-interface Delivery {key:string; goal:string; project:string; ticket:string; title:string; size:string; status:string; at:string; developer:string; verifier:string;
+interface Delivery extends VersionedDelivery {key:string; goal:string; ticket:string; title:string; status:string;
   /** It began before the first recorded day, so a part of its use is missing. */ cut:boolean;
   /** What its biggest run read. */ largest:number|null;
-  repairs:number; first:boolean|null; verified:boolean|null; tokens:number|null; usd:number|null;
-  elapsed:number|null; agent:number|null; tests:number; owner:number; waiting:number|null; peak:number|null}
+  verified:boolean|null; usd:number|null; peak:number|null}
+/** When which version was activated, oldest first. */
+export type VersionHistory=readonly {version?:string;activatedAt:string}[];
 
 const DAY=86_400_000,OPTIONS=300;
 export const USAGE_TABS=['Overview','Tickets','Agents','Efficiency','Optimization'] as const;
@@ -127,6 +130,17 @@ function totals(rows:Row[]) {
 }
 export type UsageTotals=ReturnType<typeof totals>;
 
+/** How long the commands of these runs took, or null when one of them was not timed. */
+function commandTime(rows:Row[]):number|null {
+  const times=rows.map(row=>row.commandMs);
+  return times.length&&times.every(known)?times.reduce((total,ms)=>total+ms,0)/60_000:null;
+}
+/** The version that did a ticket's work, its canaries included, such as 1.5.4. */
+function versionOf(rows:Row[]):string {
+  const versions=unique(rows.map(row=>row.version==='mixed'?MIXED_VERSION:releaseVersion(row.version??'')?.core??'Unknown'));
+  return !versions.length||versions.includes('Unknown')?'Unknown':versions.length>1?MIXED_VERSION:versions[0]!;
+}
+
 /** How a ticket's elapsed time was used. Waiting is what is left after agents, tests and the owner. */
 function ticketTime(outcome:OutcomeView,rows:Row[],now:number) {
   const from=Date.parse(outcome.dispatchedAt??''),end=outcome.deliveredAt?Date.parse(outcome.deliveredAt):outcome.state==='running'?now:NaN;
@@ -135,14 +149,14 @@ function ticketTime(outcome:OutcomeView,rows:Row[],now:number) {
   // Several models of one run have the same time.
   const runs=[...new Map(rows.map(row=>[row.invocation+' '+row.day,row.spans])).values()],spans=runs.flatMap(list=>list??[]);
   const elapsed=end>=from?(end-from)/60_000:null,inside=[...spans,...tests,...owner].map(([a,b])=>[Math.max(a,from),Math.min(b,end)] as Span).filter(([a,b])=>b>a);
-  return {elapsed,agent:runs.length&&runs.every(Boolean)?lasted(spans):null,tests:union(tests),owner:union(owner),
+  return {elapsed,agent:runs.length&&runs.every(Boolean)?lasted(spans):null,commands:commandTime(rows),tests:union(tests),owner:union(owner),
     waiting:elapsed!=null&&runs.length&&runs.every(Boolean)?Math.max(0,elapsed-union(inside)):null,peak:spans.length?peak(spans):null};
 }
 /** The finished checks and owner waits among a ticket's steps. */
 const ownSteps=(outcome:OutcomeView)=>(outcome.pipeline??[]).filter(step=>step.at&&step.end&&(step.owner||/check|test|^CI\b/i.test(step.name)));
 
 /** Join recorded usage with every ticket this installation knows, earlier runs of the same issue included. Done once for each read. */
-export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'needsYou'|'history'>,now:number,statusWord:StatusWord) {
+export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'needsYou'|'history'>,now:number,statusWord:StatusWord,versions:VersionHistory=[]) {
   const tickets=new Map<string,Ticket>(),goals=new Map<string,GoalView>(),statuses=new Map<string,string>();
   for(const goal of [...view.running,...view.needsYou,...view.history])if(!goal.draft&&!goals.has(goal.id)){
     goals.set(goal.id,goal);
@@ -154,14 +168,17 @@ export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'
   }
   const attempts=Map.groupBy(data.filter(row=>row.role==='verifier'&&row.ticket&&!row.parallel&&!row.interrupted&&row.startedAt),row=>ticketKey(row));
   const slices=Map.groupBy(data,row=>row.invocation+' '+row.day);
+  // A run from before versions were recorded belongs to the release that was active when it began, and when it went on.
+  const active=(at:string)=>versions.findLast(release=>Date.parse(release.activatedAt)<=Date.parse(at))?.version;
+  const versionAt=({version,startedAt,resumedAt}:UsageRow)=>version??(!startedAt?undefined:resumedAt&&active(resumedAt)!==active(startedAt)?'mixed':active(startedAt));
   const rows=data.map((row):Row=>{
     const key=ticketKey(row),outcome=tickets.get(key)?.outcome,reviews=reviewsOf(outcome),verdict=verdictOf(row,reviews,attempts.get(key)),spans=spansOf(row,now);
     // A failed check can come before the first review, so only an earlier verdict makes a review a repeated one.
     const again=row.activity==='Verification'&&Date.parse(reviews[0]?.end??'')<=Date.parse(row.startedAt??'');
     // Models that worked in one run share its time by their tokens, so that a chart by model does not count it twice.
-    const slice=slices.get(row.invocation+' '+row.day)!,used=slice.reduce((total,part)=>total+(part.tokens??0),0);
-    return {...row,key,activity:again?'Re-verification':row.activity,size:row.ticket?outcome?.plannedSize??'Unknown':'Shared',status:row.ticket?statuses.get(key)??'Unknown':'Shared',
-      outcome:outcomeOf(row,verdict),verdict,spans,minutes:spans?lasted(spans)*(used?(row.tokens??0)/used:1/slice.length):null};
+    const slice=slices.get(row.invocation+' '+row.day)!,used=slice.reduce((total,part)=>total+(part.tokens??0),0),share=used?(row.tokens??0)/used:1/slice.length;
+    return {...row,version:versionAt(row),key,activity:again?'Re-verification':row.activity,size:row.ticket?outcome?.plannedSize??'Unknown':'Shared',status:row.ticket?statuses.get(key)??'Unknown':'Shared',
+      outcome:outcomeOf(row,verdict),verdict,spans,commandMs:row.commandMs===undefined?undefined:row.commandMs*share,minutes:spans?lasted(spans)*share:null};
   });
   const lifetime=Map.groupBy(rows,row=>row.key),history:Delivery[]=[];
   // Use before the first recorded day is unknown: a delivery of that time has none to divide, and a ticket that began then has only a part of its own.
@@ -171,8 +188,9 @@ export function prepareUsage(data:UsageRow[],view:Pick<DashboardView,'running'|'
     const cut=Date.parse(outcome.dispatchedAt??'')<began,runs=lifetime.get(key)??[],direct=totals(runs),review=reviewsOf(outcome)[0];
     const models=(role:string)=>unique(runs.filter(row=>row.role===role).map(row=>row.model)).sort().join(' + ')||'Unknown';
     history.push({key,cut,goal:goal.id,project:goal.project,ticket:outcome.key,title:outcome.title,size:outcome.plannedSize??'Unknown',status:statuses.get(key)!,at:outcome.deliveredAt!,
-      developer:models('developer'),verifier:models('verifier'),repairs:outcome.rounds,first:review?!!review.pass&&outcome.rounds===0:null,verified:review?!!review.pass:null,
-      tokens:cut||direct.partial.tokens?null:direct.tokens,usd:cut||direct.partial.usd?null:direct.usd,largest:cut?null:largestInput(runs),...ticketTime(outcome,runs,now),...(cut?{agent:null,waiting:null}:{})});
+      developer:models('developer'),verifier:models('verifier'),effort:effortOf(runs),
+      version:versionOf(runs),demand:outcome.demand?.acceptance??null,repairs:outcome.rounds,first:review?!!review.pass&&outcome.rounds===0:null,verified:review?!!review.pass:null,
+      tokens:cut||direct.partial.tokens?null:direct.tokens,usd:cut||direct.partial.usd?null:direct.usd,largest:cut?null:largestInput(runs),...ticketTime(outcome,runs,now),...(cut?{agent:null,commands:null,waiting:null}:{})});
   }
   return {rows,tickets,goals,lifetime,history,now};
 }
@@ -204,7 +222,7 @@ export function usageSelection({rows:all,tickets,lifetime,history}:Prepared,[fir
     (!narrowed||included.has(ticket.key)||!lifetime.has(ticket.key)&&wanted.every(([key,value])=>facts(ticket)[key]===value))).map(ticket=>{
     // The direct use counts the runs the filters leave. What a ticket is compared with stays whole.
     const direct=narrowed?totals(included.get(ticket.key)??[]):undefined;
-    return direct&&!ticket.cut?{...ticket,tokens:direct.partial.tokens?null:direct.tokens,usd:direct.partial.usd?null:direct.usd,agent:direct.partial.minutes?null:direct.minutes}:ticket;
+    return direct&&!ticket.cut?{...ticket,tokens:direct.partial.tokens?null:direct.tokens,usd:direct.partial.usd?null:direct.usd,agent:direct.partial.minutes?null:direct.minutes,commands:commandTime(included.get(ticket.key)??[])}:ticket;
   });
   const total=totals(rows),count=(test:(ticket:Delivery)=>unknown)=>delivered.filter(test).length;
   const average=(value:(ticket:Delivery)=>number|null)=>ratio(sum(delivered,value),count(ticket=>value(ticket)!=null));
@@ -296,6 +314,20 @@ export function usageComparison(delivered:Delivery[],pairs:boolean) {
     tokens:quantile(list.map(ticket=>ticket.tokens)),elapsed:quantile(list.map(ticket=>ticket.elapsed)),repairs:ratio(sum(list,ticket=>ticket.repairs),list.length)}));
 }
 
+/** Versions are compared over all recorded deliveries: a period seldom holds enough of two of them. */
+const everyDelivery=(prepared:Prepared,filters:UsageQuery['filters'])=>usageSelection(prepared,usageDates('All time',prepared.now),filters).delivered;
+const compared=new WeakMap<Prepared,Map<string,UsageVersions>>();
+/** Compares every ticket with many others, so one read of the ledger does it once for each choice. */
+function versionsOf(prepared:Prepared,filters:UsageQuery['filters'],few:number):UsageVersions {
+  const kept=compared.get(prepared)??new Map<string,UsageVersions>(),key=JSON.stringify([filters,few]),found=kept.get(key)??usageVersions(everyDelivery(prepared,filters),few);
+  compared.set(prepared,kept.set(key,found));
+  return found;
+}
+const versionSignals=(prepared:Prepared,filters:UsageQuery['filters'],settings:UsageReportSettings)=>{
+  const found=versionSignal(versionsOf(prepared,filters,settings.minimumSamples));
+  return found?[{...found,tokens:null,partial:false}]:[];
+};
+
 /** Everything the chosen tab shows, for one query. The page draws it and calculates nothing. */
 export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageReportSettings,machine?:{tokens:number;partial:boolean}) {
   const {dates,filters,metric,dimension,limit}=query,{now}=prepared,result=usageSelection(prepared,dates,filters),{rows,total,delivered}=result;
@@ -303,7 +335,7 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
   /** Entries of a chart, the largest first. */
   const entries=(key:Filter,list=rows)=>[...Map.groupBy(list,row=>valueOf(row,key))].map(([name,own])=>({name,value:value(own),partial:totals(own).partial[metric]})).sort((a,b)=>(b.value??0)-(a.value??0));
   const cut=<T>(list:T[])=>({rows:list.slice(0,limit),more:Math.max(0,list.length-limit)});
-  const signals=query.tab==='Overview'||query.tab==='Optimization'?usageSignals(prepared,rows,settings):[];
+  const signals=query.tab==='Overview'||query.tab==='Optimization'?[...versionSignals(prepared,filters,settings),...usageSignals(prepared,rows,settings)]:[];
 
   const cards=()=>{
     const prior=query.compare&&query.period!=='All time'?previousUsage(prepared,dates,filters):undefined,bins=usageSlots(rows,dates,now,14);
@@ -383,7 +415,8 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
       review:{share:ratio(review.tokens,development.tokens??0),partial:review.partial||development.partial,unknown:review.tokens==null||development.tokens==null},
       comparison:usageComparison(delivered,query.pairs).sort((a,b)=>rank(a)-rank(b)),few:settings.minimumSamples,
       points:delivered.filter(ticket=>ticket.tokens&&ticket.elapsed).map(({project,goal,ticket,title,size,developer,tokens,elapsed})=>({project,goal,ticket,title,size,developer,tokens:tokens!,elapsed:elapsed!})),
-      spent:(['elapsed','agent','tests','waiting','owner'] as const).map(name=>({name,value:quantile(delivered.map(ticket=>ticket[name]))}))};
+      versions:versionsOf(prepared,filters,settings.minimumSamples),
+      spent:(['elapsed','agent','commands','tests','waiting','owner'] as const).map(name=>({name,value:quantile(delivered.map(ticket=>ticket[name]))}))};
   };
   const body={
     Overview:()=>({cards:cards(),trend:trend(),cache:cache(),ring:entries('role'),projects:projects(),activity:entries('activity'),hours:hours(),signals:signals.slice(0,3),flow:flow()}),
@@ -407,7 +440,7 @@ export function usageAnalysis(prepared:Prepared,query:UsageQuery,settings:UsageR
   const {rows,total,delivered,first,verified,repairs,effective,effectiveCost,direct,directCost}=usageSelection(prepared,query.dates,query.filters);
   return {from:query.dates[0],through:query.dates[1],timezone:'UTC',asOf:new Date(prepared.now).toISOString(),filters:query.filters,settings,
     summary:{...total,delivered:delivered.length,effective,effectiveCost,direct,directCost,firstPassDelivery:first,firstVerification:verified,repairs},
-    opportunities:usageSignals(prepared,rows,settings),deliveries:delivered.map(({key:_,...ticket})=>ticket),
+    opportunities:[...versionSignals(prepared,query.filters,settings),...usageSignals(prepared,rows,settings)],versions:versionsOf(prepared,query.filters,settings.minimumSamples),deliveries:delivered.map(({key:_,...ticket})=>ticket),
     developers:usageComparison(delivered,false),pairs:usageComparison(delivered,true),records:rows.map(({verdict:_,key:_key,spans:_spans,parallel:_parallel,...row})=>row)};
 }
 

@@ -24,7 +24,7 @@ const args=process.argv.slice(2);
 const write=process.stdout.write.bind(process.stdout),plain=/[^\\x00-\\x7f]/g;
 process.stdout.write=text=>write(args[args.indexOf('--query')+1]==='to_string(@)'
   ?JSON.stringify(text.replace(plain,char=>'\\\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'))):text.replace(plain,''));
-appendFileSync(${JSON.stringify(log)},JSON.stringify({args,cwd:process.cwd(),secret:process.env.CRUCIBLE_ISSUE_TEST_SECRET??''})+'\\n');
+appendFileSync(${JSON.stringify(log)},JSON.stringify({args,cwd:process.cwd(),secret:process.env.CRUCIBLE_ISSUE_TEST_SECRET??'',certificates:process.env.CURL_CA_BUNDLE})+'\\n');
 if(args[1]==='work-item')process.stdout.write(${JSON.stringify(JSON.stringify(answer))});
 else process.stdout.write(JSON.stringify(args.includes('continuationToken=next')
   ?{comments:[{createdDate:'2026-12-24T09:00:00Z',createdBy:{displayName:'Ana'},format:'markdown',text:'**First** &amp; oldest'}]}
@@ -34,8 +34,11 @@ else process.stdout.write(JSON.stringify(args.includes('continuationToken=next')
   writeFileSync(path,process.platform==='win32'?`@"${process.execPath}" "${script}" %*\r\n`:`#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`,{mode:0o755});
   const previous=process.env.AZ_EXECUTABLE;
   process.env.AZ_EXECUTABLE=path;process.env.CRUCIBLE_ISSUE_TEST_SECRET='sentinel';
+  // A company proxy's certificates are often named only by the variable of curl, which the Azure CLI reads too.
+  const certificates=process.env.CURL_CA_BUNDLE;process.env.CURL_CA_BUNDLE='/company.pem';
+  t.after(()=>{certificates===undefined?delete process.env.CURL_CA_BUNDLE:process.env.CURL_CA_BUNDLE=certificates;});
   t.after(()=>{previous===undefined?delete process.env.AZ_EXECUTABLE:process.env.AZ_EXECUTABLE=previous;delete process.env.CRUCIBLE_ISSUE_TEST_SECRET;rmSync(root,{recursive:true,force:true});});
-  return {root,repo,tools,calls:()=>readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line) as {args:string[];cwd:string;secret:string})};
+  return {root,repo,tools,calls:()=>readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line) as {args:string[];cwd:string;secret:string;certificates?:string})};
 }
 
 test('#933: an Azure DevOps work item is captured with its comments in the shape of a GitHub issue',async t=>{
@@ -47,7 +50,8 @@ test('#933: an Azure DevOps work item is captured with its comments in the shape
   assert.deepEqual([number,state,address],[12,'Active',url]);
   assert.equal(body,'See <totals> & 100%\n\n## Repro steps\n\n1. open\n2. add\n\n## Acceptance criteria\n\n- [x] Sum shown\n- [ ] Tax shown');
   assert.deepEqual(comments.map((comment:{author:{login:string};body:string})=>[comment.author.login,comment.body]),[['Ana','**First** & oldest'],['Bo','Second']]);
-  for(const {cwd,secret,args} of calls()){
+  for(const {cwd,secret,certificates,args} of calls()){
+    assert.equal(certificates,'/company.pem');
     assert.notEqual(cwd,repo);assert.equal(secret,'','the CLI gets only the variables it needs');
     assert.equal(args[args.indexOf('--org')+1],'https://dev.azure.com/acme');
   }

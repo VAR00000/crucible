@@ -89,8 +89,10 @@ export class NativeWorkerJournal {
       const lines=this.partial.slice(0,end+1);this.partial=this.partial.slice(end+1);
       for(const line of lines.split('\n').filter(Boolean)){
         const event=JSON.parse(line);
-        if(this.usage&&!this.replaying&&this.identified&&event.type==='session.usage_record'&&(!this.expectedPrompt||this.requested))
-          this.usage.copilot(event.data?.usage);
+        if(this.usage&&!this.replaying&&this.identified&&(!this.expectedPrompt||this.requested)){
+          if(event.type==='session.usage_record')this.usage.copilot(event.data?.usage);
+          else this.usage.copilotTool(event);
+        }
         if(this.budget&&this.identified&&this.requested){
           if(event.agentId)throw Error('A ticket check delegated to another agent');
           if(event.type==='session.usage_record'){

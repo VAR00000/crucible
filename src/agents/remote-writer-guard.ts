@@ -79,8 +79,16 @@ export function runRemoteWriterGuard(root: string, branch: string, allowedPaths:
   const shell = shellReadInput(scope, tool_input, false, cwd);
   const configuredCheck=checks.includes(shell.command)&&!/^(?:\S*\/)?git(?:\.exe)?(?:\s|$)/i.test(shell.command);
   const searchRewrites: {start:number;end:number;command:string}[] = [];
-  const write = !configuredCheck && checkShellRead(scope, shell.cwd, shell.command, false, true,
-    {branch, writeOperations: ['add', 'commit'], allowRunBranchPush: true}, undefined, 'remote', searchRewrites) === 'write';
+  let write = false;
+  try {
+    write = !configuredCheck && checkShellRead(scope, shell.cwd, shell.command, false, true,
+      {branch, writeOperations: ['add', 'commit'], allowRunBranchPush: true}, undefined, 'remote', searchRewrites) === 'write';
+  } catch (error) {
+    // "node has no proven file targets" read like a ban on the required check, so hosted Developers gave up without a commit (big run 154, fault 512).
+    const wrapped = checks.find(check => shell.command.includes(check));
+    if (!wrapped) throw error;
+    throw Error(`${(error as Error).message}. The required check itself is allowed. Run it as a command of its own, without a pipe or a redirection: ${wrapped}`);
+  }
   // Copilot's argument rewrite is not proven to apply, and the unscoped search would read Git metadata: ask for the scoped form instead.
   if (copilot && searchRewrites.length) {
     let command = shell.command;

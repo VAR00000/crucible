@@ -18,7 +18,7 @@ import {isOwnerWay} from './owner-ways.ts';
 
 /** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
 const deliveryFacts=(store:FactoryStore,intake:Intake)=>({delivered:deliveredSubjects(store,intake),request:intake.messages.find(message=>message.role==='user')?.content,
-  note:'The request is what the owner wrote. If it asks for something after the delivery, do that now; otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'});
+  note:'The request is what the owner wrote, from Crucible\'s own record. If it asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';
@@ -41,10 +41,12 @@ export const planningReplyShape='A planning question offers no answer ids beside
 
 const quote=(arg:string)=>'"'+arg.replaceAll('"','\\"')+'"';
 
-/** The commands that call the work of a hold off. An answer never does: it sends the ticket on. */
+/**
+ * The commands that call the work of a hold off. An answer never does: it sends the ticket on. A plan that nothing was started for has no
+ * ticket to cancel yet. It is called off with the same command as work under way: a chat that read `discard` here also used it for running work.
+ */
 export function cancelCommands(goal:string,outcome:string|undefined,started:boolean,suffix:string):{ticket?:string;request:string}{
-  return started?{...outcome?{ticket:`crucible cancel --intake ${goal} ${outcome}${suffix}`}:{},request:`crucible cancel --intake ${goal}${suffix}`}
-    :{request:`crucible discard ${goal}${suffix}`};
+  return {...started&&outcome?{ticket:`crucible cancel --intake ${goal} ${outcome}${suffix}`}:{},request:`crucible cancel --intake ${goal}${suffix}`};
 }
 
 export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor:SuperagentActor|undefined,view:DashboardView,steering:string[],now=Date.now(),planningAnswer=false,context:{projectFile?:string;repeatedQuestion?:boolean;ownerRound?:OwnerRound;planOnly?:string;planningFailed?:boolean;failedAgain?:boolean;started?:boolean;delivery?:ReturnType<typeof deliveryFacts>}={}){

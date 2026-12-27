@@ -157,3 +157,28 @@ test('Run again takes every ticket that stopped by itself, and says what to do f
   assert.throws(()=>stoppedTicket([receipts[0]!],'done'),/no stopped ticket/);
   assert.throws(()=>stoppedTicket([receipts[3]!,{key:'child',status:'Blocked',blockedBy:['old']}] as Parameters<typeof stoppedTicket>[0],'child'),/waits for old, which was cancelled/);
 });
+
+test('the item a request named is closed minutes after its goal ends, also when the watch saw it before the run was recorded (#1238)',async()=>{
+  const tracker=trackers[1]!,root=mkdtempSync(join(tmpdir(),'hf-ticket-retries-')),repo=join(root,'repo');mkdirSync(repo);
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    store.registerProject({id:'p',repo,target:'main',checks:[],tracker});
+    const env={...fakeTrackerTools(root).env,FAKE_AZ_PROJECT:'Shop'};
+    const draft=store.createIntake('p','Two totals');
+    const {id}=store.updateIntake(draft.id,draft.revision,{pending:false,ready:true,requestedIssue:{url:'https://dev.azure.com/acme/Shop/_workitems/edit/90',id:'90',tracker:'azure-devops'},
+      brief:{outcome:'Two totals',acceptance:['a','b'],dependencies:[]},plan:['a','b'].map((key,index)=>({key,outcome:key,acceptance:[key],covers:[index],dependencies:[]}))});
+    await openTickets(store,id,{env});
+    const start=Date.now(),waits=new Map(),ended=start+30*minute,delivered={status:'COMPLETED',outcomeReceipts:['a','b'].map(key=>({key,status:'Delivered'})),aggregate:{pass:true}};
+    let now=start;
+    const pass=()=>retryTicketSettlements(store,{observe:async()=>now<ended?{active:true}:{active:false,closedAt:ended},
+      settle:async()=>{await settleObservedTickets(store,id,delivered,{env});}},waits,undefined,now);
+    await pass();
+    store.updateIntake(id,store.intake(id).revision,{temporalAdmission:{workflowType:'goalWorkflow',workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+    for(now+=minute/2;now<ended;now+=minute/2)await pass();
+    // The delivery itself settles the tickets, so nothing but the item of the request is left.
+    for(const key of ['a','b'])await settleTicket(store,id,key,{outcome:'Delivered',commit:'abc1234'},{env});
+    assert.equal(store.requestedTicket(id)?.settlement,undefined);
+    for(;now<=ended+3*minute;now+=minute/2)await pass();
+    assert.equal(store.requestedTicket(id)?.settlement?.closed,true);
+  }finally{store.close();}
+});

@@ -3,6 +3,8 @@
 import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 
 const DAY=86_400_000,MINUTE=60_000;
+/** Days ago that each version was activated. */
+const VERSIONS:[number,string][]=[[59,'1.5.2'],[42,'1.5.3-canary.20251201'],[40,'1.5.3'],[18,'1.5.4']];
 const titles=['Keep retained totals in integer cents','Skip rows without a date','Name the input file in the report header','Read amounts with a comma','Show the median next to the average',
   'Refuse a file without a header row','Group small categories as Other','Write the report beside its input','Accept dates in ISO form','Report how many rows were skipped'];
 const developers=['claude-sonnet-5-6','gpt-6-2-sol'],prices={'claude-sonnet-5-6':[2,10,.1,2.5],'gpt-6-2-sol':[2,10,.1,2.5],'claude-opus-5-6':[4,20,.2,5]} as Record<string,number[]>;
@@ -19,6 +21,7 @@ export function usageState(base:DashboardView,now:number):DashboardView&{usage:{
     rows.push({day:iso(from).slice(0,10),goal,project,...(ticket?{ticket}:{}),role,provider:claude?'claude':'codex',model,effort:role==='verifier'?'high':'medium',invocation:'run-'+(++runs),activity,
       startedAt:iso(from),finishedAt:iso(from+minutes*MINUTE),round:0,running:false,usageStatus:'complete',costStatus:price?'complete':'unknown',unpriced:!price,tokens,
       usd:price?((claude?input:input-cached)*rate[0]!+output*rate[1]!+cached*rate[2]!+writes*rate[3]!)/1e6:null,input,output,cached,writes,
+      version:VERSIONS.findLast(([since])=>from>=now-since*DAY)?.[1],commandMs:extra.finishedAt===undefined&&'finishedAt' in extra?undefined:Math.round(minutes*MINUTE*(role==='developer'?.6:.3)),
       reads:{cached,writes,fresh:claude?input:input-cached,partial:!!extra.running},...extra});
   };
   for(let index=0;index<96;index++){
@@ -46,7 +49,7 @@ export function usageState(base:DashboardView,now:number):DashboardView&{usage:{
     }
     if(index%23===7){pipeline.push({name:'Waited for you',state:'done',owner:true,at:iso(at),end:iso(at+41*MINUTE)});at+=41*MINUTE;}
     const outcome={...structuredClone(example.outcomes[0]!),key:ticket,title:titles[index%10]!,ticket:{label:'#'+(300+index),url:'https://example.invalid/issues/'+(300+index)},rounds,reviews,pipeline,
-      plannedSize:old?undefined:size,dispatchedAt:iso(dispatched),deliveredAt:last||stopped?undefined:iso(at),state:last?'running':stopped?'stopped':'delivered',step:last?'Developer':stopped?'Stopped':'Delivered'};
+      plannedSize:old?undefined:size,demand:old?undefined:{criteria:4,acceptance:Math.round(420*scale),ticketText:900},dispatchedAt:iso(dispatched),deliveredAt:last||stopped?undefined:iso(at),state:last?'running':stopped?'stopped':'delivered',step:last?'Developer':stopped?'Stopped':'Delivered'};
     goals.push({...structuredClone(example),id,project,projectName:base.projects.find(item=>item.id===project)!.name,title:titles[index%10]!,startedAt:iso(started),endedAt:last?undefined:iso(at),
       state:last?'running':stopped?'stopped':'delivered',active:last,outcomes:[outcome]} as unknown as DashboardView['history'][number]);
   }
