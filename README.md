@@ -41,7 +41,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 3. Open that chat and ask it to set up a project. It guides you through checks, rules, models, budgets and permissions.
 4. Request work in that chat and follow it on the dashboard.
 
-You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
+You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. macOS is not supported. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
 
 ## What it does
 
@@ -171,9 +171,3 @@ When Crucible reports a ticket as delivered, is the result right? Two large test
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
 | [Worked example](docs/WORKFLOW-EXAMPLE.md) | Follow one real feature from the request to the delivered commit, with pictures. |
 | [All documents](docs/README.md) | Find the rest, with the full command and configuration reference. |
-
-## Known limits
-
-- Crucible runs on one machine, on Windows or Linux ([Linux limits](docs/INSTALL.md#linux-limits)). macOS is not supported.
-- A very long goal has no automatic rollover of its history, which Temporal limits in size.
-- In an issue tracker, Crucible only ticks checklists it created. Checkboxes in issues that existed before stay as they are.

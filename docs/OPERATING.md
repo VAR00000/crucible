@@ -14,6 +14,8 @@ Run `crucible --help` for the available commands and their arguments. Use `--sta
 
 State normally lives in `%LOCALAPPDATA%\crucible` (Linux: `~/.local/share/crucible`). The worker removes eligible delivered worktrees and later reclaims safely stopped worktrees after their retention period. See [cleanup and retained work](CLEANUP.md).
 
+Temporal limits the size of one goal's history, by default to 50 MB or 51,200 events, and Crucible does not continue a goal in a new history when it gets there. Request very large work as several goals.
+
 ## Updates
 
 Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close a planner chat of 1.5.0 or older (`crucible chat`) before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](INSTALL.md#update)
