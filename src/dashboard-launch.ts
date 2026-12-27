@@ -1,7 +1,7 @@
 import {execFileSync,spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {appendFileSync,existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
+import {appendFileSync,closeSync,existsSync,lstatSync,mkdirSync,openSync,readdirSync,readFileSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -172,6 +172,17 @@ function ownsListener(directory:string,record:ServerRecord,sockets:Listener[],ro
   return processIdentity(record.pid)===record.processIdentity;
 }
 
+/** What the dashboard's process wrote while it ended without its own log line, such as out of memory. One previous log is kept. */
+export const dashboardErrorLog=(state:string)=>join(state,'dashboard','crash.log');
+function openErrorLog(state:string):number|'ignore' {
+  try{
+    const file=dashboardErrorLog(state);
+    mkdirSync(dirname(file),{recursive:true});
+    keepOnePrevious(file);
+    return openSync(file,'a');
+  }catch{return 'ignore';/* Logging must not stop the dashboard from starting. */}
+}
+
 function launch(state:string,port:number,instance:string) {
   const args = [...dashboardNodeOptions,'--no-warnings',entry,'--state',state,'--port',String(port),'--launch-id',instance];
   // A detached child still inherits the Herdr terminal's Windows Job Object; Herdr Core gives it its own lifetime.
@@ -179,7 +190,9 @@ function launch(state:string,port:number,instance:string) {
   const core = process.platform==='win32' && process.env.HC_TERMINAL_ID ? herdrCoreExecutable() : undefined;
   const command = core ?? process.execPath;
   const argv = core ? ['run','--bg','--no-parent','--no-notify','--rm','--cwd',factoryRoot,'--label','factory-dashboard='+port,'--',process.execPath,...args] : args;
-  const child = spawn(command,argv,{cwd:factoryRoot,detached:true,stdio:'ignore',windowsHide:true});
+  const errors=openErrorLog(state);
+  const child = spawn(command,argv,{cwd:factoryRoot,detached:true,stdio:['ignore','ignore',errors],windowsHide:true});
+  if(errors!=='ignore')closeSync(errors);
   child.once('error',()=>{});
   child.unref();
   return {child,viaCore:!!core};
@@ -225,14 +238,18 @@ export interface TemporalRetry {
   delays:readonly number[];sleep:(ms:number)=>Promise<unknown>;log:(line:string)=>void;budgetMs?:number;now?:()=>number;
 }
 
+/** Keeps one previous log, so that a long outage cannot grow it without bound. */
+function keepOnePrevious(file:string):void {
+  if((statSync(file,{throwIfNoEntry:false})?.size??0)>1_000_000)renameSync(file,file+'.1');
+}
+
 /** The autostart task's retry: backs off up to 30 s and logs each retry to <state>/dashboard/autostart.log. */
 export function autostartTemporalRetry(state:string):TemporalRetry{
   return {delays:temporalRetryDelaysMs,budgetMs:temporalRetryBudgetMs,sleep:ms=>delay(ms),log:line=>{
     try{
       const file=join(state,'dashboard','autostart.log');
       mkdirSync(dirname(file),{recursive:true});
-      // Keep one previous log so a long Temporal outage cannot grow it without bound.
-      if((statSync(file,{throwIfNoEntry:false})?.size??0)>1_000_000)renameSync(file,file+'.1');
+      keepOnePrevious(file);
       appendFileSync(file,new Date().toISOString()+' '+line+'\n');
     }catch{/* Logging must not stop the dashboard from starting. */}
   }};

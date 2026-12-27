@@ -61,7 +61,7 @@ test('every link in the documentation leads to a file and a heading that exist',
 });
 
 /** What an owner reads: the README, the user documents and the skills an installation copies into agents. */
-const ownerDocuments=documents.filter(path=>path==='README.md'||/^docs\/(?:skill-workflow\/)?[^/]+$|^skills\/superagent\//.test(path));
+const ownerDocuments=documents.filter(path=>path==='README.md'||/^docs\/(?:(?:skill-workflow|test-runs)\/)?[^/]+$|^skills\/superagent\//.test(path));
 
 test('the documents about using Crucible do not lead into the ones about developing it',()=>{
   assert.ok(ownerDocuments.length>25,`${ownerDocuments.length} user documents found`);

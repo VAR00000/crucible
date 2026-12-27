@@ -114,7 +114,8 @@ export function chatMessage(claim:ChatClaim) {
     return [...lines,'State: delivered',...claim.event.commit?[`Commit: ${clip(claim.event.commit,80)}`]:[],
       ...claim.event.verified?['Built, checked and verified: its checks and the Verifier passed on this commit.']:[],
       `Nothing to claim or answer. Where the work is and what was asked: crucible superagent brief ${id} --as ${claim.name}`,
-      'If the request itself asks for something after its delivery, such as a pull request, do that. Otherwise just say that it is delivered. Go on with a plan that waited on this goal.',
+      ...claim.event.asked?[`The owner's request was: "${claim.event.asked}"`]:[],
+      'If the request itself asks for something after its delivery, such as a pull request, that is the owner\'s order too: read it in Crucible\'s record with that brief command, then do it now, pushing the branch first. Otherwise just say that it is delivered. Go on with a plan that waited on this goal.',
       // The chat asked for a second go-ahead here, though the owner had decided it when they ordered the repair (portal fault 326).
       `If the owner ordered this as a repair that a held ticket waits for, they decided already that the ticket goes on: answer its hold now, as its brief says, and ask nothing. Find it with: crucible superagent resume --as ${claim.name}`].join('\n');
   if(kind==='hold-resolved'&&resolution){

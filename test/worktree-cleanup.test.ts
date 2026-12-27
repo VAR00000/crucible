@@ -537,3 +537,114 @@ test('cleanup reclaims work delivered to the goal\'s own branch, also after that
  assert.match(results.gone?.reason??'',/commits are on main/);
  for(const work of [moved,feature,gone])assert.equal(existsSync(work),false,work);
 });
+
+// #1305: a build writes ignored files, and a delivered worktree kept its dependencies for them.
+test('cleanup removes delivered work whose only leftovers are build output that the project ignores',async t=>{
+ const {repo,state,assignment}=fixture(t);
+ writeFileSync(join(repo,'.gitignore'),'node_modules/\ndist/\n/build/*.log\n.env\n/bin/*\n!/bin/deploy.sh\n/coverage/**\nlocal/\n/drafts/*\n!/drafts/.gitkeep\n');
+ mkdirSync(join(repo,'packages','a'),{recursive:true});
+ writeFileSync(join(repo,'packages','a','.gitignore'),'/target\n');
+ git(repo,'add','.');git(repo,'commit','-qm','ignore build output');
+ const put=(work:string,path:string,text='generated')=>{
+  mkdirSync(dirname(join(work,path)),{recursive:true});writeFileSync(join(work,path),text);
+ };
+ const works:Record<string,string>={};
+ const extra:Record<string,string[]>={
+  built:[],
+  secret:['.env'],
+  draft:['notes/draft.md'],
+  single:['build/run.log'],
+  local:['obj/result.txt'],
+  exception:['bin/deploy.sh'],
+  contents:['coverage/baseline.json'],
+  private:['local/bin/notes.sh'],
+  privateContents:['drafts/bin/notes.sh'],
+  undelivered:[],
+ };
+ for(const [id,files] of Object.entries(extra)){
+  const work=works[id]=assignment(id);
+  if(id!=='undelivered')git(repo,'merge','-q','--no-edit','factory/'+id);
+  for(const path of ['dist/index.js','packages/a/dist/ü x.js','packages/a/target/a.bin','node_modules/x/index.js','packages/a/node_modules/y/index.js',...files])put(work,path);
+ }
+ const nested=works.nested=assignment('nested');
+ git(repo,'merge','-q','--no-edit','factory/nested');
+ put(nested,'dist/clone/only.txt');git(join(nested,'dist','clone'),'init','-q','-b','main');
+ const bare=works.bare=assignment('bare');
+ git(repo,'merge','-q','--no-edit','factory/bare');
+ mkdirSync(join(bare,'dist'));git(bare,'init','-q','--bare','dist/b.git');
+ const unconfigured=works.unconfigured=assignment('unconfigured');
+ git(repo,'merge','-q','--no-edit','factory/unconfigured');
+ mkdirSync(join(unconfigured,'dist'));git(unconfigured,'clone','-q','--bare',repo,'dist/b.git');rmSync(join(unconfigured,'dist','b.git','config'));
+ const headless=works.headless=assignment('headless');
+ git(repo,'merge','-q','--no-edit','factory/headless');
+ mkdirSync(join(headless,'dist'));git(headless,'clone','-q','--bare',repo,'dist/b.git');rmSync(join(headless,'dist','b.git','HEAD'));
+ const damaged=works.damaged=assignment('damaged');
+ git(repo,'merge','-q','--no-edit','factory/damaged');
+ put(damaged,'dist/clone/only.txt');git(join(damaged,'dist','clone'),'init','-q','-b','main');
+ rmSync(join(damaged,'dist','clone','.git','HEAD'));
+ // A rule on this machine only is not the project's word that the folder can be rebuilt.
+ writeFileSync(join(repo,'.git','info','exclude'),'obj/\n');
+ const sweep=async()=>Object.fromEntries((await cleanupFactoryWorktrees({repo,state,target:'main',goal:async(_intake,id)=>
+  id==='undelivered'?expired():{active:false,cancelled:false,settledAt:0,delivered:true}})).map(item=>[item.id,item]));
+ const first=await sweep();
+ assert.equal(first.built?.status,'removed',first.built?.reason);
+ assert.equal(existsSync(works.built!),false);
+ for(const id of ['secret','draft','single','local','exception','contents','private','privateContents']){
+  const work=works[id]!;
+  assert.equal(first[id]?.status,'kept',id);
+  assert.equal(first[id]?.reason,'has files that exist nowhere else (1); removed only its dependency and cache folders',id);
+  assert.equal(first[id]?.bytesFreed,18,id);
+  for(const path of [...extra[id]!,'dist/index.js','packages/a/target/a.bin'])assert.ok(existsSync(join(work,path)),`${id}: ${path}`);
+  for(const path of ['node_modules','packages/a/node_modules'])assert.equal(existsSync(join(work,path)),false,`${id}: ${path}`);
+ }
+ assert.equal(first.nested?.status,'kept','a repository inside build output can hold commits');
+ assert.ok(existsSync(join(nested,'dist','clone','only.txt')));
+ assert.equal(first.bare?.status,'kept',first.bare?.reason);
+ assert.ok(existsSync(join(bare,'dist','b.git','HEAD')));
+ for(const [id,part] of [['unconfigured','HEAD'],['headless','config']] as const){
+  assert.equal(first[id]?.status,'kept',first[id]?.reason);
+  assert.ok(existsSync(join(works[id]!,'dist','b.git',part)),id);
+ }
+ assert.equal(first.damaged?.status,'kept',first.damaged?.reason);
+ assert.ok(existsSync(join(damaged,'dist','clone','.git','config')));
+ assert.equal(first.undelivered?.reason,'has files that exist nowhere else (3)');
+ assert.ok(existsSync(join(works.undelivered!,'node_modules','x','index.js')),'work that was not delivered keeps everything');
+ rmSync(join(works.secret!,'.env'));
+ const second=await sweep();
+ assert.equal(second.secret?.status,'removed',second.secret?.reason);
+ assert.equal(second.draft?.reason,'has files that exist nowhere else (1)');
+});
+
+test('a dependency folder that cannot be removed leaves the reason and the other folders alone',{skip:process.platform==='win32'&&'Uses POSIX folder rights'||process.getuid?.()===0&&'root ignores folder rights'},async t=>{
+ const {repo,state,assignment}=fixture(t);
+ writeFileSync(join(repo,'.gitignore'),'node_modules/\n');git(repo,'add','.');git(repo,'commit','-qm','ignore');
+ const work=assignment('stuck');git(repo,'merge','-q','--ff-only','factory/stuck');
+ for(const path of ['node_modules','web/node_modules']){mkdirSync(join(work,path),{recursive:true});writeFileSync(join(work,path,'a.js'),'a');}
+ writeFileSync(join(work,'draft.md'),'only copy');
+ chmodSync(join(work,'node_modules'),0o555);
+ const [result]=await cleanupFactoryWorktrees({repo,state,target:'main',goal:async()=>({active:false,cancelled:false,settledAt:0,delivered:true})})
+  .finally(()=>chmodSync(join(work,'node_modules'),0o755));
+ assert.equal(result?.status,'kept');
+ assert.equal(result?.reason,'has files that exist nowhere else (1); removed only its dependency and cache folders; could not remove 1 of its dependency and cache folders');
+ assert.equal(existsSync(join(work,'web','node_modules')),false);
+});
+
+test('cleanup keeps the dependencies of delivered work that Git does not ignore or that a writer can still use',async t=>{
+ const {repo,state,assignment}=fixture(t);
+ const work=assignment('plain');
+ git(repo,'merge','-q','--ff-only','factory/plain');
+ for(const path of ['node_modules','dist']){mkdirSync(join(work,path));writeFileSync(join(work,path,'a.js'),'a');}
+ const options={repo,state,target:'main',goal:async()=>({active:false,cancelled:false,settledAt:0,delivered:true})};
+ assert.equal((await cleanupFactoryWorktrees(options))[0]?.reason,'has files that exist nowhere else (1)');
+ assert.ok(existsSync(join(work,'node_modules','a.js')));
+ const busy=assignment('busy');
+ writeFileSync(join(busy,'.gitignore'),'node_modules/\n');git(busy,'add','.');git(busy,'commit','-qm','ignore');
+ git(repo,'merge','-q','--no-edit','factory/busy');
+ mkdirSync(join(busy,'node_modules'));writeFileSync(join(busy,'node_modules','a.js'),'a');writeFileSync(join(busy,'draft.md'),'only copy');
+ const directory=join(state,'native','goal-busy','artifacts','temporal-1','busy','verifier');
+ mkdirSync(directory);writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:'writer',directory,cwd:busy}));
+ t.mock.method(HerdrAdapter.prototype,'inspectInvocationProcesses',()=> 'LIVE');
+ const result=(await cleanupFactoryWorktrees(options)).find(item=>item.id==='busy');
+ assert.match(result?.reason??'',/invocation/);
+ assert.ok(existsSync(join(busy,'node_modules','a.js')));
+});

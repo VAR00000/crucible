@@ -1,12 +1,12 @@
 # Ten days of real use
 
-[Back to README](../README.md#test-runs)
+[Back to README](../../README.md#test-runs)
 
 [Three hard projects](HARD-PROJECTS.md) showed whether Crucible can build something difficult. This test asks another question: does it hold up in everyday use? We used it like a small team would for ten days, on Azure DevOps and GitHub, with real agents. Outages, power cuts, second thoughts and other people's changes were part of it.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/ten-days-phone.svg">
-  <img src="images/ten-days/ten-days.svg" alt="Ten rings, one per day, with a piece for every request. A piece is lit when the result was delivered and passed a check of its own.">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/ten-days-phone.svg">
+  <img src="../images/ten-days/ten-days.svg" alt="Ten rings, one per day, with a piece for every request. A piece is lit when the result was delivered and passed a check of its own.">
 </picture></p>
 
 **The result:** 87 of 91 requests were delivered and right, and all six situations with three people on one repository ended well. No work was lost in any outage or power cut. The four that were not right all come from day 6, when the owner changes their mind while the work is under way. [What went wrong](#what-went-wrong) has the details. The hard task on day 10 was delivered within all of its limits, with 4,169 of 4,171 hidden checks right.
@@ -28,15 +28,15 @@
 | 5 | Everything breaks once | 11 of 11 |
 | 6 | The owner changes their mind | 7 of 11 |
 | 7 | Three people share one repository | 6 of 6 |
-| 8 | [Hosted Developers](HOSTED-DEVELOPERS.md), which build in the cloud | 6 of 6 |
+| 8 | [Hosted Developers](../HOSTED-DEVELOPERS.md), which build in the cloud | 6 of 6 |
 | 9 | The Usage report is checked | 10 of 10 |
 | 10 | The hard task: [Acorn](HARD-PROJECTS.md#acorn-a-deep-change-in-existing-code) on Azure DevOps | 4,169 of 4,171 checks |
 
 ## One request, step by step
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/one-request-phone.svg">
-  <img src="images/ten-days/one-request.svg" alt="One request on Azure DevOps as a time line of five minutes: planning, Developer, tests, Azure build, Verifier and merge above, and below what the work item says at each moment">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/one-request-phone.svg">
+  <img src="../images/ten-days/one-request.svg" alt="One request on Azure DevOps as a time line of five minutes: planning, Developer, tests, Azure build, Verifier and merge above, and below what the work item says at each moment">
 </picture></p>
 
 The Developer writes the code, the project's own tests and an Azure build check it, and the Verifier, an agent that did not write it, reviews it. Only then is it merged and the work item closed.
@@ -44,8 +44,8 @@ The Developer writes the code, the project's own tests and an Azure build check 
 ## The same on Azure DevOps and GitHub
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/both-hosts-phone.svg">
-  <img src="images/ten-days/both-hosts.svg" alt="Pairs of dots, one pair for each request that was asked on both hosts, with the minutes on Azure DevOps and on GitHub">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/both-hosts-phone.svg">
+  <img src="../images/ten-days/both-hosts.svg" alt="Pairs of dots, one pair for each request that was asked on both hosts, with the minutes on Azure DevOps and on GitHub">
 </picture></p>
 
 15 small requests were asked on both hosts. Half of them were done within 2.0 minutes on Azure DevOps and within 1.8 minutes on GitHub, from the start of the ticket. The large gaps in single rows are extra rounds of building or review, and both hosts have them.
@@ -53,8 +53,8 @@ The Developer writes the code, the project's own tests and an Azure build check 
 ## The busy day
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/busy-day-phone.svg">
-  <img src="images/ten-days/busy-day.svg" alt="The 29 tickets of the busy day on a time line of about an hour, up to six at the same time">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/busy-day-phone.svg">
+  <img src="../images/ten-days/busy-day.svg" alt="The 29 tickets of the busy day on a time line of about an hour, up to six at the same time">
 </picture></p>
 
 24 requests on six projects became 29 tickets. The gap in the picture is the new Go service: it stopped because of one unreadable review, and we had to ask for it again.
@@ -79,8 +79,8 @@ All 11 requests were delivered and right. Two of them needed the owner: one wait
 The Usage report shows what every request cost. We counted the same tokens a second time, from the files that Claude Code itself writes.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/usage-phone.svg">
-  <img src="images/ten-days/usage.svg" alt="Every request as a dot, the Usage report against our own count. All dots lie on the diagonal.">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/usage-phone.svg">
+  <img src="../images/ten-days/usage.svg" alt="Every request as a dot, the Usage report against our own count. All dots lie on the diagonal.">
 </picture></p>
 
 For 96 of 99 requests, both numbers are equal to the last token. In all, the report says 91.9 million and our count 91.8 million. In two of the other three, an agent was stopped while it was writing. The report counts the reply that was cut off and says that a part is unknown, while Claude Code's files never got it. The third differs by about 0.1 percent.
@@ -88,8 +88,8 @@ For 96 of 99 requests, both numbers are equal to the last token. In all, the rep
 Then we asked for something wasteful on purpose: a tiny function, for which the agents had to read 24 long files. The report put it at the top of its list, with 16.5 times the usual tokens for its size. The next two on the list were real waste too: functions of one line that were repaired four and five times. [What went wrong](#what-went-wrong) says why.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/ten-days/usage-list-phone.png">
-  <img src="images/ten-days/usage-list.png" alt="The Usage report's list of things to look at. The wasteful request is at the top.">
+  <source media="(max-width: 600px)" srcset="../images/ten-days/usage-list-phone.png">
+  <img src="../images/ten-days/usage-list.png" alt="The Usage report's list of things to look at. The wasteful request is at the top.">
 </picture></p>
 
 There is one gap: what hosted Developers use is missing, and the report does not say so.

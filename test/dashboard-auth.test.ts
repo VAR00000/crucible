@@ -469,6 +469,8 @@ test('two dashboard launches on a state with no record start one dashboard, not 
     assert.equal(first.port,second.port);
     assert.equal(first.instance,second.instance,'the second launch found the first dashboard');
     assert.deepEqual([first.started,second.started].sort(),[false,true]);
+    // What Node itself says while it ends, such as "out of memory", has a place to go.
+    assert.ok(existsSync(join(state,'dashboard','crash.log')));
   }finally{
     if(previousApp===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=previousApp;
     if(previousTerminal!==undefined)process.env.HC_TERMINAL_ID=previousTerminal;

@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
-import {authorizeProviderRetry,ClaudeStream,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,ProviderWaits,providerLimit,runClaudeWorker,waitsForConnection} from '../src/agents/claude-worker.ts';
+import {authorizeProviderRetry,ClaudeStream,ClaudeTranscript,claudeModelMatches,claudeTranscriptPath,prepareClaudePlugin,ProviderWaits,providerLimit,runClaudeWorker,waitsForConnection} from '../src/agents/claude-worker.ts';
 import {roleResult} from '../src/checks/role-result.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {requestWorkerModelRead} from '../src/agents/worker-model-observation.ts';
@@ -103,6 +103,18 @@ test('a command that a Verifier leaves running cannot hold its verdict; a Develo
   const f=fixture(role);await run(f);
   assert.equal(JSON.parse(readFileSync(f.argsFile,'utf8')).background,background,role);
  }
+});
+
+test('a transcript that Claude Code shortened is read again, and one of another session is still refused (504)',()=>{
+ const session=randomUUID(),path=join(mkdtempSync(join(tmpdir(),'hf-claude-transcript-')),session+'.jsonl');
+ const row=(model:string,sessionId=session)=>JSON.stringify({type:'assistant',sessionId,isSidechain:false,effort:'low',message:{model}})+'\n';
+ const transcript=new ClaudeTranscript(path,session);
+ writeFileSync(path,row('claude-haiku-5-5')+JSON.stringify({type:'user',sessionId:session,message:{content:'a malformed tool call '+'x'.repeat(400)}})+'\n{"type":"assist');
+ transcript.capture();assert.equal(transcript.model,'claude-haiku-5-5');
+ writeFileSync(path,row('claude-haiku-5-5')+row('claude-sonnet-5-6'));
+ transcript.capture();assert.equal(transcript.model,'claude-sonnet-5-6');
+ writeFileSync(path,row('claude-haiku-5-5',randomUUID()));
+ assert.throws(()=>transcript.capture(),/another session/);
 });
 
 test('a Verifier cannot delegate and a same-provider restart resumes the retained transcript',async()=>{

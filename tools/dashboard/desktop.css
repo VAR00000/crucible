@@ -1108,6 +1108,8 @@ button.desk-metric:not([data-empty]) { background: linear-gradient(165deg,#fffff
 .usage-report :is(td,th):last-child { padding-right:0; }
 .usage-report .ur-child td:first-child { padding-left:22px; }
 .usage-report td .ur-link { display:inline-block; max-width:340px; overflow:hidden; text-overflow:ellipsis; vertical-align:bottom; white-space:nowrap; }
+.ur-verdict b { font-weight:inherit; }
+.ur-verdict small { display:block; }
 #desktop .ur-more { margin-top:12px; }
 .ur-stats { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:18px 14px; padding:clamp(14px,1.5vw,24px); border:1px solid var(--line); border-radius:15px; background:var(--surface); }
 .ur-stats span { display:block; color:var(--muted); font-size:13px; }

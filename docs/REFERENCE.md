@@ -499,7 +499,7 @@ Run `crucible --help` for the complete syntax. The source entry point is availab
 | `notify handled <event-id> [--reason <text>] [--as <name>]` | Mark a dashboard warning, notice banner or escalation handled for everyone (the dashboard's **Hide** only hides it in that browser). See [parity under owner authority](#parity-under-owner-authority). |
 | `revoke --intake <intake-id> <outcome> <decision-id>` | Override a ticket's decision; the ticket then asks how to continue. Owner only, or owner authority for the project. |
 | `continue-dependants <intake-id>` | Continue the dependent tickets of a delivered rerun with their original briefs, or the tickets of an ended goal that waited only for a cancelled one, without it, as Needs you offers. Owner only, or owner authority for the project. |
-| `discard <intake-id>` | Close an unanswered plan or a settled conversation before delivery starts. It ends as **Cancelled**, and nobody is asked about it. |
+| `discard <intake-id>` | Close an unanswered plan or a settled conversation before delivery starts. It ends as **Cancelled**, and nobody is asked about it. For a request that is being planned or built the refusal names `cancel`. |
 | `dismiss <intake-id>` | Remove finished work from Needs you while retaining its history. |
 | `run --intake <intake-id>` | Restore the worker for the retained admission or issued planning turn. For a settled plan whose delivery start was never issued or ended (`Delivery admission stalled`), issue the start again from the same plan, as `delegate` does; only the owner (or an identity with owner authority for the project) does, and a superagent only restores the worker. A start the owner cancelled stays cancelled. When the command that would start a plan fails or stops, the worker starts it by itself: at once after a failure, after 5 minutes when the command just ended. The page says why it failed, and after 45 minutes without success it asks under **Needs you**. |
 | `pause` or `resume` with `--intake <intake-id> <control-revision> <request-id> [outcome]` | Control the whole goal or the named outcome. Use the current control revision and a stable request ID. |
@@ -558,7 +558,7 @@ The dashboard's **[Usage](DASHBOARD.md#usage)** page reads the same ledger that 
 | --- | --- | --- |
 | `historyDays` | `0` | Days of history the page reads; `0` reads all. It hides older days and deletes nothing. |
 | `comparisonDays` | `60` | How long before a delivery the earlier ones may be to compare it with. |
-| `minimumSamples` | `8` | Earlier deliveries of the same project and size needed before a ticket is flagged. |
+| `minimumSamples` | `8` | Earlier deliveries of the same project and size needed before a ticket is flagged, and comparable tickets needed on each side before two Crucible versions are compared. |
 | `outlierMultiple` | `2` | A ticket above this many times their median is flagged. |
 | `verificationShare` | `0.55` | A ticket is flagged when Verifiers used more than this share of its tokens. |
 
@@ -577,6 +577,8 @@ A user unit does not read your shell profile, so the service records these from 
 Without a systemd user session (a container, WSL without systemd, or a shell without `XDG_RUNTIME_DIR`), setup continues and `doctor` says that autostart is unavailable and why. `pause` and `uninstall` stop with that reason when a timer is already installed, so it is never left on unnoticed.
 
 `dashboard --ensure` prints the loopback URL after starting or finding a serving dashboard. It waits for the selected Temporal namespace, including when a bundled Compose deployment is still coming up: while Temporal is unreachable it retries with a backoff of 2 s up to 30 s for about 90 seconds, inside the task's two-minute limit, and the next five-minute run starts over. Each retry is appended to `<state>/dashboard/autostart.log`. It leaves a serving dashboard, its worker and its watcher detector in place. `--json` prints one object with `state` and `status` of `started`, `running`, `waiting` or `error`. The first two supply `url`. Waiting supplies `reason` and `message`. Errors supply `message` and exit 1.
+
+The dashboard writes its starts, stops and errors to `<state>/dashboard/dashboard.log`. When its process ends before it can write there, such as when it runs out of memory, the reason is in `<state>/dashboard/crash.log`.
 
 The dashboard supervises its state worker after a reboot just as it does after a crash. If recovery needs attention, use the displayed intake command after resolving the reported problem. `crucible run --intake <id> --state "<directory>"` starts the worker for the retained run. For a goal that has ended it fails and says so: nothing runs again, and the work needs a new request.
 

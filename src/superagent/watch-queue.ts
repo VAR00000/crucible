@@ -913,7 +913,7 @@ export class WatchQueue {
           active.add(goal);
           uncertain.add(goal);
         } else if(missing.has(goal)||(observation.reconcile&&absent)){
-          lost.push(goal);
+          if(!observation.replaced?.includes(goal))lost.push(goal);
           ended.add(goal);
         }
       }

@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.5.5
+
+### What changed
+
+- **In short:** This version repairs what 1.5.4 made slower: big plans again ask for as much proof as in 1.5.3, not about half as much more. Usage now compares how long tickets take on each Crucible version, finished work folders no longer pile up on disk, and faults found by a second ten-day test are fixed.
+
+**Plans and tickets**
+
+- Fixed: since 1.5.4, a plan with several tickets wrote its decisions into every ticket and asked for about half again as much proof. The planner's instructions had lost the sentence that the Developer reads the plan's notes, and three that keep acceptance short. They are back, and big plans ask for as much as in 1.5.3.
+- Fixed: a Developer that finds a contradiction in the plan is heard at once, also when it left a draft without a commit. Before, Crucible asked it to commit that draft again and again, and the owner never saw the contradiction.
+- Fixed: Claude Code sometimes takes a broken answer out of its own transcript and tries again. Crucible took that for tampering and stopped the agent.
+- Fixed: a Developer in the cloud that ran a required check with a pipe was refused with a text that sounded like a ban on the check, and could give up. The refusal and its instructions now say how to run the check.
+- Fixed: when a request of a work item was split into several tickets, that work item could stay open for up to an hour after everything was delivered. It is now closed within minutes.
+- Fixed: a request that was sent twice for one work item was reported as "Goal ended with unknown state". The request that does the work now reports alone.
+
+**Usage**
+
+- A new **Versions** table under Efficiency shows how long tickets took on each Crucible version, with their commands, thinking, tokens, repairs and first pass. It compares only tickets of the same project, size, models and effort, says how many there are, and says "Too few to tell" below 8. A version that is clearly slower appears under Optimization.
+- Usage shows how long the agents' own commands ran, apart from their thinking, for each ticket and as a median. This is recorded from 1.5.5 on.
+- The exported records name the Crucible version of each run and the time of its commands.
+
+**Disk space**
+
+- Fixed: the work folder of a delivered ticket stayed on disk when the project's build had written files that Git ignores, such as `dist`. Such folders are now removed, also those left by earlier tickets. When another file keeps a delivered folder, such as a local `.env`, Crucible removes its dependencies and caches (`node_modules`) and leaves the rest (#1305).
+
+**Your superagent chat**
+
+- Fixed: superagents told some owners that running work could not be cancelled, because Crucible had shown them `crucible discard` for other work. It now shows one command for calling work off, `crucible cancel`, before and after the start, and a refused `discard` names it.
+- Fixed: when a request asked for a pull request after the delivery, a superagent chat could read that, say that it was not done and leave it there. The chat's standing instruction now says that a request recorded in Crucible is your order, and the chat does it. The same holds when you ask for it in the chat: a chat had refused, because project changes go through intake.
+- A superagent told about a question that has no fixed choices now reads that the owner can answer it in their own words. It read only **Discard** before.
+
+**Also**
+
+- A plan that you keep for later with **Not now** says so, and shows until when in plain words.
+- Behind a company proxy, the certificates named by `CURL_CA_BUNDLE`, `SSL_CERT_FILE` or `SSL_CERT_DIR` now also count when Crucible reads issues and work items.
+- When the dashboard's process ends before it can say why, such as without memory, the reason is now in `<state>/dashboard/crash.log`.
+- The reports about big tests of Crucible are now in their own folder, `docs/test-runs/`, with a new one, `TEN-DAYS-AGAIN.md`, about ten days of work on 1.5.4.
+
+### What to do after updating
+
+- Reload an open dashboard.
+
 ## 1.5.4
 
 ### What changed

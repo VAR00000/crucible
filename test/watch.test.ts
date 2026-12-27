@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {dashboardBanner,watchKinds,watchObservation,type WatchEvent} from '../src/superagent/watch-events.ts';
+import {fixtureStates} from './dashboard-fixtures.ts';
 import {copyLegacyWatchQueue,selectWatchItem,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {checkHookSecurity,checkWatchQueueLocation,inspectHookSecurity,prepareHookRegistration} from '../src/superagent/watch-security.ts';
 import {WatchDelivery} from '../src/superagent/watch-delivery.ts';
@@ -756,6 +757,26 @@ test('restart reconciles known endings and expired history before emitting idle'
       ['goal-ended','completed','q','cancelled','Goal cancelled.'],['goal-ended','expired','p','unknown','Goal ended with unknown state.'],
       ['idle',null,null,undefined,'No active goals remain.']
     ]);
+  } finally {queue.close();}
+});
+
+test('the ending of a delivered request carries the words of the owner, of a long one the end',()=>{
+  const view=fixtureStates(Date.now()).question!,goal=view.history.find(item=>item.result==='delivered')!;
+  const asked=(text:string)=>watchObservation({...view,history:[{...goal,conversation:[{role:'user',text},{role:'assistant',text:'Started.'}]}]})
+    .candidates.find(item=>item.event.kind==='goal-ended'&&item.event.goal===goal.id)!.event.asked;
+  assert.equal(asked('Add names(cart).\n\nThen open a pull request.'),'Add names(cart). Then open a pull request.');
+  assert.match(asked('word '.repeat(500)+'Then open a pull request.')!,/^… [^]{560,600}Then open a pull request\.$|^… [^]{575}Then open a pull request\.$/);
+});
+
+test('a request that another one replaced does not end with an unknown state: the other one reports',async t=>{
+  const queue=new WatchQueue(state(t));
+  queue.register({name:'reader'});
+  try {
+    queue.observe(snapshot([goal('first','p'),goal('second','p')]));
+    const left=snapshot([goal('second','p')]),gone=[{id:'first',title:'Dearest',project:'p',replacedBy:{id:'second',title:'Dearest'}}];
+    assert.deepEqual(watchObservation({...fixtureStates(Date.now()).question!,gone}).replaced,['first']);
+    queue.observe({...left,replaced:['first']});
+    assert.equal(await queue.wait('reader',{timeoutMs:0}),undefined);
   } finally {queue.close();}
 });
 

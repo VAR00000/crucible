@@ -230,6 +230,9 @@ export function installationRelease(state:string):Release|null{
   return activeRelease(process.env.CRUCIBLE_DEFAULT_STATE??state);
 }
 
+/** The version that works for this state now: the activated release, or the package's own where none was activated. */
+export const workingVersion=(state:string):string|undefined=>installationRelease(state)?.version??readPackageVersion();
+
 function writeReleaseHistory(file:string,history:Release[]):void{
   const temporary=file+'.'+randomUUID()+'.tmp';
   try{

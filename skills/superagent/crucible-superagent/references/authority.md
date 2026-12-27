@@ -97,7 +97,7 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible narrow` | Narrows an outcome. | owner authority for its project | — | [commands](commands.md) |
 | `crucible retry` | Retries an outcome. | owner authority for its project | — | [commands](commands.md) |
 | `crucible cancel` | Cancels a goal or outcome. | permission `cancel`; owner authority for its project | — | [commands](commands.md) |
-| `crucible discard` | Discards a goal. | permission `discard`; owner authority for its project | — | [commands](commands.md) |
+| `crucible discard` | Closes a plan or conversation that nothing was started for. A request under way is called off with `crucible cancel`. | permission `discard`; owner authority for its project | — | [commands](commands.md) |
 | `crucible dismiss` | Dismisses a goal from Needs you. | permission `dismiss`; owner authority for its project | — | [commands](commands.md) |
 | `crucible continue-dependants` | Lets dependent goals continue. | owner authority for its project | — | [commands](commands.md) |
 | `crucible setup budget` | Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check. | owner authority for its project | — | [budgets](budgets.md) |

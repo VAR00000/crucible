@@ -84,7 +84,9 @@ export function nameDigest<T extends NamedDigest>(digest:T,{goals,asking,recorde
     const ticket=key===undefined?undefined:goal?.outcomes.find(item=>item.key===key);
     const question=(card?.kind==='question'?goal?.openPlanningQuestion:undefined)??card?.question??card?.summary??fallback;
     // The page's own choices, so the chat knows each one the owner may name (portal faults 432 and 433). "Answer" only opens a field to write in.
-    const choices=card?.suggestions.filter(item=>item.action!=='answer').map(item=>item.label)??[];
+    const choices:string[]=card?.suggestions.filter(item=>item.action!=='answer').map(item=>item.label)??[];
+    // Discard alone reads as if the question could not be answered.
+    if(choices.length&&!choices.some(label=>label!=='Discard')&&card?.suggestions.some(item=>item.action==='answer'))choices.unshift('An answer in the owner\'s own words');
     return {...title?{title:ticket&&ticket.title!==title&&goal!.outcomes.length>1?`${title}: ${ticket.title}`:title}:{},...question?{question:question+suggestedAnswer(card)}:{},...choices.length?{choices}:{}};
   };
   const listed=[...digest.decisions,...digest.waiting].map(item=>({goal:item.goal,hold:hold(item.event)}));

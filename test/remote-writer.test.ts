@@ -272,6 +272,12 @@ test('the remote guard logs Git status and a configured check in linked worktree
   }
   assert.equal(execFileSync(process.execPath, ['-p', '726'], {cwd: linked, encoding: 'utf8'}).trim(), '726');
   assert.equal(f.git(linked, 'status', '--porcelain'), '');
+  const piped = spawnSync(process.execPath, [join(linked, script)], {
+    cwd: linked, env: f.env, encoding: 'utf8',
+    input: JSON.stringify({hook_event_name: 'PreToolUse', cwd: linked, tool_name: 'Bash', tool_input: {command: check + ' 2>&1 | tail -3'}}),
+  });
+  assert.equal(piped.status, 2);
+  assert.match(piped.stderr, /The required check itself is allowed\. Run it as a command of its own, without a pipe or a redirection: node -p 726/);
   const directory = f.git(linked, 'rev-parse', '--absolute-git-dir');
   const entries = readFileSync(join(directory, 'crucible-admitted-commands.jsonl'), 'utf8').trim().split('\n');
   assert.deepEqual(entries.map(line => JSON.parse(line).command), commands);

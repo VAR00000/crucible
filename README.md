@@ -6,6 +6,12 @@
 </p>
 
 <p align="center">
+  <sub><b>crucible</b> /ˈkruːsɪbəl/ <i>noun</i></sub>
+  <br>
+  <sub><b>1.</b> a vessel for melting and refining metal &nbsp; <b>2.</b>&nbsp;a&nbsp;severe&nbsp;test&nbsp;that&nbsp;proves&nbsp;a&nbsp;thing's&nbsp;worth</sub>
+</p>
+
+<p align="center">
   <a href="https://github.com/VAR00000/crucible/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/VAR00000/crucible/ci.yml?branch=main&logo=github&label=CI" alt="CI"></a>
   <a href="https://github.com/VAR00000/crucible/releases/latest"><img src="https://img.shields.io/github/v/release/VAR00000/crucible?label=release&color=e2541a" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
@@ -28,14 +34,14 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.4" setup
+   npx "github:VAR00000/crucible#v1.5.5" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
 3. Open that chat and ask it to set up a project. It guides you through checks, rules, models, budgets and permissions.
 4. Request work in that chat and follow it on the dashboard.
 
-You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
+You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. macOS is not supported. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
 
 ## What it does
 
@@ -46,24 +52,6 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
 Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
-
-## Test runs
-
-When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
-
-<p><a href="docs/HARD-PROJECTS.md"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
-  <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
-</picture></a></p>
-
-**[Three hard projects](docs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
-
-<p><a href="docs/TEN-DAYS.md"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
-  <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
-</picture></a></p>
-
-**[Ten days of real use](docs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
 
 ## Static checks and invariants
 
@@ -149,6 +137,26 @@ flowchart TB
 
 The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Tour of the dashboard](docs/DASHBOARD.md)
 
+## Test runs
+
+When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
+
+<p><a href="docs/test-runs/HARD-PROJECTS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
+  <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
+</picture></a></p>
+
+**[Three hard projects](docs/test-runs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
+
+<p><a href="docs/test-runs/TEN-DAYS.md"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
+  <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
+</picture></a></p>
+
+**[Ten days of real use](docs/test-runs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
+
+**[Ten days again, on version 1.5.4](docs/test-runs/TEN-DAYS-AGAIN.md)** repeats them two days later on a new version: 88 of 91 requests were right, and both runs together 175 of 182.
+
 ## Releases
 
 **Stable** is the tested release that setup installs. **Canary** gets fixes and features first, often the same day. Switch at any time with `crucible update --channel canary` or `--channel stable`. [How the channels differ](docs/OPERATING.md#stable-and-canary-releases) · [Changelog](CHANGELOG.md)
@@ -165,9 +173,3 @@ The dashboard shows work in progress, deliveries, costs and open questions, on y
 | [Settings](docs/SETTINGS.md) | Choose checks, models, budgets and limits. |
 | [Worked example](docs/WORKFLOW-EXAMPLE.md) | Follow one real feature from the request to the delivered commit, with pictures. |
 | [All documents](docs/README.md) | Find the rest, with the full command and configuration reference. |
-
-## Known limits
-
-- Crucible runs on one machine, on Windows or Linux ([Linux limits](docs/INSTALL.md#linux-limits)). macOS is not supported.
-- A very long goal has no automatic rollover of its history, which Temporal limits in size.
-- In an issue tracker, Crucible only ticks checklists it created. Checkboxes in issues that existed before stay as they are.

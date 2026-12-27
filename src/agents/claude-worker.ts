@@ -65,7 +65,8 @@ export class ClaudeTranscript {
   const fd=openSync(this.path,'r');
   try{
    const size=fstatSync(fd).size;
-   if(size<this.offset)throw Error('Claude transcript was truncated or replaced');
+   // Claude Code removes an answer it could not use, such as a malformed tool call, and goes on: the file gets shorter, so it is read again.
+   if(size<this.offset){this.offset=0;this.partial='';this.decoder=new StringDecoder('utf8');}
    while(this.offset<size){
     const buffer=Buffer.alloc(Math.min(size-this.offset,1024*1024)),count=readSync(fd,buffer,0,buffer.length,this.offset);
     if(count<=0)break;

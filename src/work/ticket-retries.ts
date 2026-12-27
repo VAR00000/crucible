@@ -34,11 +34,12 @@ export async function retryTicketSettlements(store:FactoryStore,settler:TicketSe
     const later=(gap:number,tries=wait?.tries??0)=>waits.set(id,{tries,next:now+gap});
     try{
       const intake=store.intake(id);
-      if(intake.temporalAdmission?.workflowType!=='goalWorkflow'||!intake.temporalAdmission.runId){later(hour);continue;}
+      // The tickets are made just before the run is recorded, so a request without one can have it at the next look.
+      if(intake.temporalAdmission?.workflowType!=='goalWorkflow'||!intake.temporalAdmission.runId){later(minute);continue;}
       if(failedAt===undefined){
         const goal=await settler.observe(intake);
         if(!goal){later(hour);continue;}
-        if(goal.active||goal.closedAt===undefined){later(5*minute);continue;}
+        if(goal.active||goal.closedAt===undefined){later(minute);continue;}
         if(now<goal.closedAt+minute){later(minute);continue;}
         // A goal that ended before this version ran keeps its tickets as they are: nobody expects a comment on them now.
         if(now>goal.closedAt+day){later(Infinity);continue;}

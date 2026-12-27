@@ -27,7 +27,7 @@ import {ChatReopener} from './superagent/chat-reopen.ts';
 import {pageLog,findLogRow,windowLog} from './superagent/superagent-log-page.ts';
 import {withSuperagentDashboard} from './dashboard/dashboard-superagent.ts';
 import {nativeOwnerTokens,reportOutput} from './platform/report-output.ts';
-import {readPackageVersion,recordStartedRelease} from './platform/release.ts';
+import {readPackageVersion,readReleaseHistory,recordStartedRelease} from './platform/release.ts';
 import {dailyReleaseNotice} from './install/public-releases.ts';
 import {DashboardSessions,dashboardRequestConfig,dashboardCredentials,dashboardNotificationsFile,dashboardOrigins,dashboardPreview,
   fromLoopback,localSignInAllowed,ownerCookie,ownerKey,ownerLink,ownerOrigin,previewDashboardConfig,requestOrigin,sessionCookie,tailscaleOwner} from './platform/dashboard-auth.ts';
@@ -121,6 +121,10 @@ let publishedProjects:DashboardView['projects']=[];
 let refreshedAt:string|undefined;
 let latestView:DashboardView|undefined;
 let usageRead:ReturnType<typeof readUsage>|undefined;
+/** Which release was active when, for runs from before their version was recorded. Unreadable, they stay unknown. */
+function versionHistory(){
+  try{return readReleaseHistory(process.env.CRUCIBLE_DEFAULT_STATE??state);}catch{return [];}
+}
 /** This installation's recorded use joined with the latest snapshot. A fixture never opens the host account's ledger. */
 function readUsage(settings:UsageReportSettings,goal?:string){
   if(fixture){
@@ -138,7 +142,7 @@ function readUsage(settings:UsageReportSettings,goal?:string){
       after=page.next;
     }
     const today=goal===undefined?ledger.machineSpend(prices):undefined;
-    return {prepared:prepareUsage(rows,view,Date.now(),statusWord),machine:today&&{tokens:today.tokens,partial:!!(today.unknown||today.inFlight)}};
+    return {prepared:prepareUsage(rows,view,Date.now(),statusWord,versionHistory()),machine:today&&{tokens:today.tokens,partial:!!(today.unknown||today.inFlight)}};
   })??{prepared:prepareUsage([],view,Date.now(),statusWord),machine:undefined};
 }
 let body = '';

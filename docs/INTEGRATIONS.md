@@ -26,4 +26,6 @@ Everything Crucible does with GitHub, it also does with Azure DevOps: tickets, p
 | Azure DevOps | `az boards`, `az devops invoke` | Reads linked work items during intake. Binds existing work items or creates them (the type follows the project's process, or `tracker.workItemType`), assigns them to you when the work starts, unless a teammate has them, and posts outcome updates as formatted text; new work items join the tag, area or parent you chose as the queue's scope and link to the work items they depend on; text travels in a file, not on the command line. |
 | Local | None | Keeps ticket records with the goal in Crucible. |
 
+On delivery, Crucible ticks only acceptance checklists that it wrote itself. Checkboxes in your own issues and work items stay as they are, and the delivery comment records the review results instead.
+
 The dashboard links to issues and work items from retained bindings. Delivery normally updates a local Git branch. Remote source publication needs separate authorization. See [tracker settings](REFERENCE.md#tickets-and-intake-route).

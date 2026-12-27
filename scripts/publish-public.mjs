@@ -12,6 +12,7 @@ import {defaultStateDirectory} from '../src/platform/state-home.ts';
 import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '../src/platform/upstream-pins.ts';
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 import {passedRun} from '../.github/scripts/reuse-passed-ci.mjs';
+import {comparisonProblem, comparisonRecord, planningPrompt} from './compare-plans.ts';
 import {requestFile, requestPrefix, requestWorkflow} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
@@ -327,6 +328,10 @@ function publish(settings, scratch, report) {
   if (typeof version !== 'string' || releaseVersion(version)?.core !== version) {
     throw Error('The exported package.json must have a major.minor.patch version.');
   }
+
+  const comparedFile = path => tracked.some(entry => entry.path === path) ? source(['show', commit + ':' + path]) : undefined;
+  const uncompared = comparisonProblem(comparedFile(planningPrompt), comparedFile(comparisonRecord));
+  if (uncompared) throw Error(uncompared);
 
   const publicRoot = realpathSync(resolve(settings.public));
   if (within(sourceRoot, publicRoot) || within(publicRoot, sourceRoot)) throw Error('Select a separate public clone.');

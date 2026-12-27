@@ -42,7 +42,7 @@ test('planning a started ticket again keeps the size it was estimated at',()=>{
 const at=(day:number,time='00:00')=>`2026-12-${String(day).padStart(2,'0')}T${time}:00.000Z`;
 /** One recorded run of ticket "a", with what a test changes. */
 const row=(extra:Partial<UsageRow>={}):UsageRow=>({day:'2026-12-10',project:'p',goal:'g',ticket:'a',role:'developer',model:'one',provider:'claude',effort:'high',activity:'Implementation',invocation:'run',round:0,
-  startedAt:at(10,'01:00'),finishedAt:at(10,'01:10'),workedMs:undefined,resumedAt:undefined,interrupted:undefined,parallel:undefined,unpriced:false,tokens:200,usd:1,input:100,cached:60,writes:20,output:20,
+  startedAt:at(10,'01:00'),finishedAt:at(10,'01:10'),workedMs:undefined,resumedAt:undefined,version:undefined,commandMs:undefined,interrupted:undefined,parallel:undefined,unpriced:false,tokens:200,usd:1,input:100,cached:60,writes:20,output:20,
   reads:undefined,usageStatus:'complete',costStatus:'complete',running:false,...extra});
 /** A goal with ticket "a", with what a test changes on the ticket. */
 const goal=(extra:Record<string,unknown>={},id='g')=>({id,project:'p',title:'Goal '+id,outcomes:[{key:'a',title:'Ticket',state:'delivered',step:'Delivered',rounds:0,plannedSize:'M',repairs:[],

@@ -493,6 +493,8 @@ test('goal facts read the planning policy and ticket labels from the same retain
   writeFileSync(join(ciDir,'ci-evidence.json'),JSON.stringify(receipt));
   const delivered=await read();
   assert.deepEqual([delivered.state,delivered.pipeline.find(step=>step.name==='Merged')?.state],['delivered','done']);
+  const asked={...admitted,plan:[{...admitted.plan[0]!,acceptance:['One total','Two decimals','Deliver to main'],factoryObligations:[2],ticket:{title:'Export',body:'Write a report.'}}]} as unknown as typeof admitted;
+  assert.deepEqual(goalView(await data.goalFacts(store,asked,'testbed'),NOW).outcomes[0]!.demand,{criteria:2,acceptance:21,ticketText:15},'what the plan asks for, without the line that Crucible added');
   const pending=lifecycle('Waiting for CI',1,{candidate,base,directory:ciDir,at:at(3),ci:{name:check.name}});
   await t.test('recovers the terminal receipt within a partial lifecycle window',async()=>{
     report([pending,merge]);
