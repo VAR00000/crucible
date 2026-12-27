@@ -51,19 +51,19 @@ Crucible also supports phone notifications, issue trackers and checks against re
 
 When Crucible reports a ticket as delivered, is the result right? Two large test runs with real AI agents examine this. The results were graded with checks that Crucible had not seen.
 
-<p><a href="docs/HARD-PROJECTS.md"><picture>
+<p><a href="docs/test-runs/HARD-PROJECTS.md"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-hard-phone.svg">
   <img src="docs/images/readme/test-run-hard.svg" alt="Three hard projects: 9 of 9 runs passed every hidden check. Read the report.">
 </picture></a></p>
 
-**[Three hard projects](docs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
+**[Three hard projects](docs/test-runs/HARD-PROJECTS.md)** shows the finished programs, how each run went, and the five bugs that longer testing found afterwards.
 
-<p><a href="docs/TEN-DAYS.md"><picture>
+<p><a href="docs/test-runs/TEN-DAYS.md"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/readme/test-run-days-phone.svg">
   <img src="docs/images/readme/test-run-days.svg" alt="Ten days of real use: 87 of 91 everyday requests delivered and right. Read the report.">
 </picture></a></p>
 
-**[Ten days of real use](docs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
+**[Ten days of real use](docs/test-runs/TEN-DAYS.md)** compares Azure DevOps with GitHub, checks the Usage report token by token, and describes the 20 problems it found in Crucible.
 
 ## Static checks and invariants
 

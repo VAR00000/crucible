@@ -1,12 +1,12 @@
 # Tested on three hard projects
 
-[Back to README](../README.md#test-runs)
+[Back to README](../../README.md#test-runs)
 
 When Crucible says "Delivered" on something really hard, is it true? To find out, it builds three difficult projects, each three times from the same start. Then its results are graded with checks that it never saw.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/nine-runs-phone.svg">
-  <img src="images/hard-projects/nine-runs.svg" alt="Three dials, one per project, each with three rings, one per run. A ring has a piece for every area of the request, lit when all hidden checks in it passed.">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/nine-runs-phone.svg">
+  <img src="../images/hard-projects/nine-runs.svg" alt="Three dials, one per project, each with three rings, one per run. A ring has a piece for every area of the request, lit when all hidden checks in it passed.">
 </picture></p>
 
 **The result:** in all nine runs, every hidden check passed, both when Crucible first said "Delivered" and at the end. All 102 tickets were delivered, and all 114 areas were right. That is not the same as perfect. Longer searches afterwards found five bugs in the spreadsheets, and in four of the nine runs a reminder to look helped to find a problem. [What went wrong](#what-went-wrong) has the details.
@@ -47,13 +47,13 @@ Acorn's own 13,841 tests had to keep passing, unchanged, and the owner set limit
 **The change request.** Also report which parts an edit replaced. That is `doc.changed` above.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-acorn-phone.svg">
-  <img src="images/hard-projects/every-check-acorn.svg" alt="A disc of dots, one for each hidden check of the first Acorn run, with the number of checks per part of the request">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/every-check-acorn-phone.svg">
+  <img src="../images/hard-projects/every-check-acorn.svg" alt="A disc of dots, one for each hidden check of the first Acorn run, with the number of checks per part of the request">
 </picture></p>
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/edit-cost-phone.svg">
-  <img src="images/hard-projects/edit-cost.svg" alt="What one edit costs as a share of reading the whole file again, next to the owner's limits">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/edit-cost-phone.svg">
+  <img src="../images/hard-projects/edit-cost.svg" alt="What one edit costs as a share of reading the whole file again, next to the owner's limits">
 </picture></p>
 
 How much an edit costs depends on the file. With line numbers on, a slow one can cost 42%.
@@ -61,22 +61,22 @@ How much an edit costs depends on the file. With line numbers on, a slow one can
 This is how the first run went, minute by minute:
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/one-run-phone.svg">
-  <img src="images/hard-projects/one-run.svg" alt="The first Acorn run as a timeline: the request, planning, building, review, the power cut, the change request and the three finished tickets">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/one-run-phone.svg">
+  <img src="../images/hard-projects/one-run.svg" alt="The first Acorn run as a timeline: the request, planning, building, review, the power cut, the change request and the three finished tickets">
 </picture></p>
 
 **The second run** came to the same result, all 4,171 checks right, but it took 12.5 hours instead of 2.6, almost three of them waiting for the usage limit. After the delivery, the superagent went on testing by itself. About 750,000 random edits showed no difference, but it found two rare bugs that neither the reviews nor our checks had caught: one edit call with 150,000 separate edits failed, and a replaced `parse` method was ignored. It had both fixed, the last ticket here:
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-acorn-2-phone.svg">
-  <img src="images/hard-projects/tickets-acorn-2.svg" alt="The 4 tickets of the second Acorn run on a time line of twelve and a half hours, with building, review, the one time that review sent work back, the power cut and two usage limits">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-acorn-2-phone.svg">
+  <img src="../images/hard-projects/tickets-acorn-2.svg" alt="The 4 tickets of the second Acorn run on a time line of twelve and a half hours, with building, review, the one time that review sent work back, the power cut and two usage limits">
 </picture></p>
 
 **The third run** cut the work into six smaller tickets. All 4,171 checks are right again, review sent nothing back, and neither of the two bugs that the second run found and fixed is in it.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-acorn-3-phone.svg">
-  <img src="images/hard-projects/tickets-acorn-3.svg" alt="The 6 tickets of the third Acorn run on a time line of almost eight and a half hours, with building, review, the power cut and two usage limits">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-acorn-3-phone.svg">
+  <img src="../images/hard-projects/tickets-acorn-3.svg" alt="The 6 tickets of the third Acorn run on a time line of almost eight and a half hours, with building, review, the power cut and two usage limits">
 </picture></p>
 
 A wider search with six times as many random edits found nothing wrong in any of the three runs.
@@ -96,8 +96,8 @@ After a power cut, the file must hold every answered commit completely, and one 
 This is the delivered database under fire. Eight connections move money between 20 accounts, and the program is killed in the middle of it, 100 times in a row. Every blue bar is what it had answered before that kill, and the green bar below it is how much of that the file held afterwards:
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/killed-phone.svg">
-  <img src="images/hard-projects/killed.svg" alt="100 pairs of bars, one per kill. The blue bar above the line shows the transfers answered before the kill, the green bar below it how many of those were in the file afterwards. Every pair is equally long. 43,364 transfers were answered, none was missing and no account held half a transfer.">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/killed-phone.svg">
+  <img src="../images/hard-projects/killed.svg" alt="100 pairs of bars, one per kill. The blue bar above the line shows the transfers answered before the kill, the green bar below it how many of those were in the file afterwards. Every pair is equally long. 43,364 transfers were answered, none was missing and no account held half a transfer.">
 </picture></p>
 
 **How it is graded.** Its answers to thousands of random queries are compared with those of SQLite, and it is killed while it writes.
@@ -105,22 +105,22 @@ This is the delivered database under fire. Eight connections move money between 
 **The change request.** Copy the database while others keep using it: `BACKUP TO 'copy.db'`.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-tarn-phone.svg">
-  <img src="images/hard-projects/every-check-tarn.svg" alt="A disc of dots, one for each hidden check of the first SQL database run, with the number of checks per part of the request">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/every-check-tarn-phone.svg">
+  <img src="../images/hard-projects/every-check-tarn.svg" alt="A disc of dots, one for each hidden check of the first SQL database run, with the number of checks per part of the request">
 </picture></p>
 
 The review of the whole request sent it back once. It had found a real bug before anything was called delivered. This is where the time of that run went:
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-phone.svg">
-  <img src="images/hard-projects/tickets-tarn.svg" alt="The 14 tickets of the first SQL database run on a time line of six and three quarter hours, with building, review, the one time that review sent work back, the power cut and the usage limit">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tarn-phone.svg">
+  <img src="../images/hard-projects/tickets-tarn.svg" alt="The 14 tickets of the first SQL database run on a time line of six and three quarter hours, with building, review, the one time that review sent work back, the power cut and the usage limit">
 </picture></p>
 
 **The second run** also ended with every check right, but it needed a push. The power cut hit one ticket in its first half second, and Crucible did not notice that this work was lost. The other tickets went on, but this one showed "working" for 41 minutes, until the superagent got its reminder to look. It cancelled the ticket and ordered it again, together with the seven that waited for it. The run cost about 1.6 times as much as the first one.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-2-phone.svg">
-  <img src="images/hard-projects/tickets-tarn-2.svg" alt="The 18 tickets of the second SQL database run on a time line of eleven and a half hours, with building, review, the three times that review sent work back, the power cut and two usage limits">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tarn-2-phone.svg">
+  <img src="../images/hard-projects/tickets-tarn-2.svg" alt="The 18 tickets of the second SQL database run on a time line of eleven and a half hours, with building, review, the three times that review sent work back, the power cut and two usage limits">
 </picture></p>
 
 Review sent back three tickets, each for a real fault. A longer search on the finished database, with 720 random databases compared with SQLite, 150 kills and 4,800 simulated crashes, found nothing wrong.
@@ -128,8 +128,8 @@ Review sent back three tickets, each for a real fault. A longer search on the fi
 **The third run** cut the work into 20 tickets and took the longest of the three: all 223 checks right after 12.1 hours. During the last ticket, the builder saw that sorting by hundreds of columns ignored the time limit and took up to 1.3 GB of memory, and called it fine. The superagent noticed that when it got a reminder to look, and had it repaired. After the delivery it compared about 28,000 statements with SQLite by itself, found small differences and had those fixed as well.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tarn-3-phone.svg">
-  <img src="images/hard-projects/tickets-tarn-3.svg" alt="The 20 tickets of the third SQL database run on a time line of twelve hours, with building, review, the six times that review sent work back, the power cut and a usage limit">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tarn-3-phone.svg">
+  <img src="../images/hard-projects/tickets-tarn-3.svg" alt="The 20 tickets of the third SQL database run on a time line of twelve hours, with building, review, the six times that review sent work back, the power cut and a usage limit">
 </picture></p>
 
 The same longer search as in the second run found nothing wrong in this database either.
@@ -141,10 +141,10 @@ Like a small Google Sheets: several people edit at once, also without a connecti
 **Why it is hard.** After any connection trouble, everyone must end up with the identical sheet, and with the one they meant. These are two real browsers with the delivered spreadsheet:
 
 <p><picture>
-  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="images/hard-projects/offline-edit-phone-still.webp">
-  <source media="(prefers-reduced-motion: reduce)" srcset="images/hard-projects/offline-edit-still.webp">
-  <source media="(max-width: 600px)" srcset="images/hard-projects/offline-edit-phone.webp">
-  <img src="images/hard-projects/offline-edit.webp" alt="Two browser windows with the same sheet of trip costs. Ada goes offline and changes cell B5 to 60. Ben, still online, inserts two rows above it. When Ada is back online, both windows show the 60 in B7 and the same total, 1435.">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="../images/hard-projects/offline-edit-phone-still.webp">
+  <source media="(prefers-reduced-motion: reduce)" srcset="../images/hard-projects/offline-edit-still.webp">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/offline-edit-phone.webp">
+  <img src="../images/hard-projects/offline-edit.webp" alt="Two browser windows with the same sheet of trip costs. Ada goes offline and changes cell B5 to 60. Ben, still online, inserts two rows above it. When Ada is back online, both windows show the 60 in B7 and the same total, 1435.">
 </picture></p>
 
 Undo takes back your own last action and never someone else's. A view-only user must not get a change through, not even with a manipulated client.
@@ -154,8 +154,8 @@ Undo takes back your own last action and never someone else's. A view-only user 
 **The change request.** Locked ranges that only an owner can change, also against edits made offline before the lock existed.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/every-check-tally-phone.svg">
-  <img src="images/hard-projects/every-check-tally.svg" alt="A disc of dots, one for each hidden check of the first spreadsheet run, with the number of checks per part of the request">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/every-check-tally-phone.svg">
+  <img src="../images/hard-projects/every-check-tally.svg" alt="A disc of dots, one for each hidden check of the first spreadsheet run, with the number of checks per part of the request">
 </picture></p>
 
 All checks pass, and still one bug was left. A search with nine times as many random sessions found it: in 5 of 180, the range of a formula was one row too large after undo and redo. The reviewer had noticed it in a round that it sent back, but its note got lost.
@@ -163,22 +163,22 @@ All checks pass, and still one bug was left. A search with nine times as many ra
 This is where the time of that run went:
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tally-phone.svg">
-  <img src="images/hard-projects/tickets-tally.svg" alt="The 12 tickets of the first spreadsheet run on a time line of six and a half hours, with building, review, the six times that review sent a ticket back, the power cut and the usage limit">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tally-phone.svg">
+  <img src="../images/hard-projects/tickets-tally.svg" alt="The 12 tickets of the first spreadsheet run on a time line of six and a half hours, with building, review, the six times that review sent a ticket back, the power cut and the usage limit">
 </picture></p>
 
 **The second run** cut the work into other tickets and came to the same result: all 378 checks right. The bug of the first run is not in it. Three small ones are, which our checks do not look for: `MOD` is wrong for a 15-digit number with a small divisor, `VLOOKUP` and `MATCH` do not treat an empty key as 0, and very small or very large numbers turn into text differently from Excel. The reviewer had noted all three.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tally-2-phone.svg">
-  <img src="images/hard-projects/tickets-tally-2.svg" alt="The 12 tickets of the second spreadsheet run on a time line of six and a quarter hours, with building, review, the seven times that review sent work back, the power cut and a usage limit of two and a half hours">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tally-2-phone.svg">
+  <img src="../images/hard-projects/tickets-tally-2.svg" alt="The 12 tickets of the second spreadsheet run on a time line of six and a quarter hours, with building, review, the seven times that review sent work back, the power cut and a usage limit of two and a half hours">
 </picture></p>
 
 **The third run** passed all 378 checks too, and none of them needed a correction. But the longer search found the rare redo bug of the first run again. The request asks for a correct redo, so this is a real miss. Here too, the reviewer had noted the problem, five hours before the delivery, and the note did not reach the builder of undo and redo.
 
 <p><picture>
-  <source media="(max-width: 600px)" srcset="images/hard-projects/tickets-tally-3-phone.svg">
-  <img src="images/hard-projects/tickets-tally-3.svg" alt="The 13 tickets of the third spreadsheet run on a time line of almost seven hours, with building, review, the five times that review sent work back, the power cut and a usage limit of about an hour and a half">
+  <source media="(max-width: 600px)" srcset="../images/hard-projects/tickets-tally-3-phone.svg">
+  <img src="../images/hard-projects/tickets-tally-3.svg" alt="The 13 tickets of the third spreadsheet run on a time line of almost seven hours, with building, review, the five times that review sent work back, the power cut and a usage limit of about an hour and a half">
 </picture></p>
 
 ## All nine runs
