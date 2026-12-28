@@ -1,14 +1,9 @@
 /**
- * The opening (#1234): lights run down along the threads, into the crucible and out of it again, while a cold start loads. It is the approved
- * motion as it was drawn, seed included, so change a number here only together with that design. It shows no progress. It ends when the page is
- * ready, on a tap or on Escape, whichever comes first, and nothing waits for it.
+ * The loading screen (#1234): while the page waits for its data, lights run down along the threads, into the crucible and out of it again, over
+ * the word Loading. It is the approved motion as it was drawn, seed included, so change a number here only together with that design. It shows no
+ * progress and nothing waits for it. The style sheet shows it as long as <html> says that the page loads; this file only draws.
  */
-const root = document.documentElement, cover = document.getElementById('opening');
 const FADE = 950, INTERVAL = 30; // ms: the fade in dashboard.css and a little more; the least time between two pictures
-let release;
-
-/** Fades the opening out and lets go of everything it holds. Safe to call at any time. */
-export function closeOpening() {release?.();}
 
 function shine(pen, x, y, r, colour, power) {
   const light = pen.createRadialGradient(x,y,0,x,y,r);
@@ -105,36 +100,33 @@ function loom(silk, bloom) {
   };
 }
 
-/** Takes the opening away at once. */
-function drop() {root.classList.remove('show-opening');cover.remove();}
-
-function open() {
+let stop;
+/** Draws the loading screen until `stopLoading`. */
+export function startLoading() {
+  stop?.(0);
+  const canvases = ['.boot-silk','.boot-bloom'].map(name=>document.querySelector('#boot '+name));
   const calm = matchMedia('(prefers-reduced-motion: reduce)'), ended = new AbortController(), started = performance.now();
-  const canvases = [cover.querySelector('.opening-silk'),cover.querySelector('.opening-bloom')], picture = loom(...canvases);
-  let frameId = 0, painted = -Infinity;
+  let picture, frameId = 0, painted = -Infinity;
   const paint = now => {picture.paint(calm.matches ? 0 : Math.max(0,now-started)/1000);painted = now;};
   const frame = now => {
-    if (now-painted>INTERVAL) paint(now);
+    // Over a load that failed the picture stands still: the page may stay like that for hours.
+    if (now-painted>INTERVAL && !document.documentElement.classList.contains('boot-failed')) paint(now);
     frameId = calm.matches ? 0 : requestAnimationFrame(frame);
   };
-  const turn = () => {picture.fit();paint(performance.now());};
-  release = () => {
-    release = undefined;
-    ended.abort();root.classList.remove('show-opening');
-    setTimeout(()=>{
-      cancelAnimationFrame(frameId);cover.remove();
-      for (const canvas of canvases) canvas.width = canvas.height = 0; // phones hold on to the memory of a canvas for long
-    },calm.matches?0:FADE);
+  const turn = () => {picture ??= loom(...canvases);picture.fit();paint(performance.now());};
+  const clear = () => {
+    ended.abort();cancelAnimationFrame(frameId);stop = undefined;
+    for (const canvas of canvases) canvas.width = canvas.height = 0; // phones hold on to the memory of a canvas for long
   };
+  let fading;
+  stop = wait => {clearTimeout(fading);if (wait && !calm.matches) fading = setTimeout(clear,wait);else clear();};
   addEventListener('resize',turn,{signal:ended.signal});
   calm.addEventListener('change',()=>{cancelAnimationFrame(frameId);frame(performance.now()+INTERVAL);},{signal:ended.signal});
-  cover.addEventListener('click',closeOpening,{signal:ended.signal});
-  // First in line, so that Escape closes the opening and nothing below it.
-  addEventListener('keydown',event=>{if (event.key==='Escape') {event.stopImmediatePropagation();closeOpening();}},{capture:true,signal:ended.signal});
-  turn();
+  // A picture that can't be drawn, as on a phone that is out of canvas memory, must not keep the dashboard from loading.
+  try {turn();} catch (error) {console.warn('The loading screen could not be drawn.',error);clear();return;}
   frameId = calm.matches ? 0 : requestAnimationFrame(frame);
 }
+/** The page is there: the picture goes on while it fades, then lets go of everything it holds. */
+export function stopLoading() {stop?.(FADE);}
 
-if (!root.classList.contains('show-opening')) drop();
-// A picture that can't be drawn, as on a phone that is out of canvas memory, must not keep the dashboard from loading.
-else try {open();} catch (error) {release = undefined;drop();console.warn('The opening could not be drawn.',error);}
+if (document.documentElement.classList.contains('booting')) startLoading();

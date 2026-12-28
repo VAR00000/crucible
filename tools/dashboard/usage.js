@@ -75,10 +75,10 @@ function tips(root, h) {
 
 /** The page draws what the server calculated for its address. Every choice changes the address and asks again. */
 export function usagePage(root, {h,query,openUsage,loadUsage}) {
-  const portrait = matchMedia('(max-width: 1023px) and (orientation: portrait)'), small = matchMedia('(max-width: 1023px)'), disposed = new AbortController();
+  const phone = matchMedia('(max-width: 1023px)'), small = matchMedia('(max-width: 700px)'), disposed = new AbortController();
   let view, report, problem = '', reading, address, limit, showFilters = false, table, choice = {}, filters = {}, color;
   // A row is a card of its own on an upright phone, so fewer of them come at once.
-  const page = () => portrait.matches?12:50;
+  const page = () => phone.matches?12:50;
   const tip = tips(root,h);
 
   // The address holds every choice, so a reload, a link and the way back from a ticket keep it. An unknown value reads as the default, as on the server.
@@ -129,7 +129,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       report = next;problem = '';
     } catch {
       if (mine!==reading||disposed.signal.aborted) return;
-      problem = report?'Usage could not be read again. These are the figures from before. Try Refresh.':'Usage history is unavailable. Try Refresh.';
+      problem = report?'Usage could not be read again. These are the figures from before. It is read again every few seconds.':'Usage history is unavailable. It is read again every few seconds.';
     }
     reading = undefined;
     draw();
@@ -206,7 +206,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       return select(fields[key],[['',all],...list,...value&&!list.some(([id])=>id===value)?[[value,nameOf(key,value)]]:[]],value,next=>choose({[key]:next}));
     };
     // An upright phone has room for the period and Export; the rest waits behind Filters.
-    const upright = portrait.matches;
+    const upright = phone.matches;
     const refresh = () => button([icon('refresh')],()=>void load(true),{focus:'refresh','aria-label':'Refresh',title:'Refresh'});
     const compare = () => choice.period==='All time'?null:h('label',{class:'ur-switch'},h('input',{type:'checkbox',checked:choice.compare==='1','data-focus':'compare',onchange:event=>change({compare:event.currentTarget.checked?'1':'0'})}),'Compare previous period');
     place(h('div',{class:'usage-report','aria-busy':String(!!reading||!report&&!problem)},
@@ -301,7 +301,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       read.replaceChildren(h('span',null,index===undefined?said(data):name(index)+(data.running&&index===data.count-1?', so far':'')+' · '+said(data.shares[index])));
       amounts.forEach((amount,at)=>{amount.textContent = tokens(index===undefined?keys[at].value:keys[at].values[index]);});
     };
-    const chart = timeline(data,{format:tokens,compact:portrait.matches,wide:!small.matches,area:choice.bars!=='1',label:key=>names[key],color:key=>shades[key],choose:()=>{},zoom,inspect:show,name:'Cached tokens over time'});
+    const chart = timeline(data,{format:tokens,compact:small.matches,wide:!phone.matches,area:choice.bars!=='1',label:key=>names[key],color:key=>shades[key],choose:()=>{},zoom,inspect:show,name:'Cached tokens over time'});
     show();
     return h('section',{class:'ur-panel ur-cache','aria-label':'Cached tokens'},h('div',{class:'ur-head'},h('div',null,h('h2',null,'Cached tokens'),
       h('small',null,'What agents read again from the cache costs a fraction of new input'))),
@@ -342,7 +342,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     return panel(['Usage flow','Select a stream to look at that work alone'],pickMetric(),chart?box('scroll ur-flow',chart):blank('No matching usage in this period.'));
   }
   function totals(data,shown) {
-    if (!portrait.matches) return [cards(data.cards,shown),box('pair',trend(data.trend),split(data.ring))];
+    if (!phone.matches) return [cards(data.cards,shown),box('pair',trend(data.trend),split(data.ring))];
     const list = figures(data.cards,shown);
     return [consumption(data.trend,list),deliveries(list,!!data.cards.prior),split(data.ring)];
   }
@@ -449,7 +449,10 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     'Your superagent chat is your own session and not in this report. Neither are the short calls with which Crucible brings its messages to that chat, about 25,000 mostly cached tokens each.',
     'Your providers do not tell Crucible how much of a subscription limit is left, so it is not shown.'].map(line=>h('li',null,line))));
 
-  for (const media of [portrait,small]) media.addEventListener('change',()=>draw(),{signal:disposed.signal});
+  for (const width of [phone,small]) width.addEventListener('change',()=>draw(),{signal:disposed.signal});
+  // The figures come back by themselves with the connection.
+  const again = setInterval(()=>{if (problem&&!reading&&!document.hidden) void load();},5_000);
+  disposed.signal.addEventListener('abort',()=>clearInterval(again));
   // An open list would close under the owner's finger when the page is drawn again. It keeps the focus after a choice, so the focus does not tell.
   let choosing = 0;
   for (const event of ['pointerdown','keydown']) root.addEventListener(event,({target})=>{if (target.closest('select')) choosing = Date.now();},{signal:disposed.signal});
@@ -474,7 +477,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
 
 /** The Usage tab of an open ticket: what it used, and what happened when. It stays one element, so a new snapshot closes nothing. */
 export function ticketUsage({h,loadUsage}) {
-  const root = h('div',{class:'ur-ticket'}), tip = tips(root,h), open = new Set(), portrait = matchMedia('(max-width: 1023px) and (orientation: portrait)');
+  const root = h('div',{class:'ur-ticket'}), tip = tips(root,h), open = new Set(), small = matchMedia('(max-width: 700px)');
   let shown = '', loaded, at = 0, abort, latest, reading = false, failed = false;
   const stat = (name,value) => h('div',null,h('span',null,name),h('b',null,value));
   // The other tabs of the panel tell local time, so this one does too. A day alone is a UTC day.
@@ -491,7 +494,7 @@ export function ticketUsage({h,loadUsage}) {
       stat('Shared by the goal',least(tokens(shared.tokens),shared.partial.tokens)),stat('Est. cost without shared work',least(money(direct.usd),direct.partial.usd)),
       ...(times?[stat('Elapsed',time(times.elapsed)),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Its commands',time(times.commands)),stat('Tests',time(times.tests)),stat('Other waiting',time(times.waiting)),stat('Waiting for you',time(times.owner)),
         stat('Most agents at once',String(times.peak??UNKNOWN))]:[stat('Agent time',least(time(direct.minutes),direct.partial.minutes))])),
-    ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,compact:portrait.matches})]:[]),
+    ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,compact:small.matches})]:[]),
     h('ol',{class:'ur-events'},events.map(event=>event.kind==='run'?run(event):h('li',null,h('time',{dateTime:event.at},stamp(event.at)),h('div',null,h('b',null,event.name),h('small',null,time(length(event))+(event.failed?' · failed':'')))))),
     ...(events.length?[]:[h('p',{class:'ur-blank'},'No usage recorded for this ticket.')]),tip);
     if (focused) root.querySelector(`[data-run="${CSS.escape(focused)}"] summary`)?.focus({preventScroll:true});
@@ -525,7 +528,7 @@ export function ticketUsage({h,loadUsage}) {
   const due = () => !reading&&Date.now()-at>60_000&&(latest.goal.active||failed);
   // A page that nothing draws again still reads: the clock asks, as long as the tab is on the screen.
   setInterval(()=>{if (latest&&root.getClientRects().length&&due()) void load();},5_000);
-  portrait.addEventListener('change',()=>{if (loaded) draw();});
+  small.addEventListener('change',()=>{if (loaded) draw();});
   return {
     element:root,
     show(goal,outcome) {

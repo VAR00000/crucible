@@ -1027,7 +1027,7 @@ test('desktop lists Re-check without run controls, and reconnects at startup',as
     const release = await held(page);
     await signIn(page);
     await boot.waitFor();
-    assert.equal(await page.locator('#boot-status').innerText(),'Loading…');
+    assert.equal(await page.locator('#boot-status').innerText(),'Loading');
     release();
     await boot.waitFor({state:'hidden'});
     await page.unroute('**/api/dashboard');

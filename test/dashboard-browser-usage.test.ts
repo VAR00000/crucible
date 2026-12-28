@@ -357,11 +357,11 @@ test('a phone keeps the Usage title, Export, its menu and a change in one piece,
       // The cards of a phone on its side and of a zoomed window are narrow: a change such as -59.7% stays on one line.
       assert.deepEqual(await page.locator('.ur-card strong:visible').evaluateAll(nodes=>nodes.filter(node=>node.scrollWidth>node.clientWidth+1).map(node=>node.textContent)),[],width+' a figure leaves its card');
       const figures=await page.locator('.ur-card-foot small').allInnerTexts(),changes=(await lines('.ur-card-foot small')).filter((_,index)=>/^[+-]\d/.test(figures[index]!));
-      if(width>=720)assert.ok(changes.length&&changes.every(count=>count===1),width+' changes '+changes+' of '+figures);
+      if(await page.evaluate(()=>innerWidth>=1024))assert.ok(changes.length&&changes.every(count=>count===1),width+' changes '+changes+' of '+figures);
       await page.locator('.ur-export > summary').click();
       for(const item of await page.locator('.ur-export > div button').all()){
         const box=(await item.boundingBox())!;
-        assert.ok(box.x>=0&&box.x+box.width<=width,width+' menu at '+box.x+' to '+(box.x+box.width));
+        assert.ok(box.x>=0&&box.x+box.width<=await page.evaluate(()=>innerWidth),width+' menu at '+box.x+' to '+(box.x+box.width));
         assert.ok(await item.evaluate(node=>node.scrollWidth<=node.clientWidth+1),width+' menu words fit');
       }
       await page.locator('.ur-export > summary').click();

@@ -41,6 +41,8 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   'superagent heartbeat':{permission:'identity',does:'Marks the identity alive.',skill:watchers},
   'superagent note':{permission:'note',does:'Adds a note to the identity\'s action log.',skill:watchers},
   // Listening.
+  'superagent council':{permission:'identity',does:'Runs an experimental Council from this identity’s connected Claude Code chat. `on` or `off`: whether this installation has Council and its message cards. Without a value: the setting.',
+    effects:'Shares only the agreed discussion with guests. Guest turns consume provider usage. Ending Council leaves the chat and factory work open. `on` and `off` apply to the whole installation: they need owner authority for all projects, never run in an automatic wake, and change only when the owner asks.',skill:'crucible-superagent/references/council.md'},
   'superagent connect':{permission:'watch',does:'Connects this chat, so Crucible messages it.',effects:'Replaces the identity\'s earlier connected chat, and names its Herdr tab after its scope. A chat that already is another identity needs `--confirm <name>` to be this one as well.',skill:holds},
   'superagent reopen':{permission:'watch',does:'`on` or `off`: whether Crucible opens all superagent chats again when the owner opens Herdr after a restart. Without a value: the setting.',
     effects:'Applies to every superagent on this installation, so change it only when the owner asks.',skill:watchers},

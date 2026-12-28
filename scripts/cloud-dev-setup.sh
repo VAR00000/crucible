@@ -75,8 +75,9 @@ fi
 cd "$repo"
 say "installing npm dependencies"
 npm ci --no-audit --no-fund
-say "installing Playwright Chromium"
-npx --no-install playwright-core install chromium
+say "installing Playwright Chromium and WebKit"
+npx --no-install playwright-core install chromium webkit
+npx --no-install playwright-core install-deps webkit || say "WebKit needs system packages: npx playwright-core install-deps webkit"
 say "fetching the Temporal CLI test fixture"
 npm run update -- temporal-cli
 

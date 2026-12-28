@@ -73,6 +73,59 @@ Narrowing releases the identity's claims outside the new scope so another identi
 
 `start` is granted per project and stays inside the scope: a per-project superagent can hold it only for its own project. Owner authority is separate from the scope. The scope decides which events reach a superagent, and owner authority decides what it may do, for named projects or for all of them.
 
+## Experimental Council
+
+Council lets Codex and Copilot join a discussion in your superagent chat. It is experimental and off until you turn it on:
+
+```text
+crucible superagent council on
+```
+
+A superagent with owner authority for all projects can also turn it on when you ask. This changes the whole installation and adds the message cards to Claude Code. In a chat that is already open, type `/reload-plugins` to load them. `crucible superagent council off` turns Council off and removes the cards. You can still end an open Council after that.
+
+Start your superagent chat with `claude --verbose`, in Herdr or in another terminal. Then say “Invite Codex and Copilot to review this design.” Only Claude Code can host this experiment. If Crucible cannot verify that you started this session with `--verbose`, it stops before inviting anyone. Restart the same foreground session using the session ID it gives you and keep your existing launch options and restrictions. Attaching to a running background session will not change its flags.
+
+Check the proposed brief, guests and models before choosing a mode. Codex uses OpenAI’s `gpt-6.2-sol` and Copilot uses Google’s `gemini-4-hydrogen`. If your plan excludes a model, the turn pauses. Council never requests a replacement. The guests receive the shared brief and permitted discussion. Keep private details out of that text. Each guest turn uses its provider's sign-in and consumes usage. Crucible gives the guest a fresh profile without your personal instructions, extensions or MCP servers. Inviting Copilot leaves your experimental mode setting alone. If no Copilot account is selected, Council asks the GitHub CLI for the active github.com token and passes it only to the Copilot turn.
+
+Both guests inherit the chat’s HTTP and HTTPS proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) and certificate paths (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `CODEX_PROXY_CERT`). A proxy URL with embedded credentials makes them available to the guest CLI. Keep proxy credentials out of the brief.
+
+On Windows, Codex guests can run without Developer Mode. If Windows denies a symbolic link, Council copies only the sign-in into the temporary profile. At turn exit it saves a renewed sign-in only if your original is unchanged. Your own sign-in or sign-out takes priority. A hard stop before cleanup can require signing in again.
+
+| Choose | What happens |
+| --- | --- |
+| Round robin | Claude answers first, then each guest sees earlier replies and answers once in invitation order. |
+| Independent | Each participant answers without seeing the others' answers to this question. The answers appear together. |
+| Debate | Participants respond in order for the number of rounds you choose, from one to eight. |
+| Independent then Debate | Everyone commits an opinion independently. After the reveal, they debate for the number of rounds you chose. |
+
+Ask “Codex, why?” for a single reply visible to the group, or “Debate those answers for two rounds” after a reveal. Say **“End the Council”** to keep your chat open and dismiss the guests. If Claude is busy, interrupt the turn first. Never use `/exit` to dismiss guests.
+
+After pressing Esc during a guest turn, ask Claude for Council status. If the turn stopped, you can retry it, skip it or end the Council immediately. A guest that is still answering keeps its turn. After a crash, the next Council command checks for abandoned profiles in this Crucible state, even in a resumed chat.
+
+If a guest fails, Claude tells you what Council could verify. Install a missing CLI or sign in before retrying. You can also skip the turn or end the discussion. Once a Council reaches its turn or history limit, only skip and end are available for the paused turn.
+
+Guest replies can contain `[credential redacted]` in place of text that resembles a secret, including some long names. The rest of the answer stays visible. Only the redacted version enters the discussion.
+
+### Message cards
+
+From the invitation until the end of the Council, each message is a card with a name and a color: You, Claude, Codex or Copilot. The Council commands and their codes are hidden. If Claude changes your words before sharing them with the guests, the shared text is shown too. A guest's words are shown unchanged. A pause, a skipped turn and a failed command stay visible with their reason.
+
+The cards are a [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/overview). A mod runs inside Claude Code with your permissions. This one only reads the conversation and draws it. It runs no command and opens no file. To see the original commands, disable `crucible-council-view` in `/plugin`, or turn Council off after it ends.
+
+### Limits
+
+- Council needs a connected Claude Code superagent chat started with `--verbose`. Codex and Copilot can only be guests.
+- The cards need Claude Code 2.1.287 or later, in a terminal or in Herdr. In an older version, or where mods are turned off, Council works and shows its plain commands.
+- The cards are not drawn in the Claude apps, on the web, or on a phone connected to the chat. You see the plain commands there.
+- The first lines of a Council can still show Claude loading its instructions.
+- After Claude Code compacts a long chat, older messages of a Council can lose their card. Nothing is lost from the discussion.
+- The guests see only the brief and the Council discussion. They cannot read your project, use tools or do work.
+- One Council runs in a chat at a time. A guest has two minutes for each answer, and one Council allows 40 guest turns. An answer can have at most 8,192 bytes.
+- Each guest answer counts against that provider's plan. The guest models are fixed.
+- Council has been used with a signed-in Codex on Linux, also in a Herdr terminal. A signed-in Copilot, and Council in a chat on Windows, have not been tried yet.
+
+If a sequential reply is hidden, rewritten or delayed until the entire round finishes, stop the experiment. [Commands](REFERENCE.md#experimental-council)
+
 ## How events reach it
 
 Crucible's dashboard watches every goal every few seconds and puts each change into a durable queue. A superagent receives that queue in one of three ways:

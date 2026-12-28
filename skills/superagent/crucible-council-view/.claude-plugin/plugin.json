@@ -1,0 +1,7 @@
+{
+  "name": "crucible-council-view",
+  "version": "0.1.0",
+  "description": "Experimental. Draws a Crucible Council in the terminal as one labelled card per speaker.",
+  "author": {"name": "Crucible"},
+  "license": "MIT"
+}

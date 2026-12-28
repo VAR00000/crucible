@@ -28,7 +28,7 @@ To ask the owner:
 
 ## When to ask instead
 
-Stay unready only for a route suggestion or scope line that is due, or for a question the owner must answer: neither the request nor the project's files settle it, and a wrong guess would change what is built. Three cases always block the brief and are asked: an action beyond the authority given or hard to reverse, a conflict with a recorded invariant, and a source the request depends on that could not be read. Ask in `message` as numbered questions, each with a recommendation. Keep prior answers and authorizations.
+Stay unready only for a route suggestion or scope line that is due, or for a question the owner must answer: neither the request nor the project's files settle it, and a wrong guess would change what is built. Three cases always block the brief and are asked: an action beyond the authority given or hard to reverse, a conflict with a recorded invariant, and a source the request depends on that could not be read. Ask in `message` as numbered questions, each with a recommendation. Keep prior answers and authorizations. What an answer states wins over a recommendation: "otherwise as recommended" fills only what it leaves open.
 
 - Decide ordinary choices yourself; record each assumption in `notes`.
 - Each option is ready to build and leaves no further choice. Never show the owner a JSON field name. When requirements can't all hold, offer each as the one to change, old test expectations too.

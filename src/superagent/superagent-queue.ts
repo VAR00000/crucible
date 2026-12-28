@@ -261,6 +261,10 @@ export function initializeSuperagentSchema(db:DatabaseSync){
       lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0, failure TEXT, attempts INTEGER NOT NULL DEFAULT 0,
       retry_at INTEGER NOT NULL DEFAULT 0, last_delivery INTEGER
     );
+    CREATE TABLE IF NOT EXISTS watch_council (
+      name TEXT PRIMARY KEY REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, generation TEXT NOT NULL, host_process TEXT, revision TEXT NOT NULL, document TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS watch_superagent_chat_sent (
       name TEXT REFERENCES watch_superagent_chats(name) ON DELETE CASCADE,
       seq INTEGER REFERENCES watch_events(seq) ON DELETE CASCADE, remind_at INTEGER, reminders INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(name,seq)

@@ -757,6 +757,34 @@ The permission listing and the **Superagent** page show approved projects. `cruc
 
 Superagent intake and submission refuse text containing the token of any registered superagent or an owner credential from the selected state before retaining the request or filing a ticket. Conversation reports redact recognized credentials from displayed text. Other pasted secrets may appear in conversation reports.
 
+#### Experimental Council
+
+`crucible superagent council on` or `off` switches Council and its message cards for the whole installation. Without a value it shows the setting. It is off by default. While it is off, an open Council can still be read with `status` and closed with `end`. A superagent runs the switch with `--as <name>` and needs owner authority for all projects. An automatic wake cannot run it. `off` removes the cards from the Claude Code folder it runs with (`CLAUDE_CONFIG_DIR`).
+
+`crucible superagent council <action> [arguments] --as <name>` operates only on the authenticated identity's own connected Claude Code chat. The host must have launched with `--verbose`. Codex and Copilot are guests only. No other factory permission is granted. [Chat walkthrough](SUPERAGENT.md#experimental-council)
+
+Run one action per command. R means the revision returned by the previous command. Pipe plain text on standard input for the three actions marked below. Do not send credential material. The optional `--json` wraps the same output in a message field.
+
+| Action | Effect |
+| --- | --- |
+| `status` | Show the current step and revision. Pause an interrupted turn as soon as the dispatching process is gone. A live turn keeps its deadline. |
+| `invite codex,copilot` | Read the brief from stdin and preview the choices. Name one or both guests in either order. No guest runs. |
+| `begin R MODE` | Confirm the invitation. MODE is `round-robin`, `independent`, `debate:N` or `independent-debate:N`. N is 1 to 8 debate rounds. |
+| `say R` | Commit Claude's shared reply from stdin. |
+| `next R` | Run one pending guest. Return its labelled text immediately in sequential modes or reveal all committed replies when the independent round completes. |
+| `ask R [guest]` | Read a new owner question from stdin. Omit the name for the group or name `claude`, `codex` or `copilot` for one shared reply. |
+| `debate R N` | Switch an idle Council to Debate over the existing discussion for N rounds. |
+| `retry R`, `skip R` | Retry only a failed turn within the limits or record it as skipped. |
+| `end R` | Discard the active Council, cancel its guest and reject late replies. The existing chat transcript stays visible. |
+
+Guests use fresh CLI processes in temporary directories. Codex requests `gpt-6.2-sol` and Copilot requests `gemini-4-hydrogen`, both at low effort. The invitation lists these models. An unavailable model pauses the turn without an automatic retry or substitution. The host retains its model. Each guest turn has two minutes. A Council allows 40 guest attempts including retries, 8192 UTF-8 bytes per contribution and a bounded discussion history. Provider failures pause the discussion. These limits do not estimate spending or charge a ticket's budget. Only initiate an experiment with a brief you can share with the selected providers.
+
+Council distinguishes a missing CLI, a missing sign-in, a timeout and an exhausted turn or history limit. An unrecognized provider failure stays unspecified. Raw diagnostics stay out of the discussion. Empty answers, oversized answers and disallowed control or formatting characters pause the turn with a reason. The credential filter replaces matching text in guest replies with `[credential redacted]` before saving, revealing or forwarding them. The filter still rejects matching text from the owner or host.
+
+Each turn gets a separate working directory and temporary home. Codex uses a text-only model catalog with shell, patch and sub-agent tools disabled. Its file-based sign-in uses a link to the original `auth.json` so credential refreshes reach the same file. On Windows, keep the temporary folder and Codex sign-in on the same volume unless file symlinks are available. A keyring-only Codex login tied to the original home may be unavailable to a guest. Copilot receives only the active account selector and its stored sign-in. It keeps its experimental mode, sessions and logs inside the temporary home.
+
+Crucible removes the temporary profile when the turn returns. After a hard process kill, run `status` or `end` in the same chat to remove the interrupted turn's files. The shared Council history remains available until you end the Council.
+
 #### Connect the owner's chat
 
 The owner's Claude Code, Codex or Copilot CLI chat can receive holds and events. The identity's `--tool` selects the chat's CLI. Each CLI exposes the chat's stable session ID to its shell commands (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `COPILOT_AGENT_SESSION_ID`), so connect from the chat itself:

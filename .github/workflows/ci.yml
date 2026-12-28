@@ -331,8 +331,8 @@ jobs:
         run: npm run update -- temporal-cli
       - name: Prepare Herdr Core
         run: npm run update -- herdr-core
-      - name: Prepare the Playwright browser
-        run: npx --no-install playwright-core install --with-deps chromium
+      - name: Prepare the Playwright browsers
+        run: npx --no-install playwright-core install --with-deps chromium webkit
       - name: Run full suite shard on Linux
         id: tests
         env:

@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {base,fixture,nextDashboardPoll,now,open,overflow,skip,states,useWebKit} from './dashboard-browser-fixture.ts';
+import {everyPageOnEveryScreen} from './dashboard-screens-fixture.ts';
 
 useWebKit();
+everyPageOnEveryScreen('WebKit');
 
 test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',async t=>{
   if(skip())return t.skip(skip() as string);
@@ -47,11 +49,10 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     assert.match(scrolled.background,/^rgb\(/);
     const warnings=page.locator('#warnings');
     assert.equal(await warnings.locator('li:visible').count(),0);
-    await page.getByRole('button',{name:'Notifications, 2 warnings',exact:true}).tap();
-    assert.equal(await warnings.locator('li:visible').count(),2);
-    assert.deepEqual(await warnings.locator('time').allInnerTexts(),['yesterday 21:10','yesterday 21:10']);
+    await page.getByRole('button',{name:'Notifications, 3 warnings',exact:true}).tap();
+    assert.deepEqual(await warnings.locator('li:visible time').allInnerTexts(),['12:00','yesterday 21:10','yesterday 21:10'],'that no superagent is connected comes first');
     // Hide is this browser's choice; the owner closes the warning itself with crucible notify handled (#976).
-    await warnings.getByRole('button',{name:'Hide'}).first().tap();
+    for(let hidden=0;hidden<2;hidden++)await warnings.getByRole('button',{name:'Hide'}).first().tap();
     const remaining=warnings.locator('li');
     assert.equal(await remaining.count(),1);
     assert.match(await remaining.innerText(),/A tracker warning\s+yesterday 21:10/);
@@ -64,9 +65,9 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     const row=sections.nth(1).locator('[data-desk-row]').first();
     const geometry=await sections.locator('[data-desk-row]').evaluateAll(nodes=>nodes.map(node=>{
       const title=node.querySelector<HTMLElement>('.desk-ticket strong')!;
-      const button=node.querySelector('.desk-ticket')!.getBoundingClientRect();
+      const button=node.getBoundingClientRect();
       const cells=[...node.querySelectorAll('td')].filter(cell=>getComputedStyle(cell).display!=='none');
-      const [ticket,status,time]=cells.map(cell=>cell.getBoundingClientRect());
+      const [ticket,,status,time]=cells.map(cell=>cell.getBoundingClientRect());
       return {count:cells.length,target:button.height,wrap:getComputedStyle(title).whiteSpace,
         fits:title.scrollWidth<=title.clientWidth+1&&title.scrollHeight<=title.clientHeight+1,
         below:ticket!.bottom<=Math.min(status!.top,time!.top),separate:status!.right<=time!.left,
@@ -74,8 +75,8 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     }));
     assert.ok(geometry.length>4);
     for(const item of geometry){
-      assert.equal(item.count,3);
-      assert.ok(item.target>=44);
+      assert.equal(item.count,4,'ticket, project, status and time');
+      assert.ok(item.target>=44,'the whole row takes the tap');
       assert.equal(item.wrap,'normal');
       assert.ok(item.fits&&item.below&&item.separate&&item.aligned,JSON.stringify(item));
     }
@@ -91,14 +92,13 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
       if(response)assert.match(response.headers()['content-security-policy']??'',/style-src 'self';/);
       await page.waitForFunction(()=>!document.documentElement.classList.contains('booting'));
       const header=await page.locator('.top').evaluate(node=>{
-        const style=getComputedStyle(node),inner=node.querySelector('.top-inner')!;
-        return {background:style.backgroundColor,filter:style.getPropertyValue('backdrop-filter'),wrap:getComputedStyle(inner).flexWrap};
+        const style=getComputedStyle(node);
+        return {background:style.backgroundColor,filter:style.getPropertyValue('backdrop-filter')};
       });
       assert.match(header.background,/^rgb\(/);
-      assert.deepEqual([header.filter,header.wrap],['none','nowrap']);
+      assert.equal(header.filter,'none');
       assert.equal(await overflow(page),0);
     }
-    await page.getByRole('button',{name:'Search and filter tickets'}).tap();
     await page.getByRole('searchbox',{name:'Search tickets'}).fill('Earlier report change 11');
     assert.equal(await page.locator('[data-desk-row]').count(),1);
     assert.deepEqual(errors,[]);

@@ -53,6 +53,8 @@ const actionWords={answer:['Answered a question','answer a question'],recheck:['
   escalate:['Passed an event on to you','pass an event on to you'],'notify escalate':['Passed an event on to you','pass an event on to you'],
   'mark warning handled':['Closed a warning','close a warning'],'notify handled':['Closed a warning','close a warning'],note:['Wrote a note','write a note'],
   connect:['Connected its chat','connect its chat'],reopen:['Chose whether chats reopen with Herdr','choose whether chats reopen with Herdr'],
+  council:['Moved a Council discussion on','move a Council discussion on'],'council on':['Turned Council on','turn Council on'],'council off':['Turned Council off','turn Council off'],
+  'council invite':['Invited guests to a Council','invite guests to a Council'],'council end':['Ended a Council','end a Council'],
   'add schedule':['Set a reminder','set a reminder'],'schedule add':['Set a reminder','set a reminder'],'remove schedule':['Removed a reminder','remove a reminder'],'schedule remove':['Removed a reminder','remove a reminder'],
   'schedule pause':['Paused a reminder','pause a reminder'],'schedule resume':['Resumed a reminder','resume a reminder'],
   permissions:['Changed what a superagent may do','change what a superagent may do'],scope:['Changed what a superagent listens to','change what a superagent listens to'],
@@ -61,7 +63,8 @@ const actionWords={answer:['Answered a question','answer a question'],recheck:['
   'project archive':['Archived a project','archive a project'],'project unarchive':['Brought a project back','bring a project back'],'project remove':['Removed a project','remove a project'],
   'act as owner':['Ran a command with your authority','run a command with your authority']};
 const actionTitle=({action,result})=>{
-  const [done,verb]=actionWords[action]??actionWords[action.replace(/^superagent /,'')]??[`Ran the command “${action}”`,`run the command “${action}”`];
+  const name=action.replace(/^superagent /,'');
+  const [done,verb]=actionWords[action]??actionWords[name]??(name.startsWith('council ')?actionWords.council:undefined)??[`Ran the command “${action}”`,`run the command “${action}”`];
   return result==='requested'?'Asked to '+verb:['refused','failed','already-claimed','already-handled'].includes(result)?'Tried to '+verb:done;
 };
 const resultWords={handled:'Done.',ok:'Done.',completed:'Done.',retried:'Done.',admitted:'Crucible took the work in.',submitted:'Sent to Crucible.',
@@ -378,11 +381,6 @@ function warningRow(h,{key,event,text,time,trouble,hide},now){
       hide?h('button',{type:'button',class:'desk-link',onclick:hide},'Hide'):null));
 }
 
-export function superagentWarnings(h,snapshot){
-  const rows=new Map((snapshot?.events??[]).map(row=>[row.event.id,row]));
-  return superagentWarningEvents(snapshot).map(event=>warningRow(h,{event,text:eventWarning(event,rows,new Map()),time:event.time}));
-}
-
 /** This page's warnings, with what another tab has hidden since. */
 function savedWarnings(mount){
   const mine=localWarnings.get(mount);
@@ -638,7 +636,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     about.name?h('p',null,h('a',{href:about.href},about.name),[about.project,event.ticket].filter(Boolean).map(text=>' · '+text).join('')):null,
     // The question says more than the fixed words of its event; an escalation's own reason stays, because it says why it came.
     about.asked&&event.kind==='needs-owner'?null:endingOf(event)&&/^Goal \S+\.$/.test(about.text)?null:h('p',null,about.text),
-    about.asked?h('p',{class:'superagent-asked'},about.asked):null,event.note?h('p',null,event.note):null,
+    about.asked?h('p',null,about.asked):null,event.note?h('p',null,event.note):null,
     data([['Detected',date(h,event.time)],
       ...(about.name||!(event.project||event.goal||event.ticket)?[]:[['Scope',[about.project,event.goal,event.ticket].filter(Boolean).join(' / ')]])]),
     more('event:'+event.id,data([['Event',h('code',null,event.id)],
@@ -803,7 +801,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     :h('section',{class:'superagent-section card'},h('h3',null,'Action log'),h('p',{class:'muted'},'No actions recorded.'));
   const decisionCard=selection.decision?h('section',{class:'card superagent-selected superagent-decision',id:'superagent-decision',tabindex:'-1',
     'aria-label':'Superagent decision','data-superagent-focus':'decision'},h('h3',null,'Superagent decision'),
-    selected?[actionDetails(selected),h('p',{class:'superagent-decision-links'},
+    selected?[actionDetails(selected),h('p',null,
       selected.event?h('a',{href:'/superagent?event='+encodeURIComponent(selected.event)},'Event '+selected.event):null,
       selected.event&&selected.goal?' · ':null,
       selected.goal?h('a',{href:'#detail='+encodeURIComponent(selected.goal)+(selected.outcome?'&ticket='+encodeURIComponent(selected.outcome):'')},'Goal '+selected.goal):null)]
@@ -829,7 +827,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
     kept('superagent-recent:'+row.id,{class:'superagent-open'},h('summary',null,h('div',{class:'desk-step-line'},h('strong',null,did),h('span',{class:'desk-step-time'},date(h,row.time))),
       h('p',{class:'muted'},[answered,about,row.superagent+(row.authority?' as owner':'')].filter(Boolean).join(' · '))),
     storyList(lines),
-    h('p',{class:'superagent-decision-links'},href&&about?[h('a',{href},'Open the work'),' · ']:null,h('a',{href:'/superagent?decision='+encodeURIComponent(decisionKey(row))},'Full record'))))),'No decisions yet.');
+    h('p',null,href&&about?[h('a',{href},'Open the work'),' · ']:null,h('a',{href:'/superagent?decision='+encodeURIComponent(decisionKey(row))},'Full record'))))),'No decisions yet.');
   const view=page.ownerDocument.defaultView,scrolled=view?.scrollY;
   page.replaceChildren(...[
     h('header',{class:'superagent-heading'},h('h2',{id:'superagent-title',tabindex:'-1'},'Superagent'),

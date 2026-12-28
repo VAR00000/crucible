@@ -128,7 +128,9 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
       `A ruling that is not an offered answer needs the owner: escalate it with crucible notify escalate ${id}${actor?' --as '+quote(actor.name):''} --reason "<the ruling and evidence>".`
     :asOwner
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command; it applies under the owner authority the owner delegated to you. '+
-      'What the owner typed about this ticket is their ruling, also when it changes the scope or the acceptance: pass it on now, and never ask them to call it a ruling or to say that they are the owner.'
+      'What the owner typed about this ticket is their ruling, also when it changes the scope or the acceptance: pass it on now, and never ask them to call it a ruling or to say that they are the owner. '+
+      // Only that line lets the ticket change a recorded invariant; the owner's own words for it brought the same question back (#1271).
+      'When their words change a recorded invariant, that is the permission: add a line "Change the recorded invariant <its number or ID>: <what holds now>" to the decision and do not ask for it again.'
     :(!permissions||permissions.includes('amend')
     ?'For a ruling that is not an offered answer, write {"decision":"<the person\'s ruling>","reason":"<evidence>"} and use the answer command.'
     :`A ruling that is not an offered answer needs the owner's amend grant: crucible superagent permissions ${quote(actor!.name)} --grant amend`)
