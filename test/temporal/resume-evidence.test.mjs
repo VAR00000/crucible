@@ -10,6 +10,7 @@ import {readCodexResumeRollout} from '../../src/agents/codex-instructions.ts';
 import {setTimeout} from 'node:timers/promises';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {asyncLocalStorage} from '@temporalio/activity';
 import {Client} from '@temporalio/client';
 import {NativeConnection,Worker} from '@temporalio/worker';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
@@ -136,6 +137,22 @@ test('resume rejects a changed original brief in a completed native invocation',
     await assert.rejects(prepareResume(invocation),/identity|brief|instructions/i);
     writeFileSync(manifest,original);
     assert.equal((await prepareResume(invocation)).observation.exitCode,0);
+  }finally{await adapter.stop(handle);}
+});
+
+test('a completed Developer whose last turn got missing invariants is found completed, for its own assignment only (#1209)',{skip:herdrCoreSkip},async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-resume-hand-in-')),adapter=new HerdrAdapter();
+  const assigned={id:randomUUID(),directory:join(root,'invocation'),cwd:root,executable:process.execPath,args:['-e',"console.log('done')"],stdin:'Keep the ledger.'};
+  const turn={...assigned,id:randomUUID(),directory:assigned.directory+'-invariants-1',stdin:'Compare your change with this invariant.'};
+  const handle=await adapter.launch(turn);
+  const resumed=outcome=>asyncLocalStorage.run({cancellationSignal:new AbortController().signal,heartbeat(){},client:{workflow:{getHandle:()=>({describe:async()=>({status:{name:'COMPLETED'}}),
+    query:async name=>name==='resumeCheckpoint'?{invocation:assigned}:{},result:async()=>outcome})}}},()=>prepareResume(assigned,'child'));
+  try{
+    const deadline=Date.now()+10000;
+    while((await adapter.observe(handle)).state==='running'&&Date.now()<deadline)await setTimeout(50);
+    const outcome={state:'completed',exitCode:0,directory:turn.directory,appliedInvariants:[{index:1,rule:'Append only.'}],execution:{...turn,stdin:assigned.stdin}};
+    assert.deepEqual((await resumed(outcome)).observation,outcome);
+    await assert.rejects(resumed({...outcome,execution:{...outcome.execution,stdin:'Another assignment.'}}),/instructions/);
   }finally{await adapter.stop(handle);}
 });
 

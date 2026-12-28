@@ -90,7 +90,7 @@ export async function removeCheckWorkspace(project,path,owner){
     return message;
   }
 }
-export {prepareSourceVerification} from './contribution-input.mjs';
+export {invariantsAtHandIn,prepareSourceVerification} from './contribution-input.mjs';
 export {prepareAssignments} from './assignments.mjs';
 
 export async function readAssignments(invocation,...request){
@@ -1720,7 +1720,15 @@ async function readResume(invocation,workflowId,bindNativeSession,signal){
         }
         if(satisfied){
           const latest=JSON.parse(readFileSync(join(result.directory,'invocation.json'),'utf8'));
-          const actual=await readResume({...invocation,id:latest.id,directory:result.directory},undefined,false,signal);
+          let completed={...invocation,id:latest.id,directory:result.directory};
+          // The turn that got the missing invariants has its own short input and session, on this machine (#1209). The outcome carries
+          // the assignment, which is compared in its place.
+          if(result.appliedInvariants&&latest.id!==invocation.id&&result.execution){
+            const {nativeResume:_session,stdin:_input,stdinArtifact:_file,remoteWriter:_host,...identity}=completed;
+            assertRetainedContributionInvocation({...identity,stdin:invocation.stdin,stdinArtifact:invocation.stdinArtifact},result.execution);
+            completed={...identity,...Object.fromEntries(['nativeResume','stdin','stdinArtifact'].flatMap(key=>latest[key]===undefined?[]:[[key,latest[key]]]))};
+          }
+          const actual=await readResume(completed,undefined,false,signal);
           if(!actual.observation)throw Error('Completed child Workflow no longer has successful native evidence');
           return {observation:result,completedWorkflow:true,checkpoint,model:actual.model};
         }

@@ -12,6 +12,7 @@ import type {invocationProof} from './invocation-workflow.ts';
 import type {Suggestion as TriageSuggestion,RulingReview,OwnerRuleCard,NarrowingEvidence,NarrowingRequest,TriageStop,TriageContext,NarrowedTicket,DecisionRecord,Split} from '../checks/orchestrator-triage.ts';
 import type {CiCheck,CiReceipt} from '../checks/ci-check.ts';
 import type {ChangeImpact} from '../checks/change-impact.ts';
+import type {Invariant} from '../checks/invariant-verdict.ts';
 import type {SourceRejection} from '../checks/source-repair-review.ts';
 import type {Project} from '../project/project.ts';
 import type {BackendSelection} from '../agents/backend-config.ts';
@@ -208,6 +209,8 @@ export interface InvocationOutcome {
   missingCheckLauncher?:true;
   buildSteps?:BuildStepEvidence;
   remoteWriterFallback?:string;
+  /** The scoped invariants that this Developer's change falls under, in full. A repair starts with them, since its assignment has only their titles. */
+  appliedInvariants?:Invariant[];
   /** Why no try of this launch started its role; the state is then interrupted. */
   launchFailure?:string;
   /** That reason is something only the owner can repair (the project's folder or settings), so another try does not help: what has to be true first (an older worker says only that). */

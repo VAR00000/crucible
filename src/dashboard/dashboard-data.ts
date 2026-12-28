@@ -50,7 +50,7 @@ import {lastWorkerExit,readWorkerLog,workerLogger} from '../runtime/worker-log.t
 import {workerStartCommand,type WorkerStart,type WorkerSupervisor} from '../runtime/worker-supervision.ts';
 import {liveWorkerModel} from '../agents/native-worker-model.ts';
 import {archivedProjects} from '../project/dashboard-archive.ts';
-import {committedInvariants,invariantExcerpt} from '../checks/architecture.ts';
+import {committedInvariants} from '../checks/architecture.ts';
 import {loadProject} from '../project/project.ts';
 import {brokenProjectFile} from '../platform/configuration-file-error.ts';
 import {projectSetupFindings,projectSetupFiles} from '../project/project-setup-findings.ts';
@@ -364,7 +364,7 @@ export function reviewedInvariants(directory:string,candidate?:string,repo?:stri
   if (!repo || !candidate || !/^[0-9a-f]{7,64}$/i.test(candidate)) return [];
   const key = repo+'\0'+candidate;
   if (!committed.has(key)) {
-    try {committed.set(key,invariantExcerpt(committedInvariants(repo,candidate)));}
+    try {committed.set(key,committedInvariants(repo,candidate));}
     catch {return [];}
   }
   return committed.get(key)!;

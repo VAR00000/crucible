@@ -65,10 +65,15 @@ for(const width of [390,1440])test(`Superagent page shows state read-only, and t
     await first.getByText('lookout',{exact:true}).click();
     assert.deepEqual(await first.locator('.superagent-story dt').allInnerTexts(),['What it is','Listens to','What it does for you','Now']);
     const story=await first.locator('.superagent-story').innerText();
-    for(const text of [/The ear of your superagent lookout, which runs on Codex/,/a ticket needs a decision or stands still/,
+    for(const text of [/Passes questions from Crucible to your superagent lookout \(Codex\)\./,/a ticket needs a decision or stands still/,
       /It may answer tickets that wait for you and start new work in approved-project\./,/It is listening now/])assert.match(story,text);
     await first.getByText('Technical details',{exact:true}).click();
     await section.getByText('Start grants',{exact:true}).waitFor({timeout:5000});
+    // A schedule says what it is and when it runs, and opens to its text (#1321).
+    const schedule=section.getByRole('region',{name:'Schedules',exact:true}).getByRole('listitem').first();
+    await schedule.getByText('Daily check',{exact:true}).click();
+    assert.deepEqual(await schedule.locator('.superagent-story dt').allInnerTexts(),['What it is','Its text','When']);
+    assert.match(await schedule.innerText(),/^Daily check[\s\S]*Every day at \d\d:\d\d · for lookout[\s\S]*A reminder in plain text[\s\S]*Crucible never runs it as a script\./m);
     await section.getByText('approved-project',{exact:true}).waitFor({timeout:5000});
     assert.equal(await overflow(page),0);
     await shot(page,`superagent-${width}`);

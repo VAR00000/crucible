@@ -15,7 +15,7 @@ const compose=readFileSync(join(root,'deploy','temporal','compose.yaml'),'utf8')
 
 test('the pin file holds exact versions and rejects moving tags',()=>{
  assert.equal(pins.herdrCore.version,'0.1.23');
- assert.equal(pins.temporalCli.version,'1.10.0');
+ assert.equal(pins.temporalCli.version,'1.11.0');
  for(const key of ['temporalServer','adminTools','ui','postgres'] as const)assert.match(pins.images[key].tag,/^\d+\.\d+\.\d+(-[a-z]+)?$|^\d+\.\d+-alpine$/);
  const moving=structuredClone(pins);moving.images.ui.tag='latest';
  assert.throws(()=>validateUpstreamPins(moving),/images\.ui\.tag/);
@@ -83,7 +83,7 @@ test('update:skills never moves the skills back to an older release unless the c
 test('Tested with lists the pins and, when present, what CI ran',()=>{
  const plain=testedWithSection(pins);
  assert.match(plain,/^## Tested with/);
- assert.match(plain,/^Pinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.10\.0; Herdr Core 0\.1\.23\.$/m);
+ assert.match(plain,/^Pinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.11\.0; Herdr Core 0\.1\.23\.$/m);
  assert.doesNotMatch(plain,/CI ran/);
  const ran=testedWithSection(pins,{node:'24.12.0',herdrCore:'herdr-core 0.1.23',claude:'2.1.0',os:'Windows_NT 10'});
  assert.doesNotMatch(ran,/CI ran[^\n]*(Temporal|PostgreSQL|Codebase)/);

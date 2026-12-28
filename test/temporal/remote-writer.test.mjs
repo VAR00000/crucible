@@ -114,7 +114,8 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
     const id=randomUUID(),workspace=await git.create(project,id,join(root,'work-'+name),base);
     const author={id,directory:join(root,'dev-'+name),cwd:workspace.path,executable:process.execPath,args:['-e',''],
       stdin:'Commit there and never push. Read C:/local/instruction-bundle.\n\nAssignment:\n'+JSON.stringify({
-        role:'developer',outcome:'Implement the fixture ticket.',acceptance:['The fixture contains cloud output.'],
+        role:'developer',outcome:'Implement the fixture ticket.',architecture:{invariants:[{index:1,rule:'**Money is cents.** Never a float.'}],
+          titles:{'docs/invariants/cloud.md':['CLOUD-001 **Output is text.**']}},acceptance:['The fixture contains cloud output.'],
         checkScheduler:['serialized-check-cli.ts'],recoveryReader:'recovery-evidence-cli.ts',artifactDirectory:'C:/local/artifacts',
       })+"\n\nBefore returning the role's JSON result",timeoutMs:name==='timeout'?8_000:name==='late-finish'?250:invocationTimeouts(project).developer,
       mvpGit:{branch:workspace.branch,base},agent:{role:'developer',name},
@@ -160,6 +161,7 @@ test('hosted Developer turns reuse Temporal dispatch and verification',async t=>
     const started=start(await awaitRequest('restart'));
     assert.match(started.brief,/Implement the fixture ticket/);
     assert.match(started.brief,/The fixture contains cloud output/);
+    assert.match(started.brief,/\n- \*\*Money is cents\.\*\* Never a float\.\ndocs\/invariants\/cloud\.md has the full text of these, which bind only part of the code:\n- CLOUD-001 \*\*Output is text\.\*\*\n/);
     assert.match(started.brief,/\nnpm test\nnpm run check/);
     assert.doesNotMatch(started.brief,/never push|C:\/local|checkScheduler|serialized-check|recovery-evidence/);
     await until(async()=>{

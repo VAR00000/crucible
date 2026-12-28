@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -134,6 +135,9 @@ export async function restartRetainedTemporalDeployment({ address, directory, pr
     catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     if (!/^[a-f0-9]{64}$/.test(password)) throw new Error('Retained Temporal PostgreSQL credential is invalid');
   }
+  // An update has stopped the server to copy its data; starting it now would change that data under the copy.
+  // One that was cut off has to be finished by an update, because its data may be half exchanged.
+  if (directory && readUpdate(directory)) return false;
   const retainedEnv = { ...env, HERDR_TEMPORAL_DB_PASSWORD: password, HERDR_TEMPORAL_PORT: port };
   const { ensureReady } = temporalCompose({ projectName, env: retainedEnv });
   try {
@@ -184,44 +188,214 @@ function isNewer(candidate, pin) {
 }
 
 /**
- * Refuses an update that would run an older server or PostgreSQL than the existing containers (schemas only move forward).
+ * Why the running server or PostgreSQL cannot move to the pinned image, or undefined when it can. Schemas only move forward,
+ * Temporal supports an upgrade of one minor version at a time, and a PostgreSQL major needs a manual migration.
  * The Temporal version comes from com.temporal.server.version, else from the image tag; org.opencontainers.image.version is
  * never read because older temporalio/server images inherit the base image's 1.15.x. PostgreSQL compares only the major.
  */
-function refuseDowngrade(env, container, service, pinnedImage) {
-  const info = inspect(env, 'container', container, 'Config');
+export function moveRefusal(service, info, pinnedImage) {
   const labelled = versionOf(info?.Labels?.['com.temporal.server.version']);
   const running = service === 'postgres' ? versionOf(tagOf(info?.Image)) : labelled ?? versionOf(tagOf(info?.Image));
   const pinned = versionOf(tagOf(pinnedImage));
   if (!running || !pinned) return;
   const part = version => service === 'postgres' ? version.split('.')[0] : version;
-  if (isNewer(part(running), part(pinned))) {
-    throw new Error(`The running ${service} ${part(running)} is newer than the pinned ${part(pinned)}; refusing to downgrade it. Update Crucible to a release that pins ${part(running)} or newer, or recreate the deployment through the qualified recovery procedure.`);
+  if (isNewer(part(running), part(pinned)))
+    return `The running ${service} ${part(running)} is newer than the pinned ${part(pinned)}; refusing to downgrade it. Update Crucible to a release that pins ${part(running)} or newer, or recreate the deployment through the qualified recovery procedure.`;
+  if (service === 'postgres') {
+    if (part(running) !== part(pinned)) return `PostgreSQL ${part(running)} cannot move to ${part(pinned)} by itself; a new major version needs a manual data migration.`;
+    return;
   }
+  const [major, minor] = running.split('.').map(Number), [pinnedMajor, pinnedMinor] = pinned.split('.').map(Number);
+  if (minor !== undefined && (major !== pinnedMajor || pinnedMinor - minor > 1))
+    return `Temporal ${running} cannot move straight to ${pinned}: Temporal supports one minor version at a time.`;
+}
+
+/** Also read by src/install/update-tools.ts: while it exists, an update of this deployment still has to be finished. */
+const updateFile = directory => join(directory, 'temporal-update.json');
+
+function readUpdate(directory) {
+  try { return JSON.parse(readFileSync(updateFile(directory), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+}
+
+/** Whether an update of this deployment runs or was cut off. Only an update may start its containers then: anything else would change data that is copied or put back. */
+export const updateUnfinished = directory => !!directory && !!readUpdate(directory);
+
+function updateUnderWay(directory) {
+  const update = readUpdate(directory);
+  if (!update) return false;
+  // A process number from before a restart of the computer, or an old one, can belong to another program by now.
+  const age = Date.now() - statSync(updateFile(directory)).mtimeMs;
+  if (age > Math.min(uptime() * 1000, 2 * 3_600_000)) return false;
+  try { process.kill(update.pid, 0); return true; }
+  catch (error) { return error.code === 'EPERM'; }
+}
+
+const backupLabel = 'dev.herdr.factory.temporal-backup';
+
+/** Copies a stopped PostgreSQL volume inside Docker, so no host path or file permission is involved. */
+function copyVolume(env, name, image, from, to, script) {
+  // A copy goes on in Docker when the update that started it is killed.
+  try { docker(env, ['rm', '--force', name], 60_000); } catch { /* None is left. */ }
+  docker(env, ['run', '--rm', '--name', name, '--network', 'none', '--user', '0', '--entrypoint', 'sh', '--volume', `${from}:/from:ro`, '--volume', `${to}:/to`,
+    image, '-euc', script], 1_800_000);
 }
 
 /**
  * Pull the pinned images (compose.yaml, kept equal to upstream.json) and bring every service up on them, keeping the retained PostgreSQL volume.
  * Compose recreates only services whose image changed; the schema service runs to completion before the
  * new server starts, so schema upgrades apply on their own. Running it again with nothing new changes nothing.
+ * When an image changes, the stopped database is copied to a backup volume first. If the new versions do not become healthy,
+ * that copy, the previous images and `previousCompose(images)`, the compose file that started them, come back.
+ * The backup of the last update that worked is kept.
  */
-export async function updateTemporalDeployment({ directory, projectName = defaultProject, env = process.env, log = console.log }) {
+export async function updateTemporalDeployment({ directory, projectName = defaultProject, env = process.env, log = console.log, previousCompose = () => undefined }) {
   const { run, ensureReady } = localTemporalDeployment({ directory, projectName, env });
+  const password = env.HERDR_TEMPORAL_DB_PASSWORD ?? (existsSync(join(directory, 'postgres-password')) ? readFileSync(join(directory, 'postgres-password'), 'utf8') : undefined);
+  const composeEnv = { ...env, HERDR_TEMPORAL_DB_PASSWORD: password };
+  const readConfig = text => {
+    const args = ['config', '--no-interpolate', '--format', 'json'];
+    const config = JSON.parse(text === undefined ? run(...args) : docker(composeEnv, ['compose', '--project-directory', dirname(composeFile),
+      ...(projectName ? ['--project-name', projectName] : []), '--file', '-', ...args], 60_000, text));
+    // External: Compose would otherwise offer to recreate a volume whose labels name other images.
+    config.volumes[volumeKey] = { name: config.volumes[volumeKey].name, external: true };
+    return config;
+  };
+  const up = (config, ...args) => docker(composeEnv, ['compose', '--project-directory', dirname(composeFile), '--project-name', config.name,
+    '--file', '-', 'up', '--detach', '--wait', '--wait-timeout', '180', ...args], 300_000, JSON.stringify(config));
+  const record = value => {
+    mkdirSync(directory, { recursive: true });
+    const temporary = updateFile(directory) + '.tmp';
+    writeFileSync(temporary, JSON.stringify({ pid: process.pid, ...value }), { flush: true });
+    renameSync(temporary, updateFile(directory));
+  };
+  const finished = () => rmSync(updateFile(directory), { force: true });
+  const containerOf = service => run('ps', '--all', '--quiet', service).trim();
+
+  const backups = () => docker(env, ['volume', 'ls', '--quiet', '--filter', `label=${backupLabel}=${projectName}`]).split(/\r?\n/).filter(Boolean);
+  const removeVolume = name => {
+    try { docker(env, ['volume', 'rm', name], 120_000); } catch { log(`The Docker volume ${name} could not be removed.`); }
+  };
+
+  /** Brings the previous version and its data back. `copied`: an earlier try exchanged the data already, so only the start is left. */
+  function restore({ backup, images, compose, copied, kept }) {
+    const config = readConfig(compose), volume = config.volumes[volumeKey].name;
+    if (!copied) {
+      run('rm', '--stop', '--force');
+      // The copy is complete before the first old file goes, and an interrupted exchange leaves a folder that PostgreSQL refuses to start on.
+      copyVolume(env, `${volume}-copy`, images.postgres, backup, volume, 'test -f /from/PG_VERSION; rm -rf /to/.crucible-restore; mkdir /to/.crucible-restore; cp -a /from/. /to/.crucible-restore/; ' +
+        'find /to -mindepth 1 -maxdepth 1 ! -name .crucible-restore -exec rm -rf {} +; ' +
+        'find /to/.crucible-restore -mindepth 1 -maxdepth 1 -exec mv {} /to/ ";"; rmdir /to/.crucible-restore; chown $(stat -c %u:%g /from) /to; chmod $(stat -c %a /from) /to; sync');
+    }
+    record({ restore: { backup, images, compose, kept, copied: true } });
+    // The previous server needs no schema step: its schema came back with the data.
+    delete config.services.schema;
+    delete config.services.namespace;
+    for (const [service, image] of Object.entries(images)) config.services[service].image = image;
+    config.services.temporal.depends_on = { postgres: { condition: 'service_healthy' } };
+    if (images.ui) config.services.ui.depends_on = { temporal: { condition: 'service_healthy' } };
+    else delete config.services.ui;
+    up(config);
+    finished();
+    removeVolume(backup);
+  }
+
+  /** Whether the new server came up after all, for example with Docker after a power failure. Its data is then newer than the backup. */
+  async function movedOn({ backup, copied }) {
+    if (copied) return false;
+    // Without the backup there is nothing to go back to: go on with the data that is there.
+    if (!backups().includes(backup)) return true;
+    const container = containerOf('temporal');
+    if (!container || inspect(env, 'container', container, 'Config').Image !== readConfig().services.temporal.image) return false;
+    try { await ensureReady(); return true; } catch { return false; }
+  }
+
+  function saveVolume(config, image, name) {
+    docker(env, ['volume', 'create', '--label', `${backupLabel}=${projectName}`, name]);
+    copyVolume(env, `${config.volumes[volumeKey].name}-copy`, image, config.volumes[volumeKey].name, name,
+      'cp -a /from/. /to/; chown $(stat -c %u:%g /from) /to; chmod $(stat -c %a /from) /to; sync');
+  }
+
+  const unfinished = readUpdate(directory);
+  let kept;
+  if (unfinished && unfinished.pid !== process.pid && updateUnderWay(directory))
+    throw new Error('Another update of this Temporal deployment is running.');
+  if (unfinished?.restore && !await movedOn(unfinished.restore)) {
+    log('An earlier update of Temporal was cut off. Putting the previous version and its data back first.');
+    kept = unfinished.restore.kept;
+    if (!unfinished.restore.copied && !kept) {
+      // Nobody watched these files since: keep them too, until the update after this one. Only one copy, however often this is tried.
+      const config = readConfig(), found = `${config.volumes[volumeKey].name}-replaced-${Date.now()}`;
+      run('stop', '--timeout', '60');
+      try {
+        saveVolume(config, unfinished.restore.images.postgres, found);
+        kept = found;
+        record({ restore: { ...unfinished.restore, kept } });
+        log(`The data found now is kept in the Docker volume ${kept}.`);
+      } catch (error) {
+        removeVolume(found);
+        log(`The data found now could not be kept as well. ${detail(error)}`);
+      }
+    }
+    // Looked up again: this checkout may find the right file where the one that was cut off did not.
+    const { images, compose } = unfinished.restore;
+    restore({ ...unfinished.restore, kept, compose: previousCompose(Object.values(images)) ?? compose });
+  }
   run('pull', '--quiet');
-  if (!run('ps', '--all', '--quiet', 'temporal').trim()) {
+  if (!unfinished && !containerOf('temporal')) {
     if (projectName !== defaultProject) throw new Error(`The Compose project ${projectName} has no Temporal containers. Run crucible setup to start them.`);
     log('Temporal images pulled; no local deployment exists yet (it starts with the Factory).');
     return;
   }
   await ensureReady();
-  const config = JSON.parse(run('config', '--no-interpolate', '--format', 'json'));
-  for (const service of ['temporal', 'postgres']) {
-    const container = run('ps', '--all', '--quiet', service).trim();
-    if (container) refuseDowngrade(env, container, service, config.services[service].image);
+  const config = readConfig(), volume = config.volumes[volumeKey].name, images = {}, versions = {};
+  for (const service of ['temporal', 'postgres', 'ui']) {
+    const container = containerOf(service);
+    if (!container) continue;
+    const info = inspect(env, 'container', container, 'Config');
+    const refusal = service !== 'ui' && moveRefusal(service, info, config.services[service].image);
+    if (refusal) throw new Error(refusal);
+    images[service] = info.Image;
+    if (service === 'temporal') versions.from = versionOf(info.Labels?.['com.temporal.server.version']) ?? tagOf(info.Image);
   }
-  config.volumes[volumeKey] = { name: config.volumes[volumeKey].name, external: true };
-  const password = env.HERDR_TEMPORAL_DB_PASSWORD ?? readFileSync(join(directory, 'postgres-password'), 'utf8');
-  docker({ ...env, HERDR_TEMPORAL_DB_PASSWORD: password }, ['compose', '--project-directory', dirname(composeFile), '--project-name', config.name,
-    '--file', '-', 'up', '--detach', '--wait', '--wait-timeout', '180', '--remove-orphans'], 300_000, JSON.stringify(config));
+  versions.to = tagOf(config.services.temporal.image);
+  if (Object.entries(images).every(([service, image]) => image === config.services[service].image)) {
+    up(config, '--remove-orphans');
+    finished();
+    log(run('ps', '--all', '--format', '{{.Service}} {{.Image}} {{.Status}}').trim());
+    return;
+  }
+
+  const backup = `${volume}-before-${versions.to}-${Date.now()}`;
+  record({});
+  try {
+    run('stop', '--timeout', '60', 'ui', 'temporal');
+    run('stop', '--timeout', '60', 'postgres');
+    saveVolume(config, images.postgres, backup);
+  } catch (error) {
+    // Nothing has changed yet: the stopped containers go on with their own data.
+    try { docker(env, ['volume', 'rm', backup], 120_000); } catch { /* It may not exist. */ }
+    await ensureReady();
+    finished();
+    throw new Error(`The Temporal data could not be backed up, so Temporal ${versions.from} was left as it is. ${detail(error)}`, { cause: error });
+  }
+  log(`Backed up the Temporal data to the Docker volume ${backup}.`);
+  const before = { backup, images, compose: previousCompose(Object.values(images)) };
+  // From here on the data may change: a run that is cut off has to bring the backup back.
+  record({ restore: before });
+  try { up(config, '--remove-orphans'); }
+  catch (error) {
+    try { restore(before); }
+    catch (failure) {
+      throw new Error(`Temporal ${versions.to} did not start, and Temporal ${versions.from} could not be put back. Its data is safe in the Docker volume ${backup}. ` +
+        `Fix the cause and run this update again; it puts the data back first. ${detail(failure)}`, { cause: error });
+    }
+    throw new Error(`Temporal ${versions.to} did not start, so Temporal ${versions.from} runs again with its data from before. ${detail(error)}`, { cause: error });
+  }
+  finished();
+  // Only now is an older backup out of date.
+  for (const old of backups()) if (old !== backup && old !== kept) removeVolume(old);
   log(run('ps', '--all', '--format', '{{.Service}} {{.Image}} {{.Status}}').trim());
 }
+
+const detail = error => String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ');

@@ -49,7 +49,7 @@ export function splitProgress(goal:GoalView):string;
 export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'stopped'|'unreached'|'neutral';
 export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'needsOwner'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
   {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string;decisions?:OutcomeView['decisions']})[]}[];
-export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
+export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;/** What the row's pill says, when that is not its status, and the full stages when the pill has no room for them. */pill?:string;stages?:string[];updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
 export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):QueueRow&{goal:GoalView};
 export interface NowRow extends QueueRow {goal?:GoalView;outcome?:OutcomeView;summary?:string;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>;
   /** Work in progress (#979): who works on the goal's live step, its time in that step and the goal's spend so far. */
@@ -149,3 +149,5 @@ export function resumeWay(view:{superagent?:unknown}):string;
 export function answerPlaces(items:unknown[]):{shared?:{chats?:unknown[];projects:string[]};rows:{chats?:unknown[];projects:string[]}[]};
 export function goalOf(view:Partial<DashboardView>|undefined,id:string):GoalView|undefined;
 export function ticketName(outcome:OutcomeView):string;
+export const PILL:number;
+export function pillWord(label:string):string;

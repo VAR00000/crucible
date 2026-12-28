@@ -221,6 +221,9 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .help > summary::-webkit-details-marker { display:none; }
 .help-panel { position:absolute; right:0; top:28px; width:min(92vw,460px); z-index:6; background:var(--surface); border:1px solid var(--line-strong); border-radius:12px; padding:14px 16px; box-shadow:0 8px 24px rgba(0,0,0,.18);
   max-height:calc(100dvh - var(--help-top,64px) - var(--bottom-nav,0px) - 8px); overflow:auto; overscroll-behavior:contain; }
+.help-panel header { position:sticky; top:-14px; display:flex; align-items:center; justify-content:space-between; margin:-14px -16px 0; padding:8px 8px 4px 16px; background:var(--surface); }
+.help-panel h2 { margin:0; font-size:1.1rem; }
+#help-close { min-width:44px; min-height:44px; padding:0; font-size:19px; }
 .help-panel dt { font-weight:650; margin-top:8px; }
 .help-panel dd { margin:2px 0 0; color:var(--muted); }
 
@@ -295,7 +298,7 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 /* ---------- One action area everywhere: one primary, equal secondary buttons, rare ones behind More ---------- */
 
 /* An open ticket is a page of its own beside the menu. The page it came from keeps its place and its size, unseen, under it. */
-html.sheet-open #desktop > :is(.desk-content,.desk-page) { visibility:hidden; height:0; min-height:0; padding-block:0; overflow:hidden; }
+html.sheet-open #desktop > :is(.desk-content,.desk-page) { position:relative; visibility:hidden; height:0; min-height:0; padding-block:0; overflow:hidden; }
 .sheet-bar { display:grid; grid-template-columns:minmax(min-content,1fr) auto minmax(min-content,1fr); align-items:center; gap:10px; }
 .sheet-bar > :first-child { justify-self:start; }
 #sheet-state { justify-self:end; }
@@ -374,12 +377,14 @@ html.boot-failed #boot-status { font-size:21px; letter-spacing:-.01em; text-wrap
 .activity-list { list-style:none; margin:0; padding:0; max-height:13em; overflow:auto; display:grid; gap:4px; font-size:1rem; color:var(--muted); }
 .activity-at { font-variant-numeric:tabular-nums; }
 
-.superagent-items > li.superagent-selected { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; border-radius:6px; }
+.superagent-items > li.superagent-selected { outline:2px solid var(--accent-0,currentColor); outline-offset:2px; border-radius:6px; padding:10px; }
 .superagent-decision:focus { outline:2px solid var(--accent-0,currentColor); }
 .superagent-items > li:first-of-type { border-top:0; }
 .superagent-handled, .superagent-log { margin-top:8px; }
 .superagent-handled > summary, .superagent-log > summary, .superagent-handled-event summary, .superagent-log-entry summary { cursor:pointer; }
 .superagent-log > summary > h3 { display:inline; margin:0; }
+/* A count or a note beside a title that opens something. */
+summary > :is(h2,h3) + * { margin-left:12px; }
 .superagent-handled-event > details > summary { overflow-wrap:anywhere; }
 .superagent-handled .superagent-items > li { padding:6px 0; }
 .superagent-clean, .superagent-log-filter, .superagent-more { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:10px 0 0; }

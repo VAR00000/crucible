@@ -35,7 +35,7 @@ export function buildDemo(out:string,takenAt=Date.now()){
   cpSync(join(page,'fonts'),join(out,'fonts'),{recursive:true});
   cpSync(join(page,'icons'),out,{recursive:true,filter:path=>!path.endsWith('.ts')});
 
-  const note='<p id="demo-note" class="state">Demo with example data. <a class="link" href="https://github.com/VAR00000/crucible" target="_blank" rel="noreferrer">Crucible on GitHub</a></p>';
+  const note='<p id="demo-note" class="state">Demo with example data, which starts over from time to time. <a class="link" href="https://github.com/VAR00000/crucible" target="_blank" rel="noreferrer">Crucible on GitHub</a></p>';
   let html=readFileSync(join(page,'index.html'),'utf8').replace(/(href|src)="\/(?=")/g,'$1="./').replace(/(href|src)="\/(?!\/)/g,'$1="./');
   html=changed(html,/<title>Crucible<\/title>/,'<title>Crucible dashboard demo</title>\n  <meta name="description" content="The Crucible dashboard with example data.">','title');
   html=changed(html,/(?=<script type="module")/,'<script type="module" src="./demo.js"></script>\n  ','module script');
@@ -50,7 +50,7 @@ export function buildDemo(out:string,takenAt=Date.now()){
   write('cost-budget.js','export const inputIncludesCache='+inputIncludesCache.toString()+';\n');
   const {version}=JSON.parse(readFileSync(join(root,'package.json'),'utf8')) as {version:string};
   const {view,projectDetails,rows,teams}=demoState(takenAt),{log,...superagent}=view.superagent!;
-  write('data.js',Object.entries({takenAt,settings:resolveUsageReport(''),dashboard:{...view,superagent,versionLabel:'Crucible '+version},logPages:log,projectDetails,workRows:rows,teams})
+  write('data.js',Object.entries({takenAt,zone:new Date(takenAt).getTimezoneOffset(),settings:resolveUsageReport(''),dashboard:{...view,superagent,versionLabel:'Crucible '+version},logPages:log,projectDetails,workRows:rows,teams})
     .map(([name,value])=>`export const ${name}=${JSON.stringify(value)};\n`).join(''));
 }
 

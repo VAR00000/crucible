@@ -202,11 +202,11 @@ function replaceKeepingScroll(container, nodes) {
     if (position) node.scrollTo(...position);
   }
 }
-/** Scoped invariants the ticket left out, each by number, title and scope. */
+/** Scoped invariants the ticket left out, each by number or ID and title. */
 function outOfScopeLine(omitted) {
   if (!omitted?.length) return null;
-  return h('p',{class:'muted',title:'These invariants apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
-    omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
+  return h('p',{class:'muted',title:'These invariants apply only to some paths. This ticket changes none of those, so its review did not check them.'},
+    omitted.length+' out of scope for this ticket: '+omitted.map(item=>(item.id??item.index)+(item.title?' '+item.title:'')).join('; '));
 }
 /** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
 function invariantList(list, at, owner, omitted) {
@@ -318,7 +318,7 @@ function answerInChat({goal,label,trackerLabel,content,question}, controls, amen
     answerWhere(h,content.chats,[goal.projectName??goal.project]),
     // The whole line to type: without the name the chat has to guess which request a bare "(a)" answers (portal faults 182 and 207).
     options.length||own?h('p',{class:'muted answer-name'},example?'Write for example ':'Begin your answer with ',
-      h('code',null,name+':'+(example?' '+example:'')),'. ','It waits until you answer; other work goes on.'):null);
+      h('code',null,name+':'+(example?' '+example:'')),', so that the chat knows which request you mean. It waits until you answer; other work goes on.'):null);
 }
 const shortName = title => {const line = plainText(title).split(/\r?\n/)[0].trim();return line.length>60 ? line.slice(0,59).replace(/\s+\S*$/,'')+'…' : line;};
 /** The words an owner would write for the first way that needs none of their own. */
@@ -333,7 +333,9 @@ const ownerTarget = card => ({detail:card.goal.id,ticket:card.ticketKey,needKey:
 function needBlock(entry) {
   const {content,controls,question,showQuestion,notice,approval} = entry;
   const goal = {...ticketActionScope(entry.goal,entry.outcome),approval};
-  const questionBlock = showQuestion ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
+  // The first line already says all of a suggestion with one step and one reason, and the ways out follow it.
+  const said = /^The Orchestrator suggests /.test(content.summary)&&/^Suggested route: [\w-]+ [-–—] [^.\n]{1,200}\. Reply [^.\n]+\.$/.test(question?.trim());
+  const questionBlock = showQuestion&&!said ? h('div',{class:'orchestrator'},h('p',{class:'who'},'Orchestrator'),
     message(question,'question-'+encodeURIComponent(entry.key))) : null;
   // Nothing to answer (a removed ticket's notice) says nothing about the chat.
   const answer = !content.noAnswer&&(controls.length||showQuestion) ? answerInChat(entry,controls) : null;
@@ -520,7 +522,10 @@ function openSheet(target) {
 }
 const closeSheet = () => leave(sheetParams);
 addEventListener('popstate',()=>{
+  const left = document.querySelector('.rules-back')?.dataset.rule;
   route();
+  // Back from an invariant: the list is where the reader left it.
+  if (left && !document.querySelector('.rules-back')) {returnTo(history.state?.place);focusRule(left);}
   // The report is read again, so the page has no height yet when the browser puts the reader back.
   if (PAGE==='usage') returnTo(history.state?.place);
 });
@@ -671,7 +676,7 @@ function renderSheet() {
       ()=>empty(staleTicket?'This ticket is no longer active.':detailsUnavailable));
   } else if (goal) {
     const scoped = ticketActionScope(goal,outcome);
-    const activeTab = desktop.selectDetail(goal,outcome);
+    const activeTab = desktop.selectDetail(goal,outcome,changedTarget&&!!needKey);
     setSheetTitle(goal.projectName+' · '+(trackerLabelOf(outcome??(goal.outcomes.length===1?goal.outcomes[0]:undefined))??(outcome?ticketLabel(outcome):requestLabel(goal)??'Goal')),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
@@ -719,6 +724,7 @@ function fitHelp() {
   if (help.open) help.style.setProperty('--help-top',help.querySelector('.help-panel').getBoundingClientRect().top+'px');
 }
 help.addEventListener('toggle',fitHelp);
+$('help-close').onclick = () => {help.open = false;help.querySelector('summary').focus();};
 addEventListener('resize',fitHelp);
 document.addEventListener('click',event=>{if (!help.contains(event.target)) help.open = false;},true);
 // Esc closes the help, or else the ticket, or the full-page graph under it.
@@ -808,7 +814,7 @@ function resume() {
 }
 addEventListener('pageshow',event=>{if (event.persisted) resume();});
 document.addEventListener('visibilitychange',()=>{
-  if (document.visibilityState!=='visible') return;
+  if (document.visibilityState!=='visible') {if (!leftPage) endLook();return;}
   // Back from another tab or app is a new look; back from another dashboard page (Back, the action log) is the same visit.
   if (!leftPage) startLook();
   resume();
@@ -914,6 +920,10 @@ let lookedSince = visit===FIRST_LOOK ? undefined : visit, leftPage = false;
 function startLook() {
   lookedSince = stored('localStorage',LOOKED_KEY);
   try {sessionStorage.setItem(VISIT_KEY,lookedSince??FIRST_LOOK);} catch {/* Storage may be disabled; the visit lasts for this page. */}
+}
+/** A phone can close a page in the background; opened again, it is a new look and not a reload. */
+function endLook() {
+  try {sessionStorage.removeItem(VISIT_KEY);} catch {/* Storage may be disabled. */}
 }
 if (!visit) startLook();
 addEventListener('pagehide',()=>{leftPage = true;});
@@ -1240,6 +1250,11 @@ addEventListener('resize',()=>{
   for (const wait of [0,250,700]) setTimeout(()=>{if (performance.now()<settling) find();},wait);
 });
 for (const name of ['wheel','touchstart','pointerdown','keydown']) addEventListener(name,()=>{settling = 0;},{passive:true,capture:true});
+function focusRule(id) {
+  const row = document.querySelector('[data-desk-focus="rule:'+CSS.escape(id)+'"]');
+  row?.focus({preventScroll:true});
+  return row;
+}
 function returnTo(place) {
   if (!(place>0)) return;
   const done = new AbortController();
@@ -1280,12 +1295,23 @@ const desktop = desktopDashboard($('desktop'),{
     detail?.scrollIntoView({block:'nearest'});
   },
   selectRules(change) {
-    const params=hashParams();
+    const params=hashParams(), back=change.rule===''&&change.rules===undefined&&!params.has('rules')&&params.get('rule');
+    if(back&&history.state?.fromList){history.back();return;}
+    const fromList=!params.has('rules')&&!params.has('rule');
     for(const [key,value] of Object.entries(change))value?params.set(key,value):params.delete(key);
     if(params.get('rules')==='rules')params.delete('rules');
-    if(params.toString()!==hashParams().toString())setHash(params,false);
+    if(change.rule&&!params.has('rules')){
+      // An invariant takes the place of the list, so the browser's Back returns to where it was opened.
+      keepPlace();
+      setHash(params,true);
+      history.replaceState({...history.state,fromList},'');
+    }
+    else if(params.toString()!==hashParams().toString())setHash(params,false);
+    if(back){focusRule(back)?.scrollIntoView({block:'center'});return;}
+    const alone = change.rule ? document.querySelector('.rules-back') : null;
+    if(alone){alone.focus({preventScroll:true});alone.scrollIntoView({block:'start'});return;}
     // On a narrow screen the invariant's page stands below the grids: the reader's choice brings it into view.
-    const chosen = change.rule && document.querySelector('.rules-page'), name = chosen?.querySelector('h3');
+    const chosen = change.rule ? document.querySelector('.rules-page') : null, name = chosen?.querySelector('h3');
     if (!name) return;
     const box = name.getBoundingClientRect();
     if (!chosen.contains(document.elementFromPoint(box.left+2,box.top+box.height/2)))

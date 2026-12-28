@@ -438,7 +438,7 @@ export function prepareWorkspace() {
   if (!existsSync(join(workspace, 'node_modules', '@temporalio', 'worker')))
     command(process.execPath, [npm, 'ci'], {label: 'workspace npm ci', timeout: 900_000});
   command(process.execPath, [npm, 'run', 'update', '--', 'temporal-cli'], {label: 'Temporal CLI',
-    env: {...process.env, HERDR_TEMPORAL_CLI_VERSION: '1.10.0'}, timeout: 900_000});
+    env: {...process.env, HERDR_TEMPORAL_CLI_VERSION: '1.11.0'}, timeout: 900_000});
 }
 
 /** Stages the pinned Herdr Core test build in the workspace, as the suite shards do, and returns its hc.exe. */

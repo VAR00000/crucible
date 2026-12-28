@@ -474,6 +474,7 @@ for(const predecessor of ['predecessor-a','predecessor-b'])for(const rollback of
       ['@temporalio/client','export const Connection={lazy:()=>({ensureConnected:async()=>{},close:async()=>{}})};export const Client=class{};'],
       ['./worker-readiness.ts','export async function probeTemporalStartup(){};export async function waitForWorkerReady(){};'],
       ['../../deploy/temporal/compose-service.mjs',`export function localTemporalDeployment(){throw Error('Expected the captured Temporal address');}
+        export const updateUnfinished=()=>false;
         export function restartRetainedTemporalDeployment(){throw Error('Unexpected Temporal recovery');}`],
       ['../../src/agents/chat.ts',`export function assertRunnerNativeEnvironment(){}; export function inspectFactoryTerminal(){throw Error('Worker did not claim');}
         export function runnerNativeEnvironmentError(){throw Error('Unexpected native launch environment mismatch');}

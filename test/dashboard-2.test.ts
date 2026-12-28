@@ -3105,7 +3105,7 @@ test('a ticket shows each judged invariant with its scope and the invariants lef
   }) as Element|null;
   const shown = render(ticket.invariants,ticket.invariantsOutOfScope)!.text;
   assert.match(shown,/Scope:\s+src\/ledger\//);
-  assert.match(shown,/1 out of scope for this ticket: 3 Reports read one snapshot\. \(src\/reports\/, report\.ts\)/);
+  assert.match(shown,/1 out of scope for this ticket: 3 Reports read one snapshot\./);
   assert.match(render([],omitted)!.text,/No invariant applies to this ticket's changes\.[\s\S]*1 out of scope/);
   assert.equal(render([],undefined),null);
 });
@@ -5238,6 +5238,9 @@ ambiguities: []
   assert.match(page,/"tag":"article","attributes":\{"id":"contract-test-2".*"Test result 2".*"ascending, records".*"Passed"/);
   assert.match(page,/No passing result for test tag save/);
   assert.match(page,/No configured check named INV-4/);
+  assert.deepEqual(covered.contractCoverage.invariants?.[2]?.tagEvidence,{tag:'save',result:'not-run'});
+  writeFileSync(join(root,'test-results.json'),JSON.stringify([{tags:['save'],status:'passed'},{tags:['save'],status:'failed'}]));
+  assert.deepEqual((await details()).contractCoverage.invariants?.[2]?.tagEvidence,{tag:'save',result:'failed'});
   const [checkProof,testProof]=covered.contractCoverage.invariants?.map(item=>item.proof)??[];
   assert.equal(checkProof?.kind,'check');
   assert.deepEqual(checkProof.run,{id:'ordered',outcome:'order',exitCode:0});

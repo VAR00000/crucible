@@ -34,4 +34,6 @@ export function eventStory(row:Pick<SuperagentSnapshot['events'][number],'event'
 /** Pairs of a label and a sentence for the owner. */
 type Story=[label:string,text:string][];
 export function listenerStory(entry:SuperagentSnapshot['registrations'][number]):Story;
+/** When a schedule runs, in words and on the reader's clock. */
+export function scheduleTime(cron:string,nextRun?:string|null):string;
 export function decisionStory(row:SuperagentAction,from?:{events?:SuperagentSnapshot['events'];view?:Partial<DashboardView>}):{title:string;about:string;href?:string;lines:Story};

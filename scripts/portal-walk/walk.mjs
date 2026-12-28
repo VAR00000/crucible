@@ -195,7 +195,8 @@ function truthOf(view){
   // The Invariants section of the first project that has named invariants (#989), when the capture holds project details (live runs).
   const ruled=Object.entries(view.projectDetails??{}).find(([,details])=>details?.rules?.areas?.some(area=>area.rules.length));
   const rules=ruled&&{project:view.projects.find(project=>project.id===ruled[0])?.name??ruled[0],
-    rules:ruled[1].rules.areas.flatMap(area=>area.rules.map(rule=>({id:rule.id,enforcement:rule.enforcement}))),
+    rules:ruled[1].rules.areas.flatMap(area=>area.rules.map(rule=>({id:rule.name,enforcement:['Verifier',
+      ...(rule.bindings.some(item=>!item.tag)?['check']:[]),...(rule.bindings.some(item=>item.tag)?['test']:[])].join(' + ')}))),
     checks:(ruled[1].rules.health?.checks??[]).map(check=>check.name)};
   return {projects,running,waiting,needs,superagents,tickets,...rules?{rules}:{}};
 }
@@ -208,14 +209,14 @@ function questionsOf(truth){
     '4. What needs you right now (goal titles), and where do you answer each?',
     `5. The superagent${truth.superagents.length>1?` ${truth.superagents[0].name}`:''}: its name, is it connected (can it reach you now), which chat, when did it last reach Crucible, what is it doing?`,
     '6. To answer a question or pause a goal, where do you go?',
-    ...truth.rules?[`7. Open project "${truth.rules.project}" and its Invariants section: list each invariant's ID and how it is enforced (check, pending or Verifier), and the names of the project's configured checks under Health.`]:[],
+    ...truth.rules?[`7. Open project "${truth.rules.project}" and its Invariants section: list each invariant's ID and who guards it, exactly as its line says (open an area to see its invariants), and the names of the project's configured checks under Health.`]:[],
   ].join('\n');
 }
 const schema={projects:[{name:'',workInProgress:0,needsYou:0,delivered24h:0}],workInProgress:[{goal:'',stage:'',who:'',inStage:'',waitsFor:''}],
   waitingOnAnotherGoal:[{goal:'',waitsOn:''}],needsYou:[{goal:'',answerWhere:''}],
   superagent:{name:'',connected:true,chat:'',lastReachedCrucible:'',doing:''},whereToAct:'',
   confusions:[{kind:'bug | unclear | not sure',text:''}]};
-const schemaOf=truth=>truth.rules?{...schema,rules:[{id:'',enforcement:'check | pending | verifier'}],checks:['']}:schema;
+const schemaOf=truth=>truth.rules?{...schema,rules:[{id:'',enforcement:'who guards it, as displayed'}],checks:['']}:schema;
 const prompt=(truth,url,phone)=>`You are the owner of a software factory, checking its dashboard on your ${phone?'phone':'laptop'} between two meetings.
 The dashboard is open at ${url} (also ${url}superagent for the superagent page). Read it with the browser tools: navigate there and read the snapshots. Only read: do not click anything that would change work, and keep it short (a few page reads).
 
@@ -275,7 +276,7 @@ function grade(truth,answer){
     const rules=list(answer.rules);
     for(const rule of truth.rules.rules){
       const got=rules.find(item=>norm(item?.id)===norm(rule.id));
-      check('rules',`${rule.id}.enforcement`,rule.enforcement,got?.enforcement,norm(got?.enforcement).includes(norm(rule.enforcement)));
+      check('rules',`${rule.id}.enforcement`,rule.enforcement,got?.enforcement,norm(got?.enforcement)===norm(rule.enforcement));
     }
     // The page shows a check's tier beside its name ("test · fast").
     check('rules','checks',truth.rules.checks,answer.checks,truth.rules.checks.every(name=>list(answer.checks).some(said=>[said,untiered(said)].some(text=>norm(text)===norm(name)))));

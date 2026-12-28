@@ -1,11 +1,11 @@
 {
-  "revision": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+  "revision": "a4351dd7ce7ab86cc94a183efb05abaccbae2470",
   "upstream": {
     "root": "skills",
     "catalogDepth": 2
   },
   "license": "f1dd2c09108dde1a5f56097cee8461b3ea834499",
-  "readme": "1f92ce2f17b41f98b558ea05cc81a94dced3bcfe",
+  "readme": "bf9d0322ec966e39116e0397ba46c18e88862955",
   "skills": {
     "grill-with-docs": [
       {
@@ -38,7 +38,7 @@
       },
       {
         "path": "SKILL.md",
-        "blob": "310b16e0b7147a1f566921273829574c11e02b39"
+        "blob": "bf06c98006c3f43b739b7ae0a16f7a427e789392"
       },
       {
         "path": "agents/openai.yaml",
@@ -78,7 +78,7 @@
     "implement": [
       {
         "path": "SKILL.md",
-        "blob": "b67dbe22d62b6cf90d74315d176c4d42db2cc099"
+        "blob": "ea1acc82d956cbb24b6425ceeb7b11eaf91ffb31"
       },
       {
         "path": "agents/openai.yaml",
@@ -180,7 +180,7 @@
     "improve-codebase-architecture": [
       {
         "path": "HTML-REPORT.md",
-        "blob": "882a20d568e07e01c09f487a7fc58708f1b7fa60"
+        "blob": "0ed6424aca8da4961ecbe0887de1ba9223a1c0d1"
       },
       {
         "path": "SKILL.md",

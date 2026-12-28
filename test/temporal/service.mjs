@@ -196,7 +196,7 @@ export async function privateTemporalService(root, {
     const storage = persistent ? ['--db-filename', join(root, 'temporal.sqlite')] : [];
     child = spawn(executable, ['server', 'start-dev', '--ip', '127.0.0.1', '--port', String(port), '--headless',
       ...storage, ...namespaces.flatMap(namespace => ['--namespace', namespace]),
-      ...(timeSkipping ? ['--dynamic-config-value', 'frontend.WorkflowTimeSkippingEnabled=true'] : [])],
+      ...(timeSkipping ? ['--dynamic-config-value', 'system.workflowTimeSkippingEnabled=true'] : [])],
       { env: { ...process.env, GOMAXPROCS: process.env.GOMAXPROCS ?? '2' },
         windowsHide: true, stdio: ['ignore', logfile, logfile] });
   } finally { closeSync(logfile); }

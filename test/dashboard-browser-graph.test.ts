@@ -240,7 +240,7 @@ test('the Projects page draws the project as one graph: open requests with their
     const graph = graphIn(page);
     await dot(graph,'#41').waitFor();
     assert.match(await page.getByRole('navigation',{name:'Projects'}).locator('[aria-current=page]').getAttribute('title')??'',/^1 goal · 2 tickets in progress/);
-    assert.deepEqual(await counted(graph),['1 Needs you','1 Repairing','1 Running','1 External wait','2 Not started','6 Delivered'],'every ticket once, by its latest state');
+    assert.deepEqual(await counted(graph),['1 Needs you','1 Repairing','1 Running','1 Waiting','2 Not started','6 Delivered'],'every ticket once, by its latest state');
     assert.deepEqual(await graph.locator('.map-ticket').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node).sort()),['#41','#43','#44','#45','#46','#47'],'only open tickets are drawn');
     const texts = Object.fromEntries(await graph.locator('.map-ticket').evaluateAll(items=>items.map(item=>[(item as HTMLElement).dataset.node,(item as HTMLElement).innerText])));
     assert.match(texts['#41']!,/^#41 Registry adapter[^]*\nRepairing$/,'its number, title and status, and nothing else');
@@ -1094,7 +1094,7 @@ test('a ticket amended and resumed shows its repairs and holds in order',async t
   for (const width of [390,1016]) {
     const page = await open('resumed',{width});
     try {
-      assert.match(await page.locator('#now-running .now-step-chip').first().textContent()??'',/^Developer repairing \(repair 5\)/);
+      assert.match(await page.locator('#now-running .desk-row-stages').first().textContent()??'',/^Developer repairing \(repair 5\)/);
       const card = (await detail(page,'Feed publication')).locator('article');
       const all = await card.locator('.desk-step-line strong').allInnerTexts();
       assert.equal(all.filter(text=>/^Waited for you/.test(text)).length,2);

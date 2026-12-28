@@ -9,6 +9,7 @@ import {extname,join} from 'node:path';
 import {test} from 'node:test';
 import {buildDemo} from '../scripts/dashboard-demo/build.ts';
 import {browser,overflow,skip,tab} from './dashboard-browser-fixture.ts';
+import {readerFaults} from './dashboard-screens-fixture.ts';
 
 const types:Record<string,string>={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2','.ttf':'font/ttf','.webmanifest':'application/manifest+json'};
 const DAY=86_400_000;
@@ -24,7 +25,7 @@ test('the demo shows every page from static files below a folder, with nothing m
   });
   try{
     // A demo that was built ten days ago still shows today's work.
-    buildDemo(join(directory,'crucible'),Date.now()-10*DAY);
+    buildDemo(join(directory,'crucible'),Date.now()-10*DAY-7*60*60_000);
     assert.doesNotMatch(readFileSync(join(directory,'crucible','data.js'),'utf8'),/fixture-toolkit|ledger[-_]lab|zipline|portfolio|filing lag|security identity/i,'names from other fixtures');
     await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
     const address=server.address() as {port:number},base=`http://127.0.0.1:${address.port}/crucible/`;
@@ -37,6 +38,10 @@ test('the demo shows every page from static files below a folder, with nothing m
       await page.locator('#boot').waitFor({state:'hidden'});
       assert.match(await page.locator('#demo-note').innerText(),/^Demo with example data/);
       assert.match(await page.locator('.desk-content').innerText(),/\b\d+ min ago/);
+      // A time in a sentence is moved too, and is still to come: the limit resets within a few hours.
+      const resumes=await page.locator('.desk-content').getByText(/resumes ~\d\d:\d\d/).first().textContent(),[,hours,minutes]=/~(\d\d):(\d\d)/.exec(resumes!)!;
+      const ahead=await page.evaluate(([hour,minute])=>{const now=new Date();return (hour!*60+minute!-now.getHours()*60-now.getMinutes()+1440)%1440;},[Number(hours),Number(minutes)]);
+      assert.ok(ahead>0&&ahead<6*60,resumes+' is '+ahead+' minutes ahead');
       // Every backend is at work: the page names the live models, and a hand-made ticket has its own usage.
       const now=await page.locator('.desk-content').textContent();
       for(const worker of ['Developer · gpt-6.2-sol','Developer · claude-sonnet-5-6','Orchestrator · gpt-6.3-astra'])assert.ok(now!.includes(worker),worker+' is not at work');
@@ -44,7 +49,15 @@ test('the demo shows every page from static files below a folder, with nothing m
       await page.locator('#sheet').getByRole('tab',{name:'Usage'}).click();
       await page.locator('#sheet').getByText('gpt-6.2-sol').first().waitFor();
       await page.locator('#sheet-close').click();
-      for(const name of ['Needs you','Projects','History','Drafts','Now'] as const)await tab(page,name);
+      // The filter for what needs the owner hides none of it: a draft with a question needs an answer too.
+      const waiting=page.locator('[data-desk-focus="metric:Needs you"] strong'),all=await waiting.innerText();
+      await page.getByLabel('Filter by status').selectOption('Needs you');
+      assert.ok(Number(all)>3&&await page.locator('#now-needs',{hasText:'Draft'}).count()===1);
+      assert.equal(await waiting.innerText(),all);
+      await page.getByLabel('Filter by status').selectOption('');
+      for(const name of ['Needs you','Projects','History','Drafts'] as const)await tab(page,name);
+      assert.equal(await page.getByRole('searchbox',{name:'Search drafts'}).count(),1);
+      await tab(page,'Now');
       assert.equal(page.url().split('#')[0],base);
       // A ticket's link names an example address, so it must not open.
       await tab(page,'History');
@@ -54,12 +67,102 @@ test('the demo shows every page from static files below a folder, with nothing m
       await page.locator('#toast.show',{hasText:'example data'}).waitFor();
       assert.equal(page.context().pages().length,1);
 
+      // Its made-up tickets are tickets of their own, not runs of one (#1319).
+      await page.goto('about:blank');
+      await page.goto(base+'#detail=usage-94&ticket=outcome');
+      await page.locator('#sheet').getByRole('tab',{name:'Evidence'}).click();
+      await page.locator('.desk-evidence-result').waitFor();
+      assert.equal(await page.locator('.desk-earlier').count(),0);
+      // Each generated ticket has its own steps, and each project its own rules.
+      await page.locator('#desk-tab-pipeline').click();
+      assert.match(await page.locator('#desk-ticket-panel').innerText(),/Ticket filed[\s\S]*#394/);
+      const rules=await page.evaluate(async()=>Promise.all(['expense-report','rates-service'].map(async id=>JSON.stringify(((await (await fetch('/api/project?project='+id)).json()) as {rules:unknown}).rules))));
+      for(const word of ['LEDGER','BILLING','#151','Refunds in the report'])assert.deepEqual(rules.map(text=>text.includes(word)),[true,false],word);
+      // Every page, and every tab of every kind of ticket, reads well (#1319).
+      const ids=await page.evaluate(async()=>{
+        const {snapshot}=await (await fetch('/api/dashboard')).json() as {snapshot:Record<'needsYou'|'running'|'drafts'|'history',{id:string}[]>};
+        return [...new Set([...snapshot.needsYou,...snapshot.running,...snapshot.drafts,...snapshot.history].map(goal=>goal.id))].filter(id=>!/^usage-\d*[1-9]$/.test(id));
+      });
+      assert.ok(ids.length>15,ids.join());
+      for(const path of ['','#needs','projects','project?project=expense-report','project?project=rates-service','#history','#drafts','usage','superagent',...ids.map(id=>'#detail='+id)]){
+        const detail=path.startsWith('#detail');
+        if(detail)await page.evaluate(hash=>{location.hash=hash;},path);
+        else{await page.goto('about:blank');await page.goto(base+path);await page.locator('#boot').waitFor({state:'hidden'});}
+        if(detail)await page.waitForFunction(()=>document.querySelector('#sheet:not([hidden]) #desk-detail'));
+        const tabs=detail?await page.locator('#sheet .desk-detail-tabs > button').all():[];
+        assert.deepEqual(await readerFaults(page),[],`${path||'Now'}, ${mobile?'phone':'desktop'}`);
+        if(path==='superagent'){
+          await page.locator('main:visible details').evaluateAll(all=>all.forEach(node=>{(node as HTMLDetailsElement).open=true;}));
+          assert.deepEqual(await readerFaults(page),[],'superagent, all open');
+        }
+        for(const button of tabs){
+          await button.click();
+          // What the tab shows begins on the screen, also below a question.
+          const top=await page.locator('#desk-ticket-panel').evaluate(node=>{const tab=document.querySelector('.desk-detail-tabs')!.getBoundingClientRect();return node.getBoundingClientRect().top-tab.bottom;});
+          if(!/Pipeline/.test(await button.innerText()))assert.ok(top<80,`${path} ${await button.innerText()} begins ${top} px below its tab`);
+          assert.deepEqual(await readerFaults(page),[],`${path} ${await button.innerText()}, ${mobile?'phone':'desktop'}`);
+        }
+      }
+      // A suggested route stands once on its question, and a spent ticket has its own spend.
+      await page.goto('about:blank');
+      await page.goto(base+'#detail=d1');
+      await page.locator('#desk-detail .need-summary, #desk-detail .need').first().waitFor();
+      assert.equal(await page.locator('#desk-detail .need .orchestrator').count(),0);
+      // Usage: a rise from almost nothing, a total too long for the ring, and lines that stand on each other (#1321).
+      await page.goto('about:blank');
+      await page.goto(base+'usage?period=Today');
+      await page.getByText('>999%').first().waitFor();
+      assert.doesNotMatch(await page.locator('main:visible').innerText(),/\+\d{4,}/);
+      if(mobile)assert.match(await page.locator('.ur-consumption .ur-read').innerText(),/^Top line is the total/);
+      await page.goto('about:blank');
+      await page.goto(base+'usage?period=All+time');
+      const wide=await page.locator('.ur-ring svg text').first().evaluate(node=>(node as SVGTextElement).getBBox().width);
+      assert.ok(wide<145,'the total is '+wide+' wide in a ring of 145');
+      // The title and the button of a long list stay in reach.
+      await page.goto('about:blank');
+      await page.goto(base+'projects');
+      await page.getByRole('button',{name:/^\d+ goals delivered$/}).click();
+      const card=page.locator('.map-card');
+      assert.ok(await card.evaluate(node=>{node.scrollTop=node.scrollHeight;return node.scrollTop>50&&node.querySelector('.map-close')!.getBoundingClientRect().top>=node.getBoundingClientRect().top;}));
+      // Back after two hours: three more requests ended meanwhile, and nothing from before, also when the phone had closed the page.
+      const feed=page.locator('#now-since');
+      await page.clock.install({time:new Date()});
+      await page.goto('about:blank');
+      await page.goto(base);
+      await feed.locator('.now-since-item').first().waitFor();
+      for(const closed of [false,true]){
+        await page.evaluate(()=>{Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>'hidden'});document.dispatchEvent(new Event('visibilitychange'));});
+        await page.clock.fastForward(2*60*60_000);
+        if(closed)await page.reload();
+        else await page.evaluate(()=>{delete (document as unknown as {visibilityState?:string}).visibilityState;document.dispatchEvent(new Event('visibilitychange'));});
+        await feed.locator('.now-since-when',{hasText:/^Since .* · 3 delivered\.$/}).waitFor();
+        assert.equal(await feed.locator('.now-since-item').count(),3);
+        assert.deepEqual(await readerFaults(page),[],'Now after two hours');
+      }
+      // What ended meanwhile is work of its own, with its own number, address and use (#1321).
+      const ended=await page.evaluate(async()=>{
+        const {snapshot}=await (await fetch('/api/dashboard')).json() as {snapshot:{history:{id:string;outcomes:{ticket:{url:string}}[]}[]}},urls=snapshot.history.flatMap(goal=>goal.outcomes.map(outcome=>outcome.ticket.url));
+        return {mine:snapshot.history.filter(goal=>goal.id.startsWith('ended-')).length,twice:urls.filter((url,index)=>urls.indexOf(url)!==index)};
+      });
+      assert.ok(ended.mine>=6);
+      assert.deepEqual(ended.twice,[]);
+      await feed.locator('.now-since-item .desk-link').first().click();
+      await page.locator('#sheet:not([hidden]) #desk-detail').waitFor();
+      await page.locator('#sheet').getByRole('tab',{name:'Evidence'}).click();
+      await page.locator('.desk-evidence-result').waitFor();
+      assert.equal(await page.locator('.desk-earlier').count(),0);
+      await page.locator('#sheet').getByRole('tab',{name:'Usage'}).click();
+      await page.locator('#sheet').getByText(/claude-|gpt-/).first().waitFor();
+      await page.goto('about:blank');await page.goto(base);
+
       await page.locator('#usage-link:visible,.desk-rail button:has-text("Usage"):visible').first().click();
       await page.locator('.ur-page,.ur-cards,.ur-consumption').first().waitFor();
       assert.equal(new URL(page.url()).pathname,'/crucible/usage');
       await page.reload();
       await page.getByRole('heading',{name:'Usage',level:1,exact:true}).waitFor();
       await page.locator('.ur-tabs').getByRole('button',{name:'Tickets'}).click();
+      // On a phone a value stands under its name, so a row without one has no name either.
+      if(mobile)assert.equal(await page.locator('.usage-report td').filter({hasText:/^$/}).filter({visible:true}).count(),0);
       const report=await page.evaluate(async()=>(await (await fetch('/api/usage?export=1&period=All+time')).text()));
       for(const provider of ['claude','codex','copilot'])assert.ok(report.includes(`"${provider}"`),provider+' is missing from Usage');
       await page.locator('#superagent-link').click();

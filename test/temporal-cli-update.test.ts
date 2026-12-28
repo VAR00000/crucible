@@ -28,6 +28,7 @@ function runUpdate(t: TestContext, failure: 'none' | 'cleanup' | 'download-twice
     writeFileSync(join(stale, 'marker'), 'keep');
     const stubs = new Map([
       ['../deploy/temporal/compose-service.mjs', 'export const updateTemporalDeployment = () => { throw Error("Unexpected deployment"); }'],
+      ['./previous-compose.mjs', 'export const previousCompose = () => { throw Error("Unexpected history"); }'],
       ['../src/platform/state-home.ts', 'export const factoryHome = () => { throw Error("Unexpected state access"); }'],
       ['../src/platform/installation-profile.ts', 'export const readInstallation = () => undefined;'],
       ['../src/platform/upstream-pins.ts', 'export const readUpstreamPins = () => ({temporalCli: {version: "1.10.0", sha256: {}}});'],

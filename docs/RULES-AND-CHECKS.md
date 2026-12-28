@@ -1,10 +1,12 @@
-# Static checks and invariants
+# Checks, invariants and journeys
 
-[Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) · [Invariant format](REFERENCE.md#architecture-invariants) · [Check settings](REFERENCE.md#project-checks)
+[Quality gates](SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) · [How to write an invariant](WRITING-INVARIANTS.md) · [Check settings](REFERENCE.md#project-checks)
 
-This guide is for owners of a project that Crucible builds. It helps you decide what to write down as an invariant and what to leave to a static check or a test.
+This guide is for owners of a project that Crucible builds. It helps you decide what to leave to a check, what to write down as an invariant and what to describe as a journey.
 
-Use a static check for anything a tool can spot by reading the code. Use an invariant for a promise that must hold everywhere and would hurt to break. Back every invariant with a test when you can.
+- **Checks** block. Use a static check for anything a tool can spot by reading the code, and a test for anything an example can prove.
+- **Invariants** are the rules. Use one for a promise that must hold everywhere and would hurt to break. Back it with a test when you can.
+- **Journeys** describe what a person wants to do in your app, such as finding a product and paying for it. Use them for an app with a user interface. They are not rules: each gets a test, and your superagent can walk them as a user would.
 
 ## The golden rules
 
@@ -12,7 +14,8 @@ Use a static check for anything a tool can spot by reading the code. Use an inva
 2. **If breaking it would cost money, data or trust, and a new feature could break it by accident, make it an invariant.**
 3. **Give the invariant a test too.** The test guards the cases you know. The invariant guards the ones nobody has thought of yet.
 4. **If it matters for one feature only, it is not an invariant.** Put it in the request for that feature, and it gets an ordinary test.
-5. **Keep the invariant list short.** All the invariants share limited space in the agents' instructions, so a long list weakens each one.
+5. **Keep the list of invariants for the whole project short, and give the others a scope.** Every ticket answers for an invariant without a scope, so a long list weakens each one. One with a scope costs only the tickets that touch it.
+6. **If only a person using the app would notice, let the app be explored.** No check is written for a fault that nobody expected.
 
 ## What each one is
 
@@ -20,7 +23,7 @@ A static check is a spell-checker, a test is a rehearsal, and an invariant is a 
 
 | | Static check | Test | Invariant |
 | --- | --- | --- | --- |
-| How it works | A tool reads the code without running it. | The code runs on an example and the result is compared. | The Developer gets the invariant before building. The Verifier, a separate AI agent, then judges the change against it. |
+| How it works | A tool reads the code without running it. | The code runs on an example and the result is compared. | The Developer gets the invariant, or its title when it applies to only part of the code, before building. The Verifier, a separate AI agent, then judges the change against it. |
 | Typical example | Lint, type check, secret scan | "A 20% code on $50 gives $40" | "An order total is never negative" |
 | Where it lives | `checks` in `crucible.json` | `checks` in `crucible.json` | `ARCHITECTURE.md` or `docs/invariants/*.md` |
 | When it runs | On each ticket's change, before the Verifier looks | On each ticket's change, before the Verifier looks | When the Verifier reviews the change |
@@ -31,9 +34,24 @@ Crucible treats static checks and tests the same way: both are commands that pas
 
 The Verifier must report on every invariant that applies to the change. A broken invariant or a missing report sends the work back, even if the Verifier passed everything else.
 
+## Where journeys fit
+
+Checks and invariants look at a change. A journey looks at the whole app through the eyes of the person who uses it. It says who they are, what they want, where they start, what done looks like and what must never happen. [An example](ENVIRONMENTS.md#4-let-the-superagent-explore-the-app-optional) shows the few lines it takes. Journeys live in `docs/journeys.md`, three to ten of them. Your superagent asks for them when you start a new app with a user interface.
+
+A journey works in two ways:
+
+| | Its test | Exploring |
+| --- | --- | --- |
+| What happens | A script goes through the main path of the journey. | Your superagent uses the app in a browser as that person would, reads what the pages say, and comes back later. |
+| What it finds | A path that no longer works. | What nobody thought of: a text that is too long or unclear, something that is out of date when you come back, two pages that contradict each other, a page that doesn't fit a phone. |
+| When | On each ticket's change, as one of the project's `checks`. | Only when you ask for it or schedule it. |
+| If something is wrong | The work goes back to the Developer. | You get a report. It never holds up a delivery. Each bug that happens twice becomes a planned request, and you decide whether to start it. Texts that are only unclear or too long stay in the report until you ask for a repair. |
+
+A fault found while exploring gets a test with its repair, so from then on a check guards it. If it broke a promise that other features could break too, make that promise an invariant.
+
 ## How to decide
 
-Ask these questions in order.
+For a rule, ask these questions in order. What a user wants to do from start to end is a journey, not a rule.
 
 1. **Can a tool see the break just by reading the code?** Use a static check and stop here. It does not need to be an invariant as well.
 2. **Does it matter for one feature only?** Put it in that feature's request and stop here. It becomes one of the ticket's acceptance criteria: the Developer writes an ordinary test for it, and the Verifier checks it.
@@ -81,6 +99,8 @@ These come from the request for the feature. The Developer writes the test with 
 | --- | --- |
 | "The code should be clean" | Turn on lint for what a tool can see, and put the rest in `AGENTS.md`. |
 | "The app is secure" | Split it into invariants that can break, such as "a customer sees only their own orders". |
+| "A visitor can find a product and pay for it" | That is a journey. Put it in `docs/journeys.md`. |
+| "The app is easy to use on a phone" | No check can say so. Ask your superagent to explore the app at phone size. |
 | "We will add PayPal next month" | That is a plan, so send it as a request. |
 
 ## Why the important invariants need both
@@ -103,35 +123,11 @@ crucible setup checks add lint -- npm run lint
 
 This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Set up your project's checks](CHECKS.md) has every step.
 
-## How to write a good invariant
+## How to add an invariant
 
-You can ask your superagent for one in plain words: "Add an invariant: an order total is never negative. Back it with a test." The result looks like this, in `docs/invariants/orders.md`:
+Ask your superagent in plain words: "Add an invariant: an order total is never negative. Back it with a test." It becomes a ticket like any other, and the invariant ends up in a file in `docs/invariants/`.
 
-```markdown
-# Orders
-
-## ORDER-001
-
-An order total is never negative. Discounts, refunds and gift cards stop at zero.
-Breaks when a $20 code on a $15 order gives -$5.
-scope: src/orders/, src/refunds/, src/gift-cards/
-check: ORDER-001 totals test (fast)
-```
-
-Give the test its own entry under `checks` in `crucible.json`, named after the invariant:
-
-```json
-{"name": "ORDER-001 totals test", "executable": "npm", "args": ["run", "test:order-totals"]}
-```
-
-**The `check:` line does not run anything.** It is a note for readers. A check in `crucible.json` runs the test. If your whole test suite is already a check, a new test in it blocks a broken change. The separate entry is what lets the dashboard show that this invariant is proved, so start its name with the invariant's ID (`Invariant 3` for a numbered invariant in `ARCHITECTURE.md`).
-
-- **Say what must be true, not how to build it.** Write "an order total is never negative", not "call `clampTotal()` in checkout".
-- **Put the whole invariant in the first sentence.** Crucible gives the agents up to 600 characters per invariant and 9,000 for all invariants together. Past that it cuts later sentences first and points to the full text.
-- **Name one way it breaks.** This shows the Verifier what to look for.
-- **State the exceptions.** "Orders are never deleted" will block the feature that erases a customer's data on request, unless the invariant allows it.
-- **Scope it to every folder that can break it,** not only the one where it is implemented. An invariant without a `scope:` line applies to every ticket.
-- **Break the code on purpose once and watch the test fail.** A test that cannot fail guards nothing.
+[How to write an invariant](WRITING-INVARIANTS.md) has a full example and shows how to find the right promises, word them, choose their scope and back them with a test. It has a list to check a draft against.
 
 ## Keeping the list healthy
 
@@ -139,7 +135,7 @@ The project page of the dashboard has an [Invariants section](REFERENCE.md#invar
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| **Worth a real check** | No passing check proves the invariant, and it sent work back at least twice. | Ask your superagent for a check named after the invariant. |
+| **Sent back often** | The invariant sent at least two deliveries back in 30 days. | Open it to see why. Then ask your superagent for a check named after it, or for a clearer text. |
 | **Applied often, never sent anything back** | The invariant applied at least five times and caught nothing. | Ask whether you still need it. A quiet invariant may simply be working. |
 
 If a static check now covers an invariant completely, ask to take the invariant off the invariant list. The check keeps enforcing it.

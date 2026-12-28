@@ -134,14 +134,14 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
         verdict:'All three acceptance criteria hold: the median line follows the average line, it uses integer cents throughout, and the golden files cover an even count. Checks are scheduled for the Runner.',
         repairs:rounds?[{round:1,cause:'Verifier',at:at(start-took*0.44),findings:["README sample output duplicates the 'Mean transaction' row, so it does not match the actual report."]}]:[]})]});
   };
-  const slow = delivered('h1','16','Add --quiet option to suppress skipped-row warnings',95,2);
+  const slow = delivered('h1','16','Add --quiet option to suppress skipped-row warnings',95,9);
   slow.outcomes[0]!.checkTime = {fast:190,full:340,over:['over budget: fast checks 3 min 10 s (budget 2 min)'],flaky:['npm test'],at:at(95),
     trend:[{fast:48,full:300},{fast:61,full:310},{fast:95,full:330},{fast:190,full:340}]};
   const history = [
     slow,
-    delivered('h2','15','Add Median expense line to text report summary',190,2.4,1),
-    delivered('h3','14','Add Average expense line to text report summary',240,3.6),
-    delivered('h4','9','Show input file name in the report header — café, naïve, 日本語…',26*60,1.9),
+    delivered('h2','15','Add Median expense line to text report summary',190,14,1),
+    delivered('h3','14','Add Average expense line to text report summary',240,8),
+    delivered('h4','9','Show input file name in the report header — café, naïve, 日本語…',26*60,7),
   ];
   const tail = {role:'Developer',text:'Editing src/report.js',at:at(0.2)};
   const running = goal({id:'r1',title:'Add --version option to the CLI',tickets:[ticket('8','Add --version option to the CLI')],startedAt:at(6),ticketsAt:at(6),
@@ -162,7 +162,7 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       repairs:[{round:1,cause:'Verifier',at:at(3.8),findings:['Finding 1 (invariant 1, integer cents): src/summary.js:42 computes the mean as amounts.reduce((a,b)=>a+b,0)/amounts.length on floating-point euros. ARCHITECTURE.md requires integer cents; the acceptance does not change that decision and ARCHITECTURE.md is not updated.']}],
       tail:{role:'Developer',text:'Running tests',command:'npm test -- test/summary.test.js',at:at(0.1)}})]});
   const multiOutcomes = [
-    outcome({key:'foundation',title:'Foundation: ARCHITECTURE.md, ADR 0002, Category type',ticket:ticket('20','Foundation',true),events:[event('Working',40),event('Submitted',31),event('Verified',27,'w/verifier'),event('Delivered',25)],receipt:{status:'Delivered'},commit:{sha:'ab12cd34ef'}}),
+    outcome({key:'foundation',title:'Foundation: ARCHITECTURE.md, ADR 0002, Category type',ticket:ticket('20','Foundation',true),events:[event('Working',40),event('Submitted',31),event('Verified',27,'w/verifier'),event('CheckPassed',26,'w/check',{check:{phase:'candidate',position:1,total:1}}),event('Delivered',25)],receipt:{status:'Delivered'},commit:{sha:'ab12cd34ef'}}),
     outcome({key:'budgets',title:'Budgets file parser',ticket:ticket('21','Budgets file parser'),dependencies:['foundation'],
       events:[event('Working',22),event('Submitted',12),event('Verifying',11,'w/verifier'),event('Verified',6,'w/verifier'),
         event('Checking',5,'w/check',{check:{phase:'candidate',position:2,total:3,startedAt:at(1.2)}})]}),
