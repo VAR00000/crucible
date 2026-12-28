@@ -109,6 +109,7 @@ for (const width of [390,601,651,768,844]) test(`the Projects page and the proje
     await page.goto(base+'/project?project=rust-workbench');
     const name = page.locator('#desktop h1, #sheet-title').locator('visible=true').first();
     await name.waitFor();
+    await page.evaluate(()=>document.fonts.ready);
     assert.ok(await name.evaluate(node=>{const range = document.createRange();range.selectNodeContents(node);return new Set([...range.getClientRects()].map(box=>Math.round(box.top))).size;})===1,'the name stands on one line');
     assert.ok(await overflow(page)<=0);
   } finally {await page.close();}

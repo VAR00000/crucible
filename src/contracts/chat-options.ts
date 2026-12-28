@@ -55,7 +55,7 @@ export function chatWords(tool:SuperagentTool,commandLine:string[]):string[]|und
 }
 
 /** The options to start the chat with again, or the first one that Crucible does not know. */
-export function carriedOptions(tool:SuperagentTool,words:string[]):{options:string[]}|{unknown:string} {
+export function carriedOptions(tool:SuperagentTool,words:string[],onFlag?:(name:string)=>void):{options:string[]}|{unknown:string} {
   const {keep,drop}=chatOptions[tool],carried:string[]=[];
   for(let index=0;index<words.length&&words[index]!=='--';){
     const start=index++,word=words[start]!;
@@ -64,6 +64,7 @@ export function carriedOptions(tool:SuperagentTool,words:string[]):{options:stri
     const equals=word.startsWith('--')?word.indexOf('='):-1,name=equals<0?word:word.slice(0,equals);
     const values=keep.get(name)??drop.get(name);
     if(values===undefined)return {unknown:name};
+    if(values===0&&equals<0)onFlag?.(name);
     const limit=equals>=0?0:values==='*'?Infinity:values==='?'?1:values;
     while(index-start<=limit&&index<words.length&&(values===1||!words[index]!.startsWith('-')))index++;
     if(keep.has(name))carried.push(...words.slice(start,index));

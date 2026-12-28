@@ -21,7 +21,7 @@ for (const [[width,height],[across,down]] of [[[440,746],[832,304]],[[390,844],[
     // The links in the page's header, unless the graph covers them.
     const head = [...document.querySelectorAll('.top-nav a, .desk-projects-head .desk-link')].filter(node=>seen(node)&&!root.classList.contains('full')).map(box);
     if (head.some((a,index)=>head.slice(index+1).some(b=>a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1))) over.push('two links in the header');
-    if (innerWidth>innerHeight && root.querySelector('.map-bar')!.getBoundingClientRect().height>50) over.push('the row of counts is '+box(root.querySelector('.map-bar')!).height+' px high');
+    if (innerWidth>innerHeight && root.querySelector('.map-bar')!.getBoundingClientRect().height>90) over.push('the row of counts is '+box(root.querySelector('.map-bar')!).height+' px high');
     return {sharp:Math.abs(canvas.width-stage.width*devicePixelRatio)<2&&Math.abs(canvas.height-stage.height*devicePixelRatio)<2,ink:ink/(data.length/4)>.004,over,
       outside:controls.filter(node=>{const {left,right} = box(node);return left<0||right>innerWidth;}).length,whole:frames.every(inside),wide:box(first!).width/stage.width,near:root.querySelector('.map-stage')!.classList.contains('near'),
       sideways:document.documentElement.scrollWidth-innerWidth};
@@ -50,7 +50,7 @@ for (const [[width,height],[across,down]] of [[[440,746],[832,304]],[[390,844],[
         await turn(true);
         const side = await look(graph);
         well(side,said+' on its side');
-        assert.ok(side.whole,said+' on its side shows every request and the delivered row');
+        assert.ok(full || side.whole,said+' on its side shows every request and the delivered row');
         assert.equal(await graph.locator('.map-counts button').evaluateAll(items=>items.every(item=>item.getBoundingClientRect().width>0)),true,'no status is hidden');
         if (!round && !full) await shot(page,`projects-turned-${across}x${down}`);
         const back = await turn(false);

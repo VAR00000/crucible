@@ -271,6 +271,7 @@ test('intake designs state before tickets and binds architecture reconciliation 
 
 test('planning lets every test that pins a changed behaviour change, and offers choices that are ready to build (portal faults 212, 221, 415 and 423)',()=>{
   const guidance=readFileSync(resolve('prompts/roles/planning.md'),'utf8');
+  assert.match(guidance,/What an answer states wins over a recommendation: "otherwise as recommended" fills only what it leaves open\./);
   assert.match(guidance,/Unless the owner forbids it, acceptance also says "Every test that pins the old <behaviour> may change", even when they chose an option that names one, and nowhere "no other test, line or file changes"/);
   assert.match(guidance,/Each option is ready to build and leaves no further choice\. Never show the owner a JSON field name\. When requirements can't all hold, offer each as the one to change, old test expectations too/);
   assert.match(readFileSync(resolve('prompts/roles/orchestrator.md'),'utf8'),/unless the owner forbids it\. Add no limit on tests that the owner never stated/);

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,graphLayers,graphLayout,graphNode,isLong,linkCurves,liveRows,phaseOf,PHASES,projectBlocks,projectGraph,projectTickets,queueRow,repairLabel,richText,since,splitProgress,staleness,stepDuration,stepIcon,summary,ticketFindings,ticketRuns,ticketStage,workerOutput,wrapLayers} from '../tools/dashboard/view.js';
+import {lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,goalGraph,graphLayout,isLong,linkCurves,liveRows,phaseOf,projectBlocks,projectGraph,projectTickets,queueRow,richText,since,splitProgress,staleness,stepDuration,summary,ticketFindings,ticketStage,workerOutput} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard/dashboard-model.ts';
 import type {SuperagentAction} from '../src/superagent/superagent-queue.ts';
 import {commandAuthority} from '../src/superagent/superagent-authority.ts';
@@ -408,12 +408,12 @@ test('Needs you contract covers combinations from goal facts',async t=>{
             assert.equal(card.key,JSON.stringify(['g',need.outcome??'goal',need.id??need.kind]));
             assert.equal(card.label,label);
             assert.equal(card.notice,missing?'This ticket is no longer in the plan':undefined);
-            if (need.kind==='crucible-fault') assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
-              ['Crucible fault','Crucible fault','Crucible fault']);
-            else if (attention) assert.deepEqual([card.rowStatus,card.chipStatus,card.stepStatus],
-              need.answered?['Waiting','Waiting','Waiting']:['Needs you','Needs you','Waiting for you']);
+            if (need.kind==='crucible-fault') assert.deepEqual([card.rowStatus,card.stepStatus],
+              ['Crucible fault','Crucible fault']);
+            else if (attention) assert.deepEqual([card.rowStatus,card.stepStatus],
+              need.answered?['Waiting','Waiting']:['Needs you','Waiting for you']);
             else {
-              assert.doesNotMatch([card.rowStatus,card.chipStatus,card.stepStatus].join(' '),/Needs you|Waiting for you/);
+              assert.doesNotMatch([card.rowStatus,card.stepStatus].join(' '),/Needs you|Waiting for you/);
               assert.equal(card.stepStatus,card.outcome?.step??entry.step);
             }
             const goalActions = ['reply','approve','decline','dismiss','open','answer','review'];
@@ -503,9 +503,7 @@ test('view rules tolerate 400 random field deletions from real snapshots',()=>{
         const cards = ownerCases(entry);
         figure(entry,now);
         liveRows(entry);
-        const runs = ticketRuns(snapshot,entry);
-        graphLayers(entry.outcomes??[]);
-        for (const outcome of entry.outcomes??[]) graphNode(outcome,entry,runs);
+        goalGraph(snapshot,entry);
         for (const card of cards) pipelineLanes(card.outcome??entry,card);
       }
     },'snapshot '+index);
@@ -683,7 +681,6 @@ test('a current step runs until now, a finished step uses its end, a step not st
   assert.equal(stepDuration({name:'Verifier',state:'current',at:before(2)},now),'2 min 00 s');
   assert.equal(stepDuration({name:'Developer',state:'done',at:before(10),end:before(4)},now),'6 min');
   assert.equal(stepDuration({name:'Checks',state:'todo'},now),'');
-  assert.deepEqual(['done','current','failed','waiting','todo'].map(stepIcon),['✓','●','✕','⏸','']);
 });
 
 test('every status has a word and an icon, so it reads without colour',()=>{
@@ -728,72 +725,6 @@ test('the page warns when its data is older than thirty seconds',()=>{
 const ticketOf = (key:string,dependsOn:string[]=[],extra:Partial<OutcomeView>={}):OutcomeView => ({key,title:'Ticket '+key,ticket:{label:'#'+key,url:'',title:'Ticket '+key},
   state:'queued',step:'',rounds:0,pipeline:[],repairs:[],...(dependsOn.length?{dependsOn}:{}),...extra});
 
-test('graph layers follow dependsOn: a diamond puts both branches in one layer and the join after them',()=>{
-  const {layers,edges} = graphLayers([ticketOf('a'),ticketOf('b',['a']),ticketOf('c',['a']),ticketOf('d',['b','c']),ticketOf('e',['d']),ticketOf('x')]);
-  assert.deepEqual(layers,[['a','x'],['b','c'],['d'],['e']]);
-  assert.deepEqual(edges.map(edge=>edge.from+'>'+edge.to),['a>b','a>c','b>d','c>d','d>e']);
-  assert.ok(edges.every(edge=>!edge.back));
-});
-
-test('a ticket sits one layer after its deepest prerequisite, and a layer orders tickets under their prerequisites',()=>{
-  const {layers} = graphLayers([ticketOf('a'),ticketOf('b'),ticketOf('c',['b']),ticketOf('d',['a']),ticketOf('e',['a','c'])]);
-  assert.deepEqual(layers,[['a','b'],['d','c'],['e']],'d waits for a (left), c for b (right)');
-});
-
-test('graph layers survive a cycle, a self-dependency and an unknown key without looping',()=>{
-  const {layers,edges} = graphLayers([ticketOf('a',['c']),ticketOf('b',['a']),ticketOf('c',['b']),ticketOf('s',['s']),ticketOf('u',['missing'])]);
-  assert.deepEqual(layers.flat().sort(),['a','b','c','s','u'],'every ticket is placed once');
-  assert.equal(edges.filter(edge=>edge.back).length,1,'exactly one edge of the cycle points backwards');
-  assert.equal(edges.length,3,'the self-dependency and the unknown key draw nothing');
-  assert.deepEqual(graphLayers([]).layers,[]);
-});
-
-test('a wide layer wraps into even rows of at most three at phone width',()=>{
-  const layers = [['a'],['b','c','d','e'],['f','g','h','i','j','k','l']];
-  assert.deepEqual(wrapLayers(layers,3),[{layer:0,keys:['a']},{layer:1,keys:['b','c']},{layer:1,keys:['d','e']},
-    {layer:2,keys:['f','g','h']},{layer:2,keys:['i','j']},{layer:2,keys:['k','l']}]);
-  assert.ok(wrapLayers(layers,3).every(row=>row.keys.length<=3));
-  assert.deepEqual(wrapLayers([['a','b','c']],3),[{layer:0,keys:['a','b','c']}]);
-  const edges = [{from:'b',to:'x'},{from:'c',to:'x'},{from:'d',to:'y'}];
-  assert.deepEqual(wrapLayers([['a'],['b','c','d','e'],['x'],['y']],3,edges).slice(1,3),[{layer:1,keys:['d','e']},{layer:1,keys:['b','c']}],
-    'what the next layer waits for wraps into the row nearest to it');
-});
-
-test('each graph node states its phase with an icon and a word, its repair round, what it waits for and its runs',()=>{
-  const goal = {outcomes:[ticketOf('a',[],{phase:'delivered',state:'delivered',rounds:2}),ticketOf('b',['a'],{phase:'repairing',state:'running',rounds:3}),
-    ticketOf('c',['a','b'],{phase:'waits-for-ticket'}),ticketOf('d',[],{phase:'blocked',state:'blocked'}),ticketOf('e',[],{phase:'external-wait',state:'waiting'}),
-    ticketOf('f',[],{phase:'running',state:'running'}),ticketOf('g',['d'],{phase:'not-started',state:'held'}),ticketOf('h',[],{state:'queued'})]};
-  const runs = new Map([['#b',3]]);
-  const nodes = Object.fromEntries(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs)]));
-  assert.deepEqual([nodes.a!.icon,nodes.a!.word,nodes.a!.round],['✓','Delivered','2 repairs']);
-  assert.deepEqual([nodes.b!.word,nodes.b!.round,nodes.b!.now,nodes.b!.runs],['Repairing','Repair round 3',true,3]);
-  assert.deepEqual([nodes.c!.word,nodes.c!.detail,nodes.c!.now],['Not started','waits for #b',false],'a delivered prerequisite is no longer waited for');
-  assert.equal(nodes.d!.word,'Needs you');
-  assert.equal(nodes.e!.word,'External wait');
-  assert.deepEqual([nodes.f!.word,nodes.f!.now,nodes.f!.runs],['Running',true,1]);
-  assert.deepEqual([nodes.g!.word,nodes.g!.detail],['Not started','waits for #d']);
-  assert.deepEqual([nodes.h!.phase,nodes.h!.word,nodes.h!.detail],['not-started','Not started','']);
-  assert.equal(new Set(['delivered','repairing','waits-for-ticket','blocked','external-wait','running','not-started'].map(phase=>Object.values(nodes).find(node=>node.phase===phase)!.icon)).size,7,'every state has its own icon');
-});
-
-test('a graph node counts repairs per cause and a ticket waiting for your Re-check waits for you',()=>{
-  const waiting = ticketOf('w',[],{phase:'needs-owner',state:'waiting',needsOwner:'recheck',rounds:3,repairKinds:{verifier:1,check:2,merge:0}});
-  const goal = {outcomes:[waiting,ticketOf('x',['w'],{phase:'waits-for-ticket'})]};
-  const node = graphNode(waiting,goal);
-  assert.deepEqual([node.phase,node.word,node.round],['needs-owner','Needs you','rejected by Verifier 1 · check failed 2']);
-  assert.notEqual(node.icon,PHASES['external-wait']!.icon);
-  assert.equal(repairLabel({rounds:2}),'2 repairs','without causes the count stays');
-});
-
-test('a ticket counts every run of it in the same project up to this one',()=>{
-  const carrying = (id:string,labels:string[],minutes:number,project='p') => goal(id,project,{tickets:labels.map(label=>({label,url:'',title:label})),startedAt:before(minutes)});
-  const latest = carrying('g3',['#1','#2'],10);
-  const view = {running:[latest],needsYou:[latest],history:[carrying('g1',['#1','#2'],100),carrying('g2',['#2'],50),carrying('later',['#2'],5),carrying('other',['#1'],60,'q')]};
-  const runs = ticketRuns(view,latest);
-  assert.deepEqual([runs.get('#1'),runs.get('#2')],[2,3]);
-  assert.deepEqual([ticketRuns(view,view.history[1]!).get('#2')],[2],'an earlier run counts only the runs before it');
-});
-
 // ---------- main page and project graph ----------
 const link = (id:string) => ({label:'#'+id,url:'https://github.com/example-owner/ledger-lab/issues/'+id,title:''});
 /** A ticket of the project graph: number, state and what it waits for. */
@@ -803,6 +734,32 @@ const dotOf = (id:string,phase:NonNullable<OutcomeView['phase']>,dependsOn:strin
 const request = (id:string,outcomes:OutcomeView[],extra:Partial<GoalView>={}):GoalView =>
   goal(id,'p',{title:'Request '+id,state:'running',active:true,endedAt:undefined,startedAt:before(60),outcomes,...extra});
 const graphOf = (running:GoalView[],history:GoalView[]=[],queue?:Parameters<typeof projectGraph>[2]) => projectGraph({running,needsYou:[],history},'p',queue);
+test('the goal graph uses the project map for just this run and its earlier attempts',()=>{
+  const selected = request('current',[dotOf('1','running'),dotOf('2','not-started',['1'])],{tickets:[link('1'),link('2')]});
+  const prior = request('prior',[dotOf('1','delivered'),dotOf('9','delivered')],{tickets:[link('1'),link('9')],startedAt:before(120),state:'delivered',active:false});
+  const view = {running:[selected,request('other',[dotOf('3','running')])],needsYou:[],history:[prior]};
+  const map = goalGraph(view,selected);
+  assert.deepEqual(map.nodes.map(node=>node.key),['#1','#2']);
+  assert.deepEqual(map.byKey.get('#2')!.before.map(node=>node.key),['#1']);
+  assert.equal(map.byKey.get('#1')!.entry.runs,2);
+  assert.equal(map.byKey.get('#1')!.entry.earlier?.length,1);
+  const past = goalGraph(view,prior);
+  assert.deepEqual([past.lines.length,past.blocks[0]!.open.map(node=>node.kind)],[0,['done','done']],'a past run shows its own tickets, delivered, even if one runs again');
+  assert.equal(goalGraph(view,prior).byKey.get('#1')!.entry.runs,1);
+});
+
+test('goal maps route a diamond past delivered dependencies and tolerate cycles and missing tickets',()=>{
+  const selected = request('split',[dotOf('1','delivered'),dotOf('2','repairing',['1']),dotOf('3','running',['1']),
+    dotOf('4','waits-for-ticket',['2','3','1']),dotOf('5','waits-for-ticket',['4','missing'])]);
+  const draw = () => goalGraph({running:[selected],needsYou:[],history:[]},selected);
+  const map = draw();
+  assert.deepEqual(map.byKey.get('#4')!.before.map(dot=>dot.key),['#2','#3']);
+  assert.deepEqual(map.blocks[0]!.open.map(dot=>dot.depth),[0,0,1,2]);
+  assert.equal(map.byKey.get('#2')!.word,'Repairing');
+  selected.outcomes[3]!.dependsOn = ['4','5'];
+  assert.equal(draw().nodes.length,5);
+});
+
 const DESKTOP = {width:1156,height:600}, PHONE = {width:390,height:560,narrow:true};
 /** Every way the drawn graph could mislead: a dot outside its request, requests over each other, a link through another ticket's dot. */
 function drawingProblems(graph:ReturnType<typeof projectGraph>,layout:ReturnType<typeof graphLayout>) {
@@ -1024,10 +981,9 @@ test('on a phone a ticket name of up to four lines keeps its room, on the deskto
 
 test('a project too big for the screen keeps every request wide enough to read, without an empty band above its tickets',()=>{
   const graph = graphOf(Array.from({length:40},(_,index)=>request('r'+index,[1,2,3].map(ticket=>dotOf(String(index*10+ticket),ticket>1?'waits-for-ticket':'running',ticket>1?[String(index*10+1)]:[])))));
-  // A phone on its side leaves the graph hardly any height.
-  for (const stage of [PHONE,DESKTOP,{width:778,height:184,narrow:false,low:true}]) {
+  for (const stage of [PHONE,DESKTOP]) {
     const drawn = graphLayout(graph,stage), all = drawn.scale[stage===PHONE?'home':'all'];
-    assert.ok(graph.blocks[0]!.width*all>=('low' in stage?119.9:83.9),stage.width+' px: '+graph.blocks[0]!.width*all);
+    assert.ok(graph.blocks[0]!.width*all>=83.9,stage.width+' px: '+graph.blocks[0]!.width*all);
     assert.ok(drawn.width*all<=stage.width,'nothing to pan sideways at the opening size');
     assert.ok(drawn.lead*all<=52,stage.width+' px: '+drawn.lead*all);
   }
@@ -1401,23 +1357,6 @@ test('rows of projects with different superagent chats each say where they are a
   assert.equal(ownerWaits({needsYou:[signIn.goal]} as never),false);
 });
 
-test('a phone on its side sees the whole project in low rows, with one short line per ticket that never runs into the next ticket (#1234)',()=>{
-  const lane = (index:number) => request('r'+index,[1,2,3,4,5].map(ticket=>dotOf(String(index*10+ticket),ticket>3?'waits-for-ticket':'running',ticket===4?[String(index*10+1),String(index*10+2)]:ticket===5?[String(index*10+4)]:[],
-    {title:'Payment provider adapter with idempotent retries and a fallback'})));
-  for (const [width,height] of [[780,196],[792,282],[600,200]] as const) for (const count of [1,2,3]) {
-    const graph = graphOf(Array.from({length:count},(_,index)=>lane(index))), drawn = graphLayout(graph,{width,height,narrow:false,low:true}), {all,home} = drawn.scale;
-    const said = `${count} requests at ${width}x${height}`;
-    assert.equal(home,all,said);
-    assert.ok(drawn.width*all<=width&&drawn.height*all<=height,said+' all fit: '+[drawn.width*all,drawn.height*all]);
-    assert.deepEqual(drawingProblems(graph,drawn),[],said);
-    for (const block of graph.blocks) for (const node of block.open) {
-      assert.equal(node.textHeight,17,said+': one line');
-      const next = block.open.filter(other=>other.x>node.x&&Math.abs(other.y-node.y)<17).map(other=>other.x-other.radius);
-      assert.ok(node.x+node.radius+8+node.textWidth<=Math.min(...next,block.x+block.width),said+' '+node.key+' keeps clear of the next ticket');
-    }
-  }
-});
-
 test('the Fit view of an upright phone uses as many columns as show the project largest (#1234)',()=>{
   const graph = () => graphOf(Array.from({length:12},(_,index)=>request('s'+index,[dotOf(String(900+index),'running')])));
   const tall = graph(), whole = graph(), stage = {...PHONE,height:500}, fit = graphLayout(whole,{...stage,whole:true});
@@ -1487,6 +1426,9 @@ test('every command that changes something has its own words among the recent de
   for(const action of Object.keys(commandAuthority).filter(name=>!plain.test(name)))
     assert.doesNotMatch(decisionStory({...row,action}).title,/^Ran the command “/,action);
   assert.equal(decisionStory({...row,action:'uninstall'}).title,'Ran the command “uninstall”');
+  // A Council is logged with its step (#1311).
+  assert.deepEqual(['on','off','invite','next','end'].map(step=>decisionStory({...row,action:'superagent council '+step}).title),
+    ['Turned Council on','Turned Council off','Invited guests to a Council','Moved a Council discussion on','Ended a Council']);
 });
 
 test('a listener says only what it hears and how it stands (#1234)',()=>{

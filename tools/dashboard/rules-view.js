@@ -90,7 +90,7 @@ function rulePage(h,view,row,state) {
     h('p',{class:'rules-text'},row.text),
     row.scopeTypo?h('p',{class:'rules-warn-box'},'The scope names a path that does not exist, so this invariant applies to every change until the scope is fixed. Ask your superagent to correct it.'):null,
     h('section',{class:'rules-box','aria-label':'How it is enforced'},h('h4',null,'How it is enforced'),
-      h('p',{class:'rules-badge-line'},h('span',{class:'rules-badge','data-enforcement':row.enforcement},enforcement.label)),
+      h('p',null,h('span',{class:'rules-badge','data-enforcement':row.enforcement},enforcement.label)),
       h('p',{class:'muted'},enforcement.note),
       row.check?h('p',null,'Check: ',h('strong',null,row.check.name),run?' · last '+run.result+' '+clock(run.at)+(run.runMs!==undefined?' in '+duration(run.runMs):''):' · no recorded run yet'):null,
       row.check?.tool?h('p',null,'Tool: ',toolLine(h,row.check)):null,

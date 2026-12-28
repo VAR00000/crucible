@@ -10,7 +10,7 @@ import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
 import {hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
 import {dashboardBanner,type WatchCandidate} from '../src/superagent/watch-events.ts';
 import type {WatchQueue} from '../src/superagent/watch-queue.ts';
-import {superagentWarnings} from '../tools/dashboard/superagent-view.js';
+import {superagentWarningEvents} from '../tools/dashboard/superagent-view.js';
 import {cliDouble,fixture,fixtureGit,limits} from './superagent-fixture.ts';
 import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
@@ -55,7 +55,7 @@ test('owner authority covering an escalation claims and completes it, its own in
   // The hold it escalated is still open: closing the escalation, as the dashboard's Mark handled does, says so and names its answer.
   const closed=ok(['superagent','complete',escalation.id,'--reason','The owner asked me in the chat to close it.']);
   assert.match(closed.stdout,new RegExp(`Handled ${escalation.id}\\. The hold ${source} it escalated is still open: answer it with crucible superagent answer ${source} <decision\\.json> --as lookout, or ask the owner\\.`));
-  assert.equal(superagentWarnings<string>(()=>'',queue.superagents.snapshot()).length,0,'the owner holds nothing more');
+  assert.equal(superagentWarningEvents(queue.superagents.snapshot()).length,0,'the owner holds nothing more');
   const handled=queue.superagents.log('lookout').find(row=>row.action==='mark warning handled')!;
   assert.equal(handled.event,escalation.id);
   assert.equal(handled.authority,'owner');

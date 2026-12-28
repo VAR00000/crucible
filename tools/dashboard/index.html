@@ -30,7 +30,7 @@
   <script src="/boot.js"></script>
   <link rel="stylesheet" href="/dashboard.css">
   <link rel="stylesheet" href="/desktop.css">
-  <script type="module" src="/opening.js"></script>
+  <script type="module" src="/loading.js"></script>
   <script type="module" src="/dashboard.js"></script>
 </head>
 <body>
@@ -91,11 +91,7 @@
       <section id="superagent-page" class="desk-page superagent-page" aria-labelledby="superagent-title" hidden></section>
     </div>
   </main>
-  <div id="opening" class="opening" aria-hidden="true"><canvas class="opening-bloom"></canvas><canvas class="opening-silk"></canvas><p>Crucible</p></div>
-  <div id="boot" class="boot" role="status" aria-live="polite">
-    <p id="boot-status" class="boot-status">Loading…</p>
-    <button type="button" id="boot-retry" class="primary" hidden>Retry</button>
-  </div>
+  <div id="boot" class="boot"><canvas class="boot-bloom" aria-hidden="true"></canvas><canvas class="boot-silk" aria-hidden="true"></canvas><div class="boot-words" role="status"><p id="boot-status">Loading</p><button type="button" id="boot-retry" class="primary" hidden>Retry</button></div></div>
   <dialog id="notifications" class="notification-dialog" aria-labelledby="notification-title">
     <div class="card-head"><h2 id="notification-title">Notifications</h2><button type="button" class="secondary" id="notification-close">Close</button></div>
     <p id="new-warning-open" class="visually-hidden" role="alert"></p>

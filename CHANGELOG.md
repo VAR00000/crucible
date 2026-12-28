@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.5.6
+
+### What changed
+
+- **In short:** The dashboard now looks and behaves the same on every screen. Codex and Copilot can now join a discussion in your Claude Code chat, as an experiment that is off by default. Crucible asks less often for something you already allowed, and the dashboard has a public demo.
+
+**Dashboard**
+
+- A phone on its side now shows the desktop layout on every page of the dashboard. Before, it had a different layout on Usage, on Projects and on the other pages.
+- The dashboard shows one loading screen on every load, with the glowing crucible and the word Loading from the first moment. This also covers a reload, another page and the return to the tab.
+- The menu shows the count of **Needs you** on every page, also on Now, and **What's new** stays in the header while you read it.
+- The tickets of a goal are drawn as the same graph as on Projects. The graph of a finished goal shows its tickets and what waited for what.
+- On a low screen the graph of a small project is shown in full with readable names, and the page scrolls over it.
+- Turning a phone keeps what you were reading in view, and turning it back returns to the same place. An update no longer moves the page while you read the graph of a goal.
+- After a lost connection Usage reads its figures again by itself, and a link to another page keeps the page you have until the dashboard is back.
+- Charts on Usage no longer get oversized lettering in a window between a phone's and a desktop's width.
+
+**Public demo**
+
+- The dashboard has a [public demo](https://var00000.github.io/crucible/) with example data. It is updated with each stable release.
+
+**Council (experimental)**
+
+- A Council lets Codex and Copilot join a discussion in your Claude Code superagent chat. It is off by default. Turn it on with `crucible superagent council on`, or ask a superagent with owner authority for all projects. Start the chat with `claude --verbose`, say who to invite and choose how to discuss.
+- In a terminal or Herdr, a Council draws one labelled card per speaker and hides its commands. This needs Claude Code 2.1.287 or later. The Superagent guide lists the limits. A Council on Windows and one with a signed-in Copilot have not been tried yet.
+
+**Your answers and permissions**
+
+- When you allow a change of behaviour, the Developer now also updates the other tests that expect the old behaviour, instead of stopping to ask you about each one. A test you told it to leave alone stays as it is, and the Verifier still reviews every changed test.
+- When you change a project rule in your own words while a ticket waits for you, a superagent with owner authority passes that on as the permission, so you are not asked for the same permission again.
+- What you say in an answer to a planning question now wins over a recommendation. "Otherwise go with your recommendation" only fills in what you left open.
+
+**Also**
+
+- Agents are told to wait for a background command in a way that ends with the command. Before, a Developer sometimes went on waiting for minutes after it had finished.
+
+### What to do after updating
+
+- Reload an open dashboard.
+
 ## 1.5.5
 
 ### What changed

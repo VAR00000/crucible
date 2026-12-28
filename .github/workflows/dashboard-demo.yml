@@ -1,0 +1,58 @@
+name: Dashboard demo
+
+# Puts the static demo of the dashboard (scripts/dashboard-demo) on GitHub Pages: the dashboard of the latest stable release with example
+# data. It runs after each release request, because main then holds the latest stable release. It never runs on a push to main: the
+# publisher waits for every check of that commit, and the demo must not hold up a release.
+on:
+  workflow_run:
+    workflows: [Release request]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dashboard-demo
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'VAR00000/crucible' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: See whether GitHub Pages is on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>error.txt); then :
+          elif grep -q 'HTTP 404' error.txt; then source=off
+          else cat error.txt; exit 1; fi
+          if [ "$source" = workflow ]; then echo "on=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Choose GitHub Actions as the source of GitHub Pages in the repository settings."; fi
+      - uses: actions/checkout@v7
+        if: steps.pages.outputs.on
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        if: steps.pages.outputs.on
+        with:
+          node-version: '>=24.12.0 <25'
+      - if: steps.pages.outputs.on
+        run: npm ci --ignore-scripts
+      - if: steps.pages.outputs.on
+        run: node scripts/dashboard-demo/build.ts "$RUNNER_TEMP/demo"
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.on
+        with:
+          path: ${{ runner.temp }}/demo
+      - uses: actions/deploy-pages@v5
+        id: deploy
+        if: steps.pages.outputs.on

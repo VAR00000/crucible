@@ -21,7 +21,12 @@ function node(tag, attributes, ...children) {
   element.append(...children.filter(child=>child!=null));
   return element;
 }
-const chart = (width, height, name, ...children) => node('svg',{role:'group','aria-label':name,viewBox:`0 0 ${width} ${height}`},...children);
+/** A chart fills its panel, but only so far that its lettering stays about as large as the text around it. */
+const chart = (width, height, name, ...children) => {
+  const element = node('svg',{role:'group','aria-label':name,viewBox:`0 0 ${width} ${height}`},...children);
+  element.style.maxWidth = Math.round(width*1.4)+'px';
+  return element;
+};
 const text = (x, y, value, attributes={}) => node('text',{x,y,'font-size':13,fill:muted,...attributes},value);
 /** A mark with its evidence on hover, and the same action for a pointer, a finger and the keyboard. */
 function active(element, tip, action) {
@@ -127,7 +132,7 @@ export function timeline(trend, {format,least=value=>value,axis=format,round=cei
     text(L-8,y(max*part/4)+4,axis(max*part/4),{'text-anchor':'end'}));
   const value = ({values,floors},index) => least(format(values[index]),floors?.[index]);
   const said = (key,index) => `${label(key.name)} · ${value(key,index)}\n${when(index)}${trend.running&&index===count-1?', so far':''}\nTotal ${trend.keys.some(({values,floors})=>values[index]==null||floors?.[index])?'≥ ':''}${format(sums[index])}`;
-  const cross = node('path',{class:'ur-cross',d:'M0 0',stroke:plain,'stroke-dasharray':'4 4','pointer-events':'none'}), brush = node('rect',{y:14,height:B-14,fill:plain,'fill-opacity':.12,width:0});
+  const cross = node('path',{d:'M0 0',stroke:plain,'stroke-dasharray':'4 4','pointer-events':'none'}), brush = node('rect',{y:14,height:B-14,fill:plain,'fill-opacity':.12,width:0});
   const lights = [], edges = [];
   let base = sums.map(()=>0), dragged = false;
   const pick = key => () => {if (!dragged) choose(key);};

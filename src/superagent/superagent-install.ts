@@ -21,7 +21,7 @@ export function superagentSkillSource(root:string){
   return existsSync(join(current,'SKILL.md'))||!existsSync(join(previous,'SKILL.md'))?current:previous;
 }
 
-function outsideRepository(path:string){
+export function outsideRepository(path:string){
   let directory=resolve(path);
   while(!existsSync(directory)&&dirname(directory)!==directory)directory=dirname(directory);
   directory=realpathSync.native(directory);

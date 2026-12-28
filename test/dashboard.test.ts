@@ -26,8 +26,8 @@ import {dashboardCredentials} from '../src/platform/dashboard-auth.ts';
 import {OwnerNotifications} from '../src/superagent/owner-notifications.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
 import {checkRuns,checkTiming} from '../src/checks/check-budget.ts';
-import {attemptLabel,dashboardTickets,ticketAttempts,ticketRuns,figure,goalStatus,graphNode,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,graphLayout,pipelineLanes,projectBlocks,projectGraph,projectTickets,releaseFooter,stepDuration,trackerLinks,pausedChats,needsTotal,withoutNeeds} from '../tools/dashboard/view.js';
-import {chatWarning,standstill,superagentPanel,superagentWarnings} from '../tools/dashboard/superagent-view.js';
+import {attemptLabel,dashboardTickets,ticketAttempts,figure,goalStatus,goalGraph,repairLabel,working,liveRows,nowBoard,outcomeCase,outcomeStatus,ownerCases,graphLayout,pipelineLanes,projectBlocks,projectGraph,projectTickets,releaseFooter,stepDuration,trackerLinks,pausedChats,needsTotal,withoutNeeds} from '../tools/dashboard/view.js';
+import {chatWarning,standstill,superagentPanel,superagentWarningEvents} from '../tools/dashboard/superagent-view.js';
 import {openTickets,settleObservedTickets,settleTicket} from '../src/work/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {dashboardFixturePort,fixtureStates} from './dashboard-fixtures.ts';
@@ -356,7 +356,6 @@ test('consistency audit keeps delivery receipts and recognizes their changes on 
 });
 
 test('superagent claim and completion retry after a stop before local apply and close the dashboard warning',async t=>{
-  const {superagentWarnings}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   const state=mkdtempSync(join(tmpdir(),'hf-audit-watch-'));
   const store=new FactoryStore(join(state,'factory.sqlite'));
   t.after(()=>{store.close();rmSync(state,{recursive:true,force:true});});
@@ -389,14 +388,14 @@ test('superagent claim and completion retry after a stop before local apply and 
   assert.equal(withQueue(queue=>queue.superagents.snapshot(now+2).events.find(item=>item.event.id===source)?.claim),undefined);
   const claim=withQueue(queue=>queue.superagents.claim(source,actor,now+3));
   assert.equal(claim.name,actor.name);
-  assert.equal(withQueue(queue=>superagentWarnings(()=>null,queue.superagents.snapshot(now+3)).length),1);
+  assert.equal(withQueue(queue=>superagentWarningEvents(queue.superagents.snapshot(now+3)).length),1);
   await stopBeforeApply('complete',now+4);
   assert.equal(withQueue(queue=>queue.superagents.snapshot(now+4).events.find(item=>item.event.id===source)?.status),'claimed');
   withQueue(queue=>queue.superagents.complete(source,actor,'Checked the fixture.',now+4));
   withQueue(queue=>{
     const snapshot=queue.superagents.snapshot(now+5);
     assert.equal(snapshot.events.find(item=>item.event.id===escalation)?.status,'handled');
-    assert.equal(superagentWarnings(()=>null,snapshot).length,0);
+    assert.equal(superagentWarningEvents(snapshot).length,0);
     assert.throws(()=>queue.superagents.complete(source,actor,'Checked the fixture.',now+5),/Claim this event/);
     assert.equal(queue.superagents.log(actor.name).filter(item=>item.action==='claim'&&item.result==='ok').length,1);
     assert.equal(queue.superagents.log(actor.name).filter(item=>item.action==='complete'&&item.result==='handled').length,1);
@@ -405,7 +404,6 @@ test('superagent claim and completion retry after a stop before local apply and 
 });
 
 test('the dashboard clears an escalated warning when its source hold closes',async t=>{
-  const {superagentWarnings}=await import(new URL('../tools/dashboard/superagent-view.js',import.meta.url).href);
   const state=mkdtempSync(join(tmpdir(),'hf-closed-escalation-'));
   const store=new FactoryStore(join(state,'factory.sqlite')),queue=new WatchQueue(state,{autoOwnerWake:false});
   t.after(()=>{queue.close();store.close();rmSync(state,{recursive:true,force:true});});
@@ -418,7 +416,7 @@ test('the dashboard clears an escalated warning when its source hold closes',asy
   observe(0,[hold]);
   const source=queue.wakeEventsAfter(0).events[0]!;
   observe(1,[hold,{key:'escalation',event:{...hold.event,kind:'escalation',relatedEvent:source.id}}]);
-  const warnings=()=>superagentWarnings(()=>null,queue.superagents.snapshot(now+2));
+  const warnings=()=>superagentWarningEvents(queue.superagents.snapshot(now+2));
   assert.equal(warnings().length,1);
   observe(2,[]);
   assert.equal(warnings().length,0);
@@ -1505,7 +1503,7 @@ test('the dashboard drops acknowledged and handled escalation banners while reta
   assert.throws(()=>queue.superagents.assertClaim(source,actor,late),/Claim this event/);
   const snapshot=()=>queue.superagents.snapshot(late);
   const escalation=snapshot().events.find(item=>item.event.relatedEvent===source)!.event.id;
-  const banners=()=>superagentWarnings((_tag:unknown,_attrs:unknown,...contents:unknown[])=>contents,snapshot());
+  const banners=()=>superagentWarningEvents(snapshot());
   assert.match(JSON.stringify(banners()),/Pick-up deadline missed/);
   assert.equal(queue.acknowledge('observer',source),true);
   assert.equal(snapshot().events.find(item=>item.event.id===escalation)?.status,'pending');
@@ -2011,16 +2009,14 @@ test('684 the attempt badge counts only runs that worked on the ticket and says 
   // Outcome fixtures carry only the fields the badge reads.
   const view={running:[current],needsYou:[],history:[stopped,waiting,cancelled,blocked]} as unknown as DashboardView;
   const shown=view.running[0]!;
-  assert.equal(ticketRuns(view,shown).get('#41'),3,'the cancelled and the waiting run never worked on the ticket');
   assert.deepEqual(ticketAttempts(view,shown).get('#41')?.map(item=>[item.word,item.reason,item.request]),[
     ['Blocked','The Verifier rejected the adapter three times.','Request blocked'],['Stopped','You stopped the run.','Request stopped']]);
   const {tickets}=projectTickets(view,base.project);
-  assert.deepEqual(tickets.map(entry=>[entry.goal?.id,entry.runs,entry.earlier?.map(item=>item.word)]),[['current',3,['Blocked','Stopped']]]);
+  assert.deepEqual(tickets.map(entry=>[entry.goal?.id,entry.runs,entry.earlier?.map(item=>item.word)]),[['current',3,['Blocked','Stopped']]],'the cancelled and the waiting run never worked on the ticket');
   // A newest run that never started the ticket is the node but no attempt of its own.
   const later={...run('later',5,{phase:'stopped',state:'stopped',step:'Cancelled',pipeline:unstarted},{state:'stopped'})};
   const after={running:[],needsYou:[],history:[later,stopped,cancelled,blocked]} as unknown as DashboardView;
   assert.deepEqual(projectTickets(after,base.project).tickets.map(entry=>[entry.goal?.id,entry.runs]),[['later',2]]);
-  assert.equal(ticketRuns(after,after.history[0]!).get('#41'),2);
   assert.deepEqual([1,2,3,4,11,12,13,21,22].map(attemptLabel),
     ['1st attempt','2nd attempt','3rd attempt','4th attempt','11th attempt','12th attempt','13th attempt','21st attempt','22nd attempt']);
 });
@@ -2905,14 +2901,15 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.equal(outcomeStatus(held).label,'Waiting for you');
   const row = liveRows(current).find(item=>item.ticket==='#33')!;
   assert.deepEqual([row.phase,row.role],['needs-owner','']);
-  const node = graphNode(held,current);
-  assert.deepEqual([node.phase,node.word,node.now],['needs-owner','Needs you',false]);
-  assert.equal(graphNode(current.outcomes.find(item=>item.key==='repair')!,current).now,true);
+  const goalMap = goalGraph(view,current);
+  const node = goalMap.byKey.get('#33')!;
+  assert.deepEqual([node.kind,node.word,working(held)],['needs','Needs you',false]);
+  assert.equal(working(current.outcomes.find(item=>item.key==='repair')!),true);
   assert.equal(view.needsYou[0]?.need?.ticket,'#33');
   const block = projectBlocks(view,now)[0]!;
   assert.equal(block.line,'1 goal · 1 ticket in progress · 1 waiting · 1 needs you');
   assert.deepEqual([block.tickets,projectGraph(view,block.id).counts.find(item=>item.kind==='done')?.count],[35,32]);
-  assert.deepEqual([block.nowCount,block.needsCount],[1,1]);
+  assert.equal(block.needsCount,1);
   assert.equal(figure(current,now),'4 of 7 delivered · 1 waiting for #33, #34');
   assert.equal(figure(current,now,true),'4 of 7 delivered');
   assert.deepEqual(held.pipeline.slice(0,1).map(step=>[step.name,step.state,stepDuration(step,now)]),[['Developer','done','1 min 09 s']]);
@@ -2928,7 +2925,7 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.deepEqual([implicitHold.phase,implicitHold.step],['needs-owner','Waiting for your decision']);
   const teamOnly = goalView(goal({outcomes:[{...owner,events:[events[0]!,events.at(-1)!]}]}),now);
   assert.equal(teamOnly.outcomes[0]!.rounds,0);
-  assert.equal(graphNode(teamOnly.outcomes[0]!,teamOnly).round,'rejected by Verifier 3');
+  assert.equal(repairLabel(teamOnly.outcomes[0]!),'rejected by Verifier 3');
   const directReason='Contribution dashboard-projections: The original RED evidence is unavailable.';
   const direct=goalView(goal({outcomes:[{...owner,needs:{id:'H1',kind:'decision',reason:directReason},
     events:[events[0]!,{...events.at(-1)!,detail:directReason}]}]}),now);

@@ -45,7 +45,7 @@ import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 import {codexLog} from '../src/dashboard/dashboard-activity.ts';
 import {windowsLongPathWarning} from '../src/platform/windows-long-paths.ts';
 import {plainLine,readableFinding,readableText} from '../src/platform/outcome-text.ts';
-import {dashboardTickets,goalStatus,graphNode,checkResults,liveRows,nowBoard,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,requestLabel,staleness,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
+import {dashboardTickets,goalStatus,phaseOf,checkResults,liveRows,nowBoard,outcomeStatus,ownerCases,pipelineLanes,projectBlocks,projectTickets,requestLabel,staleness,stepDuration,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
 import {contractCheckRecord,projectPage,projectStats} from '../tools/dashboard/project-view.js';
 import {landTicket} from '../src/work/land-cli.ts';
 import {openTickets,settleTicket} from '../src/work/tickets.ts';
@@ -212,7 +212,7 @@ for(const status of ['RUNNING','COMPLETED'] as const)test(`a Crucible guard faul
   const need=needOf(view);
   assert.equal(need?.kind,'crucible-fault');
   const [card]=ownerCases({...view,needs:[need!]});
-  assert.equal(card?.chipStatus,'Crucible fault');
+  assert.equal(card?.rowStatus,'Crucible fault');
   assert.ok(card?.content.summary.includes(command));
   assert.deepEqual(card?.controls.filter(item=>item.action==='retry').map(({label,outcome,primary})=>({label,outcome,primary})),
     [{label:'Run again',outcome:'outcome',primary:true}]);
@@ -787,7 +787,7 @@ test('configured CI is planned once and delivery requires its results and an obs
     const steps = pipelineLanes(item).flatMap(lane=>lane.steps).filter(step=>step.id?.startsWith('ci-'));
     assert.equal(steps.length,2);
     assert.deepEqual([steps[0]?.note,steps[0]?.marker,steps[0]?.runUrl],[status,marker,ci.url]);
-    assert.equal(graphNode(item,finished).phase==='delivered',isDelivered);
+    assert.equal(phaseOf(item)==='delivered',isDelivered);
     const view = dashboardView([finished],context);
     assert.equal(dashboardTickets(view)[0]?.bucket==='delivered',isDelivered);
     assert.equal(projectTickets(view,'p').tickets[0]?.outcome.phase==='delivered',isDelivered);
@@ -865,7 +865,7 @@ test('configured CI is planned once and delivery requires its results and an obs
     [['CI starting',undefined],['Not started',undefined]],'a new submission clears earlier CI outcomes and run links');
   const report=goalView(goal({status:'COMPLETED',outcomes:[outcome({receipt:{status:'Completed'},events:[event('Completed',1)]})]}),NOW);
   assert.deepEqual([report.state,report.step,report.result],['finished','Report ready','completed']);
-  assert.equal(graphNode(report.outcomes[0]!,report).phase,'stopped');
+  assert.equal(phaseOf(report.outcomes[0]!),'stopped');
   assert.equal(report.pipeline.find(step=>step.name==='Merged')?.state,'todo');
   const unconfirmed=goalView(goal({...configured,status:'COMPLETED',outcomes:[outcome({
     ticket:ticket('14','Export reports'),events:[passed,merged],receipt:{status:'Delivered'},
@@ -873,7 +873,7 @@ test('configured CI is planned once and delivery requires its results and an obs
   assert.deepEqual([unconfirmed.state,unconfirmed.step,unconfirmed.result],['stopped','Delivery not confirmed','completed']);
   const unconfirmedView=dashboardView([unconfirmed],context);
   assert.notEqual(dashboardTickets(unconfirmedView)[0]?.bucket,'delivered');
-  assert.notEqual(graphNode(unconfirmed.outcomes[0]!,unconfirmed).phase,'delivered');
+  assert.notEqual(phaseOf(unconfirmed.outcomes[0]!),'delivered');
   assert.deepEqual(watchObservation(unconfirmedView).candidates.map(item=>[item.event.kind,item.event.state]),
     [['goal-ended','completed']]);
 });

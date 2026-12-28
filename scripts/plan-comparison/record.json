@@ -1,14 +1,14 @@
 {
-  "old": "01cfc827e8885e9bca30f9513f1d36d03a1d5096",
-  "new": "c8aa5987ae65b7332e60c47287c4c65de966fa30",
-  "planningPrompt": "3285fa64af9892d8bab06da721bb322d19054afcc528d7c57d5efd3e93857722",
+  "old": "beea1cd6283e7fcea7d2e6f02c64aabf2a2c272d",
+  "new": "b1e2b2a9c1d3f2989cad868ca6c3b21514123276",
+  "planningPrompt": "1d84ad4f670a10329ce5d8bd67514d58f0d58700212af7525fca147ca574ed83",
   "model": "claude-sonnet-5-6",
   "effort": "medium",
   "runs": [
     8,
     8
   ],
-  "at": "2026-12-27T17:35:51.746Z",
+  "at": "2026-12-27T20:36:42.093Z",
   "measures": [
     {
       "name": "tickets",
@@ -20,34 +20,34 @@
     },
     {
       "name": "criteria",
-      "old": 23.875,
-      "new": 24.375,
-      "change": 0.020942408376963373,
-      "probability": 0.8161616161616162,
+      "old": 23.375,
+      "new": 23.875,
+      "change": 0.021390374331550888,
+      "probability": 0.8365190365190365,
       "differs": false
     },
     {
       "name": "acceptance",
-      "old": 3472.5,
-      "new": 3516.625,
-      "change": 0.012706983441324704,
-      "probability": 0.885003885003885,
+      "old": 3513.25,
+      "new": 3692.75,
+      "change": 0.05109229346047117,
+      "probability": 0.5656565656565656,
       "differs": false
     },
     {
       "name": "ticketText",
-      "old": 1087.75,
-      "new": 1003.125,
-      "change": -0.07779820730866471,
-      "probability": 0.6202020202020202,
+      "old": 865.5,
+      "new": 838.25,
+      "change": -0.0314846909300982,
+      "probability": 0.8525252525252526,
       "differs": false
     },
     {
       "name": "notes",
-      "old": 9493.75,
-      "new": 11129.25,
-      "change": 0.1722712310730743,
-      "probability": 0.17311577311577311,
+      "old": 7650.125,
+      "new": 10162.5,
+      "change": 0.3284096665087173,
+      "probability": 0.035897435897435895,
       "differs": false
     }
   ],

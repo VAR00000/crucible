@@ -7,7 +7,7 @@
 * { box-sizing:border-box; }
 /* Without geometricPrecision, Linux rounds every letter to whole pixels, which spaces Inter unevenly and wider than the map measures it. */
 html { font:var(--body) 15.5px/1.5 var(--ui); letter-spacing:-.009em; text-rendering:geometricPrecision; color:#eef0f8; background:#101117; color-scheme:dark; }
-button, input, select, textarea { text-rendering:inherit; }
+button, input, select { text-rendering:inherit; }
 body { margin:0; }
 .desk-help { display:none; }
 @media (min-width:1024px) { .desk-help { display:block; } }
@@ -26,8 +26,7 @@ a { color:var(--live); text-underline-offset:2px; }
 .brand { margin:0; font-size:1.08rem; font-weight:650; }
 .brand a { display:flex; align-items:center; gap:10px; color:var(--text); text-decoration:none; }
 .top-tools { margin-left:auto; display:flex; gap:16px; align-items:center; }
-select, textarea, input { font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line-strong); border-radius:8px; padding:6px 10px; }
-textarea { width:100%; resize:vertical; min-height:2.8em; line-height:1.45; }
+select, input { font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line-strong); border-radius:8px; padding:6px 10px; }
 .updated { color:var(--muted); font-size:.86rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .updated::before { content:''; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:currentColor; vertical-align:.12em; }
 .updated[data-state=online] { color:var(--done); }
@@ -83,8 +82,6 @@ h1, h2, #whats-new-title, :is(.superagent-section,.superagent-selected) > h3, .s
   color:var(--title-ink); -webkit-text-stroke:.34px currentColor; }
 h2 { font-size:1.35rem; margin:0 0 12px; }
 h3 { margin:0; }
-.stack { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
-.count { display:inline-block; min-width:1.6em; text-align:center; padding:0 7px; border-radius:999px; background:var(--quiet-bg); color:var(--quiet); font-size:.85rem; }
 
 /* Cards */
 .card { background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:18px 20px; }
@@ -107,7 +104,6 @@ main p, main li, main dd, main summary { overflow-wrap:anywhere; }
 .message.clamped { display:-webkit-box; -webkit-line-clamp:8; -webkit-box-orient:vertical; overflow:hidden; }
 .callout { margin:12px 0; padding:10px 14px; border-radius:10px; border:1px solid var(--line); }
 .callout.repair { background:var(--attention-bg); border-color:var(--attention-line); }
-.callout.blocked { background:var(--blocked-bg); border-color:transparent; }
 .callout-title { margin:0 0 6px; font-weight:650; }
 .callout.approval { background:var(--attention-bg); border-color:var(--attention-line); }
 .callout .command { font:.86rem/1.45 "Cascadia Mono",Consolas,monospace; margin:0 0 6px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:24em; overflow:auto; }
@@ -125,8 +121,6 @@ button.ghost { border-color:transparent; background:transparent; color:var(--mut
 button.ghost:hover { color:var(--text); }
 .text-button { border:0; background:none; padding:2px 0; color:var(--live); font-weight:600; }
 
-.links { display:flex; gap:14px; flex-wrap:wrap; margin:0 0 0 auto; font-size:.9rem; }
-.outcome .links { margin:6px 0 0; }
 
 .hint { margin:0; color:var(--muted); font-size:.86rem; }
 
@@ -134,7 +128,6 @@ button.ghost:hover { color:var(--text); }
 .empty { padding:22px 20px; border:1px dashed var(--line-strong); border-radius:12px; color:var(--muted); background:var(--surface); }
 .empty p { margin:0; }
 .empty p:first-child { font-size:1.06rem; font-weight:600; color:var(--text); }
-.empty p + p { margin-top:6px; }
 
 .toast { position:fixed; bottom:20px; left:50%; transform:translate(-50%,20px); opacity:0; transition:opacity .2s, transform .2s; background:var(--text); color:var(--bg); padding:10px 18px; border-radius:10px; font-weight:550; max-width:min(90vw,640px); pointer-events:none; }
 .toast.show { opacity:1; transform:translate(-50%,0); }
@@ -180,7 +173,6 @@ button.ghost:hover { color:var(--text); }
   .top-inner, main { padding-left:14px; padding-right:14px; }
   .top-tools { margin-left:0; width:100%; justify-content:space-between; }
   .card { padding:14px; }
-  .links { margin-left:0; }
   
 }
 
@@ -246,7 +238,7 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 
 /* Phone: one column, nothing wider than the screen, readable text, thumb-sized targets */
 @media (max-width:760px) {
-  html { font-size:16px; -webkit-text-size-adjust:100%; }
+  html { font-size:16px; }
   .top-inner, main, .state { padding-left:max(12px,env(safe-area-inset-left)); padding-right:max(12px,env(safe-area-inset-right)); }
   .top-inner { gap:8px 12px; }
   .top-tools { flex-wrap:wrap; gap:8px 14px; }
@@ -269,70 +261,9 @@ details.method > summary { cursor:pointer; color:var(--muted); font-size:.88rem;
 .signed-out code { overflow-wrap:anywhere; background:var(--code-bg); padding:1px 5px; border-radius:4px; }
 
 /* Tickets of a split request: List or Graph */
-.tickets { margin-top:14px; }
-.tickets .outcomes { margin-top:8px; }
 .view-switch { display:inline-flex; border:1px solid var(--line-strong); border-radius:10px; padding:2px; background:var(--surface-2); }
 .view-switch button { min-height:44px; min-width:72px; padding:0 14px; border:0; border-radius:8px; background:transparent; color:var(--muted); font-size:15px; }
 .view-switch button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:0 0 0 1px var(--line-strong),var(--shadow); }
-.graph-view { margin-top:8px; }
-.graph { position:relative; display:flex; padding:16px 4px 8px; }
-.graph.across { gap:56px; align-items:center; overflow-x:auto; }
-.graph.down { flex-direction:column; gap:36px; padding-left:12px; padding-right:12px; }
-.graph-edges { position:absolute; left:0; top:0; pointer-events:none; overflow:visible; }
-.graph-edge { fill:none; stroke-width:1.8; }
-.graph-edge.met { stroke:var(--dim); }
-.graph-edge.open { stroke:var(--dim); stroke-dasharray:6 4; }
-.graph-head { fill:var(--dim); }
-.graph-layer { position:relative; z-index:1; display:flex; }
-.graph.across .graph-layer { flex-direction:column; gap:18px; }
-.graph.down .graph-layer { justify-content:center; align-items:stretch; gap:8px; }
-.graph.down .graph-layer.wrapped { margin-top:-12px; }
-.graph-node { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:1px; min-height:44px; text-align:left;
-  padding:8px 10px; border-radius:10px; border:2px solid var(--line-strong); background:var(--surface); color:var(--text);
-  font-size:15px; font-weight:var(--body); line-height:1.3; overflow-wrap:anywhere; }
-.graph.across .graph-node { width:200px; }
-.graph.down .graph-node { flex:1 1 0; min-width:0; max-width:220px; padding:7px 8px; }
-.graph-node:hover { background:var(--surface-2); }
-.graph-node[aria-pressed=true] { outline:3px solid var(--focus); outline-offset:2px; }
-.graph-top { display:flex; align-items:center; gap:6px; }
-.graph-icon { flex:none; width:22px; height:22px; border-radius:50%; display:grid; place-items:center; font-size:15px; line-height:1; font-weight:800; }
-.graph-label { font-weight:700; color:var(--live); }
-.graph-runs { margin-left:auto; font-weight:700; color:var(--attention); white-space:nowrap; }
-.graph-attempts { margin:8px 0; padding:10px 12px; border-radius:12px; background:var(--code-bg); }
-.graph-attempts header { display:flex; justify-content:space-between; align-items:center; gap:8px; }
-.graph-attempts ol { margin:6px 0 0; padding-left:0; list-style:none; display:grid; gap:4px; overflow-wrap:anywhere; }
-.graph-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.graph-state { font-weight:700; }
-.graph-wait, .graph-round { color:var(--muted); }
-.graph-now { position:absolute; top:-13px; right:8px; padding:0 6px; border-radius:6px; background:var(--live); color:var(--surface); font-size:15px; line-height:1.4; font-weight:800; letter-spacing:.06em; }
-/* States read without colour: icon and word, and each its own border. */
-.graph-node.delivered, .legend-item.delivered .legend-swatch { border:2px solid var(--done); background:color-mix(in srgb,var(--done-bg) 60%,var(--surface)); }
-.graph-node.delivered .graph-icon, .legend-item.delivered .legend-swatch { background:var(--done); color:var(--surface); }
-.graph-node.delivered .graph-state { color:var(--done); }
-.graph-node.running, .legend-item.running .legend-swatch { border:4px solid var(--live); }
-.graph-node.running { box-shadow:0 0 0 4px var(--live-bg); }
-.graph-node.running .graph-state, .graph-node.running .graph-icon { color:var(--live); }
-.graph-node.repairing, .legend-item.repairing .legend-swatch { border:4px solid var(--attention); }
-.graph-node.repairing { box-shadow:0 0 0 4px var(--attention-bg); }
-.graph-node.repairing .graph-state, .graph-node.repairing .graph-icon, .graph-node.repairing .graph-round { color:var(--attention); }
-.graph-node.repairing .graph-now { background:var(--attention); }
-.graph-node.blocked, .legend-item.blocked .legend-swatch { border:6px double var(--blocked); background:var(--blocked-bg); }
-.graph-node.blocked .graph-icon, .legend-item.blocked .legend-swatch { color:var(--blocked); }
-.graph-node.blocked .graph-state { color:var(--blocked); }
-.graph-node.needs-owner, .legend-item.needs-owner .legend-swatch { border:4px solid var(--attention); background:var(--attention-bg); }
-.graph-node.needs-owner .graph-icon, .graph-node.needs-owner .graph-state, .legend-item.needs-owner .legend-swatch { color:var(--attention); }
-.graph-node.waits-for-ticket, .legend-item.waits-for-ticket .legend-swatch { border:2px dashed var(--dim); }
-.graph-node.not-started, .legend-item.not-started .legend-swatch { border:2px dashed var(--line-strong); background:var(--surface-2); }
-.graph-node.open, .graph-node.tracker-queued, .legend-item.open .legend-swatch, .legend-item.tracker-queued .legend-swatch {
-  border:2px dashed var(--line-strong); text-decoration:none; }
-.graph-node.waits-for-ticket .graph-state, .graph-node.not-started .graph-state { color:var(--muted); font-style:italic; }
-.graph-node.external-wait, .graph-node.paused, .graph-node.in-progress, .legend-item.external-wait .legend-swatch, .legend-item.paused .legend-swatch,
-.legend-item.in-progress .legend-swatch { border:3px dotted var(--waiting); background:var(--waiting-bg); }
-.graph-node.external-wait .graph-state, .graph-node.paused .graph-state, .graph-node.in-progress .graph-state { color:var(--waiting); }
-.graph-node.stopped, .legend-item.stopped .legend-swatch { border:2px solid var(--quiet); background:var(--quiet-bg); }
-.graph-legend { list-style:none; display:flex; flex-wrap:wrap; gap:4px 16px; margin:6px 0 0; padding:0; font-size:15px; color:var(--muted); }
-.legend-item { display:flex; align-items:center; gap:6px; }
-.legend-swatch { flex:none; width:30px; height:26px; border-radius:6px; display:grid; place-items:center; font-size:15px; line-height:1; font-weight:800; }
 
 /* Header links */
 .top-nav { display:flex; gap:8px; }
@@ -392,7 +323,7 @@ html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { dis
   html, html *, html *::before, html *::after { color:#111 !important; background:transparent !important; box-shadow:none !important;
     text-shadow:none !important; filter:none !important; max-height:none !important; overflow:visible !important; text-overflow:clip !important; }
   html, body { background:#fff !important; }
-  .sticky-top, .desk-rail, .sheet-bar > button, .skip, .toast, .boot, .opening, canvas:not(.map-stage canvas) { display:none !important; }
+  .sticky-top, .desk-rail, .sheet-bar > button, .skip, .toast, .boot, canvas:not(.map-stage canvas) { display:none !important; }
   /* A chart's words take their colour from the fill. */
   svg text { fill:#111 !important; }
   html .ur-stream-name { stroke:#fff !important; }
@@ -412,28 +343,18 @@ html.graph-full .sticky-top, html.graph-full .state, html.graph-full .skip { dis
 .toast.actionable.show { pointer-events:auto; display:flex; align-items:center; gap:12px; }
 .toast-action { min-height:44px; background:transparent; color:inherit; border:1px solid currentColor; font-size:1rem; }
 
-/* ---------- App shell: what shows from the first paint until the first snapshot ---------- */
-html.refreshing :is(main,#sheet,#toast,#state,.updated:not([data-state=offline])) { visibility:hidden; }
-/* The quiet loading state: a line of words, over an empty page until the first snapshot and below the header on a refresh. */
-.boot { position:fixed; inset:0; z-index:80; display:none; place-content:center; justify-items:center; padding:0 24px 6vh; text-align:center; pointer-events:none; }
-html:is(.booting,.boot-failed,.refreshing) .boot { display:grid; }
-html:is(.booting,.boot-failed) .boot { background-color:var(--bg); pointer-events:auto; }
-.boot-status { margin:0; font:400 21px/1.3 var(--title); letter-spacing:-.01em; color:var(--soft); text-wrap:balance; }
-html.boot-failed .boot-status { color:var(--text); }
-#boot-retry { min-height:44px; min-width:120px; margin-top:20px; }
-/* The opening (#1234): the loom flows down through the crucible while a cold start loads, and fades into the page. `opening.js` draws it. */
-.opening { position:fixed; inset:0; z-index:81; overflow:hidden; isolation:isolate; opacity:0; visibility:hidden; pointer-events:none; cursor:pointer;
+/* ---------- The loading screen (#1234): on every load, from the first paint until the page has its data, then it fades. `loading.js` draws it. ---------- */
+.boot { position:fixed; inset:0; z-index:81; overflow:hidden; isolation:isolate; opacity:0; visibility:hidden; pointer-events:none;
   background:radial-gradient(ellipse at 50% 46%,#1c202b 0%,#11151e 48%,#090c12 100%); transition:opacity .88s,visibility .88s; }
-html.show-opening .opening { opacity:1; visibility:visible; pointer-events:auto; transition:none; }
-.opening canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; mix-blend-mode:screen; }
-.opening-bloom { filter:blur(10px); opacity:.85; }
-.opening p { position:absolute; left:50%; top:calc(46% + clamp(38px,6vmin,76px)); transform:translate(-50%,0); margin:0; opacity:0; color:#fffaf4;
-  font:550 clamp(32px,5vmin,66px)/1.15 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif; letter-spacing:-.055em;
-  text-shadow:0 1px 9px #0e121c,0 1px 25px #12141b; animation:opening-word 1.35s .65s both; }
-.opening p::before { content:""; position:absolute; z-index:-1; inset:-55% -27%; background:radial-gradient(ellipse,#111620e0 10%,transparent 70%); }
-@media (min-aspect-ratio:1/1) { .opening p::before { inset:-55% -35%; background:radial-gradient(ellipse,#10131bed 12%,#11151eb0 42%,transparent 72%); } }
-@keyframes opening-word { from { opacity:0; filter:blur(6px); transform:translate(-50%,6px); } to { opacity:1; filter:none; transform:translate(-50%,0); } }
-@media (prefers-reduced-motion:reduce) { .opening { transition:none; } .opening p { animation:none; opacity:1; } }
+html:is(.booting,.boot-failed,.refreshing) .boot { opacity:1; visibility:visible; pointer-events:auto; transition:none; }
+.boot canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; mix-blend-mode:screen; }
+.boot-bloom { filter:blur(10px); opacity:.85; }
+.boot-words { position:absolute; inset:calc(46% + clamp(38px,6vmin,76px)) 24px auto; display:grid; justify-items:center; gap:20px; text-align:center; }
+#boot-status { position:relative; margin:0; color:#fffaf4; font:600 clamp(32px,5vmin,66px)/1.15 var(--ui); letter-spacing:-.055em; text-shadow:0 1px 9px #0e121c,0 1px 25px #12141b; }
+#boot-status::before { content:""; position:absolute; z-index:-1; inset:-55% -35%; background:radial-gradient(ellipse,#10131bed 12%,#11151eb0 42%,transparent 72%); }
+html.boot-failed #boot-status { font-size:21px; letter-spacing:-.01em; text-wrap:balance; }
+#boot-retry { min-height:44px; min-width:120px; }
+@media (prefers-reduced-motion:reduce) { .boot { transition:none; } }
 /* A pinned app draws under the status bar: the header keeps clear of it. */
 .top { padding-top:env(safe-area-inset-top); }
 

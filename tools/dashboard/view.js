@@ -128,8 +128,6 @@ export const STATUS_HINTS = {
 };
 export const statusHint = label => STATUS_HINTS[label];
 
-export const stepIcon = state => ({done:'✓',current:'●',failed:'✕',stopped:'■',waiting:'⏸',todo:''})[state] ?? '';
-
 /**
  * The rows of a grid that pass its filters, in the chosen order, newest first where two are equal. `groupOf` names the group a row stands in;
  * the groups follow the order of their first rows.
@@ -175,7 +173,7 @@ function statusFor(item={}, card) {
   if(item.deliveryStartNeedsOwner){
     const label=item.step;
     return {label,icon:'!',tone:'attention',rowStatus:label,stepStatus:label,stepBadge:label,ownerStep:true,
-      currentText:label,graphIcon:'!',graphWord:label,liveRowStatus:label};
+      currentText:label,graphWord:label,liveRowStatus:label};
   }
   const base = appearanceFor(item,card);
   const kind = card?.content?.kind;
@@ -202,7 +200,7 @@ function statusFor(item={}, card) {
   const graphStatus = owner||item.runAgain||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
-    graphIcon:graphStatus?appearance.icon:graph.icon,graphWord:graphStatus?label:graph.word,liveRowStatus};
+    graphWord:graphStatus?label:graph.word,liveRowStatus};
 }
 
 /** An older run that stopped, once a later one delivered the ticket: "Run again, delivered 09:16". */
@@ -392,7 +390,7 @@ export function ownerCases(goal={}) {
       ticketKey,title,trackerLabel,label:outcome?ticketLabel(outcome)||title:title,
       notice:removed?'This ticket is no longer in the plan':undefined,
       showQuestion:!!question&&(removed||!shown.includes(question)),
-      attention,rowStatus:status.rowStatus,chipStatus:status.label,stepStatus:status.stepStatus};
+      attention,rowStatus:status.rowStatus,stepStatus:status.stepStatus};
   });
 }
 
@@ -660,53 +658,7 @@ export function staleness(snapshotAt, now=Date.now()) {
   return Number.isFinite(age) && age>30_000 ? 'The dashboard has not refreshed Crucible state since '+clock(snapshotAt,now)+'.' : '';
 }
 
-// ---------- ticket graph of a split request ----------
-/** The ticket graph: each ticket one layer after the deepest ticket it waits for. A cycle's closing edge is marked back and ignored for layering. */
-export function graphLayers(outcomes) {
-  outcomes = list(outcomes).filter(outcome=>outcome?.key);
-  const known = new Set(outcomes.map(outcome=>outcome.key));
-  const deps = new Map(outcomes.map(outcome=>[outcome.key,[...new Set(outcome.dependsOn??[])].filter(key=>known.has(key)&&key!==outcome.key)]));
-  const layerOf = new Map(), visiting = new Set(), back = new Set();
-  const depth = key => {
-    if (layerOf.has(key)) return layerOf.get(key);
-    visiting.add(key);
-    let value = 0;
-    for (const dep of deps.get(key)) {
-      if (visiting.has(dep)) {back.add(dep+'>'+key);continue;}
-      value = Math.max(value,depth(dep)+1);
-    }
-    visiting.delete(key);layerOf.set(key,value);
-    return value;
-  };
-  const layers = [];
-  for (const outcome of outcomes) (layers[depth(outcome.key)] ??= []).push(outcome.key);
-  // Under their prerequisites: each ticket sorts by the mean place of what it waits for in the layers before.
-  const place = new Map();
-  for (const [index,layer] of layers.entries()) {
-    if (index) {
-      const mean = key => {const above = deps.get(key).filter(dep=>layerOf.get(dep)<index).map(dep=>place.get(dep));return above.length ? above.reduce((a,b)=>a+b,0)/above.length : Infinity;};
-      const order = new Map(layer.map((key,at)=>[key,[mean(key),at]]));
-      layer.sort((a,b)=>order.get(a)[0]-order.get(b)[0] || order.get(a)[1]-order.get(b)[1]);
-    }
-    layer.forEach((key,at)=>place.set(key,layer.length>1 ? at/(layer.length-1) : .5));
-  }
-  const edges = outcomes.flatMap(outcome=>deps.get(outcome.key).map(from=>({from,to:outcome.key,back:back.has(from+'>'+outcome.key)})));
-  return {layers:layers.filter(Boolean),edges};
-}
-
-/** At phone width a layer wraps into even rows of at most max tickets: four read as two and two, not three and one.
- * Tickets the next layer waits for go in the last row, so fewer arrows have to pass a row. */
-export function wrapLayers(layers, max, edges=[]) {
-  return layers.flatMap((unordered,layer)=>{
-    const next = new Set(layers[layer+1] ?? []);
-    const feeds = key => edges.some(edge=>edge.from===key&&next.has(edge.to)) ? 1 : 0;
-    const keys = unordered.length>max ? [...unordered].sort((a,b)=>feeds(a)-feeds(b)) : unordered;
-    const count = Math.ceil(keys.length/max), size = Math.floor(keys.length/count), extra = keys.length%count;
-    let from = 0;
-    return Array.from({length:count},(_,index)=>{const take = size+(index<extra?1:0), row = {layer,keys:keys.slice(from,from+take)};from += take;return row;});
-  });
-}
-
+// ---------- ticket phases and attempts ----------
 /** Every phase reads without colour: its own icon and word (the page adds a border style). */
 export const PHASES = {
   delivered:{icon:'✓',word:'Delivered'},
@@ -731,20 +683,6 @@ export function repairLabel(outcome) {
   return kinds ? [['rejected by Verifier',kinds.verifier],['check failed',kinds.check],['merge',kinds.merge],['sent back before review',kinds.submission]].filter(([,count])=>count).map(([word,count])=>word+' '+count).join(' · ')
     : outcome.rounds ? outcome.rounds===1 ? '1 repair' : outcome.rounds+' repairs' : '';
 }
-/** What one node of the graph says: number, title, phase as icon and word, repair round, what it still waits for and how many runs it had. */
-export function graphNode(outcome, goal, runs=new Map(), earlier=new Map()) {
-  const phase = phaseOf(outcome);
-  const byKey = new Map(list(goal.outcomes).map(item=>[item.key,item]));
-  const label = ticketLabel(outcome);
-  const open = (outcome.dependsOn??[]).map(key=>byKey.get(key)).filter(item=>item && item.state!=='delivered').map(ticketLabel);
-  const live = working(outcome);
-  const round = live && outcome.rounds ? 'Repair round '+outcome.rounds : repairLabel(outcome);
-  const value = outcomeStatus(outcome,outcomeCase(goal,outcome));
-  return {key:outcome.key,label,title:outcome.title,phase,icon:value.graphIcon,word:value.graphWord,now:live,round,
-    detail:['waits-for-ticket','not-started'].includes(phase)&&open.length ? 'waits for '+open.join(', ') : '',runs:runs.get(label) ?? 1,
-    earlier:earlier.get(label) ?? []};
-}
-
 /** Steps that mean the ticket itself was worked on: an agent turn or a check, not the pre-start "Still needed?" check or a tracker close. */
 const workStep = step => !!step?.state && step.state!=='todo' && step.id!=='ticket-need' && !/^closing the ticket$/i.test(step.name??'');
 /** Whether a run actually worked on the ticket. A run listing it that never started it (also a cancelled one) is no attempt. */
@@ -780,16 +718,6 @@ export function ticketAttempts(view, goal) {
     return [outcome ? attemptEnd(outcome,item) : {word:item.state==='delivered'?'Delivered':'Ended',reason:'',at:item.startedAt,request:item.title}];
   })]));
 }
-/** Runs of each ticket of a goal: this run and every earlier goal of the same project that worked on the ticket. */
-export function ticketRuns(view, goal) {
-  // This run counts unless its own outcome for the ticket never started; a goal kept without outcomes counts, as before.
-  const own = label => {
-    const outcome = list(goal.outcomes).find(item=>trackerLabelOf(item)===label) ?? (list(goal.outcomes).length===1 ? goal.outcomes[0] : undefined);
-    return !outcome || workedOn(outcome) ? 1 : 0;
-  };
-  return new Map([...ticketAttempts(view,goal)].map(([label,earlier])=>[label,own(label)+earlier.length]));
-}
-
 // ---------- the main page: live rows, one figure per request, one block per project ----------
 /** A ticket's phase, also for an outcome from before phases were recorded. */
 export const phaseOf = outcome => PHASES[outcome.phase] ? outcome.phase : fallbackPhase[outcome.state] ?? 'stopped';
@@ -1314,7 +1242,6 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const {tickets} = projectTickets(view,id);
     // Counted from the goals at work, so a delivered goal with the same ticket takes nothing away.
     const current = running.flatMap(goal=>list(goal.outcomes).map(outcome=>({...outcome,key:goal.id+':'+outcome.key})));
-    const live = current.filter(working).length;
     const ticketKey = outcome => outcome.ticket?.url || outcome.key;
     const inProgress = new Set(current.filter(outcome=>working(outcome)||phaseOf(outcome)==='in-progress').map(ticketKey));
     const waiting = new Set(current.filter(outcome=>['external-wait','paused','waits-for-ticket'].includes(phaseOf(outcome))||outcome.state==='queued').map(ticketKey));
@@ -1328,7 +1255,6 @@ export function projectBlocks(view, now=Date.now(), showArchived=false) {
     const details = [[...running,...needs,...history,...drafts].some(goal=>goal.detailsUnavailable||!Array.isArray(goal.outcomes))?detailsUnavailable:'',
       !activeGoals&&last?'Last '+goalStatus(last).label.toLowerCase()+' '+ago(last.endedAt??last.since,now):'',info?.parallelism].filter(Boolean).join(' · ');
     return {id,name,tickets:tickets.length,warnings:info?.warnings??[],missing:info?.missing===true,running,attention,history,drafts,line,details,needsCount,
-      nowCount:live+running.filter(goal=>goal.state==='planning').length,
       idle:!activeGoals,archived:!!info?.archived,
       mark:(name??'').replace(/\(.*?\)/g,'').trim().split(/[-_\s.]+/).filter(Boolean).map(part=>part[0].toUpperCase()).join('').slice(0,2)||'?'};
   });
@@ -1469,21 +1395,36 @@ export function dotReason({entry:{outcome,goal},kind,word,name,ready,active,befo
   return line(active||ready ? shown.stepStatus : shown.headlineText??outcome.reason??shown.stepStatus);
 }
 
+// A sheet follows one specific run, even when a later goal picked up the same ticket.
+// Earlier attempts belong in the ticket card, never as extra dots or unrelated goals.
+export function goalGraph(view, goal) {
+  const open = [...list(view.running),...list(view.needsYou)].some(item=>item.id===goal.id);
+  const graph = projectGraph(open ? {running:[goal]} : {history:[goal]},goal.project,undefined,!open);
+  const attempts = ticketAttempts(view,goal);
+  for (const {entry,request} of graph.nodes) {
+    if (request) continue;
+    entry.earlier = attempts.get(trackerLabelOf(entry.outcome)) ?? [];
+    entry.runs += entry.earlier.length;
+  }
+  return graph;
+}
+
 /**
  * The project's tickets as the graph draws them. An open request is one block: its delivered tickets are one start, then the
  * tickets at work, then those that wait. Finished requests and the tracker's queue are one line each with a list behind it,
  * so neither the project's history nor a long queue makes the graph grow.
  */
-export function projectGraph(view, project, trackerQueue) {
+/** `whole` draws the tickets of finished requests too, with what they waited for, instead of a line for them all. */
+export function projectGraph(view, project, trackerQueue, whole=false) {
   const {tickets,requests} = projectTickets(view,project,trackerQueue);
   const open = new Map([...list(view.needsYou),...list(view.running),...list(view.drafts).filter(goal=>ownerCases(goal).some(card=>card.attention))]
     .filter(goal=>goal.project===project).map(goal=>[goal.id,goal]));
   const nodes = tickets.map(entry=>graphDot(entry,open.has(entry.goal?.id)));
   const byKey = new Map(nodes.map(node=>[node.key,node]));
-  for (const node of nodes) if (['next','stopped','queued'].includes(node.kind)) {
+  for (const node of nodes) if (whole || ['next','stopped','queued'].includes(node.kind)) {
     for (const key of node.entry.deps) {
       const blocker = byKey.get(key);
-      if (blocker && blocker!==node && !['done','over'].includes(blocker.kind)) {node.before.push(blocker);blocker.after.push(node);}
+      if (blocker && blocker!==node && (whole || !['done','over'].includes(blocker.kind))) {node.before.push(blocker);blocker.after.push(node);}
     }
     node.ready = node.kind==='next' && !node.before.length;
   }
@@ -1496,9 +1437,9 @@ export function projectGraph(view, project, trackerQueue) {
     const extra = (isOpen||total&&!over) && requestDot(goal,all,isOpen);
     if (extra) {all.push(extra);nodes.push(extra);byKey.set(extra.key,extra);}
     if (!all.length) continue;
-    const done = all.filter(node=>node.kind==='done'), rest = all.filter(node=>node.kind!=='done');
-    const solo = all.length===1, group = {key:goal.id,name:solo?all[0].name:goal.title,solo,nodes:all,total,done,open:rest,ended:goal.endedAt};
-    (isOpen ? blocks : over ? finished : goal.state==='unknown' ? unknown : stopped).push(group);
+    const done = whole ? [] : all.filter(node=>node.kind==='done'), rest = whole ? all : all.filter(node=>node.kind!=='done');
+    const solo = all.length===1, group = {key:goal.id,name:solo?all[0].name:goal.title,solo,nodes:all,total,delivered:all.filter(node=>node.kind==='done').length,done,open:rest,ended:goal.endedAt};
+    (isOpen||whole ? blocks : over ? finished : goal.state==='unknown' ? unknown : stopped).push(group);
   }
   // Only a ticket at work or stopped says its status under its name; the counts above explain the plain dots.
   for (const block of blocks) for (const node of block.open) Object.assign(node,{block,says:node.active||['stopped','over'].includes(node.kind)||block.solo});
@@ -1506,7 +1447,7 @@ export function projectGraph(view, project, trackerQueue) {
   const depth = node => {
     if (node.depth===undefined) {
       node.depth = 0;
-      if (node.kind==='next') node.depth = Math.max(0,...node.before.filter(other=>other.block===node.block).map(other=>depth(other)+1));
+      if (whole||node.kind==='next') node.depth = Math.max(0,...node.before.filter(other=>other.block===node.block).map(other=>depth(other)+1));
     }
     return node.depth;
   };
@@ -1546,7 +1487,7 @@ export function linkCurves({from,to,via}) {
 /** A request drawn narrower than this many pixels shows its name on two lines and leaves out its count. */
 export const twoLines = (wide, narrow) => wide<(narrow ? 240 : 200);
 /** The narrowest a request is drawn on the screen: two lines still tell what it is. */
-const LEAST_WIDE = 84, LEAST_LOW = 120;
+const LEAST_WIDE = 84;
 /** An upright phone never opens smaller than this, so that every ticket has its name; a long chain is then moved sideways too. */
 const READS = .76;
 /** The least room between two requests on a phone's screen. */
@@ -1556,7 +1497,7 @@ export const GRAPH = {width:376,gap:14,head:47,line:46,start:28,dot:21,lane:30,t
 const between = (low, value, high) => Math.min(high,Math.max(low,value));
 
 /** Places the dots of one request in a block of the given width and routes links that skip a column between its tickets. */
-function shapeBlock(block, width, centred, measure, narrow, low) {
+function shapeBlock(block, width, centred, measure, narrow) {
   const {head,dot,lane,text,start} = GRAPH;
   const lines = (name, room) => {
     let count = 1, used = 0;
@@ -1573,19 +1514,18 @@ function shapeBlock(block, width, centred, measure, narrow, low) {
   for (const node of block.open) (columns[node.depth] ??= []).push(node);
   const deepest = columns.length-1;
   // Many tickets side by side read as a list: the names stand beside their dots, at half the height.
-  // So does a phone on its side, which has no height to spare: one short line per ticket, just under its thread (#1234).
-  const row = low && !block.solo, beside = row || !deepest && block.open.length>3;
-  const first = beside&&!row ? 92 : centred ? width/2 : between(100,width*.24,210);
-  const step = deepest ? Math.min(row?420:260,(width-first-(row?120:54))/deepest) : 0;
+  const beside = !deepest && block.open.length>3;
+  const first = beside ? 92 : centred ? width/2 : between(100,width*.24,210);
+  const step = deepest ? Math.min(260,(width-first-54)/deepest) : 0;
   for (const node of block.open) {
     node.x = first+step*node.depth;
     node.beside = beside;
     node.radius = node.kind==='needs' ? 14 : node.active ? 12 : 7.5;
     node.textWidth = beside ? width-node.x-34 : Math.min(230,deepest?step-6:230,2*(width-node.x-5),2*(node.x-start-14));
-    node.textHeight = (block.solo?0:Math.min(row?1:narrow?4:beside?2:3,lines(node.name,node.textWidth))*text)+(node.says&&!low?text:0);
+    node.textHeight = (block.solo?0:Math.min(narrow?4:beside?2:3,lines(node.name,node.textWidth))*text)+(node.says?text:0);
   }
   const tallest = Math.max(...block.open.map(node=>node.textHeight));
-  const room = node => low ? 45 : beside ? Math.max(44,node.textHeight+14) : (deepest?tallest:node.textHeight)+(block.solo?54:47);
+  const room = node => beside ? Math.max(44,node.textHeight+14) : (deepest?tallest:node.textHeight)+(block.solo?54:47);
   const cells = columns.map(column=>column.map(node=>({node,height:room(node),anchor:beside?room(node)/2:dot,index:block.open.indexOf(node)})));
   block.links = [];
   for (const node of block.open) for (const blocker of node.before) {
@@ -1624,18 +1564,6 @@ function shapeBlock(block, width, centred, measure, narrow, low) {
       if (cell.node) cell.node.y = cell.y;
     }
   });
-  // On a phone on its side a name stands just under its thread. A ticket on that row ends it; a link that crosses the row
-  // cuts it no shorter than the step to the next column.
-  if (row) for (const node of block.open) {
-    const left = node.x+node.radius+8, top = node.y+1, foot = top+text;
-    const tickets = block.open.filter(other=>other.x>node.x&&other.y+other.radius>top&&other.y-other.radius<foot).map(other=>other.x-other.radius-14-left);
-    const links = block.links.flatMap(({from,to,via})=>linkCurves({from,to,via:via.map(cell=>[cell.x,cell.y])}))
-      .flatMap(([ax,ay,bx,by,cx,cy,dx,dy])=>Array.from({length:25},(_,index)=>{
-        const u = index/24, v = 1-u, at = (a,b,c,d) => v*v*v*a+3*v*v*u*b+3*v*u*u*c+u*u*u*d;
-        return [at(ax,bx,cx,dx),at(ay,by,cy,dy)];
-      })).filter(([x,y])=>x>left&&y>top+2&&y<foot-3).map(([x])=>x-4-left);
-    node.textWidth = Math.max(0,Math.min(node.textWidth,...tickets,Math.max(step-46,Math.min(...links))));
-  }
   block.width = width;
   block.height = head+tall+(block.solo?0:4);
   block.startY = columns[0].reduce((sum,node)=>sum+node.y,0)/columns[0].length;
@@ -1646,10 +1574,10 @@ function shapeBlock(block, width, centred, measure, narrow, low) {
  * unrelated requests fill the screen side by side and never stack into a tower. `scale` says how far to zoom to see all of it.
  * Names never get smaller than reading size, so a graph seen from afar has taller heads (`lead`) and lines.
  */
-export function graphLayout(graph, {width,height,narrow,low,whole}, measure=text=>text.length*6.7) {
-  const {blocks,lines} = graph, margin = narrow ? 16 : low ? 8 : 22, clear = narrow ? FAR_GAP : 0;
+export function graphLayout(graph, {width,height,narrow,whole}, measure=text=>text.length*6.7) {
+  const {blocks,lines} = graph, margin = narrow ? 16 : 22, clear = narrow ? FAR_GAP : 0;
   const deepest = Math.max(0,...blocks.flatMap(block=>block.open.map(node=>node.depth)));
-  const shape = size => {for (const block of blocks) shapeBlock(block,size,!deepest,measure,narrow,low);};
+  const shape = size => {for (const block of blocks) shapeBlock(block,size,!deepest,measure,narrow);};
   const least = Math.max(GRAPH.width,narrow?118+94*deepest:154+104*deepest);
   let best;
   for (const factor of narrow ? [1] : blocks.length ? [1,1.15,1.35,1.6,1.9,2.2,2.5] : [1.9]) {
@@ -1670,7 +1598,7 @@ export function graphLayout(graph, {width,height,narrow,low,whole}, measure=text
           return [column*(size+gap),y];
         });
         const top = Math.max(...tall), down = top+(lines.length?lines.length*(line+gap):0)-gap;
-        scale = between(whole ? 0 : low ? Math.min(fits,LEAST_LOW/size) : readable,(height-(low ? 2 : 1)*margin)/down,fits);
+        scale = between(whole ? 0 : readable,(height-margin)/down,fits);
         found = {size,at,lead,line,gap,width:count*(size+gap)-gap,height:down,top,scale};
       }
       // Among equals, the one that fills the width. An upright phone has one column at reading size, however long that gets; its Fit view (`whole`) has as many as show the project largest (#1234).
@@ -1692,7 +1620,6 @@ export function graphLayout(graph, {width,height,narrow,low,whole}, measure=text
   const distant = blocks.flatMap(block=>block.open.flatMap(to=>to.before.filter(from=>from.block&&from.block!==block).map(from=>({from,to,via:[],far:true}))));
   const wide = (width-2*margin)/best.width, all = best.scale;
   return {width:best.width,height:best.height,lead:best.lead,margin,links:[...blocks.flatMap(block=>block.links),...distant],
-    // A phone on its side shows the whole project: as long as its requests stay readable (#1234).
     // A project that nearly fits opens at reading size; a big one opens as a whole.
-    scale:{all,min:Math.min(all,narrow&&!whole?.5:.9),home:narrow ? whole ? all : Math.max(all,READS) : low ? all : all>=.58 ? Math.max(all,Math.min(.9,wide)) : all>wide*.92 ? all : Math.min(wide,Math.max(.3,all*1.2))}};
+    scale:{all,min:Math.min(all,narrow&&!whole?.5:.9),home:narrow ? whole ? all : Math.max(all,READS) : all>=.58 ? Math.max(all,Math.min(.9,wide)) : all>wide*.92 ? all : Math.min(wide,Math.max(.3,all*1.2))}};
 }

@@ -7,22 +7,33 @@ const DAY=86_400_000,MINUTE=60_000;
 const VERSIONS:[number,string][]=[[59,'1.5.2'],[42,'1.5.3-canary.20251201'],[40,'1.5.3'],[18,'1.5.4']];
 const titles=['Keep retained totals in integer cents','Skip rows without a date','Name the input file in the report header','Read amounts with a comma','Show the median next to the average',
   'Refuse a file without a header row','Group small categories as Other','Write the report beside its input','Accept dates in ISO form','Report how many rows were skipped'];
-const developers=['claude-sonnet-5-6','gpt-6-2-sol'],prices={'claude-sonnet-5-6':[2,10,.1,2.5],'gpt-6-2-sol':[2,10,.1,2.5],'claude-opus-5-6':[4,20,.2,5]} as Record<string,number[]>;
+const developers=['claude-sonnet-5-6','gpt-6-2-sol'],prices={'claude-sonnet-5-6':[2,10,.1,2.5],'gpt-6-2-sol':[2,10,.1,2.5],'claude-opus-5-6':[4,20,.2,5],
+  'gpt-6.3-astra':[8,40,.4,10],'gpt-6.2-sol':[2,10,.1,2.5]} as Record<string,number[]>;
+/** Who does a role's work: the backend and its model. */
+export type Team=Record<string,[provider:'claude'|'codex'|'copilot',model:string]>;
 
-export function usageState(base:DashboardView,now:number):DashboardView&{usage:{rows:Record<string,unknown>[];machine:{tokens:number;partial:boolean}}}{
+/** Tokens split as a backend reports them, with their price. */
+export function usageAmounts(provider:string,model:string,tokens:number,cached:number){
+  const output=Math.round(tokens*.05),claude=provider==='claude',writes=claude?Math.round(tokens*.04):0,input=tokens-output-writes-(claude?cached:0);
+  const price=prices[model],fresh=claude?input:input-cached;
+  return {tokens,input,output,cached,writes,fresh,usd:price?(fresh*price[0]!+output*price[1]!+cached*price[2]!+writes*price[3]!)/1e6:null};
+}
+
+/** `teams` gives a project's roles to other backends and models; without it, Claude plans and reviews and half of the Developers are Codex. */
+export function usageState(base:DashboardView,now:number,teams:Record<string,Team>={}):DashboardView&{usage:{rows:Record<string,unknown>[];machine:{tokens:number;partial:boolean}}}{
   let seed=1769;
   const random=()=>(seed=seed*16807%2147483647)/2147483647;
   const example=base.history.find(goal=>goal.outcomes.length===1&&goal.outcomes[0]!.state==='delivered')!,projects=base.projects.slice(0,3).map(project=>project.id);
   const iso=(time:number)=>new Date(time).toISOString(),rows:Record<string,unknown>[]=[],goals:DashboardView['history']=[];
   let runs=0;
-  const run=(goal:string,project:string,ticket:string|undefined,role:string,activity:string,model:string,amount:number,from:number,minutes:number,extra:Record<string,unknown>={})=>{
-    const tokens=Math.round(amount*(.7+random()*.6)),cached=Math.round(tokens*(.5+random()*.3)),output=Math.round(tokens*.05),claude=model.startsWith('claude');
-    const writes=claude?Math.round(tokens*.04):0,input=tokens-output-writes-(claude?cached:0),price=prices[model],rate=price??[0,0,0,0];
-    rows.push({day:iso(from).slice(0,10),goal,project,...(ticket?{ticket}:{}),role,provider:claude?'claude':'codex',model,effort:role==='verifier'?'high':'medium',invocation:'run-'+(++runs),activity,
-      startedAt:iso(from),finishedAt:iso(from+minutes*MINUTE),round:0,running:false,usageStatus:'complete',costStatus:price?'complete':'unknown',unpriced:!price,tokens,
-      usd:price?((claude?input:input-cached)*rate[0]!+output*rate[1]!+cached*rate[2]!+writes*rate[3]!)/1e6:null,input,output,cached,writes,
+  const run=(goal:string,project:string,ticket:string|undefined,role:string,activity:string,usual:string,amount:number,from:number,minutes:number,extra:Record<string,unknown>={})=>{
+    const tokens=Math.round(amount*(.7+random()*.6)),share=Math.round(tokens*(.5+random()*.3));
+    const [provider,model]=teams[project]?.[role]??[usual.startsWith('claude')?'claude':'codex',usual],{fresh,usd,...amounts}=usageAmounts(provider,model,tokens,share);
+    rows.push({day:iso(from).slice(0,10),goal,project,...(ticket?{ticket}:{}),role,provider,model,effort:role==='verifier'?'high':'medium',invocation:'run-'+(++runs),activity,
+      startedAt:iso(from),finishedAt:iso(from+minutes*MINUTE),round:0,running:false,usageStatus:'complete',costStatus:usd===null?'unknown':'complete',unpriced:usd===null,
+      usd,...amounts,
       version:VERSIONS.findLast(([since])=>from>=now-since*DAY)?.[1],commandMs:extra.finishedAt===undefined&&'finishedAt' in extra?undefined:Math.round(minutes*MINUTE*(role==='developer'?.6:.3)),
-      reads:{cached,writes,fresh:claude?input:input-cached,partial:!!extra.running},...extra});
+      reads:{cached:amounts.cached,writes:amounts.writes,fresh,partial:!!extra.running},...extra});
   };
   for(let index=0;index<96;index++){
     const id='usage-'+index,project=projects[Math.floor(random()*random()*projects.length)]!,ticket='outcome',big=random(),size=(['S','S','M','XS','L','M','XL'] as const)[Math.floor(big*7)]!;

@@ -33,7 +33,7 @@ import {packageScript,readProjectRules,readProjectRulesSettled,rulesGitCalls,rul
 import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 import {projectStats} from '../tools/dashboard/project-view.js';
 import {checkResults,dashboardTickets,liveRows,nowBoard,ownerCases,pipelineLanes,projectBlocks,projectGraph,statusHint,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
-import {dashboardWarnings,readableWarning,superagentWarnings,warningSettleMs} from '../tools/dashboard/superagent-view.js';
+import {dashboardWarnings,readableWarning,superagentWarningEvents,warningSettleMs} from '../tools/dashboard/superagent-view.js';
 import {addGateSetup,openTickets} from '../src/work/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
@@ -189,7 +189,7 @@ test('a late watcher event keeps a dismissed dashboard warning hidden until it r
     kind:'escalation',project:null,goal:null,ticket:null,relatedEvent:lateId,reason:'Fixture escalation',
   }}]});
   const cleared=snapshot(time(17),false);
-  assert.ok(superagentWarnings(warningElement,cleared.superagent).length);
+  assert.ok(superagentWarningEvents(cleared.superagent).length);
   mount=warningMount();
   render(time(17),false);
   assert.equal(mount.items.length,0,'the stored dismissal still hides the earlier occurrence after reload');

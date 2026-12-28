@@ -1,6 +1,6 @@
 // Generates the mark in the header, the icons of the browser tab and of the installed app, the logo of the README, and the iOS launch images (apple-touch-startup-image) for the common iPhone screens: the glowing crucible
-// where the page's own opening has it, so it stays in place when the page takes over. The other threads and the shade of the
-// background start with the page: with them each picture would weigh 3 MB. Run after the opening changes: node tools/dashboard/icons/splash.ts
+// and the word Loading where the page's own loading screen has them, so they stay in place when the page takes over. The other threads and the shade of the
+// background start with the page: with them each picture would weigh 3 MB. Run after the loading screen changes: node tools/dashboard/icons/splash.ts
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,36 +15,36 @@ if (import.meta.url===`file:///${process.argv[1]?.replace(/\\/g,'/')}` || proces
   const icons = fileURLToPath(new URL('.',import.meta.url)), out = join(icons,'splash');
   mkdirSync(out,{recursive:true});
   const page = (name:string) => readFileSync(join(icons,'..',name),'utf8');
-  const opening = page('index.html').match(/<div id="opening".*<\/div>/)![0];
+  const screen = page('index.html').match(/<div id="boot".*<\/div>/)![0], inter = readFileSync(join(icons,'../fonts/inter.woff2')).toString('base64');
+  const font = `@font-face { font-family:Inter; font-weight:100 900; src:url(data:font/woff2;base64,${inter}); }`;
   const browser = await chromium.launch({channel:'msedge'}).catch(()=>chromium.launch());
   try {
     for (const [width,height,ratio] of SPLASH) {
       const tab = await browser.newPage({viewport:{width,height},deviceScaleFactor:ratio,reducedMotion:'reduce'});
-      await tab.setContent(`<!doctype html><html class="show-opening"><style>${page('dashboard.css')}
-        .opening { background:#11151e !important; } .opening p { visibility:hidden; }
-        .opening canvas { mask:radial-gradient(circle at 50% 46%,#000 24px,transparent 120px); }</style><body>${opening}<script type="module">${page('opening.js')}</script></body></html>`);
-      await tab.waitForFunction(()=>document.querySelector<HTMLCanvasElement>('.opening-silk')!.width===innerWidth*Math.min(devicePixelRatio,2));
+      await tab.setContent(`<!doctype html><html class="booting"><style>${page('dashboard.css')}
+        ${font} .boot { background:#11151e !important; } .boot p::before { display:none; }
+        .boot canvas { mask:radial-gradient(circle at 50% 46%,#000 24px,transparent 120px); }</style><body>${screen}<script type="module">${page('loading.js')}</script></body></html>`);
+      await tab.waitForFunction(()=>document.querySelector<HTMLCanvasElement>('.boot-silk')!.width===innerWidth*Math.min(devicePixelRatio,2));
+      await tab.evaluate(()=>document.fonts.ready);
       writeFileSync(join(out,splashName(width,height,ratio)),await tab.screenshot({type:'png'}));
       await tab.close();
     }
     // The mark in the header: the same crucible, small and still, on a transparent ground that fades out before the edge.
     const tab = await browser.newPage({viewport:{width:72,height:54},deviceScaleFactor:3});
     await tab.setContent(`<!doctype html><style>body { margin:0; } canvas { display:block; width:72px; height:54px;
-      mask-image:radial-gradient(ellipse 36px 25px at 50% 45%,#000 52%,transparent 100%); }</style><canvas width="216" height="162"></canvas>${opening}
-      <script type="module">${page('opening.js')}
+      mask-image:radial-gradient(ellipse 36px 25px at 50% 45%,#000 52%,transparent 100%); }</style><canvas width="216" height="162"></canvas>
+      <script type="module">${page('loading.js')}
       const pen = document.querySelector('canvas').getContext('2d');
       pen.scale(3,3);pen.globalCompositeOperation = 'lighter';crucible(pen,36,22,16.5,0,3*16.5/32);</script>`);
-    await tab.waitForFunction(()=>!document.getElementById('opening'));
     writeFileSync(join(icons,'mark.png'),await tab.screenshot({type:'png',omitBackground:true}));
     // The icons: the same crucible on a dark tile, so its pale rim also shows in a light browser. iOS rounds the corners itself.
     const icon = async (size:number,corner = .2) => {
       const tab = await browser.newPage({viewport:{width:size,height:size}});
-      await tab.setContent(`<!doctype html><style>body { margin:0; } canvas { display:block; border-radius:${corner*100}%; }</style><canvas width="${size}" height="${size}"></canvas>${opening}
-        <script type="module">${page('opening.js')}
+      await tab.setContent(`<!doctype html><style>body { margin:0; } canvas { display:block; border-radius:${corner*100}%; }</style><canvas width="${size}" height="${size}"></canvas>
+        <script type="module">${page('loading.js')}
         const pen = document.querySelector('canvas').getContext('2d'), size = ${size}, small = size<64;
         pen.fillStyle = '#11151e';pen.fillRect(0,0,size,size);
         crucible(pen,size*.5,size*(small?.36:.4),size*(small?.42:.34),0,size*.34/32);</script>`);
-      await tab.waitForFunction(()=>!document.getElementById('opening'));
       const picture = await tab.screenshot({type:'png',omitBackground:true});
       await tab.close();
       return picture;
@@ -65,19 +65,18 @@ if (import.meta.url===`file:///${process.argv[1]?.replace(/\\/g,'/')}` || proces
     });
     writeFileSync(join(icons,'favicon.ico'),Buffer.concat([head,...pictures]));
     // The README's logo with the word, as in the header. On GitHub's dark page the crucible glows into the page; on its light one it needs a dark tile.
-    const images = join(icons,'../../../docs/images'), inter = readFileSync(join(icons,'../fonts/inter.woff2')).toString('base64');
+    const images = join(icons,'../../../docs/images');
     for (const [theme,left,ink] of [['dark',112,'#fffaf4'],['light',108,'#1f2328']] as const) {
       const tab = await browser.newPage({viewport:{width:372,height:88},deviceScaleFactor:3});
-      await tab.setContent(`<!doctype html><style>@font-face { font-family:Inter; font-weight:100 900; src:url(data:font/woff2;base64,${inter}); }
+      await tab.setContent(`<!doctype html><style>${font}
         body { margin:0; } canvas { display:block; width:372px; height:88px; } p { position:absolute; left:${left}px; top:0; margin:0; font:600 76px/88px Inter; letter-spacing:-.055em; color:${ink}; }
         ${theme==='dark'?'canvas { mask-image:radial-gradient(ellipse 60px 44px at 62px 42px,#000 52%,transparent 100%); }':''}</style>
-        <canvas width="1116" height="264"></canvas><p>Crucible</p>${opening}
-        <script type="module">${page('opening.js')}
+        <canvas width="1116" height="264"></canvas><p>Crucible</p>
+        <script type="module">${page('loading.js')}
         const pen = document.querySelector('canvas').getContext('2d');
         pen.scale(3,3);
         if (${theme==='dark'}) {pen.globalCompositeOperation = 'lighter';crucible(pen,62,34,32,0,3);}
         else {pen.beginPath();pen.roundRect(8,4,80,80,16);pen.clip();pen.fillStyle = '#11151e';pen.fill();crucible(pen,48,36,28,0,3*28/32);}</script>`);
-      await tab.waitForFunction(()=>!document.getElementById('opening'));
       await tab.evaluate(()=>document.fonts.ready);
       writeFileSync(join(images,'readme',`wordmark-${theme}.png`),await tab.screenshot({type:'png',omitBackground:true}));
       await tab.close();

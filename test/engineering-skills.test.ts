@@ -91,6 +91,8 @@ test('Verifier guidance limits rejection to acceptance, regressions, ordinary-us
   assert.match(bar,/Review the whole candidate; report every blocking finding found, one per class, holding none for a later round\. Do not seek one per ground or add one to look thorough\. A concern blocks only if it clears this bar by showing one of:\r?\n\r?\n- \*\*Acceptance\.\*\*/);
   for(const text of [verifier,readFileSync(resolve('prompts/roles/developer.md'),'utf8')])
     assert.doesNotMatch(text,/\breasons? \d|\bfour\b|^\d\. \*\*/im,'grounds are named, never counted or numbered');
+  // An answer that names one test covers the others that expect the old behaviour (#1271).
+  assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/takes every test that pins the old behaviour with it, even when only one is named[^\n]*Only an explicit ban makes that a contradiction\./);
   assert.match(readFileSync(resolve('prompts/roles/developer.md'),'utf8'),/The Verifier rejects only when a finding clears its rejection bar: a stated acceptance criterion is not met; behaviour that worked before is broken; the changed behaviour fails, loses data or is unsafe with ordinary input; a recorded architecture invariant or project decision is violated; or a requirement in `ownerRequest` is missed\./);
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*stated acceptance criterion fails\. Quote it exactly\./);
   assert.match(bar,/\*\*Acceptance\.\*\*[^\r\n]*Quote it exactly\. A criterion that names a committed test is met only by that test in the committed candidate\./);
