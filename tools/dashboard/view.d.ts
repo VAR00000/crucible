@@ -15,7 +15,7 @@ export function releaseFooter(release:DashboardView['release'],versionLabel?:Das
 export interface DisplayStatus {
   label:string;icon:string;tone:string;
   rowStatus:string;stepStatus:string;stepBadge:string;ownerStep:boolean;ruling:boolean;currentText:string;headlineText?:string;
-  graphIcon:string;graphWord:string;liveRowStatus:string;
+  graphWord:string;liveRowStatus:string;
 }
 export function goalStatus(goal:Partial<GoalView>,card?:Pick<OwnerCase,'attention'|'answered'>&Partial<Pick<OwnerCase,'content'|'ticketKey'>>):
   DisplayStatus&{wholeGoalHold:boolean};
@@ -24,7 +24,6 @@ export function ticketLabel(outcome?:Partial<OutcomeView>):string;
 export function trackerLabelOf(outcome?:Partial<OutcomeView>):string|undefined;
 export function requestLabel(goal?:Partial<GoalView>):string|undefined;
 export function trackerLinks(goal:GoalView,outcome?:OutcomeView):(TicketLink&{text:string})[];
-export function stepIcon(state:string):string;
 export const STATUS_HINTS:Readonly<Record<string,string>>;
 export function statusHint(label:string):string|undefined;
 export const goalWideActions:ReadonlySet<string>;
@@ -32,7 +31,7 @@ export interface OwnerCase {
   key:string; goal:GoalView; outcome?:OutcomeView; ticketKey?:string; title:string; trackerLabel?:string; label:string; notice?:string;
   content:Need|{kind:'unavailable';summary:string}; approval?:Approval; approvalControls:Suggestion[];
   controls:Suggestion[]; question?:string; showQuestion:boolean; reply:boolean; answered:boolean; attention:boolean;
-  rowStatus:string; chipStatus:string; stepStatus:string;
+  rowStatus:string; stepStatus:string;
 }
 export function ownerCases(goal:GoalView):OwnerCase[];
 export function needLine(card:OwnerCase):string;
@@ -82,19 +81,14 @@ export function filtered(view:Shown,project:string):{
   running:GoalView[];needsYou:GoalView[];drafts:GoalView[];history:{project:string;name:string;goals:(GoalView&{earlier:GoalView[]})[]}[]};
 export function summary(view:Shown,project:string,now?:number):{running:number;needsYou:number;delivered:number;drafts:number};
 export function staleness(snapshotAt:string|undefined,now?:number):string;
-export function graphLayers(outcomes:OutcomeView[]):{layers:string[][];edges:{from:string;to:string;back:boolean}[]};
-export function wrapLayers(layers:string[][],max:number,edges?:{from:string;to:string}[]):{layer:number;keys:string[]}[];
 export function repairLabel(outcome:Pick<OutcomeView,'rounds'|'repairKinds'>):string;
 export const PHASES:Record<string,{icon:string;word:string}>;
 /** How an earlier attempt of a ticket ended: its end state, one line why, and the request that ran it. */
 export interface AttemptEnd {word:string;reason:string;at?:string;request?:string}
-export function graphNode(outcome:OutcomeView,goal:{outcomes:OutcomeView[]},runs?:Map<string,number>,earlier?:Map<string,AttemptEnd[]>):{key:string;label:string;title:string;phase:string;
-  icon:string;word:string;now:boolean;round:string;detail:string;runs:number;earlier:AttemptEnd[]};
 export function workedOn(outcome:Pick<ProjectGraphOutcome,'phase'|'state'|'pipeline'|'rounds'>|undefined):boolean;
 export function attemptEnd(outcome:ProjectGraphOutcome,goal?:GoalView):AttemptEnd;
 export function attemptLabel(count:number):string;
 export function ticketAttempts(view:Shown,goal:GoalView):Map<string,AttemptEnd[]>;
-export function ticketRuns(view:Shown,goal:GoalView):Map<string,number>;
 export function phaseOf(outcome:Pick<ProjectGraphOutcome,'phase'|'state'>):string;
 export function working(outcome:OutcomeView):boolean;
 export function goalTitles(view:Partial<DashboardView>|undefined):Map<string,string>;
@@ -114,7 +108,7 @@ export interface ProjectTicket {key:string;outcome:ProjectGraphOutcome;goal?:Goa
   waitsFor?:string[]}
 export function projectTickets(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):{tickets:ProjectTicket[];requests:{goal:GoalView;tag:string;tickets:ProjectTicket[]}[]};
 export interface ProjectBlock {id:string;name:string;mark:string;tickets:number;line:string;details:string;warnings:string[];missing?:boolean;
-  running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number;nowCount:number}
+  running:GoalView[];attention:OwnerCase[];drafts:GoalView[];history:(GoalView&{earlier:GoalView[]})[];idle:boolean;archived:boolean;needsCount:number}
 export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:number,showArchived?:boolean):ProjectBlock[];
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;
 export function plural(count:number,word:string):string;
@@ -136,12 +130,13 @@ export interface ProjectGraph {nodes:GraphDot[];byKey:Map<string,GraphDot>;block
   counts:{kind:DotKind;word:string;hint?:string;count:number}[]}
 /** The one line a ticket's card says under its status and steps. */
 export function dotReason(dot:Pick<GraphDot,'entry'|'kind'|'word'|'name'|'ready'|'active'|'before'>):string;
+export function goalGraph(view:Shown,goal:GoalView):ProjectGraph;
 export function projectGraph(view:Shown,project:string,trackerQueue?:ProjectTrackerQueue):ProjectGraph;
 export interface GraphLink {from:GraphDot;to:GraphDot;via:[number,number][];far?:boolean}
 export function linkCurves(link:GraphLink):number[][];
 export function twoLines(wide:number,narrow:boolean):boolean;
 export const GRAPH:Readonly<Record<'width'|'gap'|'head'|'line'|'start'|'dot'|'lane'|'text',number>>;
-export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean;low?:boolean;whole?:boolean},measure?:(text:string)=>number):
+export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number;narrow?:boolean;whole?:boolean},measure?:(text:string)=>number):
   {width:number;height:number;lead:number;margin:number;links:GraphLink[];scale:{all:number;min:number;home:number}};
 export const connectCommand:string;
 export function needChats(view:DashboardView|undefined):{superagent?:string;tool?:string;session:string}[];

@@ -78,7 +78,7 @@ export function cliDouble(state:string,modules:Record<string,string>,token:strin
   },{command,async:runAsync});
 }
 
-export interface FixtureCommand {args:string[];cwd:string;env:NodeJS.ProcessEnv}
+export interface FixtureCommand {args:string[];cwd:string;env:NodeJS.ProcessEnv;input?:string}
 export interface FixtureResult {status:number|null;stdout:string;stderr:string}
 
 /** Each chat CLI's npm package layout, which its Node launcher runs, and its native executable name. */
@@ -96,13 +96,13 @@ export function insideClaudeCode(root:string,commands:FixtureCommand[],{native=f
   mkdirSync(join(script,'..'),{recursive:true});
   writeFileSync(script,`const {spawnSync}=require('node:child_process'),{readFileSync,writeFileSync}=require('node:fs');
 const [node,plan,results]=process.argv.slice(2);
-const out=JSON.parse(readFileSync(plan,'utf8')).map(({args,cwd,env})=>{
-  const result=spawnSync(node,args,{cwd,env,encoding:'utf8',windowsHide:true,timeout:15000});
+const out=JSON.parse(readFileSync(plan,'utf8')).map(({args,cwd,env,input})=>{
+  const result=spawnSync(node,args,{cwd,env,input,encoding:'utf8',windowsHide:true,timeout:15000});
   return {status:result.status,stdout:result.stdout??'',stderr:(result.stderr??'')+(result.error?String(result.error):'')};
 });
 writeFileSync(results+'.partial',JSON.stringify(out));
 require('node:fs').renameSync(results+'.partial',results);`);
-  writeFileSync(plan,JSON.stringify(commands.map(({args,cwd,env})=>({args,cwd,
+  writeFileSync(plan,JSON.stringify(commands.map(({args,cwd,env,input})=>({args,cwd,input,
     env:Object.fromEntries(Object.entries(env).filter((entry):entry is [string,string]=>entry[1]!==undefined))}))));
   let executable=process.execPath;
   if(native){

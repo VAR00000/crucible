@@ -26,7 +26,7 @@ for (const width of [390,360,1440]) test(`shared dashboard layout at ${width}px`
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const sections = nav.getByRole('button');
     assert.deepEqual((await sections.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Now','Needs you','Projects','History','Drafts',...phone?[]:['Usage']]);
-    assert.equal(await sections.nth(1).innerText(),'Needs you');
+    assert.match(await sections.nth(1).innerText(),/^Needs you\s+3$/,'the menu counts what needs you, also on Now');
     assert.equal(await sections.nth(0).getAttribute('aria-current'),'page');
     const tiles = page.locator('.desk-metric');
     assert.deepEqual((await tiles.allInnerTexts()).map(label=>label.replace(/\s+\d+$/,'')),['Needs you','Work in progress','Up next','Delivered in the last 24 hours']);
@@ -604,9 +604,9 @@ test('Needs you navigation reaches the owner cases from Now',async t=>{
     const nav = page.getByRole('navigation',{name:'Dashboard',exact:true});
     const needs = nav.getByRole('button',{name:/^Needs you/});
     assert.equal(await nav.getByRole('button',{name:'Now',exact:true}).getAttribute('aria-current'),'page');
-    assert.equal(await needs.locator('.desk-count').count(),0);
-    await needs.click();
     const count = Number(await needs.locator('.desk-count').innerText());
+    await needs.click();
+    assert.equal(Number(await needs.locator('.desk-count').innerText()),count,'the same count on every page');
     assert.ok(count>0);
     assert.equal(await page.getByRole('region',{name:'Action required'}).locator('.desk-case').count(),count);
     await tab(page,'Now');

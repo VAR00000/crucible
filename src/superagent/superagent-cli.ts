@@ -287,6 +287,12 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
     // A notice of the identity's own owner-authority action stays closable by it with any owner authority it keeps (public #84).
     if(projects.length&&command==='notify handled'&&queue.superagents.ownNotice(positional[0]!)===name)
       return asOwnerOf(projects[0]!,`${projects.map(item=>item===allProjects?'(all projects)':item).join(', ')}, its own notice`);
+    // The Council switch acts on the whole installation and on the owner's Claude Code, unlike the Council of one chat (#1311).
+    if(command==='superagent council'&&(operands[0]==='on'||operands[0]==='off')){
+      const instead=' The owner can run crucible superagent council '+operands[0]+' in a terminal.';
+      if(process.env.CRUCIBLE_SUPERAGENT_WAKE)queue.superagents.refuse(name,command,'An automatic wake cannot switch Council, because only the owner decides it.'+instead);
+      if(!all)queue.superagents.refuse(name,command,"Missing permission 'owner' for all projects: the switch applies to the whole installation."+instead);
+    }
     const ownerProject=delegatedOwner(state,queue,name,command,positional,fields),asOwner=()=>ownerProject!==undefined;
     const delegated=()=>asOwnerOf(ownerProject!);
     // Owner authority for all projects lifts a wake safety stop and pauses or resumes listeners as the owner does, even with `manage` (#929).
@@ -716,6 +722,31 @@ export async function superagentCommand(command:string,state:string,root:string,
             `Load CRUCIBLE_SUPERAGENT_TOKEN from that file and use --as ${name}.`)+
           (!fields.has('daily-check')?'':result.adopted?`\nThe daily check comes with the first installation only. Add one with crucible schedule add <schedule> --name ${name} --cron '0 9 * * *'.`
             :'\nAdded a daily check at 09:00 UTC.')+(result.backups?.map(path=>`\nSkill backup ${path}`).join('')??''));
+        break;
+      }
+      case 'council': {
+        if(name===undefined||name==='on'||name==='off'){
+          let cards:string|undefined,left='';
+          if(name){
+            const view=await import('./council-view.ts');
+            if(name==='on')cards=view.installCouncilView(root,process.env);
+            queue.setCouncil(name,actor?.name);
+            if(actor)superagents.record({superagent:actor.name,action:'superagent council '+name,result:'ok'});
+            if(name==='off'&&!view.removeCouncilView(process.env))left='\nNo message cards were found in '+view.councilViewLocation(process.env)+'.';
+          }
+          const on=queue.councilOn();
+          print({council:on?'on':'off',experimental:true,...(cards?{cards}:{})},!on?'Council is off. It is experimental: turn it on with crucible superagent council on.'+left:
+            ['Council is on. It is experimental and works only in a connected Claude Code superagent chat in a terminal or Herdr.',
+              ...(cards?[`Message cards: ${cards}. They need Claude Code 2.1.287 or later. In a chat that is already open, type /reload-plugins.`]:[]),
+              'Start the chat with claude --verbose, then say “Invite Codex and Copilot to …”. Each guest answer uses that provider’s plan.',
+              'The Superagent guide lists its limits under Experimental Council. Turn it off with crucible superagent council off.'].join('\n'));
+          break;
+        }
+        if(!actor)throw Error('Council requires a connected superagent.');
+        const {councilCommand}=await import('./council.ts');
+        const message=await councilCommand(queue,actor,args);
+        superagents.record({superagent:actor.name,action:'superagent council '+name,result:'ok'});
+        print({message},message);
         break;
       }
       case 'connect': {

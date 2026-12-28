@@ -122,6 +122,7 @@ const commands: Record<string, CommandSyntax> = {
     operands:[1,1],requires:'tool',options:['tool','project','goal','events','daily-check','keep-skill','pickup-seconds','handling-seconds','listening-seconds','lease-seconds',
       'launcher','launcher-cwd','launcher-protocol',...wakeLimitOptions,'json']},
   'superagent refresh-skill': {usage:' --tool <codex|claude|copilot>'+jsonUsage,requires:'tool',options:['tool','json']},
+  'superagent council': {usage:' [on|off]'+superagentUsage+jsonUsage+'\n       crucible superagent council <action> [revision or guests] [choice] --as <name>',operands:[0,3],options:['json']},
   'superagent connect': {usage:' [--session <chat name>] [--accept-messages] [--confirm <name>] --as <name>'+jsonUsage,requires:'as',options:['session','accept-messages','confirm','json']},
   'superagent reopen': {usage:' [on|off]'+superagentUsage+jsonUsage,operands:[0,1],options:['json']},
   'superagent open': {usage:' <name>',operands:[1,1]},
@@ -213,6 +214,7 @@ function showUsage(command?: string, error?: string, as=process.env.CRUCIBLE_SUP
   const direct = command==='watch'||command==='watch register'
     ? '\nFor a direct command, put --command <executable> -- <arg> [args...] last.' :
     command==='superagent install'?'\nReinstall with the same tool and scope to refresh the identity’s skills, and with --launcher to change how it is woken. Pass fixed launcher arguments after --.':
+    command==='superagent council'?'\nExperimental and off until on: it lets a connected Claude Code chat invite Codex and Copilot, and installs the message cards. In that chat, run status, invite <guests>, or begin|say|next|ask|debate|retry|skip|end <revision> [choice]. Pipe the text for invite, say and ask on stdin.':
     command==='superagent connect'?'\nRun it inside the chat: it finds the chat by its session ID, so --session is only needed from elsewhere. A chat that already is another identity needs --confirm <name> to be this one as well.'+
       '\nIn the owner context, connect reads the selected identity’s stored token when the environment token is unset.':
     command==='superagent reopen'?'\nOne switch for all superagents, now and later. When you open Herdr after a restart of the computer or of Herdr, each connected chat that was lost opens again in its tab.':
@@ -309,6 +311,8 @@ function parseCommandLine(input: string[]) {
   if(name==='setup budget'&&!options.has('goal')&&!options.has('day'))fail('Provide --goal or --day.');
   if(name?.startsWith('setup ')&&name!=='setup checks add'&&name!=='setup coverage'&&tail)fail('Only setup checks add and setup coverage accept a command after --.');
   const operands = forwarding ? words : [...words,...(tail??[])];
+  if (name==='superagent council'&&operands.length&&(operands[0]==='on'||operands[0]==='off'?operands.length>1:!options.has('as')))
+    fail('Use on or off, or a Council action with --as <name>.');
   if (name==='superagent resume'&&!operands.length&&!options.has('as')) fail('Name the listener to resume, or use --as <name> for the catch-up digest.');
   const [min,max] = spec.operands??[0,0];
   const limit = name==='status'&&!options.has('intake') ? 0 : max;
@@ -365,7 +369,7 @@ const missingIntakeIdentity='Intake without --as would act as owner. Use --as <n
 const ownerControlCommands=new Set(['intake','submit','delegate','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land',
   'revoke','continue-dependants','notify handled','schedule pause','schedule resume',
   'superagent answer','superagent permissions','superagent remove','superagent limits','superagent scope','superagent reset-session',
-  'superagent pause','superagent resume','superagent reopen','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove']);
+  'superagent pause','superagent resume','superagent reopen','superagent council','schedule add','schedule remove','watch register','watch unregister','remote-run cancel-request','project archive','project unarchive','project remove']);
 /** Why a chat counts as the connected one, in the owner's words (#42). */
 const chatMatchReason=(blocking:{name:string;match:ChatMatch}|undefined)=>{
   if(!blocking)return '';

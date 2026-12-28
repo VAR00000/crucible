@@ -61,13 +61,14 @@ after(async()=>{
   }
 });
 export function use(state:keyof typeof states) {writeFileSync(fixture,JSON.stringify(states[state]));}
-export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;opening?:boolean;
+export async function open(state:keyof typeof states,options:{width?:number;height?:number;dark?:boolean;path?:string;mobile?:boolean;
   errors?:string[];snapshot?:DashboardView;fixedTime?:boolean;deviceScaleFactor?:number;
   trackerQueue?:ProjectTrackerQueue|((project:string)=>Promise<ProjectTrackerQueue>)}={}):Promise<Page> {
   use(state);
   if (options.snapshot) writeFileSync(fixture,JSON.stringify(options.snapshot));
   const width = options.width??1016;
   const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
+    ...(engine==='webkit'?{serviceWorkers:'block' as const}:{}), // WebKit's service worker answers past page.route
     deviceScaleFactor:options.deviceScaleFactor,...(options.mobile?{isMobile:true,hasTouch:true}:{})});
   page.setDefaultTimeout(8_000);
   const trackerQueue=options.trackerQueue;
@@ -87,7 +88,8 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
       }));
     }
   }
-  if (!options.opening) await page.addInitScript(()=>sessionStorage.setItem('crucible-opened','1')); // a cold start has its own tests
+  // The loading screen goes at once instead of fading; its own tests watch it fade.
+  await page.addInitScript(()=>{const sheet = new CSSStyleSheet();sheet.replaceSync('.boot { transition:none !important; }');document.adoptedStyleSheets = [sheet];});
   await page.clock.install({time:now});
   if (options.fixedTime) await page.clock.setFixedTime(now);
   try {await signIn(page);}

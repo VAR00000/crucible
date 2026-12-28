@@ -17,6 +17,8 @@ test('fresh role bundles expose their captured command-wait guidance inline and 
   assert.ok(engineeringGuidance(role,snapshot,{referencesOnly:true}).prompt.includes(resource.path),`${role} can read the exact captured resource`);
  }
  for(const role of ['developer','intake'] as const)assert.ok(!engineeringGuidance(role,snapshot).prompt.includes(resource.content));
+ for(const path of ['roles/developer.md','roles/execution-waits.md'])
+  assert.match(readInstructionResource(snapshot,path).content,/returns as soon as the command ends: never a plain `sleep` or `tail -f`\./);
  assert.match(readInstructionResource(snapshot,'roles/developer.md').content,/interruptible tool wait of 30–45 seconds, never above 60[^\r\n]*Silence or a timeout does not prove termination: inspect the handle/);
 });
 

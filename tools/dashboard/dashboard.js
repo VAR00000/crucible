@@ -1,8 +1,9 @@
-import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,graphLayers,graphNode,isLong,ownerCases,pausedChats,plainText,stilled,primaryOwnerCase,PHASES,projectBlocks,releaseFooter,requestLabel,richText,sameControl,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,ticketAttempts,ticketRuns,trackerLabelOf,withEarlier,withoutNeeds,workerOutput,wrapLayers} from '/view.js';
+import {projectGraphPanel} from './project-graph.js';
+import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalGraph,isLong,ownerCases,pausedChats,plainText,stilled,primaryOwnerCase,projectBlocks,releaseFooter,requestLabel,richText,sameControl,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,trackerLabelOf,withEarlier,withoutNeeds,workerOutput} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
-import {closeOpening} from '/opening.js';
+import {startLoading,stopLoading} from '/loading.js';
 import {usageParams} from '/usage.js';
 import {chatWarning,dashboardWarnings,renderSuperagentPage,showReachFreshness,standstill} from '/superagent-view.js';
 
@@ -144,7 +145,7 @@ function reviewList(item, owner, pipeline=item.pipeline??[]) {
   return [
     item.repeated?h('p',{class:'repeated'},h('strong',null,'Same invariant rejected '+item.repeated.times+' times in a row: '),item.repeated.rule+
       '. Another repair of the same kind is unlikely to help: this ticket probably needs a new plan.'):null,
-    h('ol',{class:'story review-list','aria-label':'Reviews'},reviews.map(review=>{
+    h('ol',{class:'story','aria-label':'Reviews'},reviews.map(review=>{
       const anchor = review.anchor ? stepAnchor(owner,{id:review.anchor}) : undefined, key = anchor ?? owner+':r'+review.review;
       const work = review.work ? stepDuration({...review.work,state:'done'}) : '', took = stepDuration({at:review.at,end:review.end,state:'done'});
       const times = [work?review.work.name+' '+work:'',took?(review.by==='Checks'?'checks ':'review ')+took:''].filter(Boolean).join(' · ');
@@ -153,7 +154,7 @@ function reviewList(item, owner, pipeline=item.pipeline??[]) {
           h('strong',null,review.contribution?review.contribution+' · Review '+review.review:review.by==='Checks'?'Checks':'Review '+review.review),
           h('span',{class:'review-verdict'},review.pass?'passed':review.by==='Checks'?'failed':'rejected'),
           review.end?h('span',{class:'muted'},'· '+clock(review.end)):null,
-          times?h('span',{class:'muted small review-times'},'· '+times):null,
+          times?h('span',{class:'muted small'},'· '+times):null,
           h('span',{class:'story-head'},review.summary)),
         h('div',{class:'story-body'},
           review.rule?h('p',null,h('strong',null,'Rejected for: '),review.rule):null,
@@ -204,7 +205,7 @@ function replaceKeepingScroll(container, nodes) {
 /** Scoped invariants the ticket left out, each by number, title and scope. */
 function outOfScopeLine(omitted) {
   if (!omitted?.length) return null;
-  return h('p',{class:'muted invariant-out-of-scope',title:'These invariants apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
+  return h('p',{class:'muted',title:'These invariants apply only to the listed paths. This ticket changes none of them, so its review did not check them.'},
     omitted.length+' out of scope for this ticket: '+omitted.map(item=>item.index+(item.title?' '+item.title:'')+' ('+item.scope.join(', ')+')').join('; '));
 }
 /** The invariants the last review judged, broken first, each named by number and title; a row opens to its evidence, rule and scope. */
@@ -221,7 +222,7 @@ function invariantList(list, at, owner, omitted) {
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
         item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Full text: '),item.rule)
           :h('p',{class:'muted'},'The invariant text this review received was not retained.'),
-        item.scope?h('p',{class:'invariant-scope'},h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
+        item.scope?h('p',null,h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
   const who = h('p',{class:'who',title:'The recorded architecture invariants (ARCHITECTURE.md). Crucible rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
@@ -274,7 +275,7 @@ function conversation(goal) {
 // ---------- the read-only page (#976): owner actions go through the superagent ----------
 function ticketActionScope(goal, outcome) {
   if (!outcome) return goal;
-  return {...goal,outcomeKey:outcome.key,title:outcome.title||ticketLabel(outcome),tickets:outcome.ticket?[outcome.ticket]:[],approval:outcome.approval};
+  return {...goal,title:outcome.title||ticketLabel(outcome),tickets:outcome.ticket?[outcome.ticket]:[],approval:outcome.approval};
 }
 /** Sign in from this browser when it runs on the Factory machine: a nonce, then a POST the server checks again (#903). */
 async function signInHere() {
@@ -381,15 +382,11 @@ function memoryUsageLine(usage,byRole) {
     (ratio(entry)!==undefined?' ('+ratio(entry).toFixed(2)+' per shell read)':'')+
     (entry.graphRejected?' · '+entry.graphRejected+' graph calls rejected by the guard':'');
   const unused=usage.unusedRuns?h('p',{class:'muted'},'The graph was ready but never queried in '+usage.unusedRuns+' of '+usage.readyRuns+' workers that read source.'):null;
-  return h('div',{class:'memory-usage'},roles.map(([role,entry])=>h('p',{class:'muted'},role.charAt(0).toUpperCase()+role.slice(1)+' · '+describe(entry))),unused);
+  return h('div',null,roles.map(([role,entry])=>h('p',{class:'muted'},role.charAt(0).toUpperCase()+role.slice(1)+' · '+describe(entry))),unused);
 }
 function guardObservationLine(count) {
   return count?h('p',{class:'muted'},count+(count===1?' command':' commands')+' went against a working rule for agents. Crucible only writes this down: the work went on, and there is nothing for you to do.'):null;
 }
-const LEGEND = {delivered:'Delivered',open:'Open again','tracker-queued':'Queued',running:'Running (an AI agent works)',repairing:'Repairing','in-progress':'In progress (no agent: Crucible runs a check or merge)',
-  blocked:'Blocked, needs you','needs-owner':'Needs you for a Re-check or decision','waits-for-ticket':'Not started, waits for a ticket',
-  'not-started':'Not started','external-wait':'Waits outside Crucible',paused:'Paused',stopped:'Stopped'};
-/** One compact legend per graph, naming only what this graph shows. */
 const VIEW_KEY = 'hf-request-view';
 /** List or Graph, remembered on this device; List is the default. */
 let requestView = (()=>{try {return localStorage.getItem(VIEW_KEY)==='graph' ? 'graph' : 'list';} catch {return 'list';}})();
@@ -406,139 +403,30 @@ function splitLine(goal) {
       h('p',null,'The tickets run in dependency order, each with its own Developer, Verifier and checks; tickets with nothing left to wait for run in parallel. A final review checks them together.'+
         (goal.split.route?' Route: '+goal.split.route+'.':''))));
 }
+// Reuse a single sheet panel so a poll keeps the camera and never installs another set of listeners.
+let goalPanel;
 function requestTickets(goal, list) {
+  if (requestView==='graph') {
+    goalPanel ??= projectGraphPanel({h,external,openSheet,attemptItems,embedded:true});
+    goalPanel.update({project:{id:goal.id,name:goal.title},graph:goalGraph(view,goal),full:false});
+  }
   return h('section',{class:'desk-request-tickets'},
     h('header',{class:'desk-section-heading'},h('h3',null,'Tickets in this goal'),
       h('div',{class:'view-switch',role:'group','aria-label':'Show the tickets as'},
         [['list','List'],['graph','Graph']].map(([value,label])=>h('button',{type:'button',class:'secondary','aria-pressed':String(requestView===value),
           'data-keep':'request-view:'+value,onclick:()=>setRequestView(value)},label)))),
-    requestView==='graph'?ticketGraph(goal):list);
+    requestView==='graph'?goalPanel.root:list);
 }
-/** Columns left to right when they fit; otherwise, and always at phone width, layers top to bottom. */
-const graphFlow = layers => innerWidth<=640 || layers.length*236>Math.min(innerWidth,1180)-120 ? 'down' : 'across';
-function ticketGraph(goal) {
-  const {layers,edges} = graphLayers(goal.outcomes);
-  const flow = graphFlow(layers);
-  const runs = ticketRuns(view,goal), earlier = ticketAttempts(view,goal);
-  const nodes = new Map(goal.outcomes.map(outcome=>[outcome.key,graphNode(outcome,goal,runs,earlier)]));
-  const rows = flow==='down' ? wrapLayers(layers,3,edges) : layers.map((keys,layer)=>({layer,keys}));
-  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
-  svg.setAttribute('class','graph-edges');svg.setAttribute('aria-hidden','true');
-  const box = h('div',{class:'graph '+flow,role:'group','aria-label':'Tickets as a graph. An arrow from one ticket to another means the second waits for the first.'},svg,
-    rows.map((row,index)=>h('div',{class:'graph-layer'+(index&&rows[index-1].layer===row.layer?' wrapped':'')},
-      row.keys.map(key=>graphButton(goal,nodes.get(key))))));
-  box.edges = edges.map(edge=>({...edge,met:nodes.get(edge.from).phase==='delivered'}));
-  edgeWatch?.observe(box);
-  const shown = [...nodes.values()].find(node=>openAttempts===goal.id+'~'+node.key);
-  return h('div',{class:'graph-view'},box,shown?attemptsList(shown.label,shown.earlier):null,graphLegend([...nodes.values()],edges));
-}
-/** The node whose "3rd attempt" badge was tapped; its earlier attempts show below the graph. */
-let openAttempts = '';
-const attemptsSaid = (runs, earlier) => runs>1 ? attemptLabel(runs)+(earlier.length?' (earlier: '+earlier.map(item=>item.word+(item.reason?': '+item.reason:'')).join('; ')+')':'') : '';
-const attemptsBadge = (id, runs) => h('span',{class:'graph-runs','data-runs':id,title:'Tap for the earlier attempts'},'↻ '+attemptLabel(runs));
 /** How each earlier attempt of a ticket ended: end state and one line why, oldest first. */
 function attemptItems(earlier) {
   const day = at => at ? new Date(at).toLocaleDateString('en-GB',{day:'numeric',month:'short'}) : '';
-  return earlier.map((item,index)=>h('li',null,h('span',{class:'attempt-number'},attemptLabel(index+1).replace(/ attempt$/,'')+': '),
+  return earlier.map((item,index)=>h('li',null,h('span',null,attemptLabel(index+1).replace(/ attempt$/,'')+': '),
     h('strong',null,item.word),item.reason?' · '+item.reason:'',
     item.request||item.at?h('span',{class:'muted'},' · '+[item.request,day(item.at)].filter(Boolean).join(', ')):null));
 }
-function attemptsList(label, earlier) {
-  return h('section',{class:'graph-attempts','aria-label':'Earlier attempts of '+label},
-    h('header',null,h('strong',null,'Earlier attempts of '+label),
-      h('button',{type:'button',class:'text-button',onclick:()=>{openAttempts='';render();}},'Close')),
-    h('ol',null,attemptItems(earlier)));
-}
-/** A tap on the badge lists the earlier attempts instead of opening the ticket. */
-function tappedAttempts(event, id) {
-  if (!event.target.closest?.('[data-runs]')) return false;
-  event.stopPropagation();
-  openAttempts = openAttempts===id ? '' : id;
-  render();
-  return true;
-}
-function graphButton(goal, node) {
-  const said = [node.label+' '+node.title,node.word,node.detail,node.round,attemptsSaid(node.runs,node.earlier),node.now?'running now':''].filter(Boolean).join(', ');
-  const id = goal.id+'~'+node.key;
-  return h('button',{type:'button',class:'graph-node '+node.phase+(node.now?' current':''),'data-goal':goal.id,'data-node':node.key,
-    'aria-label':said,title:said,onclick:event=>tappedAttempts(event,id)||openSheet({detail:goal.id,ticket:node.key})},
-    node.now?h('span',{class:'graph-now','aria-hidden':'true'},'NOW'):null,
-    h('span',{class:'graph-top','aria-hidden':'true'},h('span',{class:'graph-icon'},node.icon),h('span',{class:'graph-label'},node.label),
-      node.runs>1?attemptsBadge(id,node.runs):null),
-    h('span',{class:'graph-title','aria-hidden':'true'},node.title),
-    h('span',{class:'graph-state','aria-hidden':'true'},node.word),
-    node.detail?h('span',{class:'graph-wait','aria-hidden':'true'},node.detail):null,
-    node.round?h('span',{class:'graph-round','aria-hidden':'true'},node.round):null);
-}
-/** One compact legend per graph, naming only what this graph shows. */
-function graphLegend(nodes, edges) {
-  const shown = new Set(nodes.map(node=>node.phase));
-  return h('ul',{class:'graph-legend','aria-label':'Legend'},
-    Object.keys(PHASES).filter(phase=>shown.has(phase)).map(phase=>h('li',{class:'legend-item '+phase},
-      h('span',{class:'legend-swatch','aria-hidden':'true'},PHASES[phase].icon),LEGEND[phase])),
-    nodes.some(node=>node.runs>1)?h('li',null,'↻ Attempts of the ticket; tap one for how the earlier ones ended'):null,
-    edges.length?h('li',null,'A → B: B waits for A'):null);
-}
-/** Arrows follow the nodes wherever the layout puts them, and again whenever the graph changes size. */
-const edgeWatch = typeof ResizeObserver==='function' ? new ResizeObserver(entries=>{
-  for (const entry of entries) entry.target.isConnected ? drawEdges(entry.target) : edgeWatch.unobserve(entry.target);
-}) : undefined;
-function drawEdges(box) {
-  const svg = box.querySelector(':scope > .graph-edges'), frame = box.getBoundingClientRect();
-  if (!svg || !frame.width) return;
-  // Main runs with the flow (x across, y down); cross runs along a layer.
-  const across = box.classList.contains('across');
-  const point = (main, cross) => across ? `${main} ${cross}` : `${cross} ${main}`;
-  const place = new Map(), rows = [];
-  for (const layer of box.querySelectorAll(':scope > .graph-layer')) {
-    const nodes = [...layer.querySelectorAll('.graph-node')].map(node=>{
-      const rect = node.getBoundingClientRect(), left = rect.left-frame.left+box.scrollLeft, top = rect.top-frame.top+box.scrollTop;
-      const item = across ? {start:left,end:left+rect.width,from:top,to:top+rect.height} : {start:top,end:top+rect.height,from:left,to:left+rect.width};
-      place.set(node.dataset.node,{...item,row:rows.length});
-      return item;
-    });
-    rows.push({start:Math.min(...nodes.map(node=>node.start)),end:Math.max(...nodes.map(node=>node.end)),spans:nodes.map(node=>[node.from,node.to])});
-  }
-  const width = box.scrollWidth, height = box.scrollHeight, crossSize = across ? height : width;
-  svg.setAttribute('width',String(width));svg.setAttribute('height',String(height));svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
-  const edges = box.edges.filter(edge=>place.has(edge.from)&&place.has(edge.to));
-  const centre = node => (node.from+node.to)/2;
-  // Several arrows into or out of one node spread along its side instead of meeting in one point.
-  const spread = (edge, end) => {
-    const side = edges.filter(other=>other[end]===edge[end]);
-    if (side.length<2) return 0;
-    side.sort((a,b)=>centre(place.get(end==='to'?a.from:a.to))-centre(place.get(end==='to'?b.from:b.to)));
-    const own = place.get(edge[end]);
-    return (side.indexOf(edge)/(side.length-1)-.5)*Math.min((own.to-own.from)*.5,side.length*14);
-  };
-  // An arrow that passes a row runs through a gap between that row's nodes, never behind one.
-  const channel = (rowsBetween, wanted) => {
-    const free = at => at>2 && at<crossSize-2 && rowsBetween.every(row=>row.spans.every(([from,to])=>at<from-3||at>to+3));
-    const gaps = rowsBetween.flatMap(row=>row.spans.flatMap(([from,to],index)=>[index ? (row.spans[index-1][1]+from)/2 : from-8,to+8]));
-    return gaps.filter(free).sort((a,b)=>Math.abs(a-wanted)-Math.abs(b-wanted))[0];
-  };
-  const svgPath = (d, kind, edge) => {
-    const path = document.createElementNS('http://www.w3.org/2000/svg','path');
-    path.setAttribute('d',d);path.setAttribute('class',kind);path.dataset.edge = edge.from+'>'+edge.to;
-    return path;
-  };
-  svg.replaceChildren(...edges.flatMap(edge=>{
-    const from = place.get(edge.from), to = place.get(edge.to);
-    const m1 = from.end, c1 = centre(from)+spread(edge,'from'), m2 = to.start-1, c2 = centre(to)+spread(edge,'to');
-    const lane = to.row>from.row+1 ? channel(rows.slice(from.row+1,to.row),(c1+c2)/2) : undefined;
-    let line;
-    if (lane===undefined) {
-      const mid = (m1+m2)/2;
-      line = `M${point(m1,c1)}C${point(mid,c1)} ${point(mid,c2)} ${point(m2,c2)}`;
-    } else {
-      const a = (rows[from.row].end+rows[from.row+1].start)/2, b = (rows[to.row-1].end+rows[to.row].start)/2;
-      line = `M${point(m1,c1)}C${point((m1+a)/2,c1)} ${point((m1+a)/2,lane)} ${point(a,lane)}L${point(b,lane)}C${point((b+m2)/2,lane)} ${point((b+m2)/2,c2)} ${point(m2,c2)}`;
-    }
-    const head = `M${point(m2-9,c2-5)}L${point(m2,c2)}L${point(m2-9,c2+5)}Z`;
-    return [svgPath(line,'graph-edge '+(edge.met?'met':'open')+(edge.back?' back':''),edge),svgPath(head,'graph-head',edge)];
-  }));
-}
 function reconcile(container, items, keyOf, render, extra='') {
+  // Read first: drawing may take a kept part, such as a goal's graph, out of the page, and the shorter page then moves the reader up.
+  const place = scrollY;
   const existing = new Map([...container.children].map(child=>[child.dataset.key,child]));
   const nodes = items.map(item=>{
     const key = keyOf(item), signature = JSON.stringify(item)+extra;
@@ -556,8 +444,10 @@ function reconcile(container, items, keyOf, render, extra='') {
     });
     return node;
   });
-  if (nodes.length!==container.children.length || nodes.some((node,index)=>container.children[index]!==node))
+  if (nodes.length!==container.children.length || nodes.some((node,index)=>container.children[index]!==node)) {
     replaceKeepingScroll(container,nodes);
+    if (scrollY!==place) scrollTo(scrollX,place);
+  }
 }
 const empty = (text, ...extra) => h('div',{class:'empty'},h('p',null,text),...extra);
 
@@ -634,7 +524,10 @@ addEventListener('popstate',()=>{
   // The report is read again, so the page has no height yet when the browser puts the reader back.
   if (PAGE==='usage') returnTo(history.state?.place);
 });
+/** Where the reader stands on this page, see notePlace. */
+let reading = [], settling = 0;
 function route() {
+  reading = [];settling = 0;
   PAGE = pageOfUrl();
   $('help').open = false;
   syncPageLink();
@@ -782,7 +675,7 @@ function renderSheet() {
     setSheetTitle(goal.projectName+' · '+(trackerLabelOf(outcome??(goal.outcomes.length===1?goal.outcomes[0]:undefined))??(outcome?ticketLabel(outcome):requestLabel(goal)??'Goal')),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
-      (still?.idle?'|still':'')+'|'+activeTab+'|'+requestView+(requestView==='graph'?'|'+innerWidth+'|'+openAttempts:'')+'|'+JSON.stringify(checkProof));
+      (still?.idle?'|still':'')+'|'+activeTab+'|'+requestView+'|'+JSON.stringify(checkProof));
   } else if (missing) {
     const closed = view.gone?.find(item=>item.id===detail);
     setSheetTitle(closed?.title??'Goal not found');
@@ -859,42 +752,28 @@ function exitFull() {
 }
 // Leaving the browser's own full screen (its Esc, a swipe) leaves the full-page graph too.
 document.addEventListener('fullscreenchange',()=>{if (!fullscreen() && hashParams().get('full')==='1') leave(['full','detail','ticket']);});
-let resizing;
-addEventListener('resize',()=>{
-  clearTimeout(resizing);
-  resizing = setTimeout(()=>{if (requestView==='graph'&&!$('sheet').hidden) render();},150);
-});
 
 // ---------- render ----------
-/** What the failed loading screen covers takes no focus: Retry is the first stop of the Tab key. */
+let covered;
+/** What the loading screen covers takes no key and no focus, and gets the focus back that it had. */
 function underBoot(inert) {
+  if (inert) covered ??= document.activeElement;
   for (const part of document.body.children) if (part.id!=='boot') part.inert = inert;
+  if (inert) return;
+  if (document.activeElement===document.body && covered?.isConnected) covered.focus({preventScroll:true});
+  covered = undefined;
 }
 /** Dismiss the shell after rendering the snapshot or signed-out answer. */
 function booted() {
-  closeOpening();
+  stopLoading();
   document.documentElement.classList.remove('booting','boot-failed','refreshing');
   underBoot(false);
-  clearTimeout(slowBoot);
-  giveFocusBack();
-}
-/** What had the focus when a return to the tab hid the page: hiding drops it, so it gets it back, with the caret. */
-let held;
-function giveFocusBack() {
-  const {element,find,selection} = held??{};
-  held = undefined;
-  if (!element || document.activeElement!==document.body && document.activeElement!==element) return;
-  const again = element.isConnected ? element : find(document.body);
-  again?.focus({preventScroll:true});
-  if (again && selection[0]!=null) again.setSelectionRange(...selection);
 }
 const booting = () => document.documentElement.classList.contains('booting') || document.documentElement.classList.contains('boot-failed');
-// A first load that takes long says so; one that fails says so and offers Retry, instead of a skeleton that never resolves.
-const slowBoot = setTimeout(()=>{if (booting() && !view) $('boot-status').textContent = 'Still connecting…';},4000);
+// A first load that fails says so and offers Retry.
 function bootFailed() {
-  // A tab the system reloads on return often starts before the network does: keep saying Connecting… for a while.
+  // A tab the system reloads on return often starts before the network does: keep saying Loading for a while.
   if (view || !booting() || performance.now()-pageStartedAt<bootGraceMs) return;
-  closeOpening();
   document.documentElement.classList.add('boot-failed');
   underBoot(true);
   $('boot-status').textContent = 'Offline: the dashboard is not answering.';
@@ -902,23 +781,22 @@ function bootFailed() {
 }
 $('boot-retry').addEventListener('click',()=>{
   document.documentElement.classList.remove('boot-failed');
-  $('boot-status').textContent = 'Connecting…';$('boot-retry').hidden = true;
+  $('boot-status').textContent = 'Loading';$('boot-retry').hidden = true;
   lastBody = '';void poll(true);
 });
 const refreshing = () => document.documentElement.classList.contains('refreshing');
-// Only the return to a tab hides what is there (resume); a failed poll never does.
+const REFRESH_WAITS = 5000; // ms
+let waited;
+// Only the return to a tab covers what is there (resume); a failed poll never does.
 function showLoading() {
   // A pause also stops the server: the page keeps what it last knew, under the card that says so.
   // So it does while the server stays silent.
   if (!view || view.factoryPause || serverOffline() || !$('signedout').hidden || refreshing()) return;
-  $('boot-status').textContent = 'Loading…';
-  $('boot-retry').hidden = true;
-  const element = document.activeElement;
-  held = element&&element!==document.body ? {element,find:sameControl(document.body,element),
-    selection:[element.selectionStart,element.selectionEnd,element.selectionDirection??undefined]} : undefined;
   document.documentElement.classList.add('refreshing');
+  underBoot(true);startLoading();
+  clearTimeout(waited);waited = setTimeout(showLastContent,REFRESH_WAITS);
 }
-/** The refresh after a return failed: what the page showed before comes back; the header says that it is not current. */
+/** The refresh after a return failed or hangs: what the page showed before comes back; the header says that it is not current. */
 const showLastContent = () => {if (view && refreshing()) booted();};
 // Back from the background: show the shell and refresh at once.
 function resume() {
@@ -981,7 +859,7 @@ function render() {
   // The header takes its final height first: it can wrap on a phone, and a page restores its scroll position below it.
   showAsOf();
   if (view.factoryPause&&still?.idle) stilled(view);
-  $('whats-new-link').hidden = !whatsNew() || PAGE==='whats-new';
+  $('whats-new-link').hidden = !whatsNew();
   if (PAGE==='home') section ??= 'now';
   const shown = withoutNeeds(view,still?.covers);
   desktop.render({...shown,standstill:!!still?.idle,stop:still},PAGE==='home'?section:PAGE,projectBlocks(shown,Date.now(),showArchived));
@@ -1163,7 +1041,7 @@ function signedOut(result) {
     $('toast').classList.remove('show','actionable');$('toast').replaceChildren();
     const sheet = $('sheet');
     if (sheet.contains(document.activeElement)) document.activeElement.blur();
-    sheet.hidden = true;$('sheet-body').replaceChildren();setSheetTitle('');opener = undefined;
+    goalPanel?.clear();sheet.hidden = true;$('sheet-body').replaceChildren();setSheetTitle('');opener = undefined;
     document.documentElement.classList.remove('sheet-open','graph-full');
     if (fullscreen()) document.exitFullscreen?.().catch(()=>{});
     const params = hashParams();
@@ -1256,6 +1134,8 @@ async function poll(once=false) {
       else if (response.ok && result.snapshot) {
         refreshedAt = result.refreshedAt;
         view = pausedChats(dashboardSnapshot(result.snapshot));
+        // The focus first: what is drawn anew keeps it only when it is there.
+        if (refreshing()) underBoot(false);
         render();
         if (booting() || refreshing()) booted();
       }
@@ -1286,8 +1166,16 @@ async function poll(once=false) {
     if (!once) setTimeout(poll,2000);
   }
 }
+// A page of its own cannot load while nothing answers: stay on what is there rather than end on the browser's error page.
+addEventListener('click',event=>{
+  const link = event.target.closest?.('a[href]');
+  if (!link || event.defaultPrevented || link.target || link.hasAttribute('download') || link.origin!==location.origin || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  if (link.pathname===location.pathname&&link.hash || !offline) return;
+  event.preventDefault();
+  toast('The dashboard is not connected. This page opens again when it is back.','error');
+});
 function syncPageLink() {
-  for(const page of ['superagent','usage']){
+  for(const page of ['superagent','usage','whats-new']){
     if(PAGE===page)$(page+'-link').setAttribute('aria-current','page');
     else $(page+'-link').removeAttribute('aria-current');
   }
@@ -1321,6 +1209,37 @@ function navigateDesktop(name, project) {
 // goes there once the page is drawn, which can take a moment. What the reader does first wins.
 function keepPlace() {history.replaceState({...history.state,place:scrollY},'');}
 addEventListener('pagehide',keepPlace);
+// Another width, as when a phone turns, lays the page out anew: what the reader had at the top of the screen goes back there. It is noted when the
+// reader stops scrolling, as the browser moves the page before it says that the width changed; turning back then finds the same place again.
+// Whatever the reader does after a turn wins.
+const READ_AT = 80; // px under the top of the screen: just below the header
+let readWide = innerWidth, noting = 0;
+function notePlace() {
+  const under = document.elementFromPoint(innerWidth*.6,READ_AT);
+  reading = [];
+  if (scrollY>0) for (let node = $('main').contains(under) ? under : null; node && node!==$('main'); node = node.parentElement) {
+    const {top,height} = node.getBoundingClientRect();
+    if (height) reading.push([node,(READ_AT-top)/height]);
+  }
+  keepPlace();
+}
+addEventListener('scroll',()=>{
+  clearTimeout(noting);
+  noting = setTimeout(()=>{if (innerWidth===readWide && performance.now()>settling) notePlace();},300);
+},{passive:true});
+addEventListener('resize',()=>{
+  if (innerWidth===readWide) return;
+  readWide = innerWidth;settling = performance.now()+1200;
+  const find = () => {
+    const [node,part] = reading.find(([item])=>item.isConnected && item.getBoundingClientRect().height) ?? [];
+    if (!node) return;
+    const {top,height} = node.getBoundingClientRect(), away = top+part*height-READ_AT;
+    if (Math.abs(away)>1) scrollBy(0,away);
+  };
+  // Twice more: charts and the graph take their new height a moment after the text.
+  for (const wait of [0,250,700]) setTimeout(()=>{if (performance.now()<settling) find();},wait);
+});
+for (const name of ['wheel','touchstart','pointerdown','keydown']) addEventListener(name,()=>{settling = 0;},{passive:true,capture:true});
 function returnTo(place) {
   if (!(place>0)) return;
   const done = new AbortController();

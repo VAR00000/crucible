@@ -18,6 +18,7 @@ import { installedGit } from '../src/platform/windows-long-paths.ts';
 import { bundledNpmCli } from '../src/platform/npm-cli.ts';
 import { quotedArgument } from '../src/platform/shell-quote.ts';
 import { factoryHome, stateOverride } from '../src/platform/state-home.ts';
+import { refreshCouncilView } from '../src/superagent/council-view.ts';
 import { refreshInstalledSuperagentSkills } from '../src/superagent/superagent-install.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/runtime/worker-log.ts';
 import { workerStartCommand } from '../src/runtime/worker-supervision.ts';
@@ -526,7 +527,10 @@ export async function activate(root, target, {
     }
     if (failure) throw Error(failure);
     // Update refreshes copies itself so it also works with older activators.
-    if (!selection) refreshInstalledSuperagentSkills(root, skillEnvironment, print);
+    if (!selection) {
+      refreshInstalledSuperagentSkills(root, skillEnvironment, print);
+      refreshCouncilView(root, skillEnvironment, print);
+    }
     print('Activated ' + installed);
     let delivery;
     try { delivery=hasSmokeDelivery(next,defaultState)?'delivery recorded':'no delivery recorded'; }

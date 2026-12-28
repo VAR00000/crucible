@@ -13,6 +13,7 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Events, waking and reminders](SUPERAGENT.md#how-events-reach-it):** questions, warnings and finished work arrive in your chat, and a question that got lost comes again. With no chat open, Crucible can wake the superagent itself, and you can [schedule regular work](SCHEDULING.md) such as a daily health check.
 - **[Guided setup](../README.md#get-started):** once the prerequisites are in place, one command installs Crucible, then your agent walks you through setting up each project.
 - **[Exploring your app](ENVIRONMENTS.md#4-let-the-superagent-explore-the-app-optional):** on request or on a schedule, the superagent uses your app in a browser the way a user would, and plans a fix for each bug it can repeat, for you to start.
+- **[Council](SUPERAGENT.md#experimental-council) (experimental):** let Codex and Copilot join a discussion in your Claude Code superagent chat, in a terminal or Herdr. Off until you turn it on. [Its limits](SUPERAGENT.md#limits)
 
 ## Plan
 

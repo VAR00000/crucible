@@ -56,6 +56,7 @@ import {inspectWatchSuperagents,inspectWatchQueue,isConnectedSuperagentChat,Watc
 import {chatMarked,chatSessionIds} from '../contracts/chat-cli.ts';
 import {chatCliAncestors} from '../platform/windows-job.ts';
 import {recordAppliedUpdate} from '../platform/update-applied.ts';
+import {refreshCouncilView} from '../superagent/council-view.ts';
 import {checkSuperagentSkills,installSuperagent,refreshInstalledSuperagentSkills,skillUpdateMessage,superagentSkillSource} from '../superagent/superagent-install.ts';
 import {nativeOwnerTokens,reportOutput} from '../platform/report-output.ts';
 import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
@@ -1104,6 +1105,7 @@ function checkBackupSpace(system: InstallerSystem, states: string[]): string[] {
 async function refreshUpdatedInstallation(system: InstallerSystem, profile: Installation, states: string[], repairLink: boolean, channel?: ReleaseChannel) {
   if (repairLink) repairMovedCommandLink(system, profile);
   refreshInstalledSuperagentSkills(profile.root,system.env,system.print);
+  refreshCouncilView(profile.root,system.env,system.print);
   const installed = readInstallation(profile.root, {acceptMoved: true});
   if (!installed) return;
   const health = await system.health(installed.answers.Q9.port);

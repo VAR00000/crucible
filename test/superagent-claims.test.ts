@@ -450,6 +450,8 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
   assert.match(delegated.ruling??'',/owner authority/);
   // Portal fault 84: the owner's first plain words are the ruling.
   assert.match(delegated.ruling??'',/also when it changes the scope or the acceptance: pass it on now, and never ask them to call it a ruling/);
+  // Their own words for a changed invariant brought the same question back (#1271).
+  assert.match(delegated.ruling??'',/When their words change a recorded invariant, that is the permission: add a line "Change the recorded invariant </);
   // The page says beforehand which chat cannot take the owner's own words.
   const {withSuperagentDashboard}=await import('../src/dashboard/dashboard-superagent.ts');
   goal.outcomes[0]!.need=goal.need={...goal.need!,kind:'owner-decision',outcome:goal.outcomes[0]!.key};

@@ -1,4 +1,4 @@
-// The project graph on the Projects page: draws what projectGraph and graphLayout in view.js describe. The threads and dots are
+// The shared map for Projects and goal sheets: draws what projectGraph and graphLayout in view.js describe. The threads and dots are
 // one canvas; names, requests and lines are real buttons over it that move with the camera, so they read, focus and click as such.
 import {attemptLabel,clock,dotReason,DOTS,graphLayout,linkCurves,repairLabel,STAGES,twoLines} from '/view.js';
 
@@ -9,29 +9,31 @@ const clamp = (value, low, high) => Math.min(high,Math.max(low,value));
 const rgba = (hex, alpha) => `rgba(${[1,3,5].map(at=>parseInt(hex.slice(at,at+2),16)).join(',')},${alpha})`;
 const STAR = '#fffbee', CORE = '#10141e'; // the light on a thread and in a running ticket, and the dark inside of a ticket at work
 const TURN = Math.PI*2;
+const LOW = 720; // px: a graph that needs no more than this is shown in full, also where the screen has less room
 
 /** One graph for the page's life: `update` shows a project's latest tickets and keeps the camera, the open card and the focus. */
-export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,exitFull,foot}) {
+export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,exitFull,foot,embedded=false}) {
   const canvas = h('canvas',{'aria-hidden':'true'}), stage = h('div',{class:'map-stage',tabindex:'0',role:'group'},canvas);
   const counts = h('div',{class:'map-counts',role:'group','aria-label':'Tickets by status'});
   const card = h('section',{class:'map-card',tabindex:'-1',hidden:true});
   const empty = h('p',{class:'map-empty muted',hidden:true},'This project has no tickets yet.');
   const note = h('p',{class:'map-note muted',role:'status',hidden:true}), title = h('strong',{class:'map-title'});
   const button = (text, attributes, click) => h('button',{type:'button',class:'secondary',onclick:click,...attributes},text);
-  const whole = button('Whole project',{class:'secondary map-whole'},()=>{open();if (narrow) arrange(!far); else goHome(layout.scale.all);});
-  const root = h('section',{class:'project-graph','aria-label':'Project graph'},
+  const scope = embedded ? 'Whole goal' : 'Whole project';
+  const whole = button(scope,{class:'secondary map-whole'},()=>{open();if (narrow) arrange(!far); else goHome(layout.scale.all);});
+  const root = h('section',{class:'project-graph','aria-label':embedded?'Goal graph':'Project graph'},
     h('div',{class:'map-bar'},title,counts,
       h('div',{class:'map-tools'},button('−',{class:'secondary map-zoom','aria-label':'Zoom out'},()=>zoom(1/1.3)),whole,
         button('+',{class:'secondary map-zoom','aria-label':'Zoom in'},()=>zoom(1.3)),
-        button([h('span',null,'Full screen'),h('span',{'aria-hidden':'true'},'⤢')],{id:'graph-full','aria-label':'Full screen'},enterFull)),
-      button('Exit',{id:'graph-exit',class:'primary'},exitFull)),note,
+        embedded?null:button([h('span',null,'Full screen'),h('span',{'aria-hidden':'true'},'⤢')],{id:'graph-full','aria-label':'Full screen'},enterFull)),
+      embedded?null:button('Exit',{id:'graph-exit',class:'primary'},exitFull)),note,
     h('div',{class:'map-space'},stage,
       h('div',{class:'map-key','aria-hidden':'true'},h('i',{class:'done'}),'done',h('i',{class:'thread'}),h('i',{class:'now'}),'now',h('i',{class:'thread later'}),h('i',{class:'next'}),'next',h('i',{class:'needs'}),'needs you'),
       empty,card));
 
-  const calm = matchMedia('(prefers-reduced-motion: reduce)'), low = matchMedia('(max-width: 1023px) and (max-height: 500px) and (orientation: landscape)');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
   let graph, layout, project, shape, colours, font;
-  let width = 0, height = 0, narrow = false, strip = 0;
+  let width = 0, height = 0, narrow = false, strip = 0, all = 0; // `all` is the height that shows the whole graph at reading size
   let upright, side;             // the view before the phone was turned on its side, and the one it had there; it returns unless the owner moved the map
   let far = false;               // an upright phone shows the whole project (Fit), in a layout of its own; else it reads at full width
   let camera, target;            // {x,y,s}: the point of the graph in the middle of the stage, and the zoom
@@ -42,7 +44,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   let covered = 0, cardText = ''; // how much of the stage's foot the open card hides, and what it says
   let placed = {};               // the camera the buttons were last placed for
   let moved = true, named = 0, names = 0, last = 0, drawn = 0, frameId = 0, busyUntil = 0;
-  let pen, dot;                  // the canvas context, and how large dots are drawn: they shrink less than the graph
+  let pen = canvas.getContext('2d'), dot;                  // the canvas context, and how large dots are drawn: they shrink less than the graph
 
   // ---------- the open ticket or list ----------
   function open(next={}) {
@@ -104,7 +106,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       repairs ? h('p',{class:'muted'},'Repairs: '+repairs+'.') : null,
       runs>1 ? h('details',{class:'map-attempts'},h('summary',null,attemptLabel(runs)),
         h('ol',null,attemptItems(earlier))) : null,
-      related('Waits for',node.before),related('Holds up',node.after),
+      related(node.kind==='done'?'Waited for':'Waits for',node.before),related(node.kind==='done'?'Held up':'Holds up',node.after),
       h('div',{class:'map-actions'},goal?button(node.request?'Open full goal':'Open full ticket',{class:'primary','data-desk-focus':'card:open'},()=>openTicket(node)):null,
         outcome.ticket?.url?external('Open in the tracker',outcome.ticket.url):null)];
   }
@@ -151,8 +153,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
 
   // ---------- the page's elements ----------
   const said = node => [node.name,node.word,node.entry.outcome.rounds&&node.active?'repair round '+node.entry.outcome.rounds:'',
-    node.active&&node.stage?'step '+STAGES[node.stage]:'',node.before.length?'waits for '+node.before.map(other=>other.label).join(', '):'',
-    node.after.length?'holds up '+node.after.map(other=>other.label).join(', '):'','from the goal '+node.block.name].filter(Boolean).join(', ');
+    node.active&&node.stage?'step '+STAGES[node.stage]:'',node.before.length?(node.kind==='done'?'waited for ':'waits for ')+node.before.map(other=>other.label).join(', '):'',
+    node.after.length?(node.kind==='done'?'held up ':'holds up ')+node.after.map(other=>other.label).join(', '):'','from the goal '+node.block.name].filter(Boolean).join(', ');
   function build() {
     counts.replaceChildren(...graph.counts.map(({kind,word,count,hint})=>h('button',{type:'button',title:hint,'data-kind':kind,'data-desk-focus':'count:'+kind,
       'aria-pressed':String(only===kind),onclick:()=>filter(kind)},
@@ -160,9 +162,9 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     // In reading order, which is also the order of Tab: a request, its delivered tickets, its open tickets; then the lines.
     stage.replaceChildren(canvas,...graph.blocks.flatMap(block=>[
       block.element = h('button',{type:'button',class:'map-request','data-request':block.key,'data-desk-focus':'request:'+block.key,
-        'aria-label':block.name+(block.solo?'':', '+block.done.length+' of '+block.total+' tickets delivered'),
+        'aria-label':block.name+(block.solo?'':', '+block.delivered+' of '+block.total+' tickets delivered'),
         onclick:event=>enter(block,event)},
-        h('span',null,h('b',{title:block.name},block.name),block.solo?null:h('small',{class:block.done.length?'done':''},block.done.length+' of '+block.total))),
+        h('span',null,h('b',{title:block.name},block.name),block.solo?null:h('small',{class:block.delivered?'done':''},block.delivered+' of '+block.total))),
       block.start = block.done.length ? h('button',{type:'button',class:'map-start','data-list':block.key,'data-desk-focus':'start:'+block.key,
         title:'Delivered tickets of this goal','aria-label':block.done.length+' delivered of '+block.name,onclick:event=>toggleList(block.key,event)}) : undefined,
       ...block.open.map(node=>node.element = h('button',{type:'button',class:'map-ticket '+node.kind,'data-node':node.key,'data-desk-focus':'ticket:'+node.key,
@@ -227,31 +229,45 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     if (block) return {s,x:block.x+hold.block.x*block.width,y:block.y+lead(block)+hold.block.y*(block.height-lead(block))};
     return {...target,s};
   }
+  /** The line that explains the colours stands over the stage's foot, on a phone beside the round buttons. */
+  const stripOf = slim => slim ? 62 : 28;
+  const arranged = (tall, whole) => {
+    font = getComputedStyle(root).fontFamily;
+    pen.font = '550 13px '+font;
+    return graphLayout(graph,{width:stage.clientWidth,height:tall,narrow:stage.clientWidth<620,whole},text=>pen.measureText(text).width);
+  };
+  /** How tall the panel has to be to show the whole graph at reading size. */
+  function wanted() {
+    if (!stage.clientWidth) return 0;
+    const {height:tall,scale,margin} = arranged(4000,false);
+    return Math.ceil(root.offsetHeight-stage.clientHeight+tall*Math.min(scale.home,.9)+2*margin+stripOf(stage.clientWidth<620));
+  }
   /** Takes the rest of the screen and lays the graph out for it, when the size or the tickets changed. `hold` is the anchor from before the tickets changed. */
   function place(changed, fresh, hold) {
     if (!root.isConnected || !graph) return;
-    root.style.height = root.classList.contains('full') ? '' : Math.max(180,Math.floor(innerHeight-(root.getBoundingClientRect().top+scrollY)-foot()))+'px';
+    if (changed || fresh || lettered || stage.clientWidth!==width) {
+      if (!changed) hold = anchor();
+      all = wanted();
+    }
+    // The style sheet holds the least and the most of both heights. A small project on a low screen reads in full, and the page scrolls over it; upright a phone scrolls the graph.
+    if (embedded) root.style.height = all+'px';
+    else root.style.height = root.classList.contains('full') ? '' : Math.max(all<=LOW&&stage.clientWidth>=620?all:0,Math.floor(innerHeight-(root.getBoundingClientRect().top+scrollY)-foot()))+'px';
     const w = stage.clientWidth, tall = stage.clientHeight, ratio = Math.min(3,devicePixelRatio||1);
     if (!w || !tall) {width = 0;layout = undefined;return;} // out of sight: laid out again once it has a size
     if (layout && !changed && !fresh && !lettered && w===width && tall===height && canvas.width===Math.round(w*ratio)) return;
-    if (!changed) hold = anchor();
+    if (!changed) hold ??= anchor();
     const started = !fresh && target;
     const before = layout && narrow, rested = side && target && ['x','y','s'].every(axis=>side[axis]===target[axis]);
     lettered = false;
-    width = w;height = tall;narrow = width<620&&!low.matches;
+    width = w;height = tall;narrow = width<620;
     if (before && !narrow) upright = far ? {} : {hold};
     else if (narrow && !before && upright && rested) hold = upright.hold;
     far &&= narrow;
-    // The line that explains the colours stands over the stage's foot, on a phone beside the round buttons.
-    strip = narrow ? 62 : low.matches ? 22 : 28;
+    strip = stripOf(narrow);
     const style = getComputedStyle(root);
-    font = style.fontFamily;
     colours = Object.fromEntries(Object.entries(COLOURS).map(([kind,name])=>[kind,style.getPropertyValue(name).trim()]));
-    stage.classList.toggle('low',low.matches);
     canvas.width = Math.round(width*ratio);canvas.height = Math.round(height*ratio);
-    pen = canvas.getContext('2d');
-    pen.font = '550 13px '+font;
-    layout = graphLayout(graph,{width,height:height-strip,narrow,low:low.matches,whole:far},text=>pen.measureText(text).width);
+    layout = arranged(height-strip,far);
     for (const node of graph.blocks.flatMap(block=>block.open)) {
       node.element.style.width = node.textWidth+'px';
       node.element.classList.toggle('beside',node.beside);
@@ -295,7 +311,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       return value<low ? low+(value-low)*soft : value>high ? high+(value-high)*soft : value;
     };
     // A small project stands near the top of the stage, where the eye starts; under an open card it may move up.
-    const extra = covered/s, rest = Math.max(layout.height/2,(my-margin-(narrow?22:low.matches?0:36))/s);
+    const extra = covered/s, rest = Math.max(layout.height/2,(my-margin-(narrow?22:36))/s);
     return {s,x:hold(x,layout.width,mx,layout.width/2),y:extra?clamp(y,Math.min((my-margin)/s,rest),Math.max(rest,layout.height+extra-(my-margin)/s)):hold(y,layout.height,my,rest)};
   }
   function zoom(factor, px=middle()[0], py=middle()[1], soft=0) {
@@ -368,6 +384,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   let from, dragged = false, track = [];
   const at = event => {const box = stage.getBoundingClientRect();return [event.clientX-box.left,event.clientY-box.top];};
   const begin = () => {const [point] = pointers.values();from = point&&{point,x:target.x,y:target.y};};
+  // Two fingers are always the graph's.
+  stage.addEventListener('touchstart',event=>{if (event.touches.length>1) event.preventDefault();},{passive:false});
   stage.addEventListener('pointerdown',event=>{
     if (event.button || !target) return;
     pointers.set(event.pointerId,at(event));
@@ -509,7 +527,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   // Names measured before the page's own font was there are measured again.
   document.fonts.addEventListener('loadingdone',()=>{lettered = true;resize();});
   window.visualViewport?.addEventListener('resize',resize);
-  const sheetOpen = () => document.documentElement.classList.contains('sheet-open');
+  const sheetOpen = () => !embedded && document.documentElement.classList.contains('sheet-open');
   function frame(time) {
     frameId = 0;
     if (!root.isConnected || !layout || !camera) return; // `update` starts it again
@@ -553,16 +571,18 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   }
   /** A request's frame, top and height: the room its name needs from afar becomes a gap above the frame up close. */
   const frameOf = block => [block.y+layout.lead*names,block.height-layout.lead*names];
-  /** How tall a request's frame is; a low one has room for one line of its name. */
+  /** How tall a request's frame is; a flat one has room for one line of its name. */
   const tallOf = block => frameOf(block)[1];
   /** Moves the buttons with the graph. */
   function settlePositions() {
     const {s} = camera, near = names>.5;
     placed = {...camera};moved = false;
     stage.classList.toggle('near',near);
+    // A graph that has nowhere to go up or down leaves the finger to the page.
+    stage.style.touchAction = layout.height*s<=height-strip-2*layout.margin+1 ? 'pan-y' : 'none';
     const bright = nodes => Math.max(...nodes.map(node=>node.bright));
     for (const block of graph.blocks) {
-      const size = clamp(s,tallOf(block)*s<76?.8:.9,1.25), two = twoLines(block.width*s,narrow)&&tallOf(block)*s>(low.matches?58:76), pad = (two?narrow?11:9:14)*Math.max(s,.8), text = block.element.firstChild, [y,tall] = frameOf(block);
+      const size = clamp(s,tallOf(block)*s<76?.8:.9,1.25), two = twoLines(block.width*s,narrow)&&tallOf(block)*s>76, pad = (two?narrow?11:9:14)*Math.max(s,.8), text = block.element.firstChild, [y,tall] = frameOf(block);
       Object.assign(block.element.style,{transform:`translate(${sx(block.x)}px,${sy(y)}px)`,width:block.width*s+'px',height:tall*s+'px'});
       block.element.classList.toggle('two-lines',two);
       Object.assign(text.style,{transform:`translate(${pad}px,${9*s+(s<.8?1:0)}px) scale(${size})`,width:(block.width*s-2*pad)/size+'px',opacity:clamp(bright(block.nodes)*1.2,.3,1)});
@@ -575,12 +595,12 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     }
     for (const node of graph.blocks.flatMap(block=>block.open)) {
       // The button covers the dot and its name, so both answer a tap.
-      const x = node.beside ? node.x+node.radius+8 : node.x-node.textWidth/2, y = node.beside ? low.matches ? node.y+1 : node.y-node.textHeight/2 : node.y+node.radius+8;
+      const x = node.beside ? node.x+node.radius+8 : node.x-node.textWidth/2, y = node.beside ? node.y-node.textHeight/2 : node.y+node.radius+8;
       Object.assign(node.element.style,{transform:`translate(${sx(x)}px,${sy(y)}px) scale(${s})`,opacity:names*(node.bright<.9?node.bright*.9:1)});
     }
-    // Upright, the button goes both ways and says where; on its side a phone has room for the short word only.
-    const text = narrow ? far ? 'Width' : 'Fit' : low.matches ? 'Fit' : 'Whole project';
-    if (whole.textContent!==text) {whole.textContent = text;whole.setAttribute('aria-label',text==='Width'?'Width: back to reading size':text==='Fit'?'Fit: the whole project':text);}
+    // Upright, the button goes both ways and says where.
+    const text = narrow ? far ? 'Width' : 'Fit' : scope;
+    if (whole.textContent!==text) {whole.textContent = text;whole.setAttribute('aria-label',text==='Width'?'Width: back to reading size':text==='Fit'?'Fit: the '+scope.toLowerCase():text);}
   }
 
   // ---------- brushes ----------
@@ -661,7 +681,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     pen.globalAlpha = 1;
   }
   const seedOf = node => node.seed ??= [...node.key].reduce((sum,letter)=>(sum*31+letter.charCodeAt(0))%628,7)/100;
-  const threadColour = node => node.active ? colours[node.kind] : colours.thread;
+  const threadColour = node => node.active||node.kind==='done' ? colours[node.kind] : colours.thread;
   const inView = (x, y) => x>-60&&x<width+60&&y>-60&&y<height+60;
 
   function draw(time, calmed) {
@@ -701,7 +721,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       const curves = linkCurves(link).map(curve=>curve.map((value,index)=>index%2?sy(value):sx(value))), end = curves.at(-1), tip = sx(to.x)-to.radius*dot-3;
       end[4] = Math.min(end[4],tip-12*s);end[6] = tip-5*dot;
       silk(curves,colour,colour,{wide:wide*.8,seed:seedOf(source)+seedOf(to),time,alpha});
-      heads.push([tip,sy(to.y),source.active?colour:colours.next,alpha]);
+      heads.push([tip,sy(to.y),colour===colours.thread?colours.next:colour,alpha]);
     }
     for (const [x,y,colour,alpha] of heads) {
       const size = Math.max(dot,.7);
@@ -710,26 +730,12 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       pen.globalAlpha = 1;
     }
     for (const node of graph.blocks.flatMap(block=>block.open)) if (inView(sx(node.x),sy(node.y))) ticket(node,time,calmed);
-    if (names<.98) for (const node of graph.blocks.flatMap(block=>block.open)) (low.matches?shortName:tag)(node,1-names);
+    if (names<.98) for (const node of graph.blocks.flatMap(block=>block.open)) tag(node,1-names);
   }
   /** The sign that a tap opens something: a line, or a request seen from afar. */
   function opens(x, y, alpha) {
     pen.globalAlpha = alpha;pen.strokeStyle = colours.next;pen.lineWidth = 1.8;
     pen.beginPath();pen.moveTo(x-2.7,y-4.5);pen.lineTo(x+1.8,y);pen.lineTo(x-2.7,y+4.5);pen.stroke();
-  }
-  /** A phone on its side sees the whole project from afar: a short name stands beside each dot, just under its thread. The card has all of it. */
-  function shortName(node, alpha) {
-    if (node.block.solo) return; // its frame says it
-    const x = sx(node.x)+node.radius*dot+4, y = sy(node.y)+9, right = node.block.open.filter(other=>other.x>node.x&&Math.abs(sy(other.y)-sy(node.y))<16).map(other=>sx(other.x)-other.radius*dot-5);
-    const room = Math.min(sx(node.block.x+node.block.width)-8,...right)-x;
-    pen.font = '600 11px '+font;
-    let text = node.name;
-    while (text.length>1&&pen.measureText(text).width>room) text = text.slice(0,-2).trimEnd()+'…';
-    if (text.length<4) return;
-    pen.globalAlpha = alpha*node.bright;pen.textAlign = 'left';pen.textBaseline = 'middle';
-    pen.strokeStyle = colours.ink;pen.lineWidth = 3;pen.strokeText(text,x,y);
-    pen.fillStyle = node.kind==='needs' ? colours[node.kind] : colours.text;pen.fillText(text,x,y);
-    pen.globalAlpha = 1;
   }
   /** From afar only a ticket that needs the owner, or those of the chosen status, carry a tag. */
   function tag(node, alpha) {
@@ -758,7 +764,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       if (!['needs','wait','paused'].includes(node.kind)) {glow(x,y,12*dot,colour,alpha);disc(x,y,2.6*dot,STAR,alpha);} // those carry a sign
       if (!node.request) ring(node,x,y,radius,colour,{time,calmed,breath,alpha});
       sign(node,x,y,radius,{time,calmed,alpha,colour});
-    } else {
+    } else if (node.kind==='done') tick(x,y,radius,alpha);
+    else {
       pen.globalAlpha = alpha;pen.fillStyle = colours.ink;pen.strokeStyle = lit?.has(node) ? colours.text : colours.next;pen.lineWidth = 1.8;
       if (node.ready) pen.setLineDash([3,3]); // waits for a free place only
       pen.beginPath();

@@ -119,26 +119,6 @@ test('the row of project tabs shows the chosen project after a load and a turn, 
   }finally{await page.close();}
 });
 
-test('on a phone on its side a ticket\'s name ends where something stands beside it, not at the next column',async t=>{
-  if(skip())return t.skip(skip() as string);
-  const page=await open('split-graph',{width:844,height:390,mobile:true,path:'/projects?project=fixture-toolkit'});
-  try{
-    const graph=graphIn(page);
-    await dot(graph,'#43').waitFor();
-    await rested(graph);
-    const nodes=await graph.locator('.map-ticket').evaluateAll(items=>items.filter(item=>item.querySelector('.map-name')).map(item=>{
-      const {left,right,top}=item.getBoundingClientRect();
-      return {key:(item as HTMLElement).dataset.node!,left,right,top,zoom:(right-left)/(item as HTMLElement).offsetWidth};
-    }));
-    const of=(key:string)=>nodes.find(node=>node.key===key)!;
-    // Nothing stands on the row of #43 in the next column, where #45 is one row below: its name runs on past that column.
-    assert.ok(of('#43').right>of('#45').left,JSON.stringify([of('#43'),of('#45')]));
-    // A name never reaches the dot of a ticket on its row; the dot stands left of that ticket's own name.
-    for(const name of nodes)for(const other of nodes)
-      if(other.left>name.left+1&&Math.abs(other.top-name.top)<14*name.zoom)assert.ok(name.right<=other.left-15*name.zoom,name.key+' reaches '+other.key);
-  }finally{await page.close();}
-});
-
 /** The project graph on the Projects page, one of its tickets, and the counts over it. */
 const counted = (graph:Locator) => graph.locator('.map-counts button').evaluateAll(items=>items.map(item=>(item as HTMLElement).innerText.replace(/\s+/g,' ').trim()));
 /** Several open requests of eight tickets each: more than a phone can name at once. Request n has the tickets 40+100(n-1) and up; only the listed ones need the owner. */
@@ -156,16 +136,6 @@ function crowded(count:number,urgent?:number[]) {
   if (urgent) snapshot.needsYou = [];
   return snapshot;
 }
-const hiddenArrows = (graph:Locator) => graph.evaluate(root=>{
-  const nodes = [...root.querySelectorAll('.graph-node')].map(node=>({key:(node as HTMLElement).dataset.node,box:node.getBoundingClientRect()}));
-  return [...root.querySelectorAll('path.graph-edge')].flatMap(item=>{
-    const path = item as SVGPathElement, [from,to] = path.dataset.edge!.split('>');
-    const length = path.getTotalLength(), matrix = path.getScreenCTM()!;
-    return Array.from({length:60},(_,index)=>path.getPointAtLength(length*index/59)).map(point=>new DOMPoint(point.x,point.y).matrixTransform(matrix)).flatMap(point=>nodes
-      .filter(node=>node.key!==from&&node.key!==to&&point.x>node.box.left+2&&point.x<node.box.right-2&&point.y>node.box.top+2&&point.y<node.box.bottom-2)
-      .map(node=>from+'>'+to+' behind '+node.key));
-  });
-});
 
 /** Opens the split request of the graph fixtures in the sheet and returns its card. */
 async function stage2(page:Page) {
@@ -178,101 +148,49 @@ async function stage2(page:Page) {
   return card;
 }
 
-test('a split request shows its tickets as a list or a graph, the choice stays on this device, and the graph reads without colour',async t=>{
+test('split goals use the Projects map inside the sheet and remember List or Graph',async t=>{
   if (skip()) return t.skip(skip() as string);
-  const page = await open('split-graph');
-  let card = await stage2(page);
-  const toggle = (name:string) => card.locator('.view-switch').getByRole('button',{name,exact:true});
-  assert.equal(await toggle('List').getAttribute('aria-pressed'),'true','List is the default');
-  const items = async () => (await card.locator('.desk-request-tickets li').allInnerTexts()).map(text=>text.replace(/\d+ (h|min|s)\b/g,''));
-  const listed = await items();
-  assert.equal(listed.length,8);
-  assert.equal(await card.locator('.graph').count(),0);
-  await toggle('Graph').click();
-  const graph = card.locator('.graph');
-  assert.match(await graph.getAttribute('class') ?? '',/\b(across|down)\b/);
-  const layers = await graph.locator('.graph-layer').evaluateAll(items=>items.map(item=>[...item.querySelectorAll('.graph-node')].map(node=>(node as HTMLElement).dataset.node)));
-  assert.deepEqual(layers.flat().sort(),['base','capture','coverage','docs','feed','fx','registry','report']);
-  const node = (key:string) => graph.locator(`.graph-node[data-node="${key}"]`);
-  assert.deepEqual(await graph.locator('.graph-node:has(.graph-now)').evaluateAll(items=>items.map(item=>(item as HTMLElement).dataset.node).sort()),['docs','registry'],'NOW marks the running tickets');
-  assert.match(await node('registry').innerText(),/◐\s*#41\s*↻ 3rd attempt[\s\S]*Registry adapter[\s\S]*Repairing\s*Repair round 2/);
-  assert.match(await node('base').innerText(),/✓\s*#40\s*↻ 2nd attempt[\s\S]*Delivered\s*rejected by Verifier 1/);
-  assert.match(await node('fx').innerText(),/✕\s*#43[\s\S]*Needs you\s*rejected by Verifier 6/,'the repairs per cause count the reviews that rejected');
-  assert.match(await node('coverage').innerText(),/○\s*#45[\s\S]*Not started\s*waits for #41$/);
-  assert.match(await node('report').innerText(),/◌\s*#46[\s\S]*Not started\s*waits for #45, #43$/);
-  assert.match(await node('capture').innerText(),/⏸︎?\s*#44[\s\S]*External wait/);
-  assert.match(await node('registry').getAttribute('aria-label') ?? '',/^#41 Registry adapter.*, Repairing, Repair round 2, 3rd attempt \(earlier: Blocked: .+; Stopped: .+\), running now$/);
-  const border = (key:string) => node(key).evaluate(item=>getComputedStyle(item).borderTopStyle+' '+getComputedStyle(item).borderTopWidth);
-  const borders = await Promise.all(['base','docs','fx','coverage','capture'].map(border));
-  assert.equal(new Set(borders).size,5,'border styles: '+borders.join(', '));
-  const edges = await graph.locator('path.graph-edge').evaluateAll(items=>items.map(item=>({edge:(item as SVGPathElement).dataset.edge,
-    met:item.classList.contains('met'),length:(item as SVGPathElement).getTotalLength()})));
-  assert.deepEqual(edges.map(edge=>edge.edge).sort(),['base>docs','base>feed','base>fx','base>registry','coverage>report','feed>coverage','fx>report','registry>coverage']);
-  assert.deepEqual(edges.filter(edge=>edge.met).map(edge=>edge.edge).sort(),['base>docs','base>feed','base>fx','base>registry','feed>coverage']);
-  assert.ok(edges.every(edge=>edge.length>20),'every arrow is drawn between its nodes');
-  assert.deepEqual([...new Set(await hiddenArrows(graph))],[],'an arrow that skips a column runs between tickets, not behind one');
-  const legend = await card.locator('.graph-legend').innerText();
-  for (const word of ['Delivered','Running','Repairing','Blocked, needs you','Not started, waits for a ticket','Not started','Waits outside Crucible','↻ Attempts of the ticket','B waits for A']) assert.ok(legend.includes(word),word);
-  assert.equal(await card.locator('.graph-legend').count(),1,'one legend');
-  // #684: tapping the badge says how the earlier attempts ended instead of opening the ticket.
-  await node('registry').locator('.graph-runs').click();
-  const attempts = card.locator('.graph-attempts');
-  assert.match(await attempts.innerText(),/Earlier attempts of #41[\s\S]*1st: Blocked · The Verifier rejected the adapter[\s\S]*2nd: Stopped/);
-  assert.equal(await card.locator('.graph').count(),1,'the badge does not open the ticket');
-  await attempts.getByRole('button',{name:'Close'}).click();
-  assert.equal(await card.locator('.graph-attempts').count(),0);
-  await node('registry').click();
-  assert.match(await card.locator('.desk-current').innerText(),/Developer repairing \(repair 2\)/);
-  assert.equal(await card.locator('.desk-lanes').count(),1,'the same pipeline as from the list');
-  await shot(page,'graph-desktop-detail');
-  await card.getByRole('button',{name:'Open the whole goal'}).click();
-  await nextDashboardPoll(page);
-  assert.equal(await card.locator('.graph').count(),1,'the graph survives the live refresh');
-  await shot(page,'graph-desktop');
-  // The choice stays on this device.
-  await page.reload();
-  await page.locator('#sheet:not([hidden])').waitFor();
-  await page.keyboard.press('Escape');
-  card = await stage2(page);
-  assert.equal(await card.locator('.view-switch').getByRole('button',{name:'Graph',exact:true}).getAttribute('aria-pressed'),'true');
-  await card.locator('.view-switch').getByRole('button',{name:'List',exact:true}).click();
-  assert.deepEqual(await items(),listed,'List is the existing view, unchanged');
-  await page.close();
-});
-
-test('at phone widths the graph runs top to bottom, three tickets a row at most, with readable text and full-size tap targets',async t=>{
-  if (skip()) return t.skip(skip() as string);
-  for (const width of [360,390,430]) {
-    const page = await open('split-graph',{width,dark:width===390});
-    await page.evaluate(()=>localStorage.setItem('hf-request-view','graph'));
-    await page.reload();
-    await page.locator('.desk-heading').waitFor();
-    const card = await stage2(page);
-    await card.locator('.graph').waitFor();
-    assert.match(await card.locator('.graph').getAttribute('class') ?? '',/\bdown\b/);
-    const rows = await card.locator('.graph-layer').evaluateAll(items=>items.map(item=>item.querySelectorAll('.graph-node').length));
-    assert.deepEqual(rows,[2,2,2,1,1],'four tickets in one layer wrap as two rows of two');
-    for (const row of await card.locator('.graph-layer').all()) {
-      const tops = await row.locator('.graph-node').evaluateAll(items=>items.map(item=>Math.round(item.getBoundingClientRect().top)));
-      assert.equal(new Set(tops).size,1,`a row at ${width} px is one line of nodes: ${tops.join(', ')}`);
-    }
-    const flows = await card.locator('path.graph-edge').evaluateAll(items=>items.map(item=>{const path = item as SVGPathElement, length = path.getTotalLength();
-      return path.getPointAtLength(length).y-path.getPointAtLength(0).y;}));
-    assert.ok(flows.length===8 && flows.every(dy=>dy>0),'arrows run top to bottom: '+flows.join(', '));
-    assert.deepEqual([...new Set(await hiddenArrows(card.locator('.graph')))],[],`at ${width} px an arrow that skips a row runs between tickets, not behind one`);
-    const sizes = await card.locator('.graph-view, .view-switch').evaluateAll(roots=>roots.flatMap(root=>[...root.querySelectorAll('*')]
-      .filter(item=>[...item.childNodes].some(child=>child.nodeType===3&&child.textContent!.trim()))
-      .map(item=>parseFloat(getComputedStyle(item).fontSize))));
-    assert.ok(Math.min(...sizes)>=13,`text at ${width} px is at least 13 px: ${Math.min(...sizes)}`);
-    const targets = await card.locator('.graph-node, .view-switch button').evaluateAll(items=>items.map(item=>{const box = item.getBoundingClientRect();return Math.min(box.width,box.height);}));
-    assert.ok(Math.min(...targets)>=44,`tap targets at ${width} px: ${Math.min(...targets)}`);
-    await card.locator('.desk-request-tickets').scrollIntoViewIfNeeded();
-    await shot(page,'graph-phone-'+width);
-    await card.locator('.graph-node[data-node="registry"]').click();
-    assert.match(await card.locator('.desk-current').innerText(),/Developer repairing \(repair 2\)/);
-    if (width===390) {await card.locator('.desk-current').scrollIntoViewIfNeeded();await shot(page,'graph-phone-390-detail');}
-    assert.equal(await overflow(page),0,`the graph at ${width} px overflows`);
-    await page.close();
+  for (const width of [1440,360,390,430]) {
+    const errors:string[] = [];
+    const page = await open('split-graph',{width,height:844,mobile:width<600,errors});
+    try {
+      const card = await stage2(page);
+      const toggle = (name:string) => card.locator('.view-switch').getByRole('button',{name,exact:true});
+      const items = () => card.locator('.desk-request-tickets li > button').allTextContents();
+      assert.equal(await toggle('List').getAttribute('aria-pressed'),'true');
+      const listed = await items();
+      assert.equal(listed.length,8);
+      await toggle('Graph').click();
+      const graph = card.getByRole('region',{name:'Goal graph',exact:true});
+      await graph.scrollIntoViewIfNeeded();
+      await rested(graph);
+      assert.equal(await graph.locator('.map-ticket').count(),6);
+      assert.equal(await graph.locator('#graph-full,#graph-exit').count(),0);
+      assert.match(await dot(graph,'#45').getAttribute('aria-label')??'',/waits for #41, holds up #46/);
+      assert.ok(await graph.locator('canvas').evaluate(node=>{
+        const canvas = node as HTMLCanvasElement, blank = document.createElement('canvas');
+        blank.width=canvas.width;blank.height=canvas.height;
+        return canvas.toDataURL()!==blank.toDataURL();
+      }),'the sheet must not suspend painting its own graph');
+      const ticket = dot(graph,'#41');
+      await ticket.focus();
+      await ticket.press('Enter');
+      const panel = graph.locator('.map-card');
+      await panel.getByText('3rd attempt').click();
+      assert.match(await panel.locator('.map-attempts').innerText(),/Blocked[^]*Stopped/);
+      await nextDashboardPoll(page);
+      assert.equal(await panel.locator('.map-attempts').getAttribute('open'),'');
+      assert.equal(await overflow(page),0);
+      await panel.getByRole('button',{name:'Open full ticket'}).click();
+      await card.getByRole('button',{name:'Open the whole goal'}).click();
+      await graph.waitFor();
+      await page.reload();
+      await graph.waitFor();
+      assert.equal(await toggle('Graph').getAttribute('aria-pressed'),'true');
+      await toggle('List').click();
+      assert.deepEqual(await items(),listed);
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
   }
 });
 
@@ -698,7 +616,7 @@ test('signing out clears the project graph, and a project without tickets says s
   } finally {await page.close();}
 });
 
-test('on a phone the project graph fills the screen, a request seen from afar flies in, two fingers zoom, and everything is large enough to tap',async t=>{
+test('on an upright phone the project graph fills the screen, a request seen from afar flies in, two fingers zoom, and everything is large enough to tap',async t=>{
   if (skip()) return t.skip(skip() as string);
   for (const [width,height] of [[360,780],[390,844],[430,932],[844,390]] as const) {
     const page = await open('split-graph',{width,height,mobile:true,path:'/projects'});
@@ -708,10 +626,10 @@ test('on a phone the project graph fills the screen, a request seen from afar fl
       await rested(graph);
       assert.equal(await overflow(page),0,`${width}x${height} overflows`);
       const box = (await graph.boundingBox())!, rail = (await page.locator('.desk-rail').boundingBox())!;
-      // Upright the navigation is a bar at the bottom, on its side a rail at the left.
-      const [left,floor] = height>width ? [0,rail.y] : [rail.x+rail.width,height];
-      assert.ok(box.x<=left+1 && box.x+box.width>=width-1,'edge to edge: '+JSON.stringify([box,rail]));
-      assert.ok(Math.abs(box.y+box.height-floor)<2,'down to the navigation: '+JSON.stringify([box,rail]));
+      if (height>width) {
+        assert.ok(box.x<=1 && box.x+box.width>=width-1,'edge to edge: '+JSON.stringify([box,rail]));
+        assert.ok(Math.abs(box.y+box.height-rail.y)<2,'down to the navigation: '+JSON.stringify([box,rail]));
+      } else assert.ok(box.x>rail.x+rail.width && box.height>=320,'on its side it stands beside the menu, as on the desktop: '+JSON.stringify([box,rail]));
       const small = await graph.locator('.map-bar button:visible, .map-tools button:visible').evaluateAll(items=>items.map(item=>item.getBoundingClientRect())
         .filter(({width,height})=>width<34||height<34).length);
       assert.equal(small,0,'no tiny controls');
@@ -1262,6 +1180,9 @@ test('a ticket opened over the full-page graph closes with its way back, Back an
         else await page.keyboard.press('Escape');
         await page.locator('#sheet').waitFor({state:'hidden',timeout:3000});
         assert.ok(await page.evaluate(()=>document.documentElement.classList.contains('graph-full')),`${how} (${first} to ${second}, fallback ${fallback}): still full page`);
+        // Going back brings the size of the upright page with it, which would cut the turned one off.
+        await page.waitForTimeout(500);
+        assert.ok(await page.evaluate(()=>innerWidth-visualViewport!.width<=1),`${how} (${first} to ${second}, fallback ${fallback}): the whole width shows`);
       }
       await page.locator('#graph-exit').click();
       await page.waitForFunction(()=>!document.documentElement.classList.contains('graph-full'));

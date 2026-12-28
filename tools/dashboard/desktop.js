@@ -100,7 +100,7 @@ export function desktopDashboard(root, ui) {
   };
   const target = row => ({detail:row.goal.id,ticket:row.outcome?.key});
   const openRow = row => {selected=row.id;openSheet(row.url?{tracker:row.id}:target(row));};
-  const title = (name, description, ...actions) => h('header',{class:'desk-heading'},h('div',null,h('h1',null,name),description?h('p',null,description):null),
+  const title = (name, ...actions) => h('header',{class:'desk-heading'},h('div',null,h('h1',null,name)),
     h('div',{class:'desk-heading-actions'},actions));
   const select = (name, options, value, change) => h('select',{'aria-label':name,onchange:event=>change(event.currentTarget.value),
     'data-desk-focus':name},options.map(([id,text])=>h('option',{value:id,selected:id===value},text)));
@@ -119,7 +119,7 @@ export function desktopDashboard(root, ui) {
     const focused = rail.contains(document.activeElement) && document.activeElement.dataset.deskFocus;
     rail.replaceChildren(
       h('nav',{'aria-label':'Dashboard'},views.map(([name,label])=>button(
-        [h('span',null,label),name==='needs'&&page!=='now'&&needs?count(needs):null],()=>navigate(name),
+        [h('span',null,label),name==='needs'&&needs?count(needs):null],()=>navigate(name),
         {className:'desk-nav '+name+'-nav',glyph:name,focus:name,'aria-current':page===name?'page':undefined})),
         // A phone has this entry in its header, so the bottom bar keeps its five.
         button(h('span',null,'Usage'),()=>navigate('usage'),{className:'desk-nav usage-nav',glyph:'usage',focus:'usage','aria-current':page==='usage'?'page':undefined})),
@@ -159,7 +159,7 @@ export function desktopDashboard(root, ui) {
       id==='needs'?h('div',{class:'now-stop'}):null,
       id==='needs'?h('div',{class:'now-answer-where'}):null,
       h('div',{class:'now-table-wrap'},queueTable(false,nowColumns(id)),h('p',{class:'now-empty muted'})));
-    return [title('Now',''),h('nav',{class:'desk-metrics','aria-label':'Now sections'},cards),
+    return [title('Now'),h('nav',{class:'desk-metrics','aria-label':'Now sections'},cards),
       h('div',{class:'desk-filters now-filters',role:'search','aria-label':'Filter tickets'},
         h('label',{class:'desk-search'},icon('search'),search),
         projectSelect(value=>{nowView.project=value;refilter();},nowView.project),
@@ -607,7 +607,7 @@ export function desktopDashboard(root, ui) {
       filters.descending = descending==='true';saveGrid();refreshQueue();
     });
     sort.className = 'desk-sort-select';
-    return [title(label,''),
+    return [title(label),
       h('section',{class:'desk-queue','aria-label':'Ticket queue'},h('div',{class:'desk-filters'},
         h('label',{class:'desk-search'},icon('search'),search,h('kbd',{'aria-hidden':'true'},'/')),
         projectSelect(value=>{filters.project=value;saveGrid();refreshQueue();}),
@@ -649,7 +649,7 @@ export function desktopDashboard(root, ui) {
       h('li',{class:'desk-request done'},h('div',{class:'desk-request-meta'},h('span',null,block.name+' · '+ticketLabel(outcome))),
         h('h3',null,button(plainText(outcome.title||ticketLabel(outcome)),()=>openSheet({detail:goal.id,ticket:outcome.key}),{className:'desk-request-open',focus:'decision:'+goal.id+'/'+outcome.key})),
         decidedLine({goal,outcome,decided:outcome.decided}),icon('next')));
-    return [title('Needs you','',total?chip({label:total===cases.length?plural(total,'request'):total+' waiting',tone:'attention'}):null),
+    return [title('Needs you',total?chip({label:total===cases.length?plural(total,'request'):total+' waiting',tone:'attention'}):null),
       h('section',{'aria-label':'Action required'},stop?stopCard(h,stop):null,places.shared?answerWhere(h,places.shared.chats,places.shared.projects):null,
         requests.length?h('ul',{class:'desk-requests'},requests):stop?null:empty('Nothing needs you right now.')),
       decisions.length?h('section',{'aria-labelledby':'desk-applied'},h('h2',{id:'desk-applied',class:'desk-cap'},'Applied decisions · '+decisions.length),
@@ -717,9 +717,9 @@ export function desktopDashboard(root, ui) {
     return entry.value;
   }
   function projectDetailsPage(block,details,days,selection) {
-    if(!block)return [title('Project','',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
+    if(!block)return [title('Project',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
     return [
-      title(block.name,'',h('a',{href:'/usage?'+new URLSearchParams({project:block.id}),class:'desk-link','data-desk-focus':'link:usage'},'Usage'),
+      title(block.name,h('a',{href:'/usage?'+new URLSearchParams({project:block.id}),class:'desk-link','data-desk-focus':'link:usage'},'Usage'),
         h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link','data-desk-focus':'link:graph'},'Project graph')),
       ...projectPage(h,{details,snapshot,id:block.id,days,now:Date.now(),selection,selectMetric:ui.selectMetric,openTicket:openSheet,
         rulesState:rulesState(hashParams()),selectRules:ui.selectRules,
@@ -812,7 +812,7 @@ export function desktopDashboard(root, ui) {
     }
     if (page==='projects'&&block) showProjects(block,queue,full);
     else if(!board||!samePage){
-      const section = board?nowPage(board):page==='projects'?[title('Projects',''),archivedLink(),empty('No projects are registered yet.')]
+      const section = board?nowPage(board):page==='projects'?[title('Projects'),archivedLink(),empty('No projects are registered yet.')]
         :page==='project'?projectDetailsPage(block,details,days,metric):attention?needsPage(attention):tablePage();
       replaceKeepingScroll(content,section.filter(Boolean));
     }
@@ -899,7 +899,7 @@ export function desktopDashboard(root, ui) {
     queuedTicket(id) {return board?.find(section=>section.id==='queued')?.rows.find(row=>row.id===id&&row.url);},
     queuedDetail(row) {
       return h('article',{id:'desk-detail',class:'desk-detail'},h('header',{class:'desk-detail-heading'},h('div',null,
-        h('h2',{'aria-level':'1'},row.title),row.summary?h('p',{class:'muted desk-ticket-summary'},row.summary):null,
+        h('h2',{'aria-level':'1'},row.title),row.summary?h('p',{class:'muted'},row.summary):null,
         external('Open '+row.ticket+' in tracker',row.url,'link desk-tracker-link'))));
     },
     focusedRow() {return [...content.querySelectorAll('.desk-ticket')].find(button=>button.closest('tr').dataset.deskRow===selected);},
@@ -995,7 +995,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
           if (next!==undefined) {event.preventDefault();showTab(tabs[next][0]);}
         }},tabs.map(([key,name])=>button(name,()=>showTab(key),{id:'desk-tab-'+key,'data-detail-tab':key,'data-keep':'tab:'+key,role:'tab',
           'aria-selected':String(tab===key),'aria-controls':'desk-ticket-panel',tabIndex:tab===key?0:-1}))),
-    h('div',{class:'desk-detail-body'+(beside?' desk-duo':'')},h('div',{class:'desk-detail-main'},
+    h('div',{class:beside?'desk-duo':undefined},h('div',{class:'desk-detail-main'},
       cases.length ? h('section',{class:'desk-ticket-owner','aria-label':'Owner action'},cases.map(entry=>needBlock(entry))) : null,
       h('div',{id:'desk-ticket-panel',class:tab==='usage'?null:'desk-card',role:'tabpanel','aria-labelledby':'desk-tab-'+tab,tabIndex:0},
         tab==='pipeline' ? h('div',{class:'desk-lanes','aria-label':'Pipeline'},flow.map(group=>h('section',{class:'desk-lane'},
@@ -1063,7 +1063,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
         h('header',null,h('h2',null,'Context'),h('a',{class:'desk-link',href:'/usage?'+new URLSearchParams({project:goal.project,goal:goal.id,...(outcome?{ticket:outcome.key}:{})})},'Usage report')),
         context('Worker output',finishedWorkerBlock(item)??recent??h('p',{class:'muted'},'No worker output recorded.'),
           item.team?.map(member=>h('p',{class:'desk-team-line'},h('strong',null,member.name),member.tail?' · '+member.tail.text:null)),
-          workers.length?h('ul',{class:'desk-models','aria-label':'Live worker models'},workers.map(worker=>h('li',null,
+          workers.length?h('ul',{'aria-label':'Live worker models'},workers.map(worker=>h('li',null,
             (worker.name??worker.role)+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null),
         context('Spend',spendBlock(h,goal,item===goal||!outcome&&goal.outcomes.length>1?undefined:item)),
         context('Findings',findingsBlock(item,true)),
@@ -1087,7 +1087,7 @@ function spendBlock(h, goal, ticket) {
   if (!goal.spend&&!own) return note('No spend recorded for this goal yet. A daily budget also counts the other work of that day.');
   const lines = ticket ? [own?line('This ticket',own.spend):null,...(own?.repairs??[]).map(({round,spend})=>line('Repair '+round,spend))]
     : goal.outcomes.filter(item=>item.spend).map(item=>line(ticketLabel(item),item.spend.spend));
-  return [h('ul',{class:'desk-spend','aria-label':'Spend'},goal.spend?line('Whole goal',goal.spend):null,...lines),
+  return [h('ul',{'aria-label':'Spend'},goal.spend?line('Whole goal',goal.spend):null,...lines),
     !goal.spend||!ticket&&!lines.length ? null : note(!ticket ? 'The whole goal also counts planning and the final review, which belong to no ticket.'
       : (own?'':'Nothing recorded for this ticket itself yet. ')+'Now shows the whole goal, which also counts planning'+(several?', the other tickets':'')+' and the final review.')];
 }

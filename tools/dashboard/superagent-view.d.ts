@@ -16,10 +16,6 @@ export function readableWarning(message:string,view?:Partial<DashboardView>):str
 
 /** The superagent events the page lists as warnings: open escalations, and unhandled events without one. */
 export function superagentWarningEvents(snapshot?:SuperagentSnapshot):WatchEvent[];
-export function superagentWarnings<T>(
-  h:(tag:string,attrs:Record<string,string>,...contents:(T|string)[])=>T,
-  snapshot?:SuperagentSnapshot,
-):T[];
 
 export const reachStaleMs:number;
 export function reachFreshness(checkedAt:string|undefined,options?:{lastUpdate?:number;serverAt?:string|number;offline?:boolean;now?:number}):{stale:boolean;age:number|undefined;reason:string;text:string};

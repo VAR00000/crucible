@@ -1704,10 +1704,51 @@ export class WatchQueue {
     this.change(()=>{this.setMeta('reopen-chats',value);this.audit('reopen-chats',{value,by});});
   }
 
+  /** Council is experimental: off until the owner turns it on for this installation. */
+  councilOn(){return this.db.prepare("SELECT value FROM watch_meta WHERE key='council'").get()?.value==='on';}
+  setCouncil(value:'on'|'off',by='owner'){
+    this.change(()=>{this.setMeta('council',value);this.audit('council',{value,by});});
+  }
+
   /** The project each superagent is scoped to, none for every project, the oldest superagent first. */
   superagentScopes():{name:string;project?:string}[]{
     return this.db.prepare(`SELECT s.name,json_extract(r.document,'$.project') AS project FROM watch_superagents s JOIN watch_registrations r USING(name)
       ORDER BY s.created,s.name`).all().map(row=>({name:String(row.name),...(row.project===null?{}:{project:String(row.project)})}));
+  }
+
+  /** Recovery must survive a new host process. Never return another chat's discussion. */
+  councilDispatchers(){
+    return this.db.prepare(`SELECT revision,json_extract(document,'$.dispatcher.pid') AS pid,
+      json_extract(document,'$.dispatcher.identity') AS identity FROM watch_council
+      WHERE json_type(document,'$.dispatcher')='object'`).all();
+  }
+
+  /** Only the connected host can advance a Council. Never hold the writer lock over guest inference. */
+  council(actor:SuperagentActor,session:string,write?:{expected?:string;document?:string}){
+    const read=()=>{
+      const identity=this.superagents.assertActor(actor);
+      const host=this.db.prepare('SELECT session_id,generation,own_process FROM watch_superagent_chats WHERE name=?').get(actor.name);
+      if(identity.tool!=='claude'||!session||host?.session_id!==session)throw Error('Council requires this connected Claude Code superagent chat.');
+      const row=this.db.prepare(`SELECT revision,document FROM watch_council WHERE name=? AND session_id=? AND generation=? AND host_process IS ?`)
+        .get(actor.name,session,host.generation!,host.own_process??null);
+      return {host,row};
+    };
+    if(!write){
+      const {row}=read();
+      return row?{revision:String(row.revision),document:String(row.document)}:undefined;
+    }
+    return this.transaction(()=>{
+      const {row,host}=read();
+      if(write.expected!==(row?String(row.revision):undefined))throw Error('Council changed. Check its status.');
+      if(!write.document){
+        this.db.prepare('DELETE FROM watch_council WHERE name=?').run(actor.name);
+        return;
+      }
+      const revision=randomUUID();
+      this.db.prepare('INSERT OR REPLACE INTO watch_council(name,session_id,generation,host_process,revision,document) VALUES (?,?,?,?,?,?)')
+        .run(actor.name,session,host.generation!,host.own_process??null,revision,write.document);
+      return {revision,document:write.document};
+    });
   }
 
   /** Every connected chat that has a session ID. */
