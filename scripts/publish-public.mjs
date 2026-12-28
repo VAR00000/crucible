@@ -13,6 +13,7 @@ import {parseTestedWithRecord, testedWithSection, validateUpstreamPins} from '..
 import {createPublicScan, isPublishedPath, loadPublicDenylist, parsePublishExclusions, publishExcludeFile, reportHits} from './public-scan.mjs';
 import {passedRun} from '../.github/scripts/reuse-passed-ci.mjs';
 import {comparisonProblem, comparisonRecord, planningPrompt} from './compare-plans.ts';
+import {tester, testedPaths, testerRecord, trialProblem} from './portal-walk/fresh-tester.ts';
 import {requestFile, requestPrefix, requestWorkflow} from './canary-release.mjs';
 
 const main = 'refs/heads/main';
@@ -332,6 +333,9 @@ function publish(settings, scratch, report) {
   const comparedFile = path => tracked.some(entry => entry.path === path) ? source(['show', commit + ':' + path]) : undefined;
   const uncompared = comparisonProblem(comparedFile(planningPrompt), comparedFile(comparisonRecord));
   if (uncompared) throw Error(uncompared);
+  // A revision from before the fresh tester, such as a hotfix of an older release, has nobody to try it.
+  const untried = tracked.some(entry => entry.path === tester) && trialProblem(source(['ls-tree', '-r', commit, '--', ...testedPaths]), comparedFile(testerRecord));
+  if (untried) throw Error(untried);
 
   const publicRoot = realpathSync(resolve(settings.public));
   if (within(sourceRoot, publicRoot) || within(publicRoot, sourceRoot)) throw Error('Select a separate public clone.');

@@ -67,7 +67,7 @@ for(const [mode,{label,repairs,changesDecision}] of Object.entries(scenarios))te
       if(mode==='scoped'){
         const supplied=JSON.parse(readFileSync(join(root,'review-input'),'utf8').split(ROLE_ASSIGNMENT).at(-1).split(ROLE_EVIDENCE)[0]).architecture;
         assert.deepEqual(supplied.invariants.map(item=>item.index),[2]);
-        assert.deepEqual(supplied.outOfScope.invariants,[{index:1,scope:['ledger/']}]);
+        assert.deepEqual(supplied.outOfScope.titles,{'ARCHITECTURE.md':['1 Amounts are integer cents everywhere.']});
       }
       if(repairs){
         const repairInput=readFileSync(join(root,'repair-input'),'utf8');

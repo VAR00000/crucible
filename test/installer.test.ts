@@ -2540,6 +2540,52 @@ test('an update run from a newer release lends the installed activator its own d
   assert.equal(lent, dashboardListeners);
 });
 
+test('update brings older tools up to the tested versions, also when Crucible itself is current', async t => {
+  const f = fixture(t), moved: string[] = [], asked: string[] = [];
+  let behind = true, works = true;
+  f.system.toolUpdates = async (_profile, commit) => { asked.push(commit); return behind ? [{name: 'Temporal', from: '1.0.0', to: '1.1.0'}] : []; };
+  f.system.moveTool = (_profile, tool) => { moved.push(tool.name); return works ? {ok: true, text: ''} : {ok: false, text: '', error: 'its data is safe'}; };
+  f.system.worker = () => ({running: false, canStart: true, intake: undefined});
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  assert.equal(await f.run(['update', 'v4.6.0', '--dry-run']), 0, f.output.join('\n'));
+  assert.match(f.output.at(-1)!, /It would also update Temporal 1\.0\.0 -> 1\.1\.0\./);
+  assert.deepEqual(moved, []);
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+  assert.deepEqual(moved, ['Temporal']);
+  assert.equal(asked.at(-1), 'b'.repeat(40), 'the new release says which versions it was tested with');
+  assert.match(f.output.at(-1)!, /Updated .* -> 4\.6\.0[^]*Temporal 1\.0\.0 -> 1\.1\.0\./);
+  works = false;
+  assert.equal(await f.run(['update', 'v4.6.0', '--json']), 0, f.output.join('\n'));
+  assert.deepEqual(JSON.parse(f.output.at(-1)!).tools, [{name: 'Temporal', from: '1.0.0', to: '1.1.0', status: 'left', detail: 'its data is safe'}]);
+  f.missing.add('namespace');
+  assert.equal(await f.run(['update', 'v4.6.0']), 1, f.output.join('\n'));
+  assert.match(f.output.at(-1)!, /Temporal does not answer, so Crucible stays paused/);
+  behind = false;
+  assert.equal(await f.run(['update', 'v4.6.0']), 0, f.output.join('\n'));
+});
+
+test('only an update may start a Temporal whose update was cut off, and --json stays JSON while it finishes', async t => {
+  const f = fixture(t), printed: string[] = [];
+  assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));
+  const file = join(f.state, 'temporal', 'temporal-update.json');
+  mkdirSync(dirname(file), {recursive: true});
+  writeFileSync(file, '{"pid":1}');
+  f.system.portBusy = async () => false;
+  f.missing.add('namespace');
+  assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
+  assert.match(f.output.join('\n'), /update of Temporal is running or was cut off/);
+  f.missing.delete('namespace');
+  f.system.toolUpdates = async () => existsSync(file) ? [{name: 'Temporal', from: '1.0.0', to: '1.1.0'}] : [];
+  f.system.moveTool = () => { rmSync(file); return {ok: true, text: ''}; };
+  f.system.worker = () => ({running: false, canStart: true, intake: undefined});
+  const print = f.system.print;
+  f.system.print = text => { printed.push(text); print!(text); };
+  f.system.progress = () => {};
+  assert.equal(await f.run(['update', 'v4.6.0', '--json']), 0, f.output.join('\n'));
+  assert.equal(existsSync(file), false);
+  for (const text of printed) assert.doesNotThrow(() => JSON.parse(text), text);
+});
+
 test('channel switches use released tags, announce before backing up, and persist the selected version', async t => {
   const f = fixture(t);
   assert.equal(await f.run(['setup', '--yes']), 0, f.output.join('\n'));

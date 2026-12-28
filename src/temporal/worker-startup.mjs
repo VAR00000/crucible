@@ -10,7 +10,7 @@ import { stopOwnedProcess } from '../platform/windows-job.ts';
 import { nativeLaunchMismatch } from '../platform/native-launch-environment.ts';
 import { recordedTemporalAssignment } from '../work/temporal-assignment-status.ts';
 import { readbackUnavailable, temporalConnectTimeout, temporalRpc, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
-import { localTemporalDeployment, restartRetainedTemporalDeployment } from '../../deploy/temporal/compose-service.mjs';
+import { localTemporalDeployment, restartRetainedTemporalDeployment, updateUnfinished } from '../../deploy/temporal/compose-service.mjs';
 import { probeTemporalStartup, waitForWorkerReady } from './worker-readiness.ts';
 import { factoryTaskQueue } from './worker-queue.mjs';
 import { stateTaskQueue } from '../runtime/worker-queue.ts';
@@ -106,6 +106,7 @@ async function ensureWorker(store, state, intake, { replaceStaleEnvironment, onl
   const previousWorker = onlyIfMissing ? initialOwner?.temporal : activeWorker;
   const boundAddress = retained?.address ?? previousWorker?.address;
   const directory = environment.LOCALAPPDATA && join(factoryHome(environment.LOCALAPPDATA), 'temporal');
+  if (!configured && !boundAddress && updateUnfinished(directory)) throw Error('Temporal is being updated, or an update of it was cut off. If none is running, finish it with: npm run update -- temporal');
   const address = configured ?? boundAddress ?? await localTemporalDeployment({ directory }).ensureReady();
   const namespace = binding?.namespace ?? retained?.namespace ??
     (onlyIfMissing ? undefined : environment.HERDR_TEMPORAL_NAMESPACE) ?? previousWorker?.namespace ?? 'default';

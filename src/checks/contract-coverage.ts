@@ -169,7 +169,7 @@ export function readContractCoverage(contract: ProjectContract, configured: Chec
   }
   const invariants: InvariantCoverage[] = contract.invariants.map(({id, text, ...invariant}) => {
     const status = statusById.get(id)!;
-    const row = {id, text, status};
+    const row:InvariantCoverage = {id, text, status};
     if (invariant.kind === 'checkable') {
       const check = status === 'proven' ? evidence.receipts.find(receipt => receipt.name === id) : undefined;
       if (check) return {...row, proof: {kind: 'check', name: id, run: check.run,
@@ -177,6 +177,11 @@ export function readContractCoverage(contract: ProjectContract, configured: Chec
       return {...row, detail: status === 'missing' ? `No configured check named ${id}.` : `No passing receipt for check ${id}.`};
     }
     const tag = invariant.test_tag;
+    const matches=results.filter(item=>item.tags.includes(tag));
+    // A passing example alone must not hide another failing or skipped example in the same file.
+    const result=issue?'unavailable':matches.some(item=>item.status==='failed')?'failed':
+      matches.some(item=>item.status==='not-run')?'not-run':matches.length?'passed':undefined;
+    row.tagEvidence={tag,...(result?{result}:{})};
     const test = status === 'proven' ? results.find(test => test.status === 'passed' && test.tags.includes(tag)) : undefined;
     if (test) return {...row, proof: {kind: 'test', name: tag, receipt: 'test-results.json', record: test.record,
       test: {tags: test.tags, status: test.status}}};

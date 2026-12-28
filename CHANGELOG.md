@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.5.7
+
+### What changed
+
+- **In short:** `crucible update` now also keeps Temporal, Codebase Memory and Herdr current. A project can have many invariants without crowding the Developer's instructions, and the dashboard lists them all and says what stands behind each. Many texts on the dashboard are shorter and plainer.
+
+**Updates**
+
+- `crucible update` brings an older Temporal, Codebase Memory and Herdr up to the versions the release was tested with, and never moves a newer one back. Crucible pauses briefly when Temporal or Herdr has to restart, and your goals continue. Temporal's data is copied first, and the previous version comes back if the new one does not start. It updates the Temporal containers that setup created; a Temporal CLI or a server of your own stays as it is. This was tried on a real Linux installation, but not yet with Docker Desktop on Windows.
+- A new installation without Docker now gets Temporal CLI 1.11 (Server 1.33).
+- Matt Pocock's skills are updated to their newest version.
+
+**Invariants**
+
+- Many invariants no longer crowd the Developer's instructions. It starts with the full text of the invariants for the whole project and one title line for each of the others. When it hands in its work, Crucible compares the changed files with the scopes and gives it the texts it has not had, in the same session and before the review. This does not count as a repair. It works the same with Claude Code, Codex and Copilot; a hosted Developer gets the list in its brief.
+- Invariants are never cut short any more. Before, Crucible shortened long ones, and all of them when there were many, down to their titles.
+- The project page lists the invariants by area, with every linked check and test tag and its latest result. Search them, or filter for a failed check, a missing result, a scope typo or invariants that sent work back often. An invariant whose `check:` line names one that Crucible can't link shows **Names a test or check**, and one with neither shows **Verifier only**. **Compare** holds the comparison with the latest deliveries.
+- A named invariant with a scope shows its real title where a ticket lists what is out of scope, instead of only its ID or a long number.
+- The new guide [How to write an invariant](docs/WRITING-INVARIANTS.md) shows how to find the promises worth writing down, word them, choose their scope and back them with a test. Your superagent follows it when it proposes or reviews one.
+
+**Dashboard**
+
+- The status of a goal on Now is short again. With several tickets at work, the coloured pill held the full stage of each and grew to a block of text on a phone. It now says only the status, and each ticket's stage has a line of its own under the title. A goal at work also names which of its tickets needs you.
+- Earlier runs of a ticket are one line. Its page says how many times the ticket was started before and how the last run ended, and opens to the newest five.
+- **Since you last looked** starts anew when the phone had closed the page in the background; before, it went on from the older visit.
+- On a phone, the tabs of a ticket that waits for you show their own content first; the question stood above every tab, so nothing seemed to happen. A ticket's page no longer ends in an empty screen.
+- The Superagent page says in plain words what a listener and a schedule are. A schedule opens to its whole text, and its time stands in words, on your clock.
+- **Drafts** no longer takes over the search and the sorting of **History**, which could hide every draft. With a filter on, an empty section of **Now** says that nothing matches, not that nothing needs you.
+- A ticket that waits for something outside Crucible is **Waiting** on the project graph too, as in the lists. The title and × of the graph's list of delivered goals stay in reach while it scrolls.
+- The Evidence of a blocked ticket says what to do **Before it runs again**; its "Next" read like one more choice. A short suggestion stands once on its question, not twice.
+- On a phone held sideways, the tables on **Now** leave out the columns that had room for one letter, so names and status can be read.
+- The help says what amber and red mean, gives the steps in their order, and has a title and a Close button.
+- Usage writes a rise above 999% as such, says that the chart's top line is the total, and leaves out a time that nobody recorded.
+- The public demo moves on while you are away and contradicts itself less.
+
+**Exploring your app**
+
+- When your superagent explores your app, it now also finds what a user would stumble over: text that is unclear, too long, doubled or out of date, pages that contradict each other, and what does not fit a phone. It opens old entries as well as new ones and comes back later to compare.
+- The guide on checks and invariants now explains journeys too, and when to use which.
+
+### What to do after updating
+
+- **Run `crucible update` a second time.** The first run still uses the updater of your old version, which does not know Temporal, Codebase Memory and Herdr. The second run brings those that Crucible manages up to date.
+- Reload an open dashboard.
+
 ## 1.5.6
 
 ### What changed

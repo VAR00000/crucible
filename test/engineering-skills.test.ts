@@ -21,7 +21,7 @@ test('the pinned Pocock bundle includes the approved skills, licences and every 
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const directory=resolve('skills/third-party/matt-pocock');
   const bundle=JSON.parse(readFileSync(join(directory,'bundle.json'),'utf8'));
-  assert.equal(bundle.revision,'6634aff3416b6cd9cc6ac825ab68349096ff35eb');
+  assert.equal(bundle.revision,'a4351dd7ce7ab86cc94a183efb05abaccbae2470');
   assert.deepEqual(Object.keys(bundle.skills).sort(),[
     'code-review','codebase-design','diagnosing-bugs','domain-modeling','grill-with-docs','grilling',
     'handoff','implement','improve-codebase-architecture','pr','prototype','research','retro',

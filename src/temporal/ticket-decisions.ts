@@ -52,8 +52,8 @@ export function acceptedContribution(outcome?:InvocationOutcome):boolean{
 }
 
 export function contributionExecution(outcome:InvocationOutcome):InvocationOutcome{
-  const {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions}=outcome;
-  return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions};
+  const {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,appliedInvariants}=outcome;
+  return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,...(appliedInvariants?{appliedInvariants}:{})};
 }
 
 export const repairHistoryLimit=8;

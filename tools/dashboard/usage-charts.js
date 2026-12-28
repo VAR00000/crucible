@@ -109,7 +109,9 @@ export function ring(entries, {format,least,label,color,choose,caption}) {
     return active(node('circle',{...arc,stroke:color(name),'stroke-width':15,'stroke-dasharray':dashes,'stroke-dashoffset':-start}),`${label(name)}\n${least(format(value),partial)} · ${portion(part)}`,()=>choose(name));
   });
   if (!parts.length) parts.push(node('circle',{cx:98,cy:98,r:80,fill:'none',stroke:'var(--line)','stroke-width':15}));
-  return chart(196,196,caption+' by role',soft(...glow),...parts,text(98,97,least(format(entries.some(({value})=>value!=null)?all:null),entries.some(({partial})=>partial)),{'text-anchor':'middle','font-size':27,'font-weight':600,fill:plain}),
+  const total = least(format(entries.some(({value})=>value!=null)?all:null),entries.some(({partial})=>partial));
+  // Seven signs at full size fill the ring; a longer total is smaller.
+  return chart(196,196,caption+' by role',soft(...glow),...parts,text(98,97,total,{'text-anchor':'middle','font-size':Math.min(27,Math.floor(190/total.length)),'font-weight':600,fill:plain}),
     text(98,119,caption,{'text-anchor':'middle'}));
 }
 

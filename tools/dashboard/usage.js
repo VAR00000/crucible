@@ -69,7 +69,7 @@ function tips(root, h) {
     put(mark.getAttribute('data-tip'),left+width/2,top+height/2);
   });
   root.addEventListener('focusout',()=>{box.hidden = true;});
-  root.addEventListener('pointerleave',()=>{box.hidden = true;});
+  for (const gone of ['pointerleave','pointercancel','wheel']) root.addEventListener(gone,()=>{box.hidden = true;});
   return box;
 }
 
@@ -246,7 +246,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       const good = index<2||!delta?'':(delta>0)===(index!==3)?'good':'bad';
       return {name,text:text[index],line:lines[index],tip:prior?before+[value=>least(tokens(value),priorPartial.tokens),value=>least(money(value),priorPartial.usd),String,
           value=>value==null?NA:least(tokens(value),priorPartial.tokens),percent][index](past):undefined,
-        change:h('small',{class:good},delta==null?notes[index]:(delta>0?'+':'')+trim(delta,1)+(index===4?' pp':'%'))};
+        change:h('small',{class:good},delta==null?notes[index]:delta>999?'>999%':(delta>0?'+':'')+trim(delta,1)+(index===4?' pp':'%'))};
     });
   }
   const cards = (data,shown) => box('cards',...figures(data,shown).map(({name,text,line,tip,change:delta},index)=>h('section',{class:'ur-card','data-tip':tip},h('h2',null,name),h('strong',null,text),
@@ -272,10 +272,11 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     const {metric,dimension} = choice, {format} = metrics[metric], name = moment(data), read = h('p',{class:'ur-read'});
     const all = data.keys.map(({value})=>value), sum = (values,floors) => values.every(value=>value==null)?format(null):least(format(values.reduce((total,value)=>total+(value??0),0)),values.includes(null)||floors.includes(true));
     const amounts = data.keys.map(()=>h('b')), {step} = data, hint = metric==='minutes'?metrics.minutes.name:step===day?'Daily '+metrics[metric].name.toLowerCase():'';
+    const total = data.keys.length<2?hint:hint?hint+', top line is the total':'Top line is the total';
     const show = index => {
       const values = index===undefined?all:data.keys.map(({values})=>values[index]);
       const floors = data.keys.map(key=>index===undefined?key.partial:key.floors[index]);
-      read.replaceChildren(h('span',null,index===undefined?hint:name(index)+(data.running&&index===data.count-1?', so far':'')+' · '+sum(values,floors)),index===undefined&&data.count>1?h('small',null,'Drag to inspect'):'');
+      read.replaceChildren(h('span',null,index===undefined?total:name(index)+(data.running&&index===data.count-1?', so far':'')+' · '+sum(values,floors)),index===undefined&&data.count>1?h('small',null,'Drag to inspect'):'');
       amounts.forEach((amount,at)=>{amount.textContent = least(format(values[at]),floors[at]);});
     };
     const chart = drawTrend(data,{inspect:show});
@@ -357,7 +358,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       ['Project',row=>projectName(row.project),(name,row)=>row.child?'':name],['Size',row=>row.size,value=>value??''],...amounts,['Of which shared',row=>row.shared,(value,row)=>value==null?'':least(tokens(value),row.sharedPartial)],
       ...floors,floor('Of which shared',row=>row.sharedPartial),
       ['Repairs',row=>row.repairs,(value,row)=>value==null?row.ticket?UNKNOWN:'':String(value)],['Elapsed',row=>row.elapsed==null?null:Math.round(row.elapsed),when],
-      ['Status',row=>row.status,value=>h('span',{class:{Delivered:'good',Stopped:'bad',Blocked:'bad'}[value]??''},value??'')]],rows,tickets.more))];
+      ['Status',row=>row.status,value=>value?h('span',{class:{Delivered:'good',Stopped:'bad',Blocked:'bad'}[value]??''},value):'']],rows,tickets.more))];
   }
   function agents(data, {total}) {
     const {group} = choice, part = (label,key) => [label,row=>row[key],tokens];
@@ -376,8 +377,8 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     const each = (value,format) => delivered?format(value):NA, some = use => least(tokens(use.tokens),use.partial), partial = total.partial, pairs = choice.pairs==='1';
     const stats = [['Direct / delivery',each(data.direct,tokens)],['Effective / delivery',each(data.effective,value=>least(tokens(value),partial.tokens))],
       ['Direct cost / delivery',each(data.directCost,money)],['Effective cost / delivery',each(data.effectiveCost,value=>least(money(value),partial.usd))],
-      ['First-pass delivery',percent(data.first)],['First verification',percent(data.verified)],['Stopped tickets',some(data.stopped)],['Repairs / delivery',count(data.repairs)],
-      ['Median delivery',each(data.median,time)],['P95 delivery',each(data.slowest,time)],['Review / development',data.review.unknown?UNKNOWN:(data.review.partial&&data.review.share!=null?'≈ ':'')+percent(data.review.share)],['Interrupted runs',some(data.interrupted)]];
+      ['First-pass delivery',percent(data.first)],['First verification',percent(data.verified)],['Spent on stopped tickets',some(data.stopped)],['Repairs / delivery',count(data.repairs)],
+      ['Median delivery',each(data.median,time)],['P95 delivery',each(data.slowest,time)],['Review / development',data.review.unknown?UNKNOWN:(data.review.partial&&data.review.share!=null?'≈ ':'')+percent(data.review.share)],['Spent on interrupted runs',some(data.interrupted)]];
     const plot = data.points.length?scatter(data.points,{number:tokens,time,color,compact:small.matches,open:point=>openUsage({detail:point.goal,ticket:point.ticket})}):null;
     const spent = {elapsed:'Elapsed',agent:'Agent time',tests:'Tests',waiting:'Other waiting',owner:'Waiting for you',commands:'Its commands'};
     return [box('stats',...stats.map(([name,value])=>h('div',null,h('span',null,name),h('b',null,value),name.startsWith('Direct')&&data.measured<delivered?h('small',null,data.measured+' of '+delivered+' measured'):null))),
@@ -490,9 +491,9 @@ export function ticketUsage({h,loadUsage}) {
     const focused = document.activeElement?.closest?.('[data-run]')?.dataset.run;
     for (const {open:shows,dataset} of root.querySelectorAll('[data-run]')) if (shows) open.add(dataset.run);else open.delete(dataset.run);
     const edges = tracks.flatMap(track=>track.spans.flatMap(({from,to})=>[from,to]));
-    root.replaceChildren(h('div',{class:'ur-stats'},stat(single?'Direct tokens':'Tickets',least(tokens(direct.tokens),direct.partial.tokens)),
+    root.replaceChildren(h('div',{class:'ur-stats'},stat(single?'Direct tokens':'Its tickets\u2019 tokens',least(tokens(direct.tokens),direct.partial.tokens)),
       stat('Shared by the goal',least(tokens(shared.tokens),shared.partial.tokens)),stat('Est. cost without shared work',least(money(direct.usd),direct.partial.usd)),
-      ...(times?[stat('Elapsed',time(times.elapsed)),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Its commands',time(times.commands)),stat('Tests',time(times.tests)),stat('Other waiting',time(times.waiting)),stat('Waiting for you',time(times.owner)),
+      ...(times?[...(times.elapsed==null?[]:[stat('Elapsed',time(times.elapsed))]),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Its commands',time(times.commands)),stat('Tests',time(times.tests)),...(times.waiting==null?[]:[stat('Other waiting',time(times.waiting))]),...(times.elapsed==null&&!times.owner?[]:[stat('Waiting for you',time(times.owner))]),
         stat('Most agents at once',String(times.peak??UNKNOWN))]:[stat('Agent time',least(time(direct.minutes),direct.partial.minutes))])),
     ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,compact:small.matches})]:[]),
     h('ol',{class:'ur-events'},events.map(event=>event.kind==='run'?run(event):h('li',null,h('time',{dateTime:event.at},stamp(event.at)),h('div',null,h('b',null,event.name),h('small',null,time(length(event))+(event.failed?' · failed':'')))))),

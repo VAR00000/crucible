@@ -17,6 +17,7 @@ import {installHerdrCoreFixture} from '../src/agents/herdr-core-fixture.ts';
 import {readInstallation} from '../src/platform/installation-profile.ts';
 import {factoryHome} from '../src/platform/state-home.ts';
 import {readUpstreamPins} from '../src/platform/upstream-pins.ts';
+import {previousCompose} from './previous-compose.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const failures=[];
@@ -44,15 +45,17 @@ async function downloadTemporalCli(releases,version,asset,scratch){
  }
 }
 
+const beforeUpdate=images=>previousCompose(root,images);
+
 await step('temporal','Temporal images and services',async()=>{
  const profile=readInstallation(root);
  if(profile?.answers.Q3.mode==='existing')return `not started by Crucible, left alone: ${profile.answers.Q3.address}`;
  // A manual installation: it has no record, or the one that `crucible doctor --fix` made, which names no Compose project.
- if(!profile?.temporalProject)return updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal')});
+ if(!profile?.temporalProject)return updateTemporalDeployment({directory:join(factoryHome(process.env.LOCALAPPDATA??''),'temporal'),previousCompose:beforeUpdate});
  const {temporalComposeEnvironment,temporalPasswordFile}=await import('../src/install/installer-system.ts');
  const file=temporalPasswordFile(profile),password=readFileSync(file,'utf8');
  if(!/^[a-f0-9]{64}$/.test(password))throw Error(`${file} does not hold the password that setup wrote. Restore it first.`);
- return updateTemporalDeployment({directory:dirname(file),projectName:profile.temporalProject,
+ return updateTemporalDeployment({directory:dirname(file),projectName:profile.temporalProject,previousCompose:beforeUpdate,
   env:{...process.env,...temporalComposeEnvironment(profile,password)}});
 });
 await step('codebase-memory','Codebase Memory',async()=>{

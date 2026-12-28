@@ -18,6 +18,7 @@ import type {UnlaunchedTemporalPublication,StoppedTemporalPublication} from '../
 import type {prepareAggregateGoalReview,readAggregateGoalReview,fileStageConformance} from './goal-preparation.ts';
 import type {IssueRequest,IssueSource} from '../project/issues.ts';
 import type {PlanningReply} from '../work/planning-correction.ts';
+import type {Invariant} from '../checks/invariant-verdict.ts';
 
 export const activities=proxyActivities<InvocationActivities>(invocationOptions);
 
@@ -42,6 +43,7 @@ export const dispatchWaiting=(decisionTurn=false)=>proxyActivities<{
 export const assessment=proxyActivities<{
   readModelRetryWorktree(cwd:string):Promise<{head:string;clean:boolean}|null>;
   reviewCandidate(invocation:Invocation,base:string,publishedRecovery?:{candidate:string;target:Pick<Project,'repo'|'target'>},projectFile?:Pick<Project,'repo'|'configFile'>):Promise<{candidate:string;untracked?:string[]}|{finding:string;repairable?:true}>;
+  invariantsAtHandIn(assigned:Invocation,directory:string,base:string,given?:Invariant[]):Promise<{applied:Invariant[];missing:Invariant[]}>;
   containedContributions(owner:Invocation,contributions:{directory:string;base:string}[],base:string):Promise<{directory:string;contained:'ancestor'|'patch-equivalent'|'empty'|false;head?:string;error?:string;ownerUnavailable?:true}[]>;
   workUndoesItself(cwd:string,base:string,candidate:string):Promise<boolean>;
   assessVerifierTransport(verifier:Invocation,cause:TransportCause,scope:{owner:InvocationLocation;candidate:string;base:string;

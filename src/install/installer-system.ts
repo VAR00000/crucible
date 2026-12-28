@@ -44,6 +44,7 @@ import {commandFile, commandFolder, moduleFolder, pathCommands} from '../platfor
 import {linuxListeningPorts} from '../platform/linux-listeners.ts';
 import {readLinuxProcess} from '../platform/linux-process-identity.ts';
 import {directAddress} from '../platform/temporal-address.ts';
+import {moveTool, toolUpdates, type ToolUpdate} from './update-tools.ts';
 
 /** `error` is what a command that failed said on stderr. */
 export interface CommandResult {ok: boolean; text: string; error?: string}
@@ -120,6 +121,9 @@ export interface InstallerSystem {
   /** Checks that the running goals continue on `release` (#870); throws with the reason when they cannot. */
   carryOver(profile: Installation, states: string[], release: string, version: string): Promise<CarryOver>;
   restartWorker(root: string, process: InstallationProcess): Promise<void>;
+  /** Temporal, Codebase Memory and Herdr where they are older than the versions `commit` was tested with. */
+  toolUpdates(profile: Installation, commit: string): Promise<ToolUpdate[]>;
+  moveTool(profile: Installation, tool: ToolUpdate): CommandResult;
   initProject(profile: Installation, directory: string, ask?:(question:string)=>Promise<string>): Promise<void>;
 }
 
@@ -134,7 +138,8 @@ function npmPath(env: NodeJS.ProcessEnv): string {
 }
 
 function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: string, extra?: NodeJS.ProcessEnv): CommandResult {
-  const timeout = command === 'npm' || command === 'docker' || command === 'git' ? 360_000 : 15_000;
+  // `hc update` downloads a release.
+  const timeout = command === 'npm' || command === 'docker' || command === 'git' || command === 'hc' && args[0] === 'update' ? 360_000 : 15_000;
   if (command === 'npm') { args = [npmPath(env), ...args]; command = process.execPath; }
   if (command === 'git') {
     try { command = cwd ? installedGit(cwd) : installedGit(); }
@@ -936,6 +941,8 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       });
       return runtime.supportsReleaseSelection === true;
     },
+    toolUpdates: (profile, commit) => toolUpdates(system, profile, commit),
+    moveTool: (profile, tool) => moveTool(system, profile, tool),
     async initProject(profile, directory, ask) {
       const {initCommand} = await import(fileModule(profile.root, 'dist/src/init.js'));
       await inEnvironment(profile, env, () => initCommand(ask?[directory]:[directory,'--yes'], env.LOCALAPPDATA ?? '',

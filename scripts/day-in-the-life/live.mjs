@@ -5,7 +5,7 @@ import {cpSync,existsSync,lstatSync,mkdirSync,readFileSync,readdirSync,readlinkS
 import {createRequire} from 'node:module';
 import {createServer} from 'node:net';
 import {homedir} from 'node:os';
-import {dirname,join,resolve} from 'node:path';
+import {basename,dirname,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
@@ -115,6 +115,16 @@ if(process.platform==='linux'&&!env.CBM_RUNTIME_DIR){
   env.CBM_RUNTIME_DIR=join('/tmp','cbm-'+createHash('sha256').update(root).digest('hex').slice(0,12));
   mkdirSync(env.CBM_RUNTIME_DIR,{recursive:true,mode:0o700});
 }
+// A superagent that Crucible wakes by itself calls `crucible`, which a checkout does not put on PATH as an installation does. The command
+// names the run's settings, as an installed one does: a wake keeps few variables, and a planning answer needs the worker's environment.
+// With --window the owner's own command does this.
+if(process.platform!=='win32'&&!input.window){
+  const bin=join(root,'bin'),settings=['CRUCIBLE_CONFIG','CRUCIBLE_STATE','CRUCIBLE_DEFAULT_STATE','HERDR_TEMPORAL_ADDRESS','HERDR_TEMPORAL_NAMESPACE','CBM_RUNTIME_DIR'];
+  mkdirSync(bin,{recursive:true,mode:0o700});
+  writeFileSync(join(bin,'crucible'),'#!/bin/sh\n'+settings.filter(name=>env[name]).map(name=>`export ${name}='${env[name].replaceAll("'","'\\''")}'\n`).join('')+
+    `exec "${process.execPath}" "${launcher}" "$@"\n`,{mode:0o755});
+  env.PATH=`${bin}:${env.PATH}`;
+}
 const config=input.config?readFileSync(input.config,'utf8'):JSON.stringify({version:1,default:{cli:'claude',model:'claude-haiku-5-5',reasoning:'low'}});
 // Every binding in the config (the default and any per-role one) must be Haiku at low effort unless the owner asked otherwise.
 const bindings=[];
@@ -142,6 +152,8 @@ const {stuckStates}=await import(from('test/temporal/stuck-state-oracle.mjs'));
 const {DashboardData}=await import(from('src/dashboard/dashboard-data.ts'));
 const {FactoryStore}=await import(from('src/store.ts'));
 const {WatchQueue}=await import(from('src/superagent/watch-queue.ts'));
+const {deadlineMissed}=await import(from('src/superagent/superagent-queue.ts'));
+const {costBudgetReason}=await import(from('src/superagent/watch-events.ts'));
 // Install Codebase Memory at the pinned release before setup, so the workers get a ready graph.
 if(!input['no-codebase-memory']){
   const {installCodebaseMemory,installedCodebaseMemory}=await import(from('src/memory/codebase-memory.ts'));
@@ -188,13 +200,21 @@ const must=async(args,as)=>{
 const file=(name,text)=>{const path=join(root,'messages',randomUUID()+'-'+name);mkdirSync(join(root,'messages'),{recursive:true});writeFileSync(path,text);return path;};
 
 /**
+ * Whether a superagent handed this hold to the owner, who has not decided yet. It may have acknowledged the event as well. An escalation
+ * by a missed deadline is nobody's handing over, and an acknowledged event reads as handled like a settled one, so only the newest counts.
+ */
+const handedOver=(item,goal,events)=>!!item.escalatedAt&&!deadlineMissed(item.escalation??null)&&
+  (goal?.needs??(goal?.need?[goal.need]:[])).some(need=>!need.answered)&&
+  !(item.status==='handled'&&events.some(other=>other.event.kind==='needs-owner'&&other.event.goal===item.event.goal&&other.event.time>item.event.time));
+
+/**
  * The owner's way out of a need. The dashboard is read-only (#976), so the owner acts in the superagent chat: each way is the CLI
  * command the chat runs as the owner, and an answer to a hold goes through the hold's superagent event.
  */
 const ownerWay=async(goal,need,way,events)=>{
   const outcome=way.outcome??need.outcome;
   const answer=value=>{
-    const event=events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&item.status!=='handled');
+    const event=events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&(item.status!=='handled'||handedOver(item,goal,events)));
     if(!event)return {status:1,stdout:'',stderr:'the hold raised no superagent event to answer it through'};
     return cli(['superagent','answer',event.event.id,file('answer.json',JSON.stringify({answer:value,reason:'The owner took the offered way.'})),'--json']);
   };
@@ -241,7 +261,7 @@ writeFileSync(project,JSON.stringify({id:'day',repo:'.',target:'main',codebaseMe
 if(input.comprehensive){
   writeFileSync(join(repo,'REVIEW.md'),'# Review guide\n\nBlock a change that adds an exported function without a JSDoc comment above it.\n');
   mkdirSync(join(repo,'docs','invariants'),{recursive:true});
-  writeFileSync(join(repo,'docs','invariants','math.md'),'## MATH-001\n\nEvery function in src/math.mjs returns a number for number inputs or throws a RangeError.\nscope: src/**\n');
+  writeFileSync(join(repo,'docs','invariants','math.md'),'## MATH-001\n\n**Numbers in, a number out.** Every function in src/math.mjs returns a number for number inputs or throws a RangeError.\nscope: src/**\n');
   mkdirSync(join(repo,'evals'));
   writeFileSync(join(repo,'evals','math.eval.mjs'),"import {add} from '../src/math.mjs';\nconst cases=[[1,2,3],[0,0,0],[-1,1,0]];\n"+
     "const failed=cases.filter(([a,b,sum])=>add(a,b)!==sum);\nif(failed.length){console.error('eval failed:',JSON.stringify(failed));process.exit(1);}\nconsole.log(`eval: ${cases.length} of ${cases.length}`);\n");
@@ -400,12 +420,17 @@ const wakesAlone=new Set();
 // The person's answer to any question the Orchestrator asks: it names the acceptance and leaves the rest to the recommendation.
 // It names the request's own result (a docs change needs no test) and leaves the rest to the recommendation.
 const requests=new Map();
+// Repeating the request cannot settle a contradiction in it, so from the second reply on the owner takes the recommendation.
+const replied=new Map();
 const reply=goal=>{
   // A continuation answers for the request it continues.
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});
   let id=goal;
   try{const intakes=store.intakes();for(let hops=0;id&&!requests.has(id)&&hops<20;hops++)id=intakes.find(item=>item.id===id)?.continuationOf;}
   finally{store.close();}
+  const times=replied.get(id)??0;
+  replied.set(id,times+1);
+  if(times)return 'Go with your recommendation, also where it changes what I asked for first. Start with that; I have no further wishes.';
   const text=requests.get(id);
   const result=!text?'the requested change is in place':/README|JSDoc|comment|crucible\.json/i.test(text)?
     `this is done: ${text.replace(/\.$/,'')}, and the project's checks still pass`:
@@ -454,15 +479,16 @@ const poll=async({oracle=true}={})=>{
 const unblock=async({view,events})=>{
   for(const item of events){
     const {event}=item;
-    if(event.kind!=='needs-owner'||item.status==='handled'||handled.has(event.id)||item.deferred)continue;
+    const escalated=handedOver(item,view.needsYou.find(goal=>goal.id===event.goal),events);
+    if(event.kind!=='needs-owner'||item.status==='handled'&&!escalated||handled.has(event.id)||item.deferred)continue;
     // A superagent that hands a hold to the owner has done its part: the owner decides, as offered or in their own words.
-    if(item.status==='escalated'||item.ownerEscalation){
+    if(escalated){
       if(released.has(event.id))continue;
       released.add(event.id);
       const goal=view.needsYou.find(goal=>goal.id===event.goal);
       if((goal?.needs??[goal?.need]).some(need=>need?.suggestions?.some(way=>way.primary&&!way.rare&&!['compose','review','open'].includes(way.action))))continue;
       handled.add(event.id);
-      const ruled=await cli(['superagent','answer',event.id,file('ruling.json',JSON.stringify({decision:'Do what the request says in its own words and change nothing that it does not name.',
+      const ruled=await cli(['superagent','answer',event.id,file('ruling.json',JSON.stringify({decision:'The result that the request asks for is right. What contradicts it may change, a test included, and nothing else.',
         reason:'The owner decides after the escalation.'}))]);
       if(ruled.status===0)note(`owner ruling on the escalated hold of ${event.goal}`);
       else finding(`the owner's ruling on the escalated hold of ${event.goal} was refused: ${(ruled.stderr||ruled.stdout).trim().slice(0,600)}`);
@@ -485,6 +511,8 @@ const unblock=async({view,events})=>{
       finding(`the superagent chat left ${event.id} (${event.goal}) ${item.status} for ${input['chat-minutes']} min; the run answers it instead`);
     }
     handled.add(event.id);
+    // Asking again at the same cost limit is held again at once: the owner raises it below (#1015).
+    if(event.reason===costBudgetReason){released.add(event.id);continue;}
     const as=actor;
     const claim=await cli(['superagent','claim',event.id],as);
     if(claim.status!==0){note(`superagent cannot claim ${event.id}: ${claim.stderr.trim()}`);released.add(event.id);continue;}
@@ -603,9 +631,10 @@ const wait=async(ms,oracle)=>{if(!oracle){await delay(ms);return;}for(const end=
   {await delay(Math.min(30_000,Math.max(0,end-Date.now())));await poll({oracle});}};
 const delivered=state=>state==='delivered';
 // Tokens that keep growing while no goal changes state or step are spent on a loop: the run stops rather than spend more.
+// A running turn reports its usage while it works, so one long turn arrives as many jumps: the limit is above what a turn uses.
 // With many requests at once a turn of every one of them can end before any of them changes.
-const idleTokens=Math.min(Number(input.days)>3||/^day-[4-6]$/.test(resume??'')?5_000_000:300_000,Number(input['max-tokens'])/4);
-// Usage is recorded when a turn ends, so one normal turn arrives as one jump, often a poll after its step already moved on.
+const idleTokens=Math.min(Number(input.days)>3||/^day-[4-6]$/.test(resume??'')?5_000_000:1_500_000,Number(input['max-tokens'])/4);
+// Usage often arrives a poll after its step already moved on.
 // Only a second jump with no goal changing in between counts toward the loop rule.
 let progress={shape:'',tokens:0,spent:0,jumps:0,at:Date.now()};
 // Returns how long neither a goal's state or step nor the recorded tokens changed.
@@ -643,10 +672,12 @@ const intake=async(label,text,as,path=project,options=[])=>{
  */
 function graphReport(){
   const runs=[],seenDirectories=new Set();
+  let handIns=0;
   const look=(directory,depth)=>{
     // native/<goal>/artifacts/temporal-<n>/<ticket>/<role> sits six levels down.
     if(depth>7||seenDirectories.has(directory))return;
     seenDirectories.add(directory);
+    if(basename(directory).startsWith('developer-invariants-'))handIns++;
     let entries;try{entries=readdirSync(directory,{withFileTypes:true});}catch{return;}
     if(entries.some(entry=>entry.name==='codebase-memory.json')){
       const read=name=>{try{return JSON.parse(readFileSync(join(directory,name),'utf8'));}catch{return undefined;}};
@@ -674,11 +705,14 @@ function graphReport(){
   if(!runs.length)finding('no worker run recorded any Codebase Memory state: the graph was not enabled or never reached a worker');
   else for(const role of ['developer','verifier'])
     if(byRole[role]&&!byRole[role].ready)finding(`no ${role} run had a ready graph (${byRole[role].runs} runs)`);
+  // MATH-001 has a scope, so a Developer starts with its title and gets its text at the hand-in, as a turn of its own (#1209).
+  if(input.comprehensive&&!handIns)finding('no Developer was given the text of the scoped invariant MATH-001 at its hand-in');
+  note(`turns that compared a commit with a scoped invariant: ${handIns}`);
   const calls=ready.reduce((sum,run)=>sum+(run.usage?.graphCalls??0),0);
   // Only the short storyline has a ticket (`callers`) that asks for a graph lookup.
   if(ready.length&&!calls&&!input.comprehensive)finding(`no worker queried the graph: ${ready.length} runs had a ready graph, ${ready.reduce((sum,run)=>sum+(run.usage?.nativeReads??0),0)} native reads, ${ready.reduce((sum,run)=>sum+(run.usage?.shellReads??0),0)} shell reads, 0 graph calls, ${ready.reduce((sum,run)=>sum+(run.usage?.graphRejected??0),0)} graph calls rejected by the guard`);
   note('graph calls by role: '+JSON.stringify(byRole));
-  return {byRole,runs:runs.map(run=>({directory:run.directory,role:run.role,graph:run.graph,startup:run.startup?.status,startupCommit:run.startup?.commit,refresh:run.refresh,usage:run.usage}))};
+  return {byRole,handIns,runs:runs.map(run=>({directory:run.directory,role:run.role,graph:run.graph,startup:run.startup?.status,startupCommit:run.startup?.commit,refresh:run.refresh,usage:run.usage}))};
 }
 
 // ---- The comprehensive storyline (--comprehensive): its chat, captures, owner actions and days. ----

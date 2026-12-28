@@ -529,7 +529,7 @@ export function ticketFindings(item) {
   if (failed) return {lines,empty:failureReason(failed,item)};
   if (steps.some(step=>step.verdict?.pass)) return {lines,empty:'The Verifier reported no findings.'};
   const verified = steps.some(step=>step.name==='Verifier'&&step.state==='done'&&!step.neutral);
-  const empty = verified ? 'The Verifier passed. Detailed findings are unavailable.' : 'No findings recorded.';
+  const empty = verified ? 'The Verifier passed. Detailed findings are unavailable.' : list(item.outcomes).length>1 ? 'Each ticket lists its own findings.' : 'No findings recorded.';
   return {lines,empty};
 }
 
@@ -671,7 +671,7 @@ export const PHASES = {
   'needs-owner':{icon:'!',word:'Needs you'},
   'waits-for-ticket':{icon:'○',word:'Not started'},
   'not-started':{icon:'◌',word:'Not started'},
-  'external-wait':{icon:'⏸︎',word:'External wait'},
+  'external-wait':{icon:'⏸︎',word:'Waiting'},
   paused:{icon:'❙❙',word:'Paused'},
   stopped:{icon:'■',word:'Stopped'},
 };
@@ -924,12 +924,19 @@ function whoOf(goal, item, step) {
   const worker = list(goal.workers).find(worker=>worker.role===role.toLowerCase());
   return role ? role+(worker?.model?' · '+worker.model:'') : 'Crucible';
 }
+/** The most characters that a status pill holds; the page's tests check it on every page. */
+export const PILL = 22;
+/** What a pill says for a status that is too long for it; the status itself stands on hover, in the filters and on the ticket's page. */
+const PILL_WORDS = {'Delivered (not verified)':'Not verified','Delivered (landed by hand)':'Landed by hand','In progress elsewhere':'Worked elsewhere',
+  'Delivery cancelled before starting':'Start cancelled','Delivery admission stalled':'Start stalled','Delivery start unconfirmed':'Start unconfirmed'};
+export const pillWord = label => PILL_WORDS[label]??label;
 /**
  * Work in progress: one row per running goal (#979). Each live ticket adds its stage and who works on it; the row keeps the
  * first one's time in that stage, opens the ticket when only one is live and the whole goal otherwise. While all work stands still
- * (`standstill`) the stage is the last known one, and nobody works on it.
+ * (`standstill`) the stage is the last known one, and nobody works on it. `asking` holds its tickets that stand under Needs you: the goal's own page
+ * then says Needs you, so its row here says why.
  */
-function workRow(goal, entries, standstill) {
+function workRow(goal, entries, standstill, asking=[]) {
   const lines = entries.map(({row,outcome})=>({row,ticket:outcome?trackerLabelOf(outcome)??ticketLabel(outcome):'',
     stage:row.currentStep,who:whoOf(goal,outcome??goal,row.currentStep)}));
   const lead = lines[0].row, single = lines.length===1, split = list(goal.outcomes).length>1;
@@ -937,14 +944,18 @@ function workRow(goal, entries, standstill) {
   const own = goalRowLabel(goal), title = plainText(goalTitleLine(goal)||own.title);
   // A row that waits or is paused already says so, and an unread goal has no known step.
   const still = standstill&&entries.some(({outcome})=>(outcome?[outcome]:list(goal.outcomes)).some(item=>item.pausing)||lead.chip.label!=='Paused'&&!['waiting','unknown'].includes((outcome??goal).state));
-  const stage = lines.map(line=>label(line,line.stage)).join(' · ');
+  const stages = lines.map(line=>label(line,line.stage)), stage = stages.join(' · '), last = still?'Last known: ':'';
+  const chip = still?{...lead.chip,...waiting}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip;
+  // A pill holds one short stage. What is longer, or the stages of several tickets, stands under the title, and the pill says the status.
+  const short = single&&(last+stage).length<=PILL;
+  const below = [...short?[]:stages.map(line=>last+line),...asking.map(outcome=>(trackerLabelOf(outcome)??ticketLabel(outcome))+' needs you')];
   // The Goal column names the goal; a goal of several tickets keeps them in the stage and who columns (#974).
   return {...lead,id:goal.id,...(single?{}:{outcome:undefined}),...(split?{ticket:own.ticket,title}:{}),
-    currentStep:still?'Last known: '+stage:stage,who:still?'Nobody: work stands still':lines.map(line=>label(line,line.who)).join(' · '),
+    currentStep:last+stage,...(below.length?{stages:below}:{}),who:still?'Nobody: work stands still':lines.map(line=>label(line,line.who)).join(' · '),
     spend:spendShort(goal.spend),spendTitle:goal.spend?spendText(goal.spend):'No spend recorded for this goal yet.',
     // The goal reads as running while any of its tickets is worked.
     ...(still?{active:false}:{}),
-    chip:still?{...lead.chip,...waiting}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip};
+    pill:short?last+stage:chip.label,chip};
 }
 
 const nowSections = [
@@ -1056,7 +1067,7 @@ function nowRows(snapshot,blocks,trackers,now) {
     // A planning question on a running goal has its own conversation. A ticket hold uses the ticket row.
     const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
     const row=queueRow(goal,item);
-    add({...row,id:results.has(row.id)?card.key:row.id,updated:waitsSince(card),wants:needLine(card),
+    add({...row,id:results.has(row.id)?card.key:row.id,updated:waitsSince(card),wants:needLine(card),asks:!card.answered,
       ...(stalls.has(card.content.id)?{chip:{...row.chip,label:'Stuck',tone:'blocked'}}:{})},'needs');
   }
   const live=new Map();
@@ -1089,7 +1100,8 @@ function nowRows(snapshot,blocks,trackers,now) {
       add(queueRow(goal,outcome),'queued');
     }
   }
-  for(const [goal,entries] of working)add(workRow(goal,entries,snapshot.standstill),'running');
+  for(const [goal,entries] of working)add(workRow(goal,entries,snapshot.standstill,
+    list(goal.outcomes).filter(outcome=>results.get(queueRow(goal,outcome).id)?.asks)),'running');
   // A settled plan that waits for another goal to land is next in line, not only a draft (#974).
   const goals=[...list(snapshot.running),...list(snapshot.needsYou),...list(snapshot.history)];
   for(const block of blocks)for(const goal of list(block.drafts)){
@@ -1326,7 +1338,7 @@ export const DOTS = {
   repairing:{word:'Repairing',hint:STATUS_HINTS.Repairing},
   running:{word:'Running',hint:STATUS_HINTS.Running},
   progress:{word:'In progress',hint:STATUS_HINTS['In progress']},
-  wait:{word:'External wait',hint:'Waits for something outside Crucible.'},
+  wait:{word:'Waiting',hint:'Waits for something outside Crucible.'},
   paused:{word:'Paused',hint:'Paused until it is resumed.'},
   next:{word:'Not started',hint:'Waits for another ticket or for a free place.'},
   stopped:{word:'Stopped',hint:'Ended without being delivered.'},

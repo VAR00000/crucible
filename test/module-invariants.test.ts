@@ -5,7 +5,7 @@ import {join,posix} from 'node:path';
 import {test} from 'node:test';
 import {closedCaseBlock} from '../src/contracts/case-blocks.ts';
 
-// The module rules (AREA-001 and so on, kept with the development docs) about how the source is written, rather than how it behaves.
+// The rules (AREA-001 and so on, kept with the development docs) about how the source is written, rather than how it behaves.
 const {sourceFiles}=await import(new URL('../scripts/module-boundaries.mjs',import.meta.url).href) as {sourceFiles:()=>string[]};
 const root=join(import.meta.dirname,'..'),files=sourceFiles();
 const read=(path:string)=>readFileSync(join(root,path),'utf8');

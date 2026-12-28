@@ -74,11 +74,11 @@ One of the new tests starts a slow refund of 30.00 on an order of 40.00, sends a
 
 ## 5. Delivered, with open points
 
-Ten minutes later the second commit is on `main`. The project now has 27 tests instead of 8. The project page of the dashboard shows how each invariant did in both deliveries:
+Ten minutes later the second commit is on `main`. The project now has 27 tests instead of 8. On the project page of the dashboard, **Compare** under **Invariants** shows how each invariant did in both deliveries:
 
-<p><img src="images/workflow-example/dashboard-rules.png" alt="The Invariants table of the dashboard. ORDER-001, PAY-001 and ACCESS-001 each have two green ticks, one per delivery. PAY-001 is enforced by a check, the other two by the Verifier." width="820"></p>
+<p><img src="images/workflow-example/dashboard-rules.png" alt="The invariants under Compare on the dashboard. ORDER-001, PAY-001 and ACCESS-001 each have two green ticks, one per delivery. PAY-001 is guarded by the Verifier and a check, the other two by the Verifier." width="820"></p>
 
-`PAY-001` is marked **Check** because a check with its name runs on every change. `ORDER-001` has tests now too, but still counts as judged by the **Verifier**. [Give its test an entry of its own](RULES-AND-CHECKS.md#how-to-write-a-good-invariant) and it becomes a check as well.
+The Verifier judges every invariant. `PAY-001` is marked **Verifier + check** because a check with its name also runs on every change. `ORDER-001` has tests now too, but no check is named after it. [Give its test an entry of its own](WRITING-INVARIANTS.md#5-back-it-with-a-test) and it gets the same mark.
 
 The Verifier passed the change and again wrote down what it would look at next:
 

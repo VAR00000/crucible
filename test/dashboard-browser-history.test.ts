@@ -177,7 +177,7 @@ test('every pipeline step and the repair badge explain themselves, and the page 
   await page.keyboard.press('Escape');
   await page.locator('#help > summary').click();
   assert.match(await page.locator('#help .help-panel').innerText(),
-    /Now shows what needs you, what's running, what's next and what was delivered in the last 24 hours\.[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Temporal run/);
+    /Now shows what needs you, what's running, what's next and what was delivered in the last 24 hours\.[\s\S]*Repair[\s\S]*Final review[\s\S]*Acceptance[\s\S]*Technical log \(Temporal\)/);
   await page.close();
 });
 
@@ -267,7 +267,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   await card.getByRole('tab',{name:'Evidence'}).click();
   const banner = card.locator('.desk-evidence');
   assert.match(await banner.innerText(),/^Blocked after 5 repair rounds: all 6 reviews found the same rule broken, Invariant 3 \(Availability controls every decision\)\. Last finding: registry_capture\.py:292 emits returned=false/);
-  assert.match(await banner.innerText(),/Next: Amend the accepted requirement/);
+  assert.match(await banner.innerText(),/Before it runs again: Amend the accepted requirement/);
   const reviews = card.locator('details.review');
   assert.equal(await reviews.count(),6);
   const heads = await reviews.locator(':scope > summary').allInnerTexts();
@@ -457,10 +457,10 @@ test('the status filter of History stays across pages and hides nothing on Draft
     assert.ok(await rows.count()>0,'Drafts has no status filter, so none applies');
     const questions = page.locator('.desk-questions');
     assert.ok(await questions.isVisible());
-    await page.getByRole('searchbox',{name:'Search tickets'}).fill('nothing matches this');
+    await page.getByRole('searchbox',{name:'Search drafts'}).fill('nothing matches this');
     assert.equal(await rows.count(),0);
     assert.equal(await questions.isVisible(),false,'no question is listed for tickets the search hides');
-    await page.getByRole('searchbox',{name:'Search tickets'}).fill('');
+    await page.getByRole('searchbox',{name:'Search drafts'}).fill('');
     assert.ok(await questions.isVisible());
     for (const name of ['Now','Needs you','Projects','History'] as const) await tab(page,name);
     assert.equal(await status.inputValue(),'Delivered');

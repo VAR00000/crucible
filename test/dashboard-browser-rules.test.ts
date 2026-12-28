@@ -8,7 +8,9 @@ import {test} from 'node:test';
 import type {Locator,Page} from 'playwright-core';
 import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {now,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
-import {rulesFixture} from './dashboard-rules-fixture.ts';
+import {rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
+import {namedInvariantIndex} from '../src/checks/architecture.ts';
+import {rulesView} from '../src/dashboard/dashboard-rules.ts';
 
 const project='fixture-toolkit';
 const snapshot=()=>({...structuredClone(states['phone-run']!),projectDetails:{[project]:{
@@ -35,9 +37,10 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     const rules=section(page);
     await rules.getByRole('heading',{name:'Invariants',level:2}).waitFor();
     await rules.getByText('read-only: change invariants through your superagent.').waitFor();
-    assert.equal(await rules.getByRole('tab').count(),4);
+    assert.equal(await rules.getByRole('tab').count(),5);
     assert.equal(await rules.getByRole('tab',{selected:true}).innerText(),'Invariants');
     await guideLink(rules);
+    await rules.getByRole('tab',{name:'Compare'}).click();
     // Areas come from the rule file or ID prefix; the numbered rules are Project-wide.
     for(const area of ['Ledger invariants','Access invariants','Billing invariants','Project-wide invariants'])await rules.getByRole('table',{name:area}).waitFor();
     const ledger=rules.getByRole('table',{name:'Ledger invariants'});
@@ -46,13 +49,13 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     await row.getByRole('button',{name:'LEDGER-002 on #147: Sent back, then fixed'}).waitFor();
     await row.getByRole('button',{name:'LEDGER-002 on #149: Not touched'}).waitFor();
     await ledger.getByRole('row',{name:/LEDGER-001/}).getByRole('button',{name:'LEDGER-001 on #144: Changed by your decision'}).waitFor();
-    assert.match(await ledger.getByRole('row',{name:/LEDGER-001/}).innerText(),/Check/);
-    assert.match(await rules.getByRole('table',{name:'Access invariants'}).getByRole('row',{name:/AUTH-001/}).innerText(),/Pending/);
+    assert.match(await ledger.getByRole('row',{name:/LEDGER-001/}).innerText(),/Verifier \+ check/);
+    assert.match(await rules.getByRole('table',{name:'Access invariants'}).getByRole('row',{name:/AUTH-001/}).innerText(),/Verifier \+ test/);
     await rules.getByRole('table',{name:'Billing invariants'}).getByText('Scope typo: applies everywhere').waitFor();
     // A square opens the rule's page with that delivery's evidence highlighted.
     await row.getByRole('button',{name:'LEDGER-002 on #147: Sent back, then fixed'}).click();
     const rulePage=rules.getByRole('article',{name:'LEDGER-002'});
-    await rulePage.getByText('Verifier judges').waitFor();
+    await rulePage.getByText('only the Verifier guards it.',{exact:false}).waitFor();
     await rulePage.getByText('The adjustment row has no author.',{exact:false}).waitFor();
     assert.match(await rulePage.locator('li[aria-current]').innerText(),/#147/);
     await ledger.getByRole('button',{name:/^LEDGER-001 Never overwrite/}).click();
@@ -68,7 +71,7 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     assert.equal(await quiet.getByRole('button',{name:/AUTH-003/}).count(),0);
     assert.equal(await quiet.getByRole('button',{name:/BILLING-001/}).count(),0);
     await quiet.getByRole('button',{name:/Invariant 1/}).waitFor();
-    await lists.getByRole('region',{name:'Worth a real check'}).getByRole('button',{name:/LEDGER-002/}).waitFor();
+    await lists.getByRole('region',{name:'Sent back often'}).getByRole('button',{name:/LEDGER-002/}).waitFor();
     const checks=lists.getByRole('table',{name:'This project’s checks'});
     await guideLink(lists.getByRole('region',{name:'This project’s checks'}));
     // The full tier runs again at integration; hosted CI runs once on the change, and integration carries its result over.
@@ -78,7 +81,7 @@ test('the Rules section shows each rule\'s area, enforcement and what it did on 
     assert.equal(await when(/^GitHub Actions/),'Every change');
     await checks.getByText('npm run lint → eslint src --max-warnings 0').waitFor();
     assert.match(await checks.getByRole('row',{name:/^lint/}).innerText(),/\b9\b[\s\S]*\b0\b/);
-    await checks.getByText('Proves LEDGER-001').waitFor();
+    await checks.getByText('Linked to LEDGER-001').waitFor();
     await shot(page,'rules-health');
 
     await rules.getByRole('tab',{name:'Deliveries'}).click();
@@ -111,6 +114,7 @@ test('an update of the project page keeps the invariant grids where they were sc
   if(skip())return t.skip(skip() as string);
   const page=await open('phone-run',{width:390,height:844,mobile:true,path:'/project?project='+project,snapshot:snapshot()});
   try{
+    await section(page).getByRole('tab',{name:'Compare'}).click();
     const rules=section(page), grid=rules.locator('.rules-grid-wrap').nth(1);
     await grid.waitFor();
     await grid.evaluate(element=>{element.scrollLeft=120;});
@@ -133,6 +137,7 @@ test('choosing an invariant brings its page into view only when it is out of sig
   for(const [width,height,mobile] of [[390,844,true],[1024,700,false],[1440,1000,false]] as const){
     const page=await open('phone-run',{width,height,mobile,path:'/project?project='+project,snapshot:snapshot()});
     try{
+      await section(page).getByRole('tab',{name:'Compare'}).click();
       const rules=section(page), button=rules.getByRole('button',{name:/^LEDGER-001 Never overwrite/});
       const title=rules.getByRole('article',{name:'LEDGER-001'}).getByRole('heading',{level:3});
       const seen=()=>title.evaluate(element=>{const box=element.getBoundingClientRect();
@@ -161,6 +166,7 @@ test('at phone width the Rules grid scrolls sideways inside its box and the page
   const page=await open('phone-run',{width:390,height:844,mobile:true,path:'/project?project='+project,snapshot:snapshot(),errors});
   try{
     const rules=section(page);
+    await rules.getByRole('tab',{name:'Compare'}).tap();
     await rules.getByRole('table',{name:'Ledger invariants'}).waitFor();
     assert.equal(await overflow(page),0);
     const wrap=rules.locator('.rules-grid-wrap').first();
@@ -171,4 +177,89 @@ test('at phone width the Rules grid scrolls sideways inside its box and the page
     await shot(page,'rules-phone');
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
+});
+
+/** The project page with `rules`, on the given screen. */
+const withRules=(rules:unknown)=>{const view=snapshot();(view as unknown as {projectDetails:Record<string,{rules:unknown}>}).projectDetails[project]!.rules=rules;return view;};
+/** Six invariants of the fixture and 60 more in two areas, as a project with many has them. */
+const manyRules=()=>{
+  const facts=rulesFacts(now,project);
+  const more=['stock','ways'].flatMap(area=>Array.from({length:30},(_,number)=>{
+    const id=area.toUpperCase()+'-'+String(number+1).padStart(3,'0');
+    return {index:namedInvariantIndex(id),id,source:`docs/invariants/${area}.md`,rule:`**${id}** **Promise ${number+1} of ${area} is kept.** It holds for all. check: test/${area}.test.ts "promise ${number+1}"`};
+  }));
+  return rulesView({...facts,rules:[...facts.rules,...more],checkLines:Object.fromEntries(['stock','ways'].map(area=>[`docs/invariants/${area}.md`,
+    Array.from({length:30},(_,number)=>`check: test/${area}.test.ts "promise ${number+1}"`)]))});
+};
+
+test('the list shows invariants by area with who guards each and its result, and opens one in full (#1326)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const errors:string[]=[];
+  const page=await open('phone-run',{width:390,height:844,mobile:true,path:'/project?project='+project,snapshot:snapshot(),errors});
+  try{
+    const panel=section(page).getByRole('tabpanel'),entry=panel.locator('.rules-entry');
+    assert.deepEqual(await panel.locator('.rules-group > summary strong').allInnerTexts(),['Access','Billing','Ledger','Project-wide']);
+    assert.match(await panel.getByRole('button',{name:/^LEDGER-001/}).innerText(),/Verifier \+ check\s+Check passed on #151/);
+    assert.match(await panel.getByRole('button',{name:/^LEDGER-002/}).innerText(),/Verifier only/);
+    assert.match(await section(page).innerText(),/6 invariants in 4 areas: 1 has a test or check that passed, 1 has a test or check without a result, 4 are guarded by the Verifier only\./);
+    assert.match(await panel.getByRole('button',{name:/^BILLING-001/}).innerText(),/Scope typo: applies everywhere/);
+    // A filter that finds nothing is not offered.
+    assert.equal(await panel.getByRole('button',{name:/^Check failed/}).count(),0);
+    const search=panel.getByRole('searchbox');
+    await search.fill('AUTH-001');
+    assert.equal(await entry.count(),1);
+    await entry.tap();
+    const detail=panel.getByRole('article');
+    assert.match(await detail.innerText(),/Tests tagged AUTH-001 has no result yet/);
+    await panel.getByRole('button',{name:'Back to all invariants'}).tap();
+    await search.fill('');
+    await panel.getByRole('button',{name:/^Verifier only ·/}).tap();
+    assert.equal(await entry.count(),4);
+    await panel.getByRole('button',{name:/LEDGER-002/}).tap();
+    assert.match(await detail.innerText(),/Record who made every manual adjustment/);
+    assert.match(await detail.innerText(),/only the Verifier guards it/);
+    // One word per thing: "invariant" and "Verifier".
+    for(const tab of ['Invariants','Compare','Health']){
+      await section(page).getByRole('tab',{name:tab}).tap();
+      assert.doesNotMatch(await section(page).innerText(),/\brules?\b|\bAI\b|matrix|deterministic/i);
+    }
+    assert.equal(await overflow(page),0);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+});
+
+test('a long list starts as its areas, and both ways back from an invariant return to where it was opened (#1326)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  for(const [width,height,mobile,turned] of [[390,844,true,false],[390,844,true,true],[1440,1000,false,false]] as const){
+    const page=await open('phone-run',{width,height,mobile,path:'/project?project='+project,snapshot:withRules(manyRules())});
+    try{
+      if(turned){await page.setViewportSize({width:height,height:width});await page.waitForFunction(()=>innerWidth===1024);}
+      const panel=section(page).getByRole('tabpanel'),row=panel.getByRole('button',{name:/^WAYS-025/});
+      assert.equal(await panel.locator('.rules-entry:visible').count(),0);
+      // A named test is no proof that it runs, and no sign that nothing guards the invariant: the page says just that it is named.
+      assert.match(await section(page).innerText(),/66 invariants in 6 areas: 1 has a test or check that passed, 1 has a test or check without a result, 60 name a test or check, 4 are guarded by the Verifier only\./);
+      assert.match(await panel.locator('.rules-filters').innerText(),/Names a test or check · 60\s+Verifier only · 4/);
+      assert.doesNotMatch(await section(page).innerText(),/not tracked|no check|no linked/i);
+      await panel.locator('summary',{hasText:'Ways'}).click();
+      assert.equal(await panel.locator('.rules-entry:visible').count(),30);
+      for(const back of ['button','browser','reload']){
+        await row.evaluate(element=>element.scrollIntoView({block:'center'}));
+        const before=(await row.boundingBox())!.y;
+        assert.match(await row.innerText(),/Verifier\s+Names a test or check/);
+        await row.click();
+        const detail=panel.getByRole('article',{name:'WAYS-025'});
+        await detail.getByText('test/ways.test.ts "promise 25"').waitFor();
+        assert.doesNotMatch(await detail.locator('.rules-text').innerText(),/check:/);
+        assert.match(await detail.innerText(),/If one of the project’s checks runs it, a failure sends the change back\. To see the result here, ask your superagent for a check named WAYS-025\./);
+        const button=panel.getByRole('button',{name:'Back to all invariants'});
+        assert.equal(await button.evaluate(element=>{const box=element.getBoundingClientRect();return element.contains(document.elementFromPoint(box.left+4,box.top+box.height/2));}),true,'the way back is in sight');
+        if(back==='reload'){await page.reload();await button.waitFor();}
+        if(back==='button')await button.click();else await page.goBack();
+        await row.waitFor();
+        await page.waitForFunction(before=>Math.abs([...document.querySelectorAll('.rules-entry')].find(item=>item.textContent!.startsWith('WAYS-025'))!.getBoundingClientRect().top-before)<3,before);
+        assert.equal(await row.evaluate(element=>element===document.activeElement),true);
+      }
+      assert.match(page.url(),/\/project\?project=/);
+    }finally{await page.close();}
+  }
 });

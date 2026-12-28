@@ -89,7 +89,8 @@ test('a phone shows current work and keeps project and worker details reachable'
     assert.equal(await block.locator('[data-desk-row]').count(),1,'one row for the running goal');
     assert.equal(await page.locator('#now-queued [data-desk-row]').count(),3);
     const goal = block.locator('[data-desk-row="phone-run"]');
-    assert.match(await goal.locator('.now-step-chip').innerText(),/^#101 Fast check.* running · #102 Verifier reviewing$/);
+    assert.match((await goal.locator('.desk-row-stages li').allInnerTexts()).join(' · '),/^#101 Fast check.* running · #102 Verifier reviewing$/);
+    assert.equal(await goal.locator('.desk-cell-status .desk-chip').innerText(),'Running','the pill of several tickets says only the status (#1319)');
     assert.equal(await goal.locator('.desk-cell-role').innerText(),'#101 Runner · #102 Verifier');
     assert.doesNotMatch(await block.innerText(),/Get-ChildItem|CPU 95%|11 of 16/);
     assert.equal(await overflow(page),0);
@@ -135,7 +136,7 @@ for (const width of [390,1440]) test(`a running goal keeps one work-in-progress 
     first!.since = new Date(now).toISOString();
     await refresh();
     await row.locator(`time[datetime="${first!.since}"]`).waitFor();
-    assert.match(await row.locator('.now-step-chip').innerText(),/ · #102 Waiting for CI$/);
+    assert.match((await row.locator('.desk-row-stages li').allInnerTexts()).join(' · '),/ · #102 Waiting for CI$/);
     assert.equal(await row.locator('.desk-cell-role').innerText(),'#101 Runner · #102 Nobody: it waits');
     assert.equal(await rows.count(),1);
     assert.deepEqual(await ticket.boundingBox(),target,'the row stays put');
@@ -151,7 +152,7 @@ for (const width of [390,1440]) test(`a running goal keeps one work-in-progress 
     first!.phase = 'needs-owner';
     first!.step = 'Waiting for your decision';
     await refresh();
-    await row.locator('.now-step-chip',{hasText:/^#102 Waiting for CI$/}).waitFor();
+    await row.locator('.desk-cell-status .desk-chip',{hasText:/^#102 Waiting for CI$/}).waitFor();
     assert.equal(await rows.count(),1);
   } finally {await page.close();}
 });
@@ -288,8 +289,13 @@ test(`the help stays on the screen, and closes on Escape, a click beside it and 
     const {bottom,hidden} = await panel.evaluate(node=>({bottom:node.getBoundingClientRect().bottom,hidden:node.scrollHeight-node.clientHeight}));
     assert.ok(bottom<=height,`the help ends at ${bottom} of ${height}`);
     assert.ok(hidden>0,'the rest of the help is reached by scrolling it');
+    // Its title and its button stay in reach while it scrolls (#1321).
+    await panel.evaluate(node=>node.scrollTo(0,node.scrollHeight));
+    const inReach = await panel.evaluate(node=>['h2','#help-close'].every(name=>node.querySelector(name)!.getBoundingClientRect().top>=node.getBoundingClientRect().top));
+    assert.ok(inReach);
+    await page.locator('#help-close').click();
+    assert.deepEqual([await isOpen(),await summary.evaluate(node=>node===document.activeElement)],[false,true]);
     // Escape closes the help first; the ticket under it stays for the next press.
-    await summary.click();
     await page.locator('#now-running .desk-ticket').first().click();
     await page.locator('#desk-detail').waitFor();
     await summary.click();
@@ -476,7 +482,7 @@ test('Now shows live work in Work in progress and Needs you shows its empty stat
     assert.equal(await nav.getByRole('button',{name:'Now',exact:true}).getAttribute('aria-current'),'page');
     const group = page.locator('#now-running');
     const row = group.locator('[data-desk-row]').first();
-    assert.equal(await row.locator('.now-step-chip').innerText(),'Developer working');
+    assert.equal(await row.locator('.desk-cell-status .desk-chip').innerText(),'Developer working');
     assert.equal(await row.locator('.desk-ticket-number').innerText(),'#8');
     assert.equal(await row.locator('.desk-cell-role').innerText(),'Developer');
     assert.match(await row.locator('time').innerText(),/\d+ min/);
@@ -728,12 +734,12 @@ test('repair, blocked and provider-limit states say what happened and what comes
   await offersInChat(item,'Dismiss');
   body = await detail(page,'format json','Needs you');
   await body.getByRole('tab',{name:'Evidence'}).click();
-  assert.match(await body.innerText(),/Blocked after \d+ repair rounds?: the last review rejected it[\s\S]*Next:/i);
+  assert.match(await body.innerText(),/Blocked after \d+ repair rounds?: the last review rejected it[\s\S]*Before it runs again:/i);
   await shot(page,'blocked-wide');
   await page.close();
   page = await open('limit',{dark:true});
   const row = page.locator('#now-running [data-desk-row]').first();
-  assert.match(await row.locator('.now-step-chip').innerText(),/^Waiting for provider limit, resumes ~\d\d:\d\d/);
+  assert.match(await row.locator('.desk-row-stages').innerText(),/^Waiting for provider limit, resumes ~\d\d:\d\d/);
   body = await detail(page,'Rates file accepts comments');
   assert.match(await body.innerText(),/Waiting for provider limit, resumes ~\d\d:\d\d[\s\S]*Nothing to do: it resumes by itself\.[\s\S]*Provider usage limit/);
   const pipeline = body.getByLabel('Pipeline',{exact:true});
@@ -913,7 +919,7 @@ for (const width of [1440,390]) test(`work in progress answers, per running goal
       'one row per running goal');
     const read = async (id:string) => {
       const row = section.locator(`[data-desk-row="${id}"]`);
-      return {ticket:await row.locator('.desk-ticket-number').innerText(),stage:await row.locator('.now-step-chip').innerText(),
+      return {ticket:await row.locator('.desk-ticket-number').innerText(),stage:await row.locator('.desk-row-stages').or(row.locator('.desk-cell-status .desk-chip')).first().innerText(),
         who:await row.locator('.desk-cell-role').innerText(),time:await row.locator('.desk-cell-updated time').innerText(),
         spend:await row.locator('.desk-cell-spend').innerText()};
     };
@@ -929,6 +935,13 @@ for (const width of [1440,390]) test(`work in progress answers, per running goal
       '42,000 tokens / $0.42 (estimated) · 1 run not finished');
     assert.equal(await overflow(page),0);
     await shot(page,`work-in-progress-${width}`);
+    if (phone) return;
+    // A phone on its side gets this layout 1024 px wide: a heading that is cut there stands over a column that says nothing.
+    await page.setViewportSize({width:1024,height:473});
+    assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal','Project','Stage','Who','In stage','Spend']);
+    assert.deepEqual(await page.locator('#now-running,#now-queued,#now-delivered').getByRole('columnheader').evaluateAll(cells=>
+      cells.filter(cell=>[cell,...cell.querySelectorAll('*')].some(part=>part.scrollWidth>part.clientWidth+1&&getComputedStyle(part).overflowX==='hidden')).map(cell=>cell.textContent)),[]);
+    assert.equal(await overflow(page),0);
   } finally {await page.close();}
 });
 
@@ -955,13 +968,13 @@ for (const width of [390,1440]) test(`a ticket's page says why its spend differs
     };
     assert.match(await page.locator('[data-desk-row="phone-run"]').innerText(),/\$0\.90/);
     assert.deepEqual(await read('phone-run',started.key),['Whole goal · 90,000 tokens / $0.90 (estimated)','This ticket · 50,000 tokens / $0.50 (estimated)',
-      'Now shows the whole goal, which also counts planning, the other tickets and the final review.']);
+      'The spend on the page Now is that of the whole goal, which also counts planning, the other tickets and the final review.']);
     assert.deepEqual(await read('phone-run',goal.outcomes.find(item=>!item.spend)!.key),['Whole goal · 90,000 tokens / $0.90 (estimated)',
-      'Nothing recorded for this ticket itself yet. Now shows the whole goal, which also counts planning, the other tickets and the final review.']);
+      'Nothing recorded for this ticket itself yet. The spend on the page Now is that of the whole goal, which also counts planning, the other tickets and the final review.']);
     assert.deepEqual(await read('phone-run'),['Whole goal · 90,000 tokens / $0.90 (estimated)','#101 · 50,000 tokens / $0.50 (estimated)',
       'The whole goal also counts planning and the final review, which belong to no ticket.']);
     assert.deepEqual(await read('only'),['Whole goal · 70,000 tokens / $0.70 (estimated)',
-      'Nothing recorded for this ticket itself yet. Now shows the whole goal, which also counts planning and the final review.']);
+      'Nothing recorded for this ticket itself yet. The spend on the page Now is that of the whole goal, which also counts planning and the final review.']);
     assert.deepEqual(await read('fresh'),['No spend recorded for this goal yet. A daily budget also counts the other work of that day.']);
   } finally {await page.close();}
 });

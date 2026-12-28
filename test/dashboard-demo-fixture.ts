@@ -6,7 +6,8 @@ import type {SuperagentAction,SuperagentRegistration} from '../src/superagent/su
 import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
 import {superagentReach} from '../src/superagent/superagent-reach.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
-import {rulesFixture} from './dashboard-rules-fixture.ts';
+import {rulesView} from '../src/dashboard/dashboard-rules.ts';
+import {rules,rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
 import {usageAmounts,type Team} from './usage-fixture.ts';
 
 const spent={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],
@@ -32,7 +33,7 @@ export function withSuperagents(state:DashboardView,now:number):DashboardView {
   ];
   const event=(id:string,kind:'needs-owner'|'goal-ended',project:string,minutes:number,reason:string)=>({id,time:at(minutes),kind,project,goal:null,ticket:null,reason});
   const snapshot=windowLog({detectorHeartbeat:at(0),reachCheckedAt:at(0),registrations,
-    schedules:[{name:'daily-health',registration:'superagent',cron:'0 9 * * *',note:'Review Crucible health.',paused:false,nextRun:at(-1_260),lastRun:at(180)}],
+    schedules:[{name:'daily-health',registration:'superagent',cron:'0 9 * * *',note:'Review Crucible health. Record any issues that need attention, or record that there are none. Change nothing.',paused:false,nextRun:at(-1_260),lastRun:at(180)}],
     events:[
       {event:event('p5d1','needs-owner','fixture-toolkit',3,'The Orchestrator asks a planning question.'),status:'claimed' as const,claim:{name:'superagent',since:at(2),until:at(-2)},registrations:['superagent']},
       {event:event('k3f9','needs-owner','fixture-toolkit',31,'A ticket needs an owner decision.'),status:'handled' as const,registrations:['superagent']},
@@ -53,6 +54,13 @@ const words:[string,string][]=[['fixture-toolkit','expense-report'],['rust-workb
   ['the Stage 2 data path','the exchange rates'],['filing lag','publication time'],['effective-dated security identity','currency identity'],
   ['Execution must use a strictly later eligible observation.','A correction counts only from the time it was observed.'],
   ['Copy positions and quantities, cash, fills and USD portfolio value from Zipline’s public outputs.','Read totals only from the published report.'],
+  // Crucible waits for a machine or a service by itself; what the owner has to do stands under Needs you.
+  ["Waiting for the owner's capture of the Registry dataset (run rates-tool capture on the owner's machine)",'Waiting for another run that uses the same test database'],['Owner capture of the Registry dataset','Capture of the rates dataset'],
+  ['Stopped after 3 repair rounds;','Stopped because the repair brought no progress;'],['after 3 repair rounds','after 1 repair round'],
+  ['the median line follows the average line, it uses integer cents throughout, and the golden files cover an even count. Checks are scheduled for the Runner.','the report prints what the ticket asks for, in integer cents, and a test covers it.'],
+  ['Row placed right after Expense spread','The report prints it'],['258.48 = 2843.25 / 11, matches the golden file','Matches the golden file'],['The row appears right after Expense spread','The report prints what the ticket asks for'],['The value is correct to the cent','Amounts are correct to the cent'],['0.00 when there are no transactions','A file without transactions works'],
+  ['The change adds a budgets file and a new report column, which changes the data model','The header needs a count that no module keeps yet, which changes the data model'],['the change adds a budgets file and a new report column, which changes the data model','the header needs a count that no module keeps yet, which changes the data model'],
+  ['One boundary publishes the financial result','Amounts are integer cents'],['No financial-result publication changed.','No amount changed.'],
   ['A restored Assets value','A restored EUR rate'],['unrelated Revenue data','unrelated USD data']];
 
 /** What the agents used on a hand-made goal, one row for each step they worked on, as the ledger would hold it. */
@@ -75,6 +83,29 @@ function usageRows(goal:GoalView,now:number){
   return rows;
 }
 
+function spendOf(rows:Record<string,unknown>[]){
+  const sum=(name:string)=>rows.reduce((total,row)=>total+Number(row[name]),0),inFlight=rows.filter(row=>row.running).length,status=inFlight?'partly unknown' as const:'complete' as const;
+  return {...spent,tokens:sum('tokens'),input:sum('input'),output:sum('output'),cached:sum('cached'),cacheCreation:sum('writes'),usd:sum('usd'),inFlight,usageStatus:status,costStatus:status};
+}
+
+/** The rules, checks and deliveries of the second project, under names of its own. */
+const ratesWords:[RegExp,string][]=[[/LEDGER/g,'RATES'],[/ledger/g,'rates'],[/BILLING/g,'FEED'],[/billing/g,'feed'],[/AUTH/g,'ACCESS'],[/\bauth\b/g,'access'],[/invoices\.ts/g,'reader.ts'],[/#1(\d\d)\b/g,'#2$1'],
+  [/Never overwrite a posted entry\. Corrections are new reversal entries\./g,'Never overwrite a published rate. Corrections are new entries.'],[/Tax is computed once, when the invoice is issued\./g,'A feed is read once for each day.'],
+  [/customer-data endpoint checks the caller owns the account/g,'endpoint checks that the caller may read the rates'],[/Partial refunds for annual plans/g,'Rates for a past date'],[/Invoice PDF endpoint/g,'Rates as CSV endpoint'],
+  [/Manual rates adjustments/g,'Manual rate corrections'],[/Store customer VAT number/g,'Store the source of each rate'],[/reversal entries for chargebacks/g,'corrections by the source'],[/webhook/g,'feed'],[/Refunds add a reversal entry/g,'Corrections add an entry']];
+const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesFixture(now,id)))) as ReturnType<typeof rulesFixture>;
+
+/** The first project's rules, with the one that #41 and #43 were sent back for. */
+const expenseRules=(now:number,id:string)=>expenseWords.reduce((view,[from,to])=>JSON.parse(JSON.stringify(view).replaceAll(from,to)),
+  rulesView({...rulesFacts(now,id),checkLines:{'ARCHITECTURE.md':['check: test/corrections.test.js "a late correction"']},
+    rules:[...rules,{index:3,rule:'**Availability controls every decision.** A correction counts only from the time it was observed. check: test/corrections.test.js "a late correction"'}]}));
+const expenseWords=[['Modules talk through their index file','Amounts are integer cents'],['No deep imports across modules.','They are rounded once, when they are printed.'],
+  ['Every customer-data endpoint checks the caller owns the account','Every report checks that its reader may open the file'],['A session lasts at most 12 hours','A shared report closes after 12 hours'],
+  ['when the invoice is issued','when the expense is entered'],['Partial refunds for annual plans','Refunds in the report'],['Invoice PDF endpoint','Report as PDF'],['Store customer VAT number','Store the VAT number of a shop'],['Back off webhook retries','Read a file again when it is locked']] as const;
+
+/** Which request each of the superagent's events and decisions is about, by the id of the event or the row. */
+const about:Record<string,{goal:string;outcome?:string}>={p5d1:{goal:'q1'},k3f9:{goal:'m1',outcome:'budgets'},h7c2:{goal:'usage-94'},1:{goal:'usage-94'},2:{goal:'b1'},3:{goal:'m1',outcome:'budgets'}};
+
 /** A busy day in two made-up projects: one of everything the dashboard shows, under names a visitor understands. */
 export function demoState(now:number){
   const states=fixtureStates(now),busy=states.busy!,graph=states['split-graph']!;
@@ -82,18 +113,26 @@ export function demoState(now:number){
   for(const goal of busy.running)if(['w1','p1','r2'].includes(goal.id))Object.assign(goal,{project:'rust-workbench',projectName:'rust-workbench'});
   const named=words.reduce((text,[from,to])=>text.replaceAll(from,to),JSON.stringify(
     withSuperagents({...busy,state:'~/crucible',running:[...graph.running,...busy.running],needsYou:[...graph.needsYou,...busy.needsYou]},now)));
-  const view=JSON.parse(named) as DashboardView,goals=[...view.running,...view.needsYou,...view.drafts,...view.history];
+  const view=JSON.parse(named) as DashboardView,{events,log}=view.superagent!,goals=[...view.running,...view.needsYou,...view.drafts,...view.history];
+  // Hand-made tickets started with their first step, and were filed before it.
+  for(const {outcomes} of goals)for(const outcome of outcomes)outcome.dispatchedAt??=outcome.pipeline.find(step=>step.at)?.at;
+  for(const {event} of events)event.goal=about[event.id]!.goal;
+  for(const row of log)Object.assign(row,about[row.id]);
   // A goal can stand in two lists; its use is recorded once.
   const rows=[...new Map(goals.map(goal=>[goal.id,goal])).values()].flatMap(goal=>usageRows(goal,now));
   for(const goal of goals){
-    const own=rows.filter(row=>row.goal===goal.id),sum=(name:string)=>own.reduce((total,row)=>total+Number(row[name]),0),inFlight=own.filter(row=>row.running).length,status=inFlight?'partly unknown' as const:'complete' as const;
-    if(own.length)goal.spend={...spent,tokens:sum('tokens'),input:sum('input'),output:sum('output'),cached:sum('cached'),cacheCreation:sum('writes'),usd:sum('usd'),inFlight,usageStatus:status,costStatus:status};
+    const own=rows.filter(row=>row.goal===goal.id);
+    if(own.length)goal.spend=spendOf(own);
+    for(const outcome of goal.outcomes){
+      const work=own.filter(row=>row.ticket===outcome.key),rounds=[...new Set(work.map(row=>Number(row.round)))].filter(Boolean);
+      if(work.length)outcome.spend={spend:spendOf(work),repairs:rounds.map(round=>({round,spend:spendOf(work.filter(row=>row.round===round))}))};
+    }
     if(goal.active)goal.workers=Object.entries(teams[goal.project]!).filter(([role])=>role!=='triage').map(([role,[cli,model]])=>({role,cli,model,reasoning:'medium'})) as NonNullable<GoalView['workers']>;
   }
   const projectDetails=Object.fromEntries(view.projects.map(({id})=>[id,{setup:{repo:'~/work/'+id,target:'main',
     tracker:id==='rates-service'?{type:'azure-devops',organization:'example',project:id}:{type:'github',repo:'example/'+id},
     roles:Object.entries(teams[id]!).filter(([role])=>role!=='triage').map(([role,[backend,model]])=>({role,backend,model,effort:'medium'})),
     checks:[{name:'lint',stage:'fast',executable:'npm'},{name:'test',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,triage:{narrowingRounds:2},
-    budgets:{},caseListRequired:false},readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:rulesFixture(now,id)}]));
+    budgets:{},caseListRequired:false},readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:id==='rates-service'?ratesRules(now,id):expenseRules(now,id)}]));
   return {view,projectDetails,rows,teams};
 }

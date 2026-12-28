@@ -6,6 +6,7 @@ import type {Context} from '@temporalio/activity';
 import {GitDelivery,type Workspace} from '../project/git.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {publishInvocationArtifact,readInvocationInput} from '../contracts/invocation-input.ts';
+import type {RecordedArchitecture} from '../checks/architecture.ts';
 import {suppliedAssignment} from '../checks/invariant-verdict.ts';
 import {discardRemoteWriterRun,intakeRemoteWriter,prepareRemoteWriterRun,pushRemoteWriterRun,remoteWriterFallbackFile,type RemoteWriterRequest,
   remoteWriterChecks,remoteWriterPatchFile,remoteWriterRunnerLabel,type RemoteWriterRun,type RemoteWriterRunner} from '../agents/remote-writer.ts';
@@ -23,6 +24,8 @@ type Receipt = {exitCode:number;failure?:string;failureCode?:string;candidate?:s
 type RemoteWriterHeartbeat = {requestId:string;sessionId?:string};
 
 const artifact=(spec:Invocation,file:string)=>join(spec.directory,'remote-writer-'+file+'.json');
+/** Whether the result in this directory came from a hosted Developer. A turn that fell back to this machine has none. */
+export const hostedResult=(directory:string)=>existsSync(join(directory,'remote-writer-result.json'));
 const cancelled=(spec:Invocation)=>existsSync(artifact(spec,'cancelled'));
 // Requests are keyed by ticket and attempt. Keep the attempt stable across Activity retries.
 const attempt=(spec:Invocation)=>parseInt(createHash('sha256').update(spec.id).digest('hex').slice(0,13),16)+1;
@@ -186,6 +189,9 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
       assertActive();
       const task=suppliedAssignment(readInvocationInput(spec));
       const notes=[task?.context,task?.acceptance,task?.feedback].flat().filter((value):value is string=>typeof value==='string'&&!!value.trim());
+      const architecture=task?.architecture as RecordedArchitecture|undefined;
+      const invariants=[...(architecture?.invariants??[]).map(({rule,scope})=>'- '+rule+(scope?` (applies to ${scope.join(', ')})`:'')),
+        ...Object.entries(architecture?.titles??{}).map(([file,titles])=>`${file} has the full text of these, which bind only part of the code:\n`+titles.map(title=>'- '+title).join('\n'))];
       const start={
         claude:`Work on ${run.branch} with its installed guard. Commit your source changes and return them with git push origin refs/heads/${run.branch}.`,
         copilot:`Your branch starts from ${run.branch}, whose first commit installs Crucible's guard hook. Commit your source changes to your pull request branch. Do not change .github/ or .crucible-run/.`,
@@ -199,6 +205,7 @@ export async function executeRemoteWriter(state:string,spec:Writer,context:Conte
         'Follow the repository instructions. Report the checks you ran and their results. The local Runner will perform delivery checks and independent review.',
         typeof task?.outcome==='string'?task.outcome:spec.agent?.task||scope.ticket,
         ...(notes.length?[notes.map(note=>'- '+note).join('\n')]:[]),
+        ...(invariants.length?['These recorded invariants bind the change. Of one that comes as a title only, read the full text when it concerns what you change.\n'+invariants.join('\n')]:[]),
         ...(checks.length?['Run these required checks in the checkout, each as a command of its own: the guard refuses a check with a pipe or a redirection.\n'+checks.join('\n')]:[]),
       ].join('\n\n');
       submitting=true;

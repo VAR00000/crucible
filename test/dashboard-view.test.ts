@@ -5,12 +5,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,goalGraph,graphLayout,isLong,linkCurves,liveRows,phaseOf,projectBlocks,projectGraph,projectTickets,queueRow,richText,since,splitProgress,staleness,stepDuration,summary,ticketFindings,ticketStage,workerOutput} from '../tools/dashboard/view.js';
+import {PILL,lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,goalGraph,graphLayout,isLong,linkCurves,liveRows,phaseOf,projectBlocks,projectGraph,projectTickets,queueRow,richText,since,splitProgress,staleness,stepDuration,summary,ticketFindings,ticketStage,workerOutput} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard/dashboard-model.ts';
 import type {SuperagentAction} from '../src/superagent/superagent-queue.ts';
 import {commandAuthority} from '../src/superagent/superagent-authority.ts';
 import {prepareUsage} from '../src/dashboard/dashboard-usage.ts';
-import {decisionStory,eventStory,listenerStory} from '../tools/dashboard/superagent-view.js';
+import {decisionStory,eventStory,listenerStory,scheduleTime} from '../tools/dashboard/superagent-view.js';
 import {deliveredDetailFacts,fixtureStates} from './dashboard-fixtures.ts';
 import {outcome as outcomeFacts} from './dashboard-facts.ts';
 import {dayName,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerCases,primaryOwnerCase,pipelineLanes,queueGroups,spendShort,ticketStatusItem} from '../tools/dashboard/view.js';
@@ -1190,6 +1190,21 @@ test('a multi-ticket goal\'s work-in-progress row carries the goal\'s title, wit
   assert.match(row!.currentStep??'',/^#101 /);
 });
 
+test('a status pill holds one short stage; the stages of several tickets, or a long one, stand under the title',()=>{
+  const snapshot = structuredClone(fixtureStates(now).busy!), goal = snapshot.running.find(item=>item.id==='m1')!;
+  const row = () => nowBoard(snapshot,projectBlocks(snapshot,now),new Map(),now).find(section=>section.id==='running')!.rows.find(item=>item.id==='m1')!;
+  const seen = () => {const {pill,stages} = row();return {pill,stages};};
+  assert.deepEqual(seen(),{pill:'Running',stages:['#21 Check 2 of 3 running']});
+  const long = "Waiting for the owner's capture of the Registry dataset (run rates-tool capture on the owner's machine)";
+  goal.outcomes[2] = {...goal.outcomes[1]!,key:'report',ticket:goal.outcomes[2]!.ticket!,state:'waiting',phase:'external-wait',step:long};
+  const several = seen();
+  assert.equal(several.pill,row().chip.label);
+  assert.deepEqual([...several.stages!].sort(),['#21 Check 2 of 3 running','#22 '+long]);
+  goal.outcomes.splice(1,1);
+  assert.deepEqual(seen(),{pill:'Waiting',stages:['#22 '+long]});
+  for (const {pill} of nowBoard(snapshot,projectBlocks(snapshot,now),new Map(),now).flatMap(section=>section.rows)) assert.ok((pill??'').length<=PILL,pill);
+});
+
 test('a settled plan waiting on another goal to land shows under Up next with the goal it waits for',()=>{
   const view = structuredClone(fixtureStates(now)['phone-run']!);
   const base = view.running.find(item=>item.id==='phone-run')!;
@@ -1431,13 +1446,42 @@ test('every command that changes something has its own words among the recent de
     ['Turned Council on','Turned Council off','Invited guests to a Council','Moved a Council discussion on','Ended a Council']);
 });
 
+test('a schedule runs at a time in words on the reader\u2019s clock, also when that is another day there (#1321)',()=>{
+  const zone = process.env.TZ, say = (at:string,...rest:Parameters<typeof scheduleTime>) => {process.env.TZ=at;return scheduleTime(...rest);};
+  try {
+    assert.equal(say('Europe/Madrid','0 9 * * *','2026-12-29T09:00:00Z'),'Every day at 10:00');
+    assert.equal(say('Europe/Madrid','0 9 * * *','2026-07-29T09:00:00Z'),'Every day at 11:00','summer time');
+    assert.equal(say('UTC','30 7 * * 1-5','2026-12-29T07:30:00Z'),'Every weekday at 07:30');
+    assert.equal(say('Europe/Madrid','30 23 * * 1,7','2026-12-28T23:30:00Z'),'Every Monday and Tuesday at 00:30');
+    assert.equal(say('America/New_York','0 2 * * 0','2027-01-03T02:00:00Z'),'Every Saturday at 21:00');
+    assert.equal(say('UTC','*/15 * * * *','2026-12-28T07:15:00Z'),'Every 15 minutes');
+    assert.equal(say('UTC','*/45 * * * *'),'On the cron line */45 * * * * (UTC)','it runs at :00 and :45');
+    assert.equal(say('UTC','0 9 1 * *','2027-01-01T09:00:00Z'),'On the cron line 0 9 1 * * (UTC)');
+  } finally {if (zone===undefined) delete process.env.TZ;else process.env.TZ=zone;}
+});
+
+test('a goal at work names on Now which of its tickets needs you, as its own page does (#1321)',()=>{
+  const snapshot = fixtureStates()['split-graph']!;
+  const asking = (view:typeof snapshot) => {
+    const row = nowBoard(view,projectBlocks(view)).find(({id})=>id==='running')!.rows.find(item=>item.goal?.id==='g7')!;
+    return (row as {stages?:string[]}).stages?.filter(line=>/needs you/.test(line));
+  };
+  assert.deepEqual(asking(snapshot),['#43 needs you']);
+  const answered = structuredClone(snapshot);
+  for (const goal of [...answered.running,...answered.needsYou]) for (const need of goal.needs??[]) need.answered = true;
+  assert.deepEqual(asking(answered),[],'an answer is on its way');
+});
+
 test('a listener says only what it hears and how it stands (#1234)',()=>{
+  const what=(entry:object)=>listenerStory({name:'ear',method:'superagent',superagent:{tool:'codex'},reach:{state:'listening'},...entry} as unknown as Parameters<typeof listenerStory>[0])[0]![1];
+  assert.equal(what({events:['needs-owner','stalled','banner','goal-ended']}),'Passes questions, warnings and finished work from Crucible to your superagent ear (Codex).');
+  assert.equal(what({events:['banner','scheduled'],project:'shop'}),'Passes reminders from Crucible to your superagent ear (Codex).');
   const say=(entry:object)=>Object.fromEntries(listenerStory({name:'ear',events:['needs-owner','stalled','banner','idle'],method:'superagent',paused:false,...entry} as unknown as Parameters<typeof listenerStory>[0]));
-  assert.match(say({reach:{state:'listening'}})['Listens to']!,/^All projects\. It hears when a ticket needs a decision or stands still, Crucible has a warning and Crucible has no work left\.$/);
+  assert.match(say({reach:{state:'listening'}})['Listens to']!,/^All projects\. It gets a message when a ticket needs a decision or stands still, or when Crucible has a warning, or when Crucible has no work left\.$/);
   // A warning belongs to no project, so a listener for one project never gets it.
-  assert.equal(say({project:'shop',reach:{state:'listening'}})['Listens to'],'Everything in shop. It hears when a ticket needs a decision or stands still.');
+  assert.equal(say({project:'shop',reach:{state:'listening'}})['Listens to'],'Everything in shop. It gets a message when a ticket needs a decision or stands still.');
   assert.equal(say({method:'command',reach:{state:'registered'}}).Now,'Crucible runs it as soon as something happens.');
-  assert.match(say({method:'webhook',reach:{state:'registered'}}).Now!,/hears nothing/);
+  assert.match(say({method:'webhook',reach:{state:'registered'}}).Now!,/gets no messages/);
   assert.match(say({reach:{state:'chat-unreachable',reachable:true}}).Now!,/still arrive another way/);
 });
 

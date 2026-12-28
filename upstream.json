@@ -9,12 +9,12 @@
     }
   },
   "temporalCli": {
-    "version": "1.10.0",
+    "version": "1.11.0",
     "sha256": {
-      "temporal_cli_1.10.0_windows_amd64.zip": "b95695d08a564621b02322592bbb525a924f76cc892084fc3dd7d2e90f42b8bd",
-      "temporal_cli_1.10.0_windows_arm64.zip": "708572645c2f2985e7cff268405f8b2b37faefc39a84a05c53d95f2e015e1cec",
-      "temporal_cli_1.10.0_linux_amd64.tar.gz": "521f461f3d108902763bb71e85cd0fd382dc9357b59604ae03da6ae734d16890",
-      "temporal_cli_1.10.0_linux_arm64.tar.gz": "6e526d2f089bf5acead2129f1f63e303b848410d5d9d86b9255359dcea6eaaa8"
+      "temporal_cli_1.11.0_windows_amd64.zip": "73d53064380794bf3e411bc5e378be64988314114c0c09bcf4bdd637bf57e8cb",
+      "temporal_cli_1.11.0_windows_arm64.zip": "2ce4f9975776016adc2dc7a7b3ccfa6b70cfb7d532ede3315f36329639eb6f27",
+      "temporal_cli_1.11.0_linux_amd64.tar.gz": "aa4f18975ef08c367052549568e06f94038a6c3755c4581fa1556f5eb62fa24f",
+      "temporal_cli_1.11.0_linux_arm64.tar.gz": "5d95ec183531597b140f330c6b0ad8be711936fec8e83cc0b4334f4a454f7bd3"
     }
   },
   "codebaseMemory": {
