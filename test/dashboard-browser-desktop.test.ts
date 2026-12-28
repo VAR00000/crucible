@@ -397,6 +397,24 @@ test('text selected on Needs you or a project page stays selected when a minute 
   } finally {await page.close();}
 });
 
+test('a search or an order on History stays there: Drafts has its own (#1321)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:1440,height:900,path:'/#drafts'});
+  try {
+    const rows = page.locator('.desk-table-wrap [data-desk-row]'), search = page.getByRole('searchbox',{name:/^Search (tickets|drafts)$/}), order = page.getByLabel('Sort tickets');
+    await rows.first().waitFor();
+    const drafts = await rows.count(), usual = await order.inputValue();
+    await tab(page,'History');
+    await search.fill('nothing has this name');
+    await order.selectOption('ticket:false',{force:true});
+    await tab(page,'Drafts');
+    assert.deepEqual([await rows.count(),await search.inputValue(),await order.inputValue()],[drafts,'',usual]);
+    await search.fill('neither');
+    await tab(page,'History');
+    assert.deepEqual([await search.inputValue(),await order.inputValue()],['nothing has this name','ticket:false']);
+  } finally {await page.close();}
+});
+
 test('a second tab keeps the column widths the first one stored',async t=>{
   if (skip()) return t.skip(skip() as string);
   use('busy');
@@ -404,8 +422,7 @@ test('a second tab keeps the column widths the first one stored',async t=>{
   try {
     const first = await context.newPage(), second = await context.newPage();
     await signIn(first);
-    await second.goto(base+'/#drafts');
-    await first.goto(base+'/#history');
+    for (const page of [first,second]) await page.goto(base+'/#history');
     for (const page of [first,second]) await page.locator('.desk-resize').first().waitFor();
     const stored = () => first.evaluate(()=>JSON.parse(localStorage.getItem('crucible-dashboard-grid')!));
     await first.locator('.desk-resize').first().press('ArrowRight');
@@ -765,7 +782,7 @@ for (const width of [390,1440]) test(`Temporal down stops every claim of work, a
   const page = await open('running',{width,mobile:width===390,snapshot:down});
   try {
     const card = page.locator('#now-needs .stop-card'), row = page.locator('#now-running [data-desk-row]').first();
-    const stage = row.locator(width===390?'.now-step-chip':'.desk-cell-status'), empty = page.locator('#now-needs .now-empty');
+    const stage = row.locator('.desk-cell-status'), empty = page.locator('#now-needs .now-empty');
     const usual = [await stage.innerText(),await empty.innerText()];
     assert.equal(usual[1],'Nothing needs your attention.');
     assert.equal(await card.count(),0,'a short restart raises no alarm');
@@ -813,7 +830,7 @@ for (const width of [390,1440]) test(`Temporal down stops every claim of work, a
     await shot(page,'temporal-down-ticket-'+width);
     await pill.click();
     await page.waitForFunction(()=>document.activeElement?.className==='stop-card'&&(document.getElementById('sheet') as HTMLElement).hidden);
-    assert.match(await stage.innerText(),/^Last known: /);
+    assert.match(await row.locator('.desk-row-stages').innerText(),/^Last known: /);
     assert.ok(await row.locator('.desk-chip.waiting').isVisible());
     assert.equal(await row.locator('.desk-cell-role').textContent(),'Nobody: work stands still');
     assert.equal(await empty.isVisible(),false);

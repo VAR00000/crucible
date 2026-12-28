@@ -97,7 +97,7 @@ When triage cannot settle a ticket, **Needs you** shows the question and the ava
 
 ## The engineering method
 
-Crucible applies a fixed method at intake, development and review, built from Matt Pocock's engineering skills. The Orchestrator chooses a route that fits the request and writes observable acceptance criteria. The Developer implements against those criteria and the project's recorded decisions. The Verifier reviews the exact candidate independently, and the runtime gates delivery on the verdict and the project's checks. [Pinned upstream skills](https://github.com/mattpocock/skills/tree/6634aff3416b6cd9cc6ac825ab68349096ff35eb)
+Crucible applies a fixed method at intake, development and review, built from Matt Pocock's engineering skills. The Orchestrator chooses a route that fits the request and writes observable acceptance criteria. The Developer implements against those criteria and the project's recorded decisions. The Verifier reviews the exact candidate independently, and the runtime gates delivery on the verdict and the project's checks. [Pinned upstream skills](https://github.com/mattpocock/skills/tree/a4351dd7ce7ab86cc94a183efb05abaccbae2470)
 
 ### Intake routes
 

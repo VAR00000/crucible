@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { handInStep } from '../src/checks/invariant-verdict.ts';
 import { ticketStatus, type StepEvent } from '../src/work/ticket-status.ts';
 
 // The ticket workflow serves this status in its workflowReports query (#972); the portal shows its step words.
@@ -37,6 +38,7 @@ test('a Developer that takes over from an interrupted run repairs only what was 
   const again = event('Working', { directory: '/a/developer-resume-1-0b2d' }), twice = event('Working', { directory: '/a/developer-resume-1-0b2d-resume-2-77aa' });
   assert.equal(step(event('Working'), again), 'Developer goes on');
   assert.equal(step(event('Working'), again, twice), 'Developer goes on');
+  assert.equal(step(event('Working'), event('Working', { directory: '/a/developer-invariants-1a2b3c4d', detail: handInStep(2) })), 'Developer compares its change with 2 more invariants');
   // Interrupted too often, it holds for the owner. The answer runs it again, and still nothing was rejected.
   assert.equal(step(event('Working'), event('NeedsOwner'), again), 'Developer goes on');
   // Go on after a missing folder or program has a name of its own, and an answer starts from the first name again (portal fault 317).

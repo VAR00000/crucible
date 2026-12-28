@@ -237,10 +237,27 @@ test('a phone shows until when a provider limit lasts',async t=>{
   if(skip())return t.skip(skip() as string);
   const page=await open('busy',{width:390,height:844});
   try{
-    const chip=page.locator('#now-running .now-step-chip',{hasText:'Waiting for provider limit'}).first();
+    const chip=page.locator('#now-running .desk-row-stages',{hasText:'Waiting for provider limit'}).first();
     assert.match(await chip.innerText(),/resumes ~\d\d:\d\d$/);
     assert.equal(await chip.evaluate(node=>node.scrollWidth<=node.clientWidth&&node.scrollHeight<=node.clientHeight+1),true,'nothing of it is cut off');
     assert.equal(await overflow(page),0);
     await shot(page,'provider-limit-390');
   }finally{await page.close();}
+});
+
+test('opened from Needs you, a ticket shows its question, whichever tab was open before (#1319)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('blocked',{width:390,mobile:true});
+  try {
+    await tab(page,'Needs you');
+    const item = await openNeed(page), order = () => page.evaluate(()=>!!(document.querySelector('.desk-ticket-owner')!.compareDocumentPosition(document.getElementById('desk-ticket-panel')!)&Node.DOCUMENT_POSITION_FOLLOWING));
+    await item.waitFor();
+    assert.equal(await order(),true,'the question comes first');
+    await page.locator('#desk-tab-evidence').click();
+    assert.equal(await order(),false,'a tab shows its own content first');
+    await page.locator('#sheet-close').click();
+    await openNeed(page);
+    assert.equal(await page.locator('#desk-tab-pipeline').getAttribute('aria-selected'),'true');
+    assert.equal(await order(),true);
+  } finally {await page.close();}
 });

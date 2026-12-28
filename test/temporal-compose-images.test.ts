@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const service:string='../deploy/temporal/compose-service.mjs';
+const history:string='../scripts/previous-compose.mjs';
+const {previousCompose}=await import(history) as {previousCompose:(root:string,images:string[])=>string|undefined};
 const {compatibleImage}=await import(service) as {compatibleImage:(service:string,recorded:string|undefined,configured:string)=>boolean};
 
 test('a retained Temporal volume accepts moving tags but not a PostgreSQL major change',()=>{
@@ -61,8 +63,10 @@ test('a Temporal update refuses to downgrade a newer running server or PostgreSQ
  const newerServer=await updateAgainst(t,{temporal:{image:'temporalio/server:1.34.0',labels:{'org.opencontainers.image.version':'1.15.12'}},postgres:{image:'postgres:16.11-alpine'}});
  assert.match(String(newerServer.result?.message),/running temporal 1\.34\.0 is newer than the pinned 1\.33\.0; refusing to downgrade/);
  assert.match(String(newerServer.result?.message),/Update Crucible to a release that pins 1\.34\.0 or newer/);assert.equal(newerServer.upRan,false);
- const inheritedOnly=await updateAgainst(t,{temporal:{image:'temporalio/server:1.29.0',labels:{'org.opencontainers.image.version':'1.15.12'}},postgres:{image:'postgres:16.11-alpine'}});
+ const inheritedOnly=await updateAgainst(t,{temporal:{image:'temporalio/server:1.32.0',labels:{'org.opencontainers.image.version':'1.15.12'}},postgres:{image:'postgres:16.11-alpine'}});
  assert.equal(inheritedOnly.result,undefined);assert.equal(inheritedOnly.upRan,true);
+ const skipping=await updateAgainst(t,{temporal:{image:'temporalio/server:1.31.7'},postgres:{image:'postgres:16.11-alpine'}});
+ assert.match(String(skipping.result?.message),/1\.31\.7 cannot move straight to 1\.33\.0/);assert.equal(skipping.upRan,false);
  const labelWins=await updateAgainst(t,{temporal:{image:'temporalio/server:latest',labels:{'com.temporal.server.version':'1.35.1'}},postgres:{image:'postgres:16.11-alpine'}});
  assert.match(String(labelWins.result?.message),/1\.35\.1 is newer/);
  const newerMinor=await updateAgainst(t,{temporal:{image:'temporalio/server:1.33.0'},postgres:{image:'postgres:16.17-alpine'}});
@@ -76,7 +80,7 @@ function updateInstallation(t:import('node:test').TestContext,mode:'bundled'|'ex
  const root=mkdtempSync(join(tmpdir(),'hf-installed-update-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const repository=fileURLToPath(new URL('..',import.meta.url)),checkout=join(root,'checkout'),state=join(root,'state'),home=join(root,'home');
  for(const directory of [join(checkout,'scripts'),join(checkout,'.factory'),join(state,'temporal'),home])mkdirSync(directory,{recursive:true});
- cpSync(join(repository,'scripts','update.mjs'),join(checkout,'scripts','update.mjs'));
+ for(const name of ['update.mjs','previous-compose.mjs'])cpSync(join(repository,'scripts',name),join(checkout,'scripts',name));
  cpSync(join(repository,'deploy'),join(checkout,'deploy'),{recursive:true});
  symlinkSync(join(repository,'src'),join(checkout,'src'),'junction');
  const Q3=mode==='bundled'?{mode,address:'127.0.0.1:7433',namespace:'default',port:7433,uiPort:8433}:{mode,address:'temporal.example:7233',namespace:'default'};
@@ -132,4 +136,17 @@ test('npm run update touches no container when the password file was changed (#1
  assert.equal(run.status,1,run.stdout+run.stderr);
  assert.match(run.stderr,/postgres-password/);
  assert.deepEqual(docked,[]);
+});
+
+test('a failed update goes back to the compose file that started the running images, also when only one of them changed',t=>{
+ const root=mkdtempSync(join(tmpdir(),'hf-compose-history-')),file=join(root,'deploy','temporal','compose.yaml');t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const git=(...args:string[])=>assert.equal(spawnSync('git',['-c','user.name=t','-c','user.email=t@example.invalid','-c','core.autocrlf=false',...args],{cwd:root}).status,0,args.join(' '));
+ mkdirSync(join(root,'deploy','temporal'),{recursive:true});git('init','--quiet');
+ const release=(postgres:string,setting:string)=>{
+  const text=`server: temporalio/server:1.33.0\npostgres: ${postgres}\nsetting: ${setting}\n`;
+  writeFileSync(file,text);git('add','--all');git('commit','--quiet','--message',setting);return text;
+ };
+ release('postgres:16.16','older');const running=release('postgres:16.16','works');release('postgres:16.17','broken');
+ assert.equal(previousCompose(root,['temporalio/server:1.33.0','postgres:16.16']),running);
+ assert.equal(previousCompose(root,['temporalio/server:1.32.0','postgres:16.16']),undefined);
 });

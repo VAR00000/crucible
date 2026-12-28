@@ -307,7 +307,7 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
       writeStub(join(root, 'src', file), 'export * from ' + JSON.stringify(new URL('../src/' + file, import.meta.url).href) + ';');
     mkdirSync(join(root, 'deploy', 'temporal'), {recursive: true});
     writeFileSync(join(root, 'deploy', 'temporal', 'compose-service.mjs'),
-      "export function localTemporalDeployment() { throw Error('Unexpected Temporal deployment'); } export {localTemporalDeployment as restartRetainedTemporalDeployment};");
+      "export function localTemporalDeployment() { throw Error('Unexpected Temporal deployment'); } export const updateUnfinished = () => false; export {localTemporalDeployment as restartRetainedTemporalDeployment};");
     writeFileSync(join(root, dirname(worker), 'worker-readiness.ts'), [
       "import {existsSync, readFileSync} from 'node:fs';",
       "import {join} from 'node:path';",

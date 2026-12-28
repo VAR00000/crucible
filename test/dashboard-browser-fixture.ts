@@ -70,7 +70,7 @@ export async function open(state:keyof typeof states,options:{width?:number;heig
   const page = await browser!.newPage({viewport:{width,height:options.height??900},colorScheme:options.dark?'dark':'light',
     ...(engine==='webkit'?{serviceWorkers:'block' as const}:{}), // WebKit's service worker answers past page.route
     deviceScaleFactor:options.deviceScaleFactor,...(options.mobile?{isMobile:true,hasTouch:true}:{})});
-  page.setDefaultTimeout(8_000);
+  page.setDefaultTimeout(engine==='webkit'?20_000:8_000); // its first page is slow on a busy runner (#1316)
   const trackerQueue=options.trackerQueue;
   if(trackerQueue)await page.route('**/api/project-tracker?*',async route=>{
     const project=new URL(route.request().url()).searchParams.get('project')!;

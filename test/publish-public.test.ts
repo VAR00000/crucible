@@ -262,7 +262,7 @@ test('a staged pin file adds its Tested with section to the release request note
   const result = f.publish(f.revision, '--channel', 'canary', '--override-smoke', 'No smoke machine');
   assert.equal(result.status, 0, result.stderr);
   const body = JSON.parse(git(f.bare, 'show', 'release-request/'+tag+'-canary.20261231:RELEASE-REQUEST.json'));
-  assert.match(body.notes, /\n\n## Tested with\n\nPinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.10\.0; Herdr Core 0\.1\.23\./);
+  assert.match(body.notes, /\n\n## Tested with\n\nPinned: Temporal server 1\.33\.0, admin-tools 1\.33\.0, UI 2\.61\.0, PostgreSQL 16\.16-alpine; Codebase Memory 0\.13\.0; Temporal CLI 1\.11\.0; Herdr Core 0\.1\.23\./);
 });
 
 test('a pending release request for another staged commit is never replaced', t => {

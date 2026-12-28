@@ -29,7 +29,7 @@ import {readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
 import {performAction} from '../src/dashboard/dashboard-actions.ts';
 import {rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
 import {rulesView} from '../src/dashboard/dashboard-rules.ts';
-import {packageScript,readProjectRules,readProjectRulesSettled,rulesGitCalls,ruleChecks} from '../src/dashboard/dashboard-rules-data.ts';
+import {checkNotes,packageScript,readProjectRules,readProjectRulesSettled,rulesGitCalls,ruleChecks} from '../src/dashboard/dashboard-rules-data.ts';
 import {terminalEvents} from '../src/work/temporal-workflow-reports.ts';
 import {projectStats} from '../tools/dashboard/project-view.js';
 import {checkResults,dashboardTickets,liveRows,nowBoard,ownerCases,pipelineLanes,projectBlocks,projectGraph,statusHint,ticketFindings,trackerLinks} from '../tools/dashboard/view.js';
@@ -1994,7 +1994,7 @@ test('the Rules data reads rules, scope typos, areas, history and package script
   writeFileSync(join(repo,'ARCHITECTURE.md'),'# Architecture\n\n## Invariants\n\n1. **One way in.** Modules talk through their index file.\n');
   writeFileSync(join(repo,'docs','invariants','ledger.md'),'# Ledger\n\nMoney records stay correct.\n\n## LEDGER-001\n\nNever overwrite a posted entry.\nscope: src/ledger/\n');
   git('add','.');git('commit','-q','-m','Record the ledger rules');
-  writeFileSync(join(repo,'docs','invariants','ledger.md'),'# Ledger\n\nMoney records stay correct.\n\n## LEDGER-001\n\nNever overwrite a posted entry; reverse it.\nscope: src/ledger/\n\n## LEDGER-002\n\nRecord the author.\nscope: src/legder/\n');
+  writeFileSync(join(repo,'docs','invariants','ledger.md'),'# Ledger\n\nMoney records stay correct.\n\n## LEDGER-001\n\nNever overwrite a posted entry; reverse it.\ncheck: append test (fast)\nscope: src/ledger/\n\n## LEDGER-002\n\nRecord the author.\nscope: src/legder/\n');
   git('commit','-q','-am','Reversals for chargebacks');
   const project={id:'billing',repo,target:'main',ciChecks:[],
     checks:[{name:'lint',kind:'test' as const,executable:'npm.cmd',args:['run','lint']},{name:'LEDGER-001 test',kind:'test' as const,executable:'npx',args:['vitest','run']},
@@ -2013,7 +2013,7 @@ test('the Rules data reads rules, scope typos, areas, history and package script
     ['Project-wide','Numbered invariants in ARCHITECTURE.md; each applies to every change unless it names a scope.',['1']]]);
   const rules=view.areas.flatMap(area=>area.rules);
   assert.deepEqual(rules.map(rule=>[rule.id,!!rule.scopeTypo,rule.enforcement]),[['LEDGER-001',false,'pending'],['LEDGER-002',true,'verifier'],['1',false,'pending']]);
-  assert.equal(rules[0]!.text,'Never overwrite a posted entry; reverse it.');
+  assert.deepEqual([rules[0]!.text,rules[0]!.notes],['Never overwrite a posted entry; reverse it.',['append test (fast)']]);
   assert.deepEqual(view.changes.map(change=>[change.rule,change.what,change.why]),[
     ['LEDGER-002','Added.','Reversals for chargebacks'],['LEDGER-001','Edited.','Reversals for chargebacks'],
     ['1','Added.','Record the ledger rules'],['LEDGER-001','Added.','Record the ledger rules']]);
@@ -2543,4 +2543,76 @@ test('39 a stacked goal that rewrote the first goal\'s lines confirms both goals
   await commit('shared.txt','one\ntwo\nthree changed by goal B\n');
   views=await read();
   assert.deepEqual(views.map(item=>item.step),['Delivery not confirmed','Delivery not confirmed']);
+});
+
+test('invariant evidence retains every binding and attributes a second check failure exactly once (#1326)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z'));
+  facts.checks=[{name:'LEDGER-001 lint',kind:'check',tier:'fast',tool:'lint ledger'},...facts.checks,
+    {name:'other',kind:'check',tier:'fast',tool:'test LEDGER-002.test.ts'}];
+  facts.contract=[{id:'LEDGER-001',tag:'append',status:'missing'},{id:'OLD-001',tag:'old',status:'pending'}];
+  const view=rulesView(facts),rows=view.areas.flatMap(area=>area.rules);
+  const ledger=rows.find(row=>row.id==='LEDGER-001')!;
+  assert.equal(ledger.sentBack,1);
+  assert.equal(view.health.caughtBy.checks,1);
+  assert.equal(view.deliveries[0]!.rules.find(row=>row.id===ledger.id)?.mark,'sent-back');
+  assert.deepEqual(ledger.bindings.map(item=>[item.name,item.lastRun?.result,item.tag]),[
+    ['LEDGER-001 lint',undefined,undefined],['LEDGER-001 append test','passed',undefined],['Tests tagged append',undefined,'append']]);
+  assert.equal(ledger.enforcement,'pending');
+  assert.deepEqual(rows.find(row=>row.id==='LEDGER-002')!.bindings,[]);
+  assert.ok(view.warnings.some(w=>w.includes('OLD-001')));
+});
+
+test('invariant results never borrow another CI job or an earlier pass (#1326)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z'));
+  facts.checks=[...facts.checks,{name:'LEDGER-002 remote',kind:'hosted CI',tier:'full',tool:'azure-pipelines'},
+    {name:'Rule 77 deleted',kind:'check',tier:'fast',tool:'lint'}];
+  const pipeline=facts.view.history![0]!.outcomes[0]!.pipeline!;
+  pipeline.push({name:'CI · LEDGER-002 remote',state:'failed',at:new Date(facts.now).toISOString()},
+    {name:'Checks',state:'failed',at:new Date(facts.now).toISOString(),checkRuns:[
+      {name:'LEDGER-001 append test',result:'failed',phase:'candidate'}]});
+  const result=rulesView(facts);
+  assert.ok(result.warnings.some(w=>w.includes('Rule 77 deleted')));
+  const ledger=result.areas.find(area=>area.name==='Ledger')!;
+  assert.equal(ledger.rules[0]!.enforcement,'pending');
+  assert.equal(ledger.rules[0]!.bindings[0]!.lastRun?.result,'failed');
+  assert.equal(ledger.rules[1]!.bindings[0]!.lastRun?.result,'failed');
+  assert.equal(result.deliveries[0]!.checks.find(check=>check.name==='LEDGER-002 remote')?.result,'failed');
+  assert.equal(result.health.checks.find(check=>check.name==='LEDGER-002 remote')?.runs,1);
+  assert.equal(result.health.worth.some(row=>row.id==='LEDGER-002'),true);
+});
+
+test('a linked check fails only by a delivery: work still open and flaky failures say nothing, and the ticket is named (#1326)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z')),at=new Date(facts.now).toISOString();
+  const ledger=()=>rulesView(facts).areas.flatMap(area=>area.rules).find(row=>row.id==='LEDGER-001')!;
+  const failed={name:'Checks',state:'failed' as const,at,end:at,checkRuns:[{name:'LEDGER-001 append test',phase:'candidate' as const,result:'failed' as const}]};
+  const newest=facts.view.history![0]!,open=structuredClone(newest);
+  open.id='open';open.state='running';
+  Object.assign(open.outcomes[0]!,{state:'running',deliveredAt:undefined,pipeline:[failed]});
+  facts.view.running=[open];
+  assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun?.result,ledger().bindings[0]!.lastRun?.on],['check','passed','#151']);
+  newest.outcomes[0]!.pipeline!.push(failed);
+  assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun?.result],['pending','failed']);
+  newest.outcomes[0]!.checkTime!.flaky.push('LEDGER-001 append test');
+  assert.equal(ledger().bindings[0]!.lastRun?.result,'passed');
+});
+
+test('a check: note is found on its own line, in a list and behind a sentence, and prose is none',()=>{
+  assert.deepEqual(checkNotes('check: test/a.test.ts "one"\r\n- check: npm run lint\n1. **No cycles.** Modules form a tree. check: dependency lint (fast) review: none\n**Short.** check: b\nBefore the check: read it.\ncheck:\n'),
+    ['check: test/a.test.ts "one"','check: npm run lint','check: dependency lint (fast)','check: b']);
+});
+
+test('a check: line leaves the text of its invariant and makes no link, wherever it stands (#1326)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z'));
+  // As the reader hands them on: every line of an invariant joined into one.
+  const written:Record<string,string[]>={
+    'LEDGER-001':['Amounts are cents','check: money test (fast)','Except for imports, which keep fractions.'],
+    'LEDGER-002':['check: npm run lint','check: npm run lint:all','review: none (check-backed)'],
+    'AUTH-003':['Before the check: read the session.'],
+  };
+  facts.rules=facts.rules.map(rule=>rule.id&&written[rule.id]?{...rule,rule:`**${rule.id}** ${written[rule.id]!.join(' ')}`}:rule);
+  facts.checkLines={'docs/invariants/ledger.md':Object.values(written).flat().filter(line=>line.startsWith('check:'))};
+  const row=(id:string)=>rulesView(facts).areas.flatMap(area=>area.rules).find(item=>item.id===id)!;
+  assert.deepEqual([row('LEDGER-001').text,row('LEDGER-001').notes],['Amounts are cents Except for imports, which keep fractions.',['money test (fast)']]);
+  assert.deepEqual([row('LEDGER-002').text,row('LEDGER-002').notes,row('LEDGER-002').bindings],['review: none (check-backed)',['npm run lint','npm run lint:all'],[]]);
+  assert.deepEqual([row('AUTH-003').text,row('AUTH-003').notes],['Before the check: read the session.',[]]);
 });

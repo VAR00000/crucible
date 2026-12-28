@@ -50,4 +50,6 @@ export const dockerCiSkip = hosted ? 'Docker with a Linux engine is not availabl
   process.platform !== 'win32' && (!onPath('docker') ? 'Docker CLI is not on PATH' :
     spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], {stdio: 'ignore', timeout: 15_000}).status !== 0 &&
     'Docker engine is not reachable (docker info failed)');
+/** For tests that must also run in CI: GitHub's Linux runners have Docker, its Windows runners have no Linux engine. */
+export const linuxDockerSkip = hosted && process.platform === 'linux' ? false : dockerCiSkip;
 export const signedInAgentCiSkip = hosted && 'Signed-in agent CLIs and model access are not available on the CI runner';

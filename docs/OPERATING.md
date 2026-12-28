@@ -18,7 +18,7 @@ Temporal limits the size of one goal's history, by default to 50 MB or 51,200 ev
 
 ## Updates
 
-Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close a planner chat of 1.5.0 or older (`crucible chat`) before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. [Update procedure](INSTALL.md#update)
+Run `crucible update --check` to see the next release and `crucible update` to install it. Use `crucible update --channel canary` for canaries or `crucible update --channel stable` to return to the last stable release. You can also name a published version tag. Close a planner chat of 1.5.0 or older (`crucible chat`) before updating. Running goals keep running: update checks that their histories replay on the new release and moves them to it, or names why they must finish first. It also brings Temporal, Codebase Memory and Herdr up to the versions the release was tested with, with a short pause when one has to restart. [Update procedure](INSTALL.md#update)
 
 `crucible version`, the dashboard footer and `crucible doctor` show the installed channel. The footer and doctor show available updates from that channel. Set `"checkForUpdates": false` in the installation's `.factory/installation.json` to turn off automatic checks. [Release checks](REFERENCE.md#release-channels)
 

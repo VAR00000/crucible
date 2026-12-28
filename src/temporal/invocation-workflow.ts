@@ -12,7 +12,7 @@ import {type CheckCheckout} from '../checks/check-stages.ts';
 import {contributionInput,recoveryInput,sourceVerificationInput} from './contribution-context.ts';
 import {briefCaseList,} from '../checks/closed-cases.ts';
 import {contributionIdentities,identified} from './contribution-identity.ts';
-import {withAssignmentAcceptance} from '../checks/invariant-verdict.ts';
+import {handInInstruction,handInStep,withAssignmentAcceptance,type Invariant} from '../checks/invariant-verdict.ts';
 import {repairEvidence,specificFinding} from './outcome-reason.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
 import {sourceVerdictCorrection,finalReviewCouldNotRun,} from '../work/final-review.ts';
@@ -922,7 +922,30 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
     if(review?.targetSatisfaction)result={state:'completed',exitCode:0,directory:invocation.directory,targetSatisfaction:true};
     let writingRetry:{head:string;previous:InvocationOutcome}|undefined;
     let remoteWriterFallback:string|undefined;
-    for(let retried=false;!result;){
+    // Which scoped invariants bind the work is known once it is committed. A Developer that started with only their titles gets the
+    // texts before the review starts, in another turn of its session (#1209).
+    const handsIn=review?.scopedInvariants&&!review.targetSatisfaction&&!review.integrationMembers&&
+      invocation.agent?.role==='developer'&&!!review.livePatches?.includes('invariants-at-hand-in');
+    const assigned=executing;
+    // A turn in the same session carries only what is new; one that has to start afresh needs the assignment again.
+    const afresh=(spec:Invocation,added=''):Invocation=>({...spec,stdin:added?(assigned.stdin??'')+added:assigned.stdin,stdinArtifact:assigned.stdinArtifact});
+    let handIn:{given:Invariant[];count:number;owner:Invocation}|undefined;
+    for(let retried=false;;){
+      if(result){
+        if(!handsIn||result.state!=='completed'||result.exitCode!==0||result.failure||result.failureCode)break;
+        const {applied,missing}=await assessment.invariantsAtHandIn(assigned,result.directory,review.base,handIn?.given??result.appliedInvariants);
+        if(applied.length)result={...result,appliedInvariants:applied};
+        if(!missing.length)break;
+        if(boundary)await boundary();
+        // What an earlier turn was told stays told, so the turns end once every scoped invariant was handed over.
+        handIn={given:[...handIn?.given??[],...applied],count:missing.length,owner:handIn?.owner??invocation};
+        invoked=true;
+        const {remoteWriter:_,...local}=afresh(result.execution??executing);
+        executing=await correctionInvocation(local,result.directory,handInInstruction(missing),`-invariants-${uuid4().slice(0,8)}`);
+        writingRetry=undefined;
+        retried=false;
+        result=undefined;
+      }
       // The machine admits this invocation as it starts: agents per ticket, all agents and local jobs.
       const slot=`${workflowInfo().workflowId}/${executing.id}`;
       const gated=!executing.readOnlyTicketCheck;
@@ -950,7 +973,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           result={...writingRetry.previous,state:'unavailable',failure:before?incompleteWithChanges:incompleteWithoutCleanWorktree};
           break;
         }
-        observeStage?.('Working',executing);
+        observeStage?.('Working',executing,undefined,undefined,handIn&&handInStep(handIn.count));
         view?.(executing);
         const execution=executing.ticketCheckTokenLimit!==undefined?ticketCheckExecution:
           executing.finalReviewAttempt?finalReviewExecution:
@@ -979,7 +1002,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       }
       if(remoteWriterFallback)result={...result,remoteWriterFallback};
       // Ticket Verifiers and final goal reviewers are retried by their callers.
-      if(!developerTurn||!incompleteModelTurn(result)||!decidedPatch(review,'retry-incomplete-model-turn'))break;
+      if(!developerTurn||!incompleteModelTurn(result)||!decidedPatch(review,'retry-incomplete-model-turn'))continue;
       retiredPatch(guardModelRetryWorktree);
       const after=before&&await assessment.readModelRetryWorktree(executing.cwd);
       if(!before?.clean||!after?.clean||after.head!==before.head){
@@ -993,11 +1016,18 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         break;
       }
       if(boundary)await boundary();
-      executing=retryModelInvocation(executing);
+      executing=retryModelInvocation(handIn&&executing.nativeResume?afresh(executing,executing.stdin):executing);
       invocation=executing;
       result=undefined;
       remoteWriterFallback=undefined;
       retried=true;
+    }
+    if(handIn){
+      // The work belongs to the assignment, not to the short input of its last turn, and its checks and publication to the invocation
+      // that the ticket knows as its owner: a pause looks for them there.
+      executing={...afresh(executing),nativeResume:undefined};
+      invocation=handIn.owner;
+      result={...result,execution:executing};
     }
     if(review&&result.state==='completed'&&result.exitCode===0&&!(result.failure||result.failureCode)){
       if(boundary)await boundary();

@@ -48,6 +48,7 @@ import {activeRelease,checkReleaseLocations,formatVersion,moveLegacyReleaseBacku
 import {releaseRepository as publicRepository} from './public-releases.ts';
 import {compareReleaseVersions,releaseVersion,type ReleaseChannel} from '../contracts/release-version.ts';
 import {describeOpen} from './update-carry-over.ts';
+import {unfinishedTemporalUpdate, updateTools, type ToolOutcome} from './update-tools.ts';
 import {pauseFactory, pausedDoctorRows, readFactoryPause, resumeFactory, type FactoryHost, type FactorySummary} from '../work/factory-pause.ts';
 import {onceOnlySteps, queueControls, runningGoalControls, setGoalPaused} from './factory-pause-host.ts';
 import {inspectOwnerNotifications} from '../superagent/owner-notifications.ts';
@@ -603,6 +604,8 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
     if (frontend && (await system.temporal(settings)).namespace) return false;
     throw Error('A Temporal port is occupied. Inspect the listener before choosing other ports or using that server.');
   }
+  if (existsSync(unfinishedTemporalUpdate(profile)))
+    throw Error('An update of Temporal is running or was cut off, and starting the old server now could lose its newer data. If none is running, finish it with crucible update, then run setup again.');
   const env = temporalComposeEnvironment(profile, temporalCredential(system, profile));
   const fix = dockerEngineFix(system) + ' Check the selected Temporal ports. Leave any running deployment in place before retrying.';
   if (command(system, 'docker', temporalComposeArgs(profile, ['ps', '--status', 'running', '--quiet']), fix, profile.root, env))
@@ -1127,6 +1130,31 @@ async function refreshUpdatedInstallation(system: InstallerSystem, profile: Inst
     catch (error) { system.print(`The tray icon could not be updated. ${errorDetail(error)} Run crucible tray on to try again.`); }
 }
 
+/** Brings Temporal, Codebase Memory and Herdr up to the versions that the installed release was tested with. */
+async function bringToolsUpToDate(system: InstallerSystem, root: string, states: string[], commit: string, opts: Options): Promise<ToolOutcome[]> {
+  const profile = readInstallation(root, {acceptMoved: true});
+  if (!profile) return [];
+  const tools = await system.toolUpdates(profile, commit);
+  if (!tools.length) return [];
+  const host = factoryHost(system, profile, states);
+  // A pause of the owner's own stays: nothing runs then, and only they end it.
+  const pausedByOwner = !!readFactoryPause(profile.state);
+  const stopBeat = system.heartbeat?.(`updating ${tools.map(tool => tool.name).join(', ')}`, !!opts.json);
+  try {
+    return await updateTools({
+      print: system.print,
+      move: tool => system.moveTool(profile, tool),
+      download: image => system.run('docker', ['pull', '--quiet', image], profile.root),
+      working: () => states.some(state => {
+        try { return system.worker({...profile, state}).running; } catch { return true; }
+      }),
+      pause: () => pauseFactory(host, {timeoutMs: factoryTimeoutMs}),
+      resume: async () => { if (!pausedByOwner) await resumeFactory(factoryHost(system, profile, states)); },
+      temporalAnswers: async () => (await system.temporal(profile.answers.Q3)).namespace,
+    }, tools);
+  } finally { stopBeat?.(); }
+}
+
 async function update(system: InstallerSystem, profile: Installation, opts: Options): Promise<number> {
   const managed = existsSync(installationFile(profile.root));
   if (!managed && !checkoutPresent(profile.root))
@@ -1182,9 +1210,38 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   const previous = previousRoot(system, profile);
   const moved = !!previous && !samePath(previous, profile.root);
   const currentInPlace = current && !opts.release && !moved;
-  if (currentInPlace && (previousRelease?.commit !== before || !commandLinksMatch(system, profile))) {
-    report(plan, currentMessage);
+  // Crucible itself is current by then, so a tool that stays behind is told but fails nothing; only a stopped Temporal does.
+  const withTools = async (commit: string, data: object, text: string) => {
+    let tools: ToolOutcome[] = [], failure = '';
+    const toStdout = system.print;
+    if (opts.json) system.print = system.progress;
+    try { tools = await bringToolsUpToDate(system, profile.root, states, commit, opts); }
+    catch (error) { failure = `Crucible is installed, but updating its tools stopped: ${errorDetail(error)} Run crucible resume if Crucible is paused, then crucible update again.`; }
+    system.print = toStdout;
+    if (tools.some(tool => tool.status === 'down'))
+      failure = 'Temporal does not answer, so Crucible stays paused. Follow the message above, run crucible update again, then crucible resume.';
+    report({...data, ...(tools.length ? {tools} : {}), ...(failure ? {failure} : {})},
+      [text, ...tools.map(tool => tool.status === 'updated' ? `${tool.name} ${tool.from} -> ${tool.to}.` : `${tool.name} stays at ${tool.from}: ${tool.detail}`), failure].filter(Boolean).join('\n'));
+    return failure ? 1 : 0;
+  };
+  /** What a dry run says about the tools. */
+  const reportWithPlannedTools = async (commit: string, data: object, text: string) => {
+    const tools = managed ? await system.toolUpdates(profile, commit) : [];
+    report({...data, ...(tools.length ? {tools: tools.map(({name, from, to, refused}) => ({name, from, to, status: refused ? 'left' : 'planned', ...(refused ? {detail: refused} : {})}))} : {})},
+      text + tools.map(tool => tool.refused ? ` ${tool.name} would stay at ${tool.from}: ${tool.refused}` : ` It would also update ${tool.name} ${tool.from} -> ${tool.to}.`).join(''));
     return 0;
+  };
+  // A Temporal update that was cut off comes first: without its server not even the running goals can be read.
+  if (managed && !opts.check && !opts['dry-run'] && before && existsSync(unfinishedTemporalUpdate(profile))) {
+    const toStdout = system.print;
+    if (opts.json) system.print = system.progress;
+    const [cutOff] = (await bringToolsUpToDate(system, profile.root, states, before, opts)).filter(tool => tool.name === 'Temporal');
+    system.print = toStdout;
+    if (cutOff?.status === 'down') throw Error(`An earlier update of Temporal was cut off and could not be finished. ${cutOff.detail}`);
+  }
+  if (currentInPlace && before && (previousRelease?.commit !== before || !commandLinksMatch(system, profile))) {
+    if (opts['dry-run']) return await reportWithPlannedTools(before, plan, currentMessage);
+    return withTools(before, plan, currentMessage);
   }
   // Every check runs before anything changes, and all blockers are reported together with their fixes (#872).
   const dryRun = !!opts['dry-run'];
@@ -1200,15 +1257,11 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
     await preflight(() => { repairLink = !!checkUpdateCommandLinks(system, profile, !!(opts.install ?? system.env.CRUCIBLE_INSTALL_ROOT)); });
   }
   if (!blockers.length && current && previousRelease?.commit === before) {
-    if (dryRun) {
-      report(plan, `${currentMessage} The dry run found nothing to install.`);
-      return 0;
-    }
+    if (dryRun) return await reportWithPlannedTools(before!, plan, `${currentMessage} The dry run found nothing to install.`);
     if (opts.json) system.print = system.progress;
     await refreshUpdatedInstallation(system, profile, states, repairLink, channel);
     const running = `Already running ${formatVersion(version,before,previousRelease?.activatedAt)} (${channel}).`;
-    report(plan, opts.release ? running : `${currentMessage}\n${running}`);
-    return 0;
+    return await withTools(before!, plan, opts.release ? running : `${currentMessage}\n${running}`);
   }
   await preflight(() => system.checkUpgradeDashboard(profile));
   await preflight(() => checkReleaseLocations(profile.root, states));
@@ -1285,10 +1338,9 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   try {
   if (refuse()) return 1;
   if (dryRun) {
-    report({...plan, status: 'ready', commit: next, ...(carry ? {carriedWorkflows: carry.workflows.length} : {})},
+    return await reportWithPlannedTools(next, {...plan, status: 'ready', commit: next, ...(carry ? {carriedWorkflows: carry.workflows.length} : {})},
       `Dry run: update ${transition} (${channel}) passed every check. Run it without --dry-run to install. ` +
       'Activation still closes on open Orchestrators and goal starts it cannot confirm.');
-    return 0;
   }
   const backups: string[] = [];
   let databaseBackup: ReleaseBackup|undefined;
@@ -1363,10 +1415,9 @@ async function update(system: InstallerSystem, profile: Installation, opts: Opti
   const restarted = wasRunning.length ? ` Restarted: ${wasRunning.join(' and ')}.` : ' Nothing was running, so nothing restarted.';
   const outcome = `Updated ${fromVersion ?? 'an unknown version'} -> ${version} (${channel}). ` +
     `Database backups: ${backups.length ? backups.length + ' in ' + [...new Set(backups.map(file => dirname(file)))].join(', ') : 'none'}.${restarted}`;
-  report({...plan,status:'updated',commit:next,backups,restarted:wasRunning,whatsNew,outcome},
+  return await withTools(next, {...plan,status:'updated',commit:next,backups,restarted:wasRunning,whatsNew,outcome},
     `Installed ${formatVersion(version,next,release?.activatedAt)} (${channel}).${changes.ok && changes.text ? '\n' + changes.text : ''}`+
     '\n\n'+formatWhatsNew(whatsNew)+'\n\n'+outcome);
-  return 0;
   } finally {
     try { await carry?.close(); }
     catch (error) { system.print(`Warning: update cleanup failed. ${errorDetail(error)}`); }

@@ -6,7 +6,7 @@ import {win32} from 'node:path';
 import {committedRules,scopeInvariants} from '../checks/architecture.ts';
 import {pathTypesAt,repositoryGit} from '../checks/affected-checks.ts';
 import type {DashboardView} from './dashboard-model.ts';
-import {DELIVERY_ROWS,rulesView,type CheckKind,type RuleAreaFact,type RuleChangeFact,type RuleCheckFact,type RulesView} from './dashboard-rules.ts';
+import {DELIVERY_ROWS,rulesView,type CheckKind,type RuleAreaFact,type RuleChangeFact,type RuleCheckFact,type RulesFacts,type RulesView} from './dashboard-rules.ts';
 import type {Invariant} from '../checks/invariant-verdict.ts';
 import type {Project} from '../project/project.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
@@ -111,6 +111,17 @@ function areaFacts(git:Git,commit:string,rules:Invariant[]):RuleAreaFact[]{
   });
 }
 
+/** Each `check:` note of a file, up to the end of its line: on a line of its own, in a list or behind the invariant's last sentence. "Before the check: read" is none. */
+export const checkNotes=(text:string):string[]=>text.split(/\r?\n/)
+  .flatMap(line=>/(?:^\s*(?:[-*]\s+)?|[.!?)]\*{0,2}\s+)(check:\s*\S.*?)(?=\s+(?:review|scope):|\s*$)/.exec(line)?.[1]??[]);
+/** The `check:` notes of the invariant files at a commit: the reader joins an invariant's lines, so only the files still tell them apart. */
+function checkLines(git:Git,commit:string,rules:Invariant[]):Record<string,string[]>{
+  return Object.fromEntries([...new Set(rules.map(rule=>rule.source??'ARCHITECTURE.md'))].map(file=>{
+    try{return [file,checkNotes(git(['show',`${commit}:${file}`]))];}
+    catch{return [file,[]];}
+  }));
+}
+
 const ruleKey=(rule:Invariant)=>rule.id??String(rule.index);
 /** What one commit did to the invariants: compared with its first parent's invariants; a root commit adds every invariant. */
 async function changeAt(repo:string,git:Git,line:string):Promise<RuleChangeFact|undefined>{
@@ -147,11 +158,11 @@ async function changeAt(repo:string,git:Git,line:string):Promise<RuleChangeFact|
 export interface RulesInput {
   project:Pick<Project,'id'|'repo'|'target'|'checks'|'ciChecks'>;
   view:Pick<DashboardView,'running'|'needsYou'|'history'>;
-  contract?:{id:string;status:'proven'|'pending'|'missing';tag?:string}[];
+  contract?:RulesFacts['contract'];
   now?:number;
 }
 /** What the invariant files at one tip say: read once per tip commit. */
-interface TipFacts {rules:Invariant[];warnings:string[];areas:RuleAreaFact[];scopeTypos:number[];changes:RuleChangeFact[];scripts?:Record<string,string>}
+interface TipFacts {rules:Invariant[];warnings:string[];areas:RuleAreaFact[];scopeTypos:number[];changes:RuleChangeFact[];checkLines:Record<string,string[]>;scripts?:Record<string,string>}
 const tipCache=new Map<string,TipFacts|{problem:string}>();
 const preparing=new Map<string,Promise<void>>();
 export const RULES_PENDING='Reading the invariants…';
@@ -176,11 +187,13 @@ function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
     await turn();
     const areas=areaFacts(git,commit,rules);
     await turn();
+    const lines=checkLines(git,commit,rules);
+    await turn();
     const typos=scopeTypos(repo,commit,rules,warnings);
     await turn();
     const scripts=scriptsAt(git,repo,commit);
     if(tipCache.size>200)tipCache.clear();
-    tipCache.set(key,{rules,warnings,areas,scopeTypos:typos,changes,...(scripts?{scripts}:{})});
+    tipCache.set(key,{rules,warnings,areas,checkLines:lines,scopeTypos:typos,changes,...(scripts?{scripts}:{})});
   })().catch(()=>{tipCache.set(key,{problem:'The invariants could not be read from the repository.'});}).finally(()=>preparing.delete(key));
   preparing.set(key,work);
   return work;
@@ -205,7 +218,7 @@ export function readProjectRules({project,view,contract,now=Date.now()}:RulesInp
   try{
     git=counted(repositoryGit(project.repo,installedGit(project.repo)));
     commit=git(['rev-parse','--verify','--quiet',`${project.target}^{commit}`]).trim();
-  }catch{return {problem:`The rules could not be read: the target branch ${project.target} was not found in the repository.`};}
+  }catch{return {problem:`The invariants could not be read: the target branch ${project.target} was not found in the repository.`};}
   const tip=tipCache.get(`${project.repo}\0${commit}`);
   if(!tip){void prepareTip(project.repo,git,commit);return {problem:RULES_PENDING,pending:true};}
   if('problem' in tip)return tip;
@@ -224,7 +237,7 @@ export function readProjectRules({project,view,contract,now=Date.now()}:RulesInp
     const script=check.scriptName?tip.scripts?.[check.scriptName]:undefined;
     return script?{...check,script}:check;
   });
-  const value=rulesView({project:project.id,now,rules:tip.rules,areas:tip.areas,warnings:tip.warnings,scopeTypos:tip.scopeTypos,checks,
+  const value=rulesView({project:project.id,now,rules:tip.rules,areas:tip.areas,checkLines:tip.checkLines,warnings:tip.warnings,scopeTypos:tip.scopeTypos,checks,
     ...(contract?{contract}:{}),changes:tip.changes,scriptsAt:scripts,view});
   viewCache.set(project.id,{at:now,value});
   return value;

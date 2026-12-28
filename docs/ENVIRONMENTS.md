@@ -84,7 +84,7 @@ The superagent opens your app in a browser, follows the journeys you wrote down 
 2. **`docs/journeys.md`** in your project, with three to ten journeys. Ask your superagent to draft it.
 3. **The app running** when it explores.
 
-A journey looks like this:
+[Checks, invariants and journeys](RULES-AND-CHECKS.md#where-journeys-fit) explains when to use which. A journey looks like this:
 
 ```markdown
 Address: http://localhost:3000, environment profile: preview
@@ -97,7 +97,7 @@ Address: http://localhost:3000, environment profile: preview
 - Must never happen: an empty result while red mugs exist
 ```
 
-Then ask: "Explore the shop app." You get a short report of the journeys it walked, the bugs that happened twice, and what was unclear. Each repeated bug becomes a planned request that you start if you want it. To prove that it works, add a journey that you know fails today and see that it is reported.
+Then ask: "Explore the shop app." You get a short report of the journeys it walked, the bugs that happened twice, and what was unclear. It works at phone size unless your journeys name another screen, reads what the pages say, opens old entries as well as new ones, and comes back later to see whether what should have moved on did. So it also reports text that is too long, doubled or out of date, and pages that contradict each other. Each repeated bug becomes a planned request that you start if you want it. To prove that it works, add a journey that you know fails today and see that it is reported.
 
 With `read-only` it opens and reads pages only. To let it sign in and fill in forms, use a preview that only this project uses, set `level` to `unattended` and give the browser tool `"access": "write"`.
 

@@ -1591,8 +1591,8 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const observed = currentStep(last?.stage==='Delivered' ? undefined : last,all,goal.target);
   // The workflow stamps few of its events, so the time often comes from the receipts. Several Verifiers are one review, which began with the first.
   const since = observed.step==='Verifier reviewing' ? pipeline.findLast(step=>step.name==='Verifier'&&step.state==='current')?.at ?? observed.since : observed.since;
-  // Workflows of older releases still say "round" for the repair number. An answer starts a fresh allowance, but the page counts every repair.
-  const now = {step:reported?.step.replace(/^Developer repairing \((?:round|repair) (\d+)/,(_all,count)=>'Developer repairing (repair '+Math.max(repairCount,Number(count))) ?? observed.step,since:reported?.step===observed.step ? latest(reported.since,since) : reported?.since ?? (reported?.step===FINAL_REVIEW_STEP ? undefined : since)};
+  // Workflows of older releases still say "round" for the repair number, and "Waiting: Waiting for". An answer starts a fresh allowance, but the page counts every repair.
+  const now = {step:reported?.step.replace(/^Waiting: (?=Waiting\b)/,'').replace(/^Developer repairing \((?:round|repair) (\d+)/,(_all,count)=>'Developer repairing (repair '+Math.max(repairCount,Number(count))) ?? observed.step,since:reported?.step===observed.step ? latest(reported.since,since) : reported?.since ?? (reported?.step===FINAL_REVIEW_STEP ? undefined : since)};
   if (needs) return decisionWait(needs);
   const phaseAfterChecks = (after:ReturnType<typeof afterChecks>):OutcomeView|undefined => after?.step ? {...base,state:after.wait?'waiting':'running',step:after.step,since:after.since,
     pipeline,checked:true,tail:after.tail??facts.tail,...(after.wait?providerWaitWords(after.wait):{})} : undefined;
@@ -2351,7 +2351,7 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
     const attention = goal.needsYou&&!waiting?.resumingAfterHold&&waiting?.phase!=='paused'&&!(waiting??goal).wait;
     // Who paused it, that this is no fault and how to go on stand at the top of its page.
     const paused = goal.actions.includes('resume')?waiting?.next??goal.next:undefined;
-    return {kind:'external-wait',attention,ticket:label(waiting),outcome:waiting?.key,summary:sentence((waiting?.step ?? goal.step).replace(/^Waiting: (?=Waiting )/,''))+(paused?' '+paused:goal.next&&/Nothing to do/.test(goal.next)?' Nothing to do: it resumes by itself.':''),
+    return {kind:'external-wait',attention,ticket:label(waiting),outcome:waiting?.key,summary:sentence(waiting?.step ?? goal.step)+(paused?' '+paused:goal.next&&/Nothing to do/.test(goal.next)?' Nothing to do: it resumes by itself.':''),
       ...(waiting?.resumingAfterHold?{answered:true}:{}),
       suggestions:attention?[{...ask(`${named(waiting)} waits: ${plain(waiting?.reason ?? goal.reason ?? goal.step)}`),primary:true}]:[]};
   }

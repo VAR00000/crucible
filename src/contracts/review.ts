@@ -40,6 +40,8 @@ export type Proof =
   | {kind: 'check'; name: string; receipt: string; run: CheckRun; test?: never}
   | {kind: 'test'; name: string; receipt: string; record: number; test: TaggedTestResult; run?: never};
 export interface InvariantCoverage {
+  /** Latest goal's retained results for the declared tag, separate from contract proof. */
+  tagEvidence?:{tag:string;result?:'passed'|'failed'|'not-run'|'unavailable'};
   id: string;
   text: string;
   status: keyof ContractCoverage;

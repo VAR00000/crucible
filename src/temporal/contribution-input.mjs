@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {ApplicationFailure} from '@temporalio/activity';
 import {readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
 import {bindSourceMvpReview} from '../agents/copilot.ts';
-import {scopeVerifierArchitecture} from '../checks/architecture.ts';
+import {handInInvariants,scopeVerifierArchitecture} from '../checks/architecture.ts';
 import {repairReviewInstructions,sourceRepairReview} from '../checks/source-repair-review.ts';
 import {isContributionInput,sourceVerificationInput} from './contribution-context.ts';
 import {bindContributionReview} from './assignments.mjs';
@@ -12,6 +12,24 @@ import {measureChanges} from '../checks/measure-changes.ts';
 import {MEASURE_GUIDANCE} from '../checks/measure-verdict.ts';
 import {LEDGER_HEADER} from '../checks/findings-ledger.ts';
 import {reviewGuideSection} from '../checks/review-guide.ts';
+import {roleResult} from '../checks/role-result.ts';
+import {GitDelivery} from '../project/git.ts';
+import {hostedResult} from './remote-writer-activity.ts';
+
+/**
+ * What a Developer that hands in its work still has to be told (#1209): see `handInInvariants`. Nothing when it returned no candidate
+ * (a wait, a delegation or a ruling request), when a hosted Developer did, whose brief lists them already, or when its change cannot be
+ * read, which the capture of the candidate reports. Uncommitted files don't stop it: the turn that follows can commit them.
+ */
+export async function invariantsAtHandIn(assigned,directory,base,given){
+  try{
+    if(hostedResult(directory))return {applied:[],missing:[]};
+    const returned=roleResult(directory);
+    if(typeof returned.candidate!=='string'||['waiting','assignments','rulingRequest'].some(field=>returned[field]!==undefined))return {applied:[],missing:[]};
+    const head=await new GitDelivery().command(assigned.cwd,'rev-parse','HEAD');
+    return handInInvariants(readInvocationInput(assigned)??'',assigned.cwd,base,head,given);
+  }catch{return {applied:[],missing:[]};}
+}
 
 export async function prepareSourceVerification(invocation,context,sourceMvp,contribution){
   try{

@@ -9,6 +9,7 @@ import {test} from 'node:test';
 import {GitDelivery} from '../../src/project/git.ts';
 import {captureInstructions} from '../../src/contracts/engineering-skills.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../../src/checks/invariant-verdict.ts';
+import {recordedArchitecture} from '../../src/checks/architecture.ts';
 import {emptyLedger,LEDGER_HEADER,ledgerText,recordRulings} from '../../src/checks/findings-ledger.ts';
 import {serializedCheckShell} from '../../src/checks/serialized-check.ts';
 import {prepareAssignments} from '../../src/temporal/assignments.mjs';
@@ -52,6 +53,27 @@ test('a contribution may change the recorded rules its ticket may change, by pla
     assert.deepEqual(await contribution(assignment([1])+'\n'+amendment,{ledger}),[[1,3],[1,3]],'planned and amended');
     assert.deepEqual(await contribution(assignment([])),[undefined,undefined],'nothing is changed without the owner');
     assert.deepEqual(await contribution(assignment([]),{ledger}),[undefined,undefined],'a number from an earlier run, whose amendment this run lacks, names nothing');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('an approved rule without a title, which its Developer reads by its first sentence, keeps its approval when its number moves',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-team-untitled-')),repo=join(root,'repo');mkdirSync(repo);
+  const git=new GitDelivery();await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Factory Proof');await git.command(repo,'config','user.email','proof@example.invalid');
+  const rule='Entries are never changed. A correction is a new entry.\n   scope: ledger/\n',record=rules=>writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n'+rules.map((text,index)=>`${index+1}. ${text}`).join(''));
+  record([rule]);
+  // An input of a release before 1.5.7 has the whole text.
+  const inputs=[recordedArchitecture(repo,'developer'),recordedArchitecture(repo)].map(architecture=>ROLE_ASSIGNMENT+JSON.stringify({changesDecision:[1],architecture})+ROLE_EVIDENCE);
+  record(['Amounts are integer cents.\n',rule]);
+  await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
+  const project={id:'p',repo,target:'main',checks:[]},base=await git.target(project);
+  try{
+    for(const stdin of inputs){
+      const [child]=await prepareAssignments({id:randomUUID(),cwd:repo,instructions:captureInstructions(root),stdin},
+        {id:'owner',owner:'owner',outcome:'Import rows',acceptance:['Rows imported'],project,directory:join(root,randomUUID()),effect:'change',rolePolicy:1},
+        {base,assignments:[{key:'importer',outcome:'Write the importer',acceptance:['Rows written']}]},
+        [{job:randomUUID(),author:randomUUID(),verifier:randomUUID()}]);
+      assert.deepEqual(suppliedAssignment(child.invocation.stdin)?.changesDecision,[2]);
+    }
   }finally{rmSync(root,{recursive:true,force:true});}
 });
 

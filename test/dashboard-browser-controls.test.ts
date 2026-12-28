@@ -207,9 +207,14 @@ test('a ticket page tells an ended run, its findings and its earlier runs apart'
     assert.equal(await last.locator('.desk-step-time').innerText(),'10 min','its time is how long it ran, and does not grow');
     await visit('reruns','detail=s3');
     await page.locator('#desk-tab-evidence').click();
-    const earlier = await sheet.getByRole('button',{name:/^Earlier run/}).allInnerTexts();
-    assert.equal(new Set(earlier).size,earlier.length,earlier.join('\n'));
-    assert.match(earlier.join('\n'),/Earlier run · Cancelled · [^·]*\d\d:\d\d · Deliver[\s\S]*|Earlier run · Blocked · [^·]*\d\d:\d\d · Deliver/);
+    // One closed line says how often it was started before; open, it lists each run once, newest first, five at most (#1319).
+    const earlier = sheet.locator('.desk-earlier'), runs = earlier.getByRole('list',{name:'Earlier runs'}).getByRole('button');
+    assert.match(await earlier.locator('summary').innerText(),/^Started 2 times before\. Last: Cancelled, .*\d\d:\d\d$/);
+    assert.equal(await runs.first().isVisible(),false);
+    await earlier.locator('summary').click();
+    const ended = await runs.allInnerTexts();
+    assert.equal(ended.length,2);
+    assert.match(ended.join('\n'),/^Cancelled, .*\nBlocked, /);
     const titles = async (state:'contribution'|'blocked',hash:string)=>{
       await visit(state,hash);
       await page.locator('#desk-tab-evidence').click();

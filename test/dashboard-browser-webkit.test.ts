@@ -34,7 +34,7 @@ test('Now fits an iPhone in WebKit and the shared dashboard pages satisfy CSP',a
     const cards=page.locator('.desk-metric');
     const queued=page.locator('#now-queued [data-desk-row]',{hasText:issue.title});
     await queued.waitFor();
-    assert.equal(await queued.getByText('In progress elsewhere',{exact:true}).isVisible(),true);
+    assert.equal(await queued.getByText('Worked elsewhere',{exact:true}).isVisible(),true);
     assert.equal(await queued.locator('time').getAttribute('datetime'),updatedAt);
     for(let i=0;i<4;i++){
       assert.equal(Number(await cards.nth(i).locator('strong').textContent()),await sections.nth(i).locator('[data-desk-row]').count());

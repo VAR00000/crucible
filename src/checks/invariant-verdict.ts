@@ -5,8 +5,8 @@
  */
 /** `scope`: the repository paths the rule applies to (directories end in `/`); without one it applies to every ticket. */
 export interface Invariant {index:number;id?:string;source?:string;rule:string;scope?:string[]}
-/** A scoped invariant left out of a ticket because none of its changed paths is in the scope: number, title and scope only. */
-export interface OmittedInvariant {index:number;id?:string;source?:string;title?:string;scope:string[]}
+/** A scoped invariant left out of a ticket because none of its changed paths is in the scope. A named one has its `id`; reviews before 1.5.7 also kept its number and scope. */
+export interface OmittedInvariant {index?:number;id?:string;source?:string;title?:string;scope?:string[]}
 export type InvariantStatus='held'|'violated'|'changed';
 export interface InvariantReport {index:number;status:InvariantStatus;evidence:string}
 
@@ -71,18 +71,36 @@ export const changedRules=(text:string):string[]=>[...new Set([...text.replace(/
 /** Whether a role input supplies a scoped invariant: only then does verification narrow the list to the candidate. */
 export const suppliesScopedInvariants=(input:string|undefined)=>suppliedInvariants(suppliedAssignment(input)).invariants.some(item=>item.scope);
 
+/** The invariants listed by title: a line such as `LEDGER-001 **Append only.**` or `3 **Append only.**` under the file with the text. */
+export function titledInvariants(titles:unknown):{index?:number;id?:string;source:string;title:string}[]{
+  return Object.entries(titles&&typeof titles==='object'?titles as Record<string,string[]>:{}).flatMap(([source,lines])=>lines.map(line=>{
+    const at=line.indexOf(' '),name=line.slice(0,at);
+    return {...(/^\d+$/.test(name)?{index:Number(name)}:{id:name}),source,title:line.slice(at+1)};
+  }));
+}
+
 /** The scoped invariants an assignment's `architecture` left out of the ticket; empty for unscoped or older assignments. */
 export function omittedInvariants(assignment:Record<string,unknown>|undefined):OmittedInvariant[]{
-  const omitted=(assignment?.architecture as {outOfScope?:{invariants?:unknown}}|undefined)?.outOfScope?.invariants;
-  return Array.isArray(omitted)?omitted.filter((item):item is OmittedInvariant=>!!item&&Number.isSafeInteger(item.index)&&
+  const {titles,invariants}=(assignment?.architecture as {outOfScope?:{titles?:unknown;invariants?:unknown}}|undefined)?.outOfScope??{};
+  if(titles)return titledInvariants(titles).map(item=>({...item,title:item.title.replaceAll('**','')}));
+  return Array.isArray(invariants)?invariants.filter((item):item is OmittedInvariant=>!!item&&Number.isSafeInteger(item.index)&&
     Array.isArray(item.scope)&&item.scope.every((path:unknown)=>typeof path==='string')):[];
 }
 
 /** A verdict's invariant reports without those on invariants the ticket left out of scope: the Factory ignores those. */
 export function inScopeReports(reported:unknown,assignment:Record<string,unknown>|undefined):unknown{
-  const left=omittedInvariants(assignment),omitted=new Set(left.map(item=>item.index));
-  return omitted.size&&Array.isArray(reported)?reported.filter(item=>!item||typeof item!=='object'||!omitted.has(reportedIndex(item,left)!)):reported;
+  const left=omittedInvariants(assignment).flatMap(item=>[item.index,item.id].filter(name=>name!==undefined));
+  return left.length&&Array.isArray(reported)?reported.filter(item=>!item||typeof item!=='object'||
+    ![item.index,item.id].some(name=>left.includes(typeof name==='string'?name.trim():name))):reported;
 }
+
+/** What a Developer reads when its commit falls under scoped invariants of which it had only the titles (#1209). */
+export const handInInstruction=(missing:readonly Invariant[])=>
+  'Your commit changes files in the scope of these recorded invariants. Until now you had at most their titles. Compare your whole change with '+
+  'each one. Correct and commit what breaks one, unless your assignment changes that invariant; where one and the acceptance cannot both hold, report that as your instructions say. '+
+  'Do nothing else to the change. Then return your complete JSON result again, for the commit that is HEAD now.\nInvariants:\n'+JSON.stringify(missing);
+/** The same turn in the words of the dashboard. */
+export const handInStep=(count:number)=>`Developer compares its change with ${count} more invariant${count===1?'':'s'}`;
 
 const STATUSES=new Set(['held','violated','changed']);
 /** A reported invariant's number: the supplied index, or a named rule reported by its ID (as `index` or `id`). */

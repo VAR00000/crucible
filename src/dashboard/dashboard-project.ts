@@ -157,6 +157,7 @@ export function registeredProjects(state:string,copiedState=false):Project[]{
 }
 
 interface DashboardContractCoverage {
+  unavailable?:true;
   summary: string;
   goal?: string | null;
   detail?: string;
@@ -172,7 +173,7 @@ function readCoverage(store: FactoryStore, state: string, project: ReturnType<Fa
     const {summary,goal,invariants}=latestContractCoverage(contract,project,state,store,matches?project.id:undefined);
     return {summary,goal,invariants};
   } catch {
-    return {summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};
+    return {unavailable:true,summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};
   }
 }
 
@@ -187,8 +188,8 @@ export async function readDashboardProject(state:string,id:string,{copiedState=f
 /** The project's Invariants section at its registered repository and target; contract coverage supplies tagged-test enforcement. */
 function projectRules(project:Project,coverage:DashboardContractCoverage,view:NonNullable<SetupOptions['view']>,now:number){
   try{
-    const tags=new Map((optionalProjectContract(project.repo)?.invariants??[]).flatMap(item=>item.kind==='testable'?[[item.id,item.test_tag]]:[]));
-    const contract=coverage.invariants?.map(({id,status})=>({id,status,...(tags.get(id)?{tag:tags.get(id)}:{})}));
+    if(coverage.unavailable)return {problem:'Contract configuration is unavailable. Check the project contract.'};
+    const contract=coverage.invariants?.map(({id,status,tagEvidence})=>({id,status,...tagEvidence}));
     return readProjectRules({project,view,...(contract?{contract}:{}),now});
   }catch{return {problem:'The invariants could not be read.'};}
 }

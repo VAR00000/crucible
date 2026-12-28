@@ -13,7 +13,7 @@ const comeBack = (page:Page) => page.evaluate(()=>window.dispatchEvent(new PageT
 for (const [width,height] of [[320,568],[390,844]] as const) test(`turning a phone of ${width}x${height} and back returns to the place the reader was at, on every long page (#1315)`,async t=>{
   if (skip()) return t.skip(skip() as string);
   const goal = states['split-graph']!.running.find(item=>item.outcomes.length>1)!, errors:string[] = [];
-  const page = await open('split-graph',{width,height,mobile:true,snapshot:usageState(states['split-graph']!,now),errors});
+  const page = await open('split-graph',{width,height,mobile:true,snapshot:{...usageState(states['split-graph']!,now),running:states['split-graph']!.running},errors});
   try {
     for (const path of ['/','/#history','/usage','/#detail='+goal.id]) {
       await page.setViewportSize({width,height});
@@ -152,7 +152,7 @@ test('without a connection a link to another page keeps the page, and Usage read
     await page.locator('.usage-report[aria-busy=false]').waitFor();
     await page.route('**/api/**',route=>route.abort('connectionreset'));
     await page.getByLabel('Period',{exact:true}).selectOption({label:'Today'});
-    await page.getByRole('alert').waitFor();
+    await page.locator('.ur-blank[role=alert]').waitFor();
     await page.waitForFunction(()=>document.getElementById('updated')!.textContent!=='Online');
     await page.locator('#superagent-link').click();
     await page.getByText('The dashboard is not connected.').waitFor();

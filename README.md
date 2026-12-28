@@ -34,7 +34,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.5.6" setup
+   npx "github:VAR00000/crucible#v1.5.7" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -64,9 +64,13 @@ If a check fails, or an invariant is violated or missing from the report, the wo
 
 The two complement each other. For example, a new refund feature can pass linting and all existing tests and still allow a negative order total, because no test covers refunds. The Verifier reviews the change against the invariant and can reject it. Because an agent's review can also miss a defect, we recommend a test for each invariant where possible.
 
+On the project page, **Invariants** lists them by area, with the checks linked to each and their latest result. **No check linked** means that only the Verifier guards the invariant, as far as Crucible knows.
+
 To add an invariant, ask your superagent: "Add an invariant: an order total is never negative. Back it with a test."
 
-[How to choose between checks and invariants, with examples](docs/RULES-AND-CHECKS.md)
+For an app with a user interface, **journeys** describe what its users want to do. Your superagent can walk them like a user and report what no check expects.
+
+[How to choose between checks, invariants and journeys, with examples](docs/RULES-AND-CHECKS.md)
 
 ## How it works
 
@@ -166,7 +170,7 @@ When Crucible reports a ticket as delivered, is the result right? Two large test
 | Read | To |
 | --- | --- |
 | [Install, update and remove](docs/INSTALL.md) | Set up Crucible, manually or with an agent. |
-| [Static checks and invariants](docs/RULES-AND-CHECKS.md) | Define and enforce the rules of your project. |
+| [Checks, invariants and journeys](docs/RULES-AND-CHECKS.md) | Define and enforce the rules of your project. |
 | [Superagents](docs/SUPERAGENT.md) | Configure your superagent's tasks and permissions. |
 | [Schedule work](docs/SCHEDULING.md) | Set a recurring or one-time reminder and check what the agent did. |
 | [Dashboard](docs/DASHBOARD.md) | Look up every page and status. |

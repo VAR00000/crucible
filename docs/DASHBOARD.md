@@ -14,6 +14,10 @@ Arrange the page as you like it. Drag a column heading to move the column and it
 
 The page updates by itself every few seconds, and the header's **as of** time says when it last read every ticket's status.
 
+When a ticket was started more than once, the **Evidence** tab of its page says, once the last run has ended, how often and how the last run ended; open that line to go to an earlier run.
+
+Under Work in progress, a stage that is too long for the coloured status, or the stages of several tickets, stands under the title, one line for each ticket. A goal at work also names there each of its tickets that needs you.
+
 | Status | What it means |
 | --- | --- |
 | **Planning** | The Orchestrator is working on the request: reading the repository, asking questions or writing tickets. |
@@ -34,7 +38,7 @@ The page updates by itself every few seconds, and the header's **as of** time sa
 
 A request whose other tickets were delivered and passed the final review is finished, not stopped, also when you cancelled one: it reads such as **Finished: 2 delivered, 1 cancelled by you at 10:19**.
 
-**History** lists finished goals and tickets by day, and **Drafts** lists intake conversations you have not started yet.
+**History** lists finished goals and tickets by day, and **Drafts** lists intake conversations you have not started yet. Each has its own search and sorting.
 
 ## A ticket's story
 
@@ -62,7 +66,7 @@ For a goal with several tickets, open the whole goal and choose **Graph** under 
 
 Drag to move, pinch or Ctrl+wheel to zoom, and use **Whole project** to go back to the overview. An upright phone opens at reading size, one goal under the other, and scrolls down. **Fit** shows the whole project there and **Width** goes back to reading size. On its side a phone shows the desktop page. Turn it as you like: the project, the filter, an open ticket and your own zoom stay. From afar you read the goals, and the small arrow says that a tap flies in to one: anywhere on it, until its tickets fill the screen. Tap a ticket for its card: the step it is in, its repairs, what it waits for and holds up, and how earlier attempts ended. A goal of one ticket opens that card at once, and closing a card takes you back. **Open full ticket** opens the same page as from the list, with every round, what the Verifier rejected and why, and the event history. Tap a green tick or a line at the bottom for the tickets behind it. **Full screen** gives the graph the whole window.
 
-The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and invariants. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no goal works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description, and **In progress elsewhere** when somebody else already works on it. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Invariants**: the project's invariants by area and how each is enforced, read-only like the rest. [Invariants section](REFERENCE.md#invariants-section)
+The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and invariants. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no goal works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description, and **In progress elsewhere** when somebody else already works on it. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Invariants**: they are listed by area, with a search and filters for what needs a look, and each opens with its text, the paths it covers and its checks. **Compare** sets them against the latest deliveries. [Invariants section](REFERENCE.md#invariants-section)
 
 ## Usage
 
@@ -105,6 +109,8 @@ For [scheduled reminders](SCHEDULING.md), check the last time the reminder fired
 ![The Superagent page: Who answers for you with each superagent's chat and permissions, the recent decisions, and the listeners and schedules beside them](images/dashboard-superagent.png)
 
 The **Superagent** page opens with **Who answers for you**: each superagent, whether its chat is connected, when it last reached Crucible and what it may do. **Recent decisions** lists what each of them did last; tap one to read what was decided, about which work, by whom (**You** when the superagent only passed your answer on), why and how it ended. **Events** names the request and what is asked, or the warning. While none is connected, or none was seen in the last 24 hours, this page and the bell on every page say so, with the reason: its chat was closed and how to get it back, Crucible's messages do not reach the chat, or somebody paused it and which command resumes it.
+
+Tap one of the **Schedules** to read the reminder's text and when it is sent, on your clock; a schedule sends that text to a superagent and never runs a script. **Technical details** has its cron line.
 
 Tap one of the **Listeners** to read what it is, what it listens to, what it does for you and how it stands now. **Technical details** below has its events, `start` grants, deadlines, standing session and wake limits. **Events** shows what was sent to which superagent, who claimed it, and which deadlines were missed and escalated to you; handled events fold into one line. The page is read-only: to change permissions or owner authority, grant or re-approve `start`, change wake limits, pause or resume a listener, release a claim, reset the standing session or remove the identity, ask your superagent chat. The **Action log**, closed until you open it, links every superagent decision to its goal.
 

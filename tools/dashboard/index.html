@@ -53,23 +53,24 @@
         </button>
         <details class="help" id="help"><summary aria-label="How to read this" title="How to read this"><span aria-hidden="true">?</span></summary>
           <div class="help-panel" role="note">
+            <header><h2>How to read this</h2><button type="button" id="help-close" class="ghost" aria-label="Close help" title="Close">×</button></header>
             <button type="button" id="signout-menu" class="secondary" hidden>Sign out</button>
             <p><strong>Now</strong> shows what needs you, what's running, what's next and what was delivered in the last 24 hours. Tap a row for its details.</p>
             <p>The bell holds the warnings and its number counts them. When work can't run or this page can't be trusted, the status in the header turns red: tap it to read why under Needs you.</p>
-            <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber means waiting for you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
+            <p>A green tick marks a passed step, a red cross marks a rejection or failure, and a pulsing blue dot marks a running step. Amber asks for attention: a repair, or an answer from you. Red also marks a ticket that stopped and needs you. A grey dot marks a proposal or a step with no recorded result. A hollow circle marks a step still ahead.</p>
             <p>A line joins the reached steps. Each attempt has its own caption; triage, your decision and a re-check stay in the attempt they followed. A grey square marks a step that was stopped, with the reason. The current step carries the ticket's status. Open a rejection to read its evidence.</p>
             <dl>
               <dt>Planning</dt><dd>The Orchestrator (Crucible's planning agent) turns your request into tickets. Each of its answers is one turn; open “What was asked and agreed” to read them.</dd>
               <dt>Ticket filed</dt><dd>The ticket in your tracker that this work delivers. A bigger goal is split into several tickets that run in dependency order.</dd>
-              <dt>Developer → Verifier → Checks → Merged</dt><dd>An AI Developer commits a candidate; an independent AI Verifier passes or rejects it; your project's check commands run; the candidate is merged and the ticket closed.</dd>
+              <dt>Developer → Checks → Verifier → Merged</dt><dd>An AI Developer commits a candidate; your project's check commands run; an independent AI Verifier passes or rejects it; the checks run on the merged result; it is delivered and the ticket closed.</dd>
               <dt>Repair</dt><dd>When the Verifier or a check rejects an attempt, the same Developer gets the findings and tries again: “Developer · repair 1”. The red step shows what was rejected and why.</dd>
               <dt>Final review</dt><dd>For a split goal, the Verifier reviews all tickets together at the end.</dd>
               <dt>Acceptance</dt><dd>The ticket's criteria: ✓ met, ✕ not met, ○ not judged yet. The ticket in your tracker shows the same ticks.</dd>
-              <dt>Temporal run</dt><dd>The raw run history in Temporal, the engine that keeps Crucible's work going through restarts.</dd>
+              <dt>Technical log (Temporal)</dt><dd>The raw run history in Temporal, the engine that keeps Crucible's work going through restarts.</dd>
             </dl>
             <div class="desk-help">
               <p>On desktop, drag a column heading to move it and its edge to resize it. On History and Drafts, click a heading to sort. Use / to search, J and K to move, Enter to open, and Esc to close.</p>
-              <p>On Projects, drag to move the graph, pinch or Ctrl+wheel to zoom, and tap a ticket for its card. On a phone, Fit shows the whole project and Width goes back to reading size. The ring round a ticket grows with each step and closes when it merges.</p>
+              <p>On Projects, drag to move the graph, pinch or Ctrl+wheel to zoom, and tap a ticket for its card. On a phone held upright, Fit shows the whole project and Width goes back to reading size. The ring round a ticket grows with each step and closes when it merges.</p>
             </div>
           </div>
         </details>

@@ -7,33 +7,38 @@ const reachLabels={paused:'Paused',chat:'Chat connected','chat-unreachable':'Cha
 /** Each reach state as a sentence for the owner, under an opened listener. */
 const reachSentences={paused:'It is paused: nothing reaches it until it is resumed.',chat:'Its chat is connected, so events arrive there at once.',
   'chat-unreachable':'Crucible cannot reach its chat now, so events wait.',registered:'Its events wait until it asks for them.',
-  listening:'It is listening now, so events reach it at once.',awake:'Crucible woke it and it is working on an event now.',
-  wakes:'It sleeps and Crucible wakes it when something happens.',stuck:'Crucible cannot wake it now, so events wait.',
-  none:'Nobody is listening here now: events wait until its superagent comes back.'};
+  listening:'It is listening now, so events reach it at once.',awake:'Crucible started it and it is working on an event now.',
+  wakes:'It is not running. Crucible starts it when something happens.',stuck:'Crucible cannot start it now, so events wait.',
+  none:'Its superagent is not connected now, so events wait until it is.'};
 const eventWords={'needs-owner':'a ticket needs a decision or stands still',stalled:'a ticket stands still',banner:'Crucible has a warning',
   'goal-ended':'a goal has ended',idle:'Crucible has no work left',escalation:'an event was not handled in time',progress:'a ticket is delivered or stops after a failed hosted check',
   scheduled:'a reminder is due','hold-resolved':'a question was answered'};
+/** The same kinds as a thing that a listener passes on. */
+const eventNames={'needs-owner':'questions',stalled:'standstills',banner:'warnings','goal-ended':'finished work',progress:'progress',scheduled:'reminders'};
 const permissionWords=[[['answer'],'answer tickets that wait for you'],[['recheck'],'check a stopped ticket again'],
   [['restart'],'restart Crucible when it stopped'],[['amend'],'change what a ticket must do, as you tell it in the chat'],
   [['pause','resume','cancel'],'pause, resume or cancel goals'],[['discard','dismiss'],'remove drafts and dismiss finished work'],
   [['schedule'],'set its own reminders'],[['manage'],'pause and resume listeners']];
+/** "your superagent rates-bot"; the usual name says nothing more. */
+const yourSuperagent=name=>'your superagent'+(name==='superagent'?'':' '+name);
 const sentenceList=words=>words.length>1?words.slice(0,-1).join(', ')+' and '+words.at(-1):words[0]??'';
 /** What a listener is, what it hears, what it may do and how it stands, in plain words. */
 export function listenerStory({name,project,goal,events=[],method,superagent,reach}){
   // Warnings and an idle Crucible belong to no project, so a listener for one project or goal never gets them.
-  const heard=[...new Set(events.filter(kind=>(kind!=='stalled'||!events.includes('needs-owner'))&&!((project||goal)&&['banner','idle'].includes(kind))).map(kind=>eventWords[kind]).filter(Boolean))];
+  const kinds=events.filter(kind=>(kind!=='stalled'||!events.includes('needs-owner'))&&!((project||goal)&&['banner','idle'].includes(kind)));
+  const heard=[...new Set(kinds.map(kind=>eventWords[kind]).filter(Boolean))],news=[...new Set(kinds.map(kind=>eventNames[kind]).filter(Boolean))],passes=news.length?news:['messages'];
   const may=superagent?.permissions??[],owner=superagent?.ownerProjects??[];
   const starts=(superagent?.startGrants??[]).map(grant=>grant.project);
   const does=[...permissionWords.filter(([names])=>names.some(item=>may.includes(item))).map(([,words])=>words),
     ...(starts.length?['start new work in '+sentenceList(starts)]:[])];
   return [
-    ['What it is',superagent?`The ear of your superagent ${name}, which runs on ${backends[superagent.tool]??superagent.tool}. Through it, Crucible tells the superagent what happens.`
+    ['What it is',superagent?`Passes ${sentenceList(passes)} from Crucible to ${yourSuperagent(name)} (${backends[superagent.tool]??superagent.tool}).`
       :method==='command'?'A command of yours that Crucible runs when something happens.':method==='webhook'?'A web address from an older version. Crucible no longer sends anything to it.':'A program or chat on this computer that asks Crucible what happened.'],
-    ['Listens to',(goal?'One goal'+(project?' in '+project:''):project?'Everything in '+project:'All projects')+(heard.length?'. It hears when '+sentenceList(heard)+'.':'.')],
-    ['What it does for you',!superagent?'It only passes the news on. It cannot answer or change anything in Crucible.'
+    ['Listens to',(goal?'One goal'+(project?' in '+project:''):project?'Everything in '+project:'All projects')+(heard.length?'. It gets a message when '+heard.join(', or when ')+'.':'.')],
+    ['What it does for you',!superagent?'It only passes these messages on. It cannot answer or change anything in Crucible.'
       :(does.length?'It may '+sentenceList(does)+'.':'It reads and reports. It may not answer for you.')
         +(owner.length?' When you ask it in the chat, it can do everything you can, for '+ownerScope(owner)+'.':'')],
-    ['Now',reach?.state==='registered'&&method!=='wait'?method==='command'?'Crucible runs it as soon as something happens.':'It hears nothing. Register it again to use it.'
+    ['Now',reach?.state==='registered'&&method!=='wait'?method==='command'?'Crucible runs it as soon as something happens.':'It gets no messages. Register it again to use it.'
       :reach?.state==='chat-unreachable'&&reach.reachable?'Crucible cannot reach its chat now, but its events still arrive another way.':reachSentences[reach?.state]??''],
   ];
 }
@@ -84,12 +89,12 @@ export function decisionStory(row,{events=[],view}={}){
   // An event never carries the question itself. A planning conversation keeps it before the answer: shown only when exactly one answer has these words.
   const told=!row.outcome&&row.action==='answer'&&decided&&goal?.conversation||[],same=told.flatMap((message,at)=>message.role==='user'&&message.text.trim()===decided.trim()?[at]:[]);
   const question=same.length===1&&told[same[0]-1]?.role==='assistant'?told[same[0]-1].text:undefined;
-  const name=ticket?ticketName(ticket):goal?.title;
+  const name=ticket?ticketName(ticket):goal?.title,by=plain(yourSuperagent(row.superagent));
   return {title:actionTitle(row),answered:['answer','reply'].includes(row.action)&&decided?shortTitle(decided):undefined,about:[name,project].filter(Boolean).join(' · '),
     href:goalId?'#detail='+encodeURIComponent(goalId)+(row.outcome?'&ticket='+encodeURIComponent(row.outcome):''):undefined,
     lines:[['What was decided',decided||(row.action==='answer'?'The answer was not written down.':undefined)],
       [question?'The question':'What it was about',question||event?.detail||event?.reason],
-      ['Decided by',ownerSaid(row)?`You. Your superagent ${row.superagent} passed it on.`:`Your superagent ${row.superagent}`+(row.authority?', with your authority':'')],
+      ['Decided by',ownerSaid(row)?`You. ${by} passed it on.`:by+(row.authority?', with your authority':'')],
       // The reason of a claim that was given back is only the name of who had it.
       [failed?'What went wrong':'Why',named||row.action==='release claim'?undefined:row.reason],
       ['How it ended',resultWords[row.result]??plain(row.result)]].filter(([,text])=>text)};
@@ -116,6 +121,22 @@ const date=(h,value,empty='Never')=>value?h('time',{dateTime:value,title:value},
 const chatGone=failure=>/ not found\./.test(failure)&&!/ open sessions have that name/.test(failure);
 /** Nobody can ask the superagent while its chat is gone. */
 const failureText=failure=>failure.replace(' Ask the superagent to reconnect its chat.','');
+const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+/** When a schedule runs, in words and on the reader's clock. Its cron line is in UTC, so its days can differ from the reader's. An unusual one stays a cron line. */
+export function scheduleTime(cron,nextRun){
+  const every=/^\*\/(\d+) \* \* \* \*$/.exec(cron),[,minute,hour,weekdays]=/^(\d+) (\d+) \* \* (\*|[0-7](?:[-,][0-7])*)$/.exec(cron)??[];
+  if(every&&every[1]>1&&60%every[1]===0)return `Every ${every[1]} minutes`;
+  if(minute===undefined)return `On the cron line ${cron} (UTC)`;
+  // The next run knows whether summer time holds then.
+  const time=new Date(Number.isFinite(Date.parse(nextRun??''))?nextRun:Date.now());
+  time.setUTCHours(Number(hour),Number(minute),0,0);
+  const shift=time.getDay()-time.getUTCDay(),named=[...new Set((weekdays==='*'?'0-6':weekdays).split(',').flatMap(part=>{
+    const [first,last=first]=part.split('-').map(Number);
+    return Array.from({length:last-first+1},(_,index)=>(first+index+shift+7)%7);
+  }))].sort((a,b)=>(a+6)%7-(b+6)%7);
+  const on=named.length===7?'day':named.join()==='1,2,3,4,5'?'weekday':sentenceList(named.map(day=>days[day]));
+  return `Every ${on} at `+time.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+}
 /** A time as a sentence says it: "at 08:06", "yesterday at 08:06", "on 3 May at 08:06". */
 const moment=value=>clock(value).replace(/^(yesterday )?(.* )?(\S+)$/,(_,yesterday='',day,time)=>yesterday+(day?'on '+day:'')+'at '+time);
 /** "You paused Crucible at 08:06." A damaged record knows neither who nor when. */
@@ -628,10 +649,16 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
         'Previous chat '+session+' unreachable: '+failureText(reason))),
       waking?.pausedReason?h('p',{class:'superagent-escalated'},waking.pausedReason):null);
   });
-  const scheduleRows=schedules.map(item=>stage(item.lastRun?'passed':'neutral',null,title(item.name,item.paused?'Paused':item.nextRun?'Scheduled':'Finished','quiet'),
-    data([['Listener',item.registration],['Time',item.cron?item.cron+' (UTC)':date(h,item.at)],
-      ['Next run',date(h,item.nextRun,'Finished')],['Last run',date(h,item.lastRun)]]),
-    item.note?h('p',null,item.note):null));
+  const scheduleRows=schedules.map(item=>{
+    const time=item.cron?scheduleTime(item.cron,item.nextRun):clock(item.at);
+    const to=registrations.find(entry=>entry.name===item.registration)?.superagent?yourSuperagent(item.registration)+', which acts on it within its permissions':'the listener '+item.registration;
+    return stage(item.lastRun?'passed':'neutral',null,kept('superagent-schedule:'+item.name,{class:'superagent-open'},
+      h('summary',null,title(item.name,item.paused?'Paused':item.nextRun?'Scheduled':'Finished','quiet'),h('p',{class:'muted'},time+' · for '+item.registration)),
+      storyList([['What it is',`A reminder in plain text. At the set time Crucible sends it to ${to}. Crucible never runs it as a script.`],
+        ['Its text',item.note||'It has no text of its own.'],['When',time+(/^Every .* at /.test(time)?', on your clock':'')]]),
+      data([['Next run',date(h,item.nextRun,'Finished')],['Last run',date(h,item.lastRun,'Never')]]),
+      more('schedule:'+item.name,data([...item.cron?[['Cron line',h('code',null,item.cron)],['Time zone','UTC']]:[],['Listener',item.registration]]))));
+  });
   const eventBody=({event,status,claim,escalatedAt,escalation,handledAt,handledBy,registrations:names},about=eventStory({event,status},deps.view))=>[
     about.name?h('p',null,h('a',{href:about.href},about.name),[about.project,event.ticket].filter(Boolean).map(text=>' · '+text).join('')):null,
     // The question says more than the fixed words of its event; an escalation's own reason stays, because it says why it came.

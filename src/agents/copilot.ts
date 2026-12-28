@@ -89,7 +89,7 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
         :'Independently verify the fixed committed candidate and its readiness for the configured target. Preserve source and shared target. Read completed author prerequisites as historical evidence. After a passing review, the Runner owns subsequent checks and target integration. Identify concrete defects and required evidence gaps.'):
       'This assignment has been explicitly delegated for implementation in the supplied isolated worktree. Produce a committed candidate and its evidence for independent verification. The Runner owns shared-target updates after the independent pass and confirms actual delivery. Preserve the shared target, scope, acceptance and current execution controls. Diagnose feedback that requires a later workflow effect before this stage can finish; return the ready candidate and diagnosis instead of performing that later effect. Earlier intake notes awaiting implement are historical and superseded by this handoff.'),
     outcome: job.outcome, acceptance: job.acceptance, ownerRequest: job.ownerRequest,
-    ...(()=>{const architecture=recordedArchitecture(job.workspace?.path);return architecture?{architecture}:{};})(),
+    ...(()=>{const architecture=recordedArchitecture(job.workspace?.path,role);return architecture?{architecture}:{};})(),
     ...(()=>{const lessons=readLessons(job.workspace?.path);return lessons?{projectLessons:{...lessons,rule:'Lessons from earlier tickets of this project. Read them in full and apply the ones that touch this change.'}}:{};})(),
     ...(job.changesDecision?.length?{changesDecision:job.changesDecision}:{}),
     ...(job.prototype?{prototype:{rule:prototypeDelivery,artifactDirectory:job.artifactDirectory}}:{}),

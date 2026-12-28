@@ -103,6 +103,9 @@ export function checkLabel(check:NonNullable<StepEvent['check']>) {
   return `${check.phase==='integration'?'integration check':'check'} ${check.position} of ${check.total}`;
 }
 
+/** What a wait says; a detail that names the wait itself needs no word before it. */
+const waitingFor = (detail?:string) => !detail ? 'Waiting: a prerequisite' : (/^Waiting\b/.test(detail)?'':'Waiting: ')+shortTitle(detail,120);
+
 /** Crucible runs the failed check on the old version itself. The stage is the one that older releases wrote for it too. */
 export const oldVersionRun = /^Running .+ on the old version\b/;
 
@@ -110,7 +113,7 @@ export function currentStep(event:StepEvent|undefined, all:Round<StepEvent>[], t
   if (!event) return {step:'Starting'};
   const since = event.check?.startedAt ?? event.at, round = attempts(all)-1;
   switch (event.stage) {
-    case 'Working': return {step:round?`Developer repairing (repair ${round})`:all.at(-1)?.resumed?'Developer goes on':'Developer working',since};
+    case 'Working': return {step:event.detail??(round?`Developer repairing (repair ${round})`:all.at(-1)?.resumed?'Developer goes on':'Developer working'),since};
     case 'Submitted': return {step:event.detail??'Verifier starting',since};
     case 'GateRejected': return {step:'Required checks failed; output goes to the Developer',since};
     case 'Verifying': return {step:'Verifier reviewing',since};
@@ -122,7 +125,7 @@ export function currentStep(event:StepEvent|undefined, all:Round<StepEvent>[], t
     case 'Unavailable': return {step:'No valid verdict; Crucible is deciding the next step',since};
     case 'Queued': return {step:SLOT_WAIT_STEP,since};
     case 'Integrating': return {step:`Integrating into ${target}`,since};
-    case 'Waiting': return {step:oldVersionRun.test(event.detail??'')?shortTitle(event.detail!,120):'Waiting: '+(event.detail?shortTitle(event.detail,120):'a prerequisite'),since};
+    case 'Waiting': return {step:oldVersionRun.test(event.detail??'')?shortTitle(event.detail!,120):waitingFor(event.detail),since};
     case 'Delivered': return {step:'Delivered',since};
     case 'Completed': return {step:'Report ready',since};
   }

@@ -278,7 +278,7 @@ test('between checks and merge a ticket says what happens: the final review of t
   try {
     await tab(page,'Now');
     const row = page.locator('[data-desk-row="fr1"]');
-    assert.match(await row.locator('.now-step-chip').innerText(),/^#76 Final review of the whole goal/i);
+    assert.match(await row.locator('.desk-row-stages').innerText(),/^#76 Final review of the whole goal/i);
     assert.match(await row.locator('time').innerText(),/\d+ min/);
     assert.doesNotMatch(await row.innerText(),/src\/report\/activities\.py/);
     await row.locator('.desk-ticket').click();
@@ -563,7 +563,7 @@ test('at 390 px worker activity, update age and project summary fit',async t=>{
   try {
     await tab(page,'Now');
     const row = page.locator('[data-desk-row="t2"]');
-    assert.ok(await row.locator('.now-step-chip').isVisible());
+    assert.ok(await row.locator('.desk-cell-status .desk-chip').isVisible());
     assert.doesNotMatch(await row.innerText(),/pytest/);
     assert.ok(await row.locator('time').isVisible());
     await tab(page,'Projects');
