@@ -48,7 +48,7 @@ export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:
   const recurring=run.ledgerView?.recurring;
   const request:TriageRequest={id:uuid4(),directory:derivedArtifactDirectory(run.owner.directory,`-triage-${turn}`),owner:run.owner,team,
     location:run.ledgerLocation,stop,reason,verdicts:findings.slice(0,8),...(outcome.verification?.checkFailure?{checkTail:findings.join(' ').slice(-2000)}:{}),
-    ...(hold?.checkSetup?{checkSetup:true}:{}),
+    ...(hold?.cause.kind==='check-failed'&&hold.cause.setup?{checkSetup:true}:{}),
     ...(approach&&!pending&&loop.canChangeApproach?{approach:true}:{}),
     ...(pending?{narrowing:pending.evidence,narrowingRequest:pending}:hold?.narrowing?{narrowing:hold.narrowing}:{}),
     ...(run.scopedNarrowing?{canNarrow:!!run.narrowingRounds}:{}),

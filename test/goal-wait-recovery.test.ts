@@ -123,7 +123,7 @@ test('a plan whose dependency landed keeps retrying its start until it is admitt
 });
 
 test('a stalled start is re-issued before it ends, and the end names the command that starts it (public #64)',async t=>{
-  const {store,planned}=setup(t);
+  const {state,store,planned}=setup(t);
   const plan=planned('Use the library',[],true);
   store.updateIntake(plan.id,plan.revision,{deliveryStartAt:Date.now()-60*60_000});
   assert.equal(deliveryState(store.intake(plan.id)).kind,'queued');
@@ -131,9 +131,13 @@ test('a stalled start is re-issued before it ends, and the end names the command
   const warned:unknown[]=[];
   t.mock.method(console,'warn',(...args:unknown[])=>warned.push(args));
   const client={options:{namespace:binding.namespace},connection:{options:{address:binding.address}},withDeadline:(_:number,read:()=>unknown)=>read()};
-  const recover=()=>recoverPlanningTurns(store,client as never,binding,new AbortController().signal);
+  const recover=()=>recoverPlanningTurns(store,client as never,binding,new AbortController().signal,{state,reported:new Map(),startTried:new Map()} as never);
   await recover();
   assert.ok(store.intake(plan.id).deliveryStartReissued,'the first stall re-issues the start instead of ending it');
+  const queue=new WatchQueue(state),events=queue.superagents.snapshot().events;
+  // Windows can't remove the folder of a queue that is open.
+  queue.close();
+  assert.deepEqual(events.filter(item=>item.event.goal===plan.id),[],'nobody is asked for a planning reply about a start that is tried again');
   assert.equal(store.intake(plan.id).deliveryStartFailure,undefined);
   store.updateIntake(plan.id,store.intake(plan.id).revision,{deliveryStartAt:Date.now()-60*60_000});
   await recover();

@@ -203,7 +203,7 @@ export async function assertDelivering(s,request,current){
   });
   assert.ok(!view.needsYou.some(goal=>goal.id===started.id||goal.id===request.id),
     JSON.stringify(view.needsYou.map(goal=>[goal.id,goal.step,goal.question])));
-  assert.equal(s.goalOf(view,started.id)?.openPlanningQuestion,undefined);
+  assert.equal(s.goalOf(view,started.id)?.planningQuestion,undefined);
   assert.equal(s.planningEvent(request.id),undefined,'the route question event is handled');
   assert.equal(s.planningEvent(started.id),undefined,'the plan event is handled');
 }

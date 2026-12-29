@@ -64,6 +64,8 @@ For an invariant with a scope, the title is all that the Developer sees while it
 
 "Call `clampTotal()` in checkout" stops being true with the next clean-up, and it says nothing about refunds. "An order total is never negative" holds however the code looks.
 
+That can leave a gap. "Mails go out through the outbox" describes how the app works today. Does it also forbid a mail sent straight to the mail server, beside the outbox? Say so: "No mail goes out any other way, not even an urgent one." The Verifier treats a second way as a break in any case, but the Developer should know it before it builds.
+
 ### 3. Name one break and the exceptions
 
 The example shows the Verifier what to look for. If you can't think of one, the promise is too vague.
@@ -82,6 +84,7 @@ Words such as "always", "never" and "every" are fine, but only if you mean them.
 - List every folder that could **break** the promise, not only the one that keeps it. A new export can show the wrong customer's orders, although the access rule lives in `src/auth/`.
 - Better one folder too many than one too few. When a ticket breaks the promise outside the scope, nobody has to check it there.
 - Name only folders and files that exist, spelled exactly, with commas between them. End a folder with `/`.
+- The reviewer checks an invariant without a scope against the whole change, every time. With a scope it also learns which of the changed files matter.
 - Correct the scope when folders move. A path that doesn't exist makes the invariant apply to every ticket, and the dashboard shows **Scope typo: applies everywhere**.
 
 ### 5. Back it with a test
@@ -105,6 +108,7 @@ Some promises can't be tested, such as "every change in how the shop works updat
 | The app must be secure. | Nobody can say what breaks it. | **A customer sees only their own orders.** Breaks when a page, an export or the API returns an order of someone else. Exception: support staff, whose access is logged. |
 | Use `sendMail()` for all mails. | It names the code, not the promise. | **Nobody who opted out gets a marketing mail.** Breaks when a new reminder goes to every customer. Receipts and mails about the account are not marketing. |
 | Invoices are never changed. | It forbids correcting a mistake. | **A sent invoice is never edited.** A correction is a new invoice that names the old one. A draft may change. |
+| Bookings are kept in the book. | It says how it works, not what would break it. | **The book is the only place that holds bookings.** Breaks when a screen writes its own list of today's bookings. |
 | Prices are stored in cents, rounded half up, shown with two decimals and in the customer's currency. | These are four promises. If one breaks, it isn't clear which. | **Every stored amount is a whole number of cents.** Give the others their own invariant if they matter that much, or a test. |
 
 ## When a request goes against an invariant
@@ -123,10 +127,12 @@ If the same invariant gets in the way again and again, look at why. Either its t
 
 - [ ] The title alone says what must hold.
 - [ ] It says what must be true, not which function to call.
+- [ ] It says what is forbidden, not only how things work today.
 - [ ] It makes one promise.
 - [ ] It names one break that could really happen.
 - [ ] Each case that you would allow although the title forbids it is named as an exception.
 - [ ] It is true for the app as it is today, or a ticket makes it true first.
+- [ ] Its text stands nowhere else. `AGENTS.md`, `REVIEW.md` and other files only name its ID. `crucible architecture copies` finds repeated text, but not the same promise in quite different words.
 - [ ] The scope has every folder that could break it, and only ones that exist, or there is no scope on purpose.
 - [ ] A test fails when you break it, or the text says why only a review can tell.
 
@@ -142,6 +148,6 @@ To add one:
 
 To check the ones you have:
 
-> Go through our invariants with the guide "How to write an invariant". Show me which titles are vague, which scopes miss a folder and which ones a check could replace.
+> Go through our invariants with the guide "How to write an invariant". Show me which titles are vague, which ones only describe and forbid nothing, which scopes miss a folder and which ones a check could replace.
 
 After that, the **Health** tab on the project page shows how they do. [Keeping the list healthy](RULES-AND-CHECKS.md#keeping-the-list-healthy) explains what to do about it.

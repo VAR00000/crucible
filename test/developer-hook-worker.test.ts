@@ -191,7 +191,7 @@ test('a contribution guard fault preserves its sibling’s owner hold',async t=>
  const reason='Restore the signing credential';
  const held:InvocationOutcome={state:'completed',exitCode:0,directory:'signing',requiredVerification:true,
   contribution:{key:'signing',dependencies:[]},verification:{base:'base',pass:false,status:'unavailable',
-   directory:'signing',findings:[reason],evidence:[],ownerHold:{kind:'decision',reason}}};
+   directory:'signing',findings:[reason],evidence:[],ownerHold:{kind:'decision',cause:{kind:'other'},reason}}};
  const previous=maybeGetActivator();
  const rootScope=new RootCancellationScope();
  t.mock.method(CancellationScope,'current',()=>rootScope);

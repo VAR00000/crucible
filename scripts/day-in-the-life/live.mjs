@@ -149,11 +149,12 @@ Object.assign(process.env,{LOCALAPPDATA:env.LOCALAPPDATA,CRUCIBLE_CONFIG:env.CRU
 // Everything this process reads comes from the checkout under test, so its schema and dashboard model match the CLI's.
 const from=path=>pathToFileURL(join(checkout,...path.split('/'))).href;
 const {stuckStates}=await import(from('test/temporal/stuck-state-oracle.mjs'));
+const {kindsNotMet,planningProblems,questionProblems,waitProblems}=await import(from('test/temporal/owner-question-oracle.mjs'));
 const {DashboardData}=await import(from('src/dashboard/dashboard-data.ts'));
 const {FactoryStore}=await import(from('src/store.ts'));
 const {WatchQueue}=await import(from('src/superagent/watch-queue.ts'));
 const {deadlineMissed}=await import(from('src/superagent/superagent-queue.ts'));
-const {costBudgetReason}=await import(from('src/superagent/watch-events.ts'));
+const {waitsOn}=await import(from('src/superagent/watch-events.ts'));
 // Install Codebase Memory at the pinned release before setup, so the workers get a ready graph.
 if(!input['no-codebase-memory']){
   const {installCodebaseMemory,installedCodebaseMemory}=await import(from('src/memory/codebase-memory.ts'));
@@ -415,6 +416,8 @@ await startDashboard();
 
 // One poll: the oracle on the real state, persistent problems become findings, open holds get their way out.
 const seen=new Map(),handled=new Set();
+// The kinds of question and wait that this run raised, each with the places that raised it (#1357).
+const asked={};
 // Superagents that the dashboard wakes for their holds: the run leaves those to them.
 const wakesAlone=new Set();
 // The person's answer to any question the Orchestrator asks: it names the acceptance and leaves the rest to the recommendation.
@@ -468,7 +471,7 @@ const poll=async({oracle=true}={})=>{
   try{queue=new WatchQueue(state);}catch(error){store.close();if(/locked|busy/i.test(String(error)))return {view,events:[]};throw error;}
   try{
     events=queue.superagents.snapshot(Date.now(),[],false,true).events;
-    const now=Date.now(),current=new Set(stuckStates({view,store,events}));
+    const now=Date.now(),current=new Set([...stuckStates({view,store,events}),...questionProblems(view,asked),...planningProblems(view,asked),...waitProblems(view,asked)]);
     for(const problem of current){if(!seen.has(problem))seen.set(problem,now);else if(now-seen.get(problem)>=stuckMs)finding(`stuck for ${input['stuck-minutes']} min: ${problem}`);}
     for(const problem of seen.keys())if(!current.has(problem))seen.delete(problem);
   }finally{queue.close();store.close();}
@@ -512,7 +515,7 @@ const unblock=async({view,events})=>{
     }
     handled.add(event.id);
     // Asking again at the same cost limit is held again at once: the owner raises it below (#1015).
-    if(event.reason===costBudgetReason){released.add(event.id);continue;}
+    if(waitsOn(event,{kind:'budget'})){released.add(event.id);continue;}
     const as=actor;
     const claim=await cli(['superagent','claim',event.id],as);
     if(claim.status!==0){note(`superagent cannot claim ${event.id}: ${claim.stderr.trim()}`);released.add(event.id);continue;}
@@ -1332,7 +1335,8 @@ try{
     minutes:Math.round((Date.now()-started)/60_000),goals:Object.fromEntries(goals),
     models:offModel.length?offModel:'claude-haiku-5-5 at low effort',
     tokens:{total:Object.values(usage).reduce((sum,item)=>sum+item.tokens,0)+chatTokens(),byGoal:usage,chat:chatTokens(),unreported},
-    ...input.comprehensive?{storyline:{size:input.size,chat:chatOn,update:updated,actions}}:{},graph,findings,timeline};
+    ...input.comprehensive?{storyline:{size:input.size,chat:chatOn,update:updated,actions}}:{},
+    questions:{raised:Object.fromEntries(Object.entries(asked).map(([kind,places])=>[kind,places.size])),notRaised:kindsNotMet(asked)},graph,findings,timeline};
   writeFileSync(join(root,'report.json'),JSON.stringify(report,null,2)+'\n');
   console.log(`\n${findings.length} finding(s), ${report.tokens.total} tokens. Report: ${join(root,'report.json')}`);
   process.exitCode=findings.length?1:0;

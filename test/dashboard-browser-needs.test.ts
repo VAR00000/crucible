@@ -225,10 +225,10 @@ for(const width of [1440,390])test(`Needs you gives its room to the question, ol
     assert.deepEqual(await cases.locator('h3').allInnerTexts(),['Add oldest(cart) to src/cart.mjs','Add newest(cart) to src/cart.mjs']);
     const asked=await openNeed(page,cases.first());
     assert.equal((await asked.innerText()).split('Which do you want?').length-1,1,'the question stands once (portal fault 215)');
-    assert.match(await asked.locator('.answer-in-chat .need-choices').innerText(),/choices of its own.*Answer with one of those, or with one of these instead/);
+    assert.match(await asked.locator('.answer-in-chat .need-choices').innerText(),/choices of its own.*Answer with one of those, with one of these suggested answers, or just say what you want/);
     assert.equal(await asked.locator('.answer-in-chat .answer-name code').innerText(),'Add oldest(cart) to src/cart.mjs: (a)');
     await page.keyboard.press('Escape');
-    assert.equal(await (await openNeed(page,cases.nth(1))).locator('.need-choices').count(),0);
+    assert.equal(await (await openNeed(page,cases.nth(1))).locator('.need-choices').innerText(),'Suggested answers, or just say what you want:');
     assert.equal(await overflow(page),0);
   }finally{await page.close();}
 });

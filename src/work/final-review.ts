@@ -38,10 +38,6 @@ export type FinalReviewResult = FinalReviewVerdict | FinalReviewUnavailable | Fi
  * to resubmit it. `acceptable` marks a pass with no findings that lacks only its evidence arrays (#61).
  */
 export type BoundedFinalReviewRead = FinalReviewVerdict | (ReviewLocation & ({status:'invalid';reason?:string;correctable?:true;fields?:string[];acceptable?:true} | {waiting:AssignmentWait}));
-export type FinalReviewHold = Pick<AssignmentWait,'reason'|'resumeCondition'> & {id:string;kind:'recheck';publication?:true;
-  /** The owner's answer that integrates on the reviewer's pass and the recorded evidence, offered beside Re-check (#61). */
-  ask?:import('../contracts/owner-ask.ts').OwnerAsk};
-
 /** The owner's choice of that answer on a whole-goal final review hold. */
 export interface FinalReviewAnswer {hold:string;answer:string}
 

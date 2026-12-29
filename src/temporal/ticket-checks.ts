@@ -296,7 +296,7 @@ export async function runOnFreshCheckout(repo:string,owner:Invocation,commit:str
  * Whether the old version fails a check too, so that this change may not be the cause (#1181). The check runs there once per base.
  * Undefined when nothing can be said.
  */
-export async function oldVersionResult(run:TicketRun,outcome:InvocationOutcome):Promise<{same:boolean;text:string;certain?:true}|undefined>{
+export async function oldVersionResult(run:TicketRun,outcome:InvocationOutcome):Promise<{same:boolean;text:string;certain?:true;failsBefore?:string}|undefined>{
   const failed=observedFailedCheck(outcome),required=run.attemptChecks,project=run.currentReview?.project;
   const index=failed&&required?required.findIndex(spec=>failed.invocation===spec.id||failed.invocation===spec.id+'-integration'):-1;
   const spec=required?.[index];
@@ -313,8 +313,8 @@ export async function oldVersionResult(run:TicketRun,outcome:InvocationOutcome):
   if(result.passed)return {same:false,text:`The old version passed ${name} when it ran there once, so this change is the likely cause.`};
   if(!sameFailure(result.print,outcome.verification?.checkFailure?.print))return {same:false,text:`The old version fails ${name} too, with other output.`};
   return run.currentReview?.livePatches?.includes('same-failure-before')
-    ?{same:true,certain:true,text:`This change did not cause it: the version before fails ${name} in the same way.`}
-    :{same:true,text:`The old version fails ${name} the same way, so this change may not be the cause.`};
+    ?{same:true,certain:true,failsBefore:name,text:`This change did not cause it: the version before fails ${name} in the same way.`}
+    :{same:true,failsBefore:name,text:`The old version fails ${name} the same way, so this change may not be the cause.`};
 }
 
 /**

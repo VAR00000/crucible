@@ -8,8 +8,9 @@ import {test} from 'node:test';
 import {loadProject} from '../src/project/project.ts';
 import {type Intake} from '../src/store.ts';
 import {ensureTemporalRoute} from '../src/project/temporal-route.ts';
-import {planningQuestionNotice,planningWatchHold} from '../src/superagent/watch-events.ts';
-import {planningFailed} from '../src/work/intake-workflow.ts';
+import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
+import {planningQuestion} from '../src/state/planning-question.ts';
+import {recordedHold} from './planning-asks.ts';
 import {startFixture} from './superagent-start-fixture.ts';
 
 test('the start grant that admitted a request may answer its route question and start its settled plan',t=>{
@@ -24,7 +25,7 @@ test('the start grant that admitted a request may answer its route question and 
   const observe=(intake:Intake,key:string)=>{
     const index=intake.messages.length-1;
     f.queue.observe({time:new Date().toISOString(),complete:true,active:[intake.id],uncertain:[],candidates:[{key,stable:true,holdType:'planning',
-      hold:planningWatchHold(intake.id,index,intake.messages[index]!.content),
+      hold:recordedHold(intake.id,index,intake.messages[index]!.content),
       event:{kind:'needs-owner',project:intake.project,goal:intake.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
     const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===intake.id)!.event.id;
     const claim=f.run(['superagent','claim',event],f.name);
@@ -89,7 +90,7 @@ test('a superagent can answer a planning hold again after the Orchestrator could
     messages:[...draft.messages,{role:'assistant',content:question,ownerPending:true}]});
   const index=held.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],candidates:[{key:'case-hold',stable:true,holdType:'planning',
-    hold:planningWatchHold(held.id,index,question),
+    hold:recordedHold(held.id,index,question),
     event:{kind:'needs-owner',project:held.project,goal:held.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===held.id)!.event.id;
   assert.equal(f.run(['superagent','claim',event],f.name).status,0);
@@ -118,7 +119,7 @@ test('an acceptance answer to a submitted request chooses the configured CLI fir
     const draft=f.store.createIntake(f.original.id,outcome,{project:loadProject(f.config),brief:{outcome,acceptance:['It works.'],dependencies:[]}});
     const held=f.store.updateIntake(draft.id,draft.revision,{ready:false,start:false,caseHold:{key:'goal-hold',question},
       messages:[...draft.messages,{role:'assistant',content:question,ownerPending:true}]});
-    f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],candidates:[planningQuestionNotice(held.id,held.project,null,question,held.messages.length-1)]});
+    f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],candidates:[planningQuestionNotice(held,null,planningQuestion(held)!)]});
     const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===held.id)!.event.id;
     assert.equal(f.run(['superagent','claim',event],f.name).status,0);
     return {held:f.store.intake(held.id),event};
@@ -160,7 +161,7 @@ test('a planning turn that the changed house rules stopped fails with an event t
   const draft=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null,planningArchitectureRules:[[join(f.repo,'gone.md'),'0']]});
   const stopped=await processConsoleTurn(f.store,f.state,draft.id,new AbortController().signal,()=>{throw Error('no worker is needed');});
   assert.match(stopped.lastError,/house rules differ/);
-  assert.equal(planningFailed(stopped),true);
+  assert.equal(planningQuestion(stopped)?.cause.kind,'planning-failed');
 });
 
 test('a request that is cancelled while its planning turn is being prepared ends without an error',async t=>{
@@ -186,7 +187,7 @@ test('a start grant\'s go-ahead admits delivery, and a retry after a failed admi
     messages:[...request.messages,{role:'assistant',content:'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',ownerPending:true}]});
   const index=route.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[route.id],uncertain:[],candidates:[{key:'route',stable:true,holdType:'planning',
-    hold:planningWatchHold(route.id,index,route.messages[index]!.content),
+    hold:recordedHold(route.id,index,route.messages[index]!.content),
     event:{kind:'needs-owner',project:route.project,goal:route.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===route.id)!.event.id;
   assert.equal(f.run(['superagent','claim',event],f.name).status,0);
@@ -222,7 +223,7 @@ test('the owner starting a settled plan resolves the planning event a superagent
     messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
   const index=plan.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
-    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    holdType:'planning',hold:recordedHold(plan.id,index,plan.messages[index]!.content),
     event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
   const claim=f.run(['superagent','claim',event],f.name);
@@ -275,7 +276,7 @@ test('planning start refuses a stale grant, another credential and a scoped watc
     messages:[...f.store.intake(plan.id).messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
   const index=settled.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[settled.id],uncertain:[],candidates:[{key:'settled',stable:true,
-    holdType:'planning',hold:planningWatchHold(settled.id,index,settled.messages[index]!.content),
+    holdType:'planning',hold:recordedHold(settled.id,index,settled.messages[index]!.content),
     event:{kind:'needs-owner',project:settled.project,goal:settled.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===settled.id)!.event.id;
   const {superagentBrief}=await import('../src/superagent/superagent-brief.ts');
@@ -298,7 +299,7 @@ test('a superagent answer to a dismissed planning conversation says it was dismi
     messages:[...request.messages,{role:'assistant',content:'Suggested route: none (direct ticket). Reply proceed, skip, or name another route.',ownerPending:true}]});
   const index=route.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[route.id],uncertain:[],candidates:[{key:'route',stable:true,holdType:'planning',
-    hold:planningWatchHold(route.id,index,route.messages[index]!.content),
+    hold:recordedHold(route.id,index,route.messages[index]!.content),
     event:{kind:'needs-owner',project:route.project,goal:route.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===route.id)!.event.id;
   assert.equal(f.run(['superagent','claim',event],f.name).status,0);
@@ -322,7 +323,7 @@ test('the owner answering a settled plan\'s event without --as starts it',t=>{
     messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
   const index=plan.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
-    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    holdType:'planning',hold:recordedHold(plan.id,index,plan.messages[index]!.content),
     event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
   const file=join(f.state,'start.json');
@@ -348,7 +349,7 @@ test('a settled plan started with delegated owner authority is attributed to the
     messages:[...draft.messages,{role:'assistant',content:'Plan settled. Reply "start" to start it.',ownerPending:true}]});
   const index=plan.messages.length-1;
   f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:'settled',stable:true,
-    holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+    holdType:'planning',hold:recordedHold(plan.id,index,plan.messages[index]!.content),
     event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
   assert.equal(f.run(['superagent','claim',event],f.name).status,0);
@@ -378,7 +379,7 @@ test('a plan the owner kept back is started only on the owner\'s word, which a s
       messages:[...draft.messages,{role:'assistant',content:'Plan ready, not started.',ownerPending:true}]});
     const index=plan.messages.length-1;
     f.queue.observe({time:new Date().toISOString(),complete:true,active:[plan.id],uncertain:[],candidates:[{key:plan.id,stable:true,
-      holdType:'planning',hold:planningWatchHold(plan.id,index,plan.messages[index]!.content),
+      holdType:'planning',hold:recordedHold(plan.id,index,plan.messages[index]!.content),
       event:{kind:'needs-owner',project:plan.project,goal:plan.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
     const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===plan.id)!.event.id;
     assert.equal(f.run(['superagent','claim',event],f.name).status,0);

@@ -1,4 +1,5 @@
 import {superagentSees} from '../contracts/superagent-scope.ts';
+import {beforeStartHold,type QuestionCause} from '../contracts/owner-question.ts';
 import {pausedNote,readFactoryPause} from '../work/factory-pause.ts';
 import {isWaitingReceipt,type WaitingReceipt} from '../work/goal-dependencies.ts';
 import {completeResumeDigest,nameEvent,nameWaiting,type EventHold} from './superagent-resume-sources.ts';
@@ -18,9 +19,9 @@ import {findCliExecutable} from '../platform/cli-runtime.ts';
 import {readSuperagentChatCommand} from '../agents/backend-config.ts';
 import {acceptClaudeInbound,claudeInboundWarning,readClaudeInbound} from '../agents/claude-inbound.ts';
 import {setTimeout as delay} from 'node:timers/promises';
-import {deliveryCancelledBeforeStart} from '../project/delivery-start.ts';
-import {answeredQuestion,askedMessageIndex,goAfterStart,intakeProject,openIntakeQuestion,ownerDecisionsReply,ownerRound,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
-  failedPlanningAnswers,planningFailed,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
+import {answeredQuestion,goAfterStart,intakeProject,ownerDecisionsReply,ownerRoundQuestions,ownerRoundRefusal,ownerRoundShape,
+  failedPlanningAnswers,recoverIntakeDeliveryStart,repeatedAnswerLimit,repeatedPlanningRounds,unissuedStart} from '../work/intake-workflow.ts';
+import {ownerRoundOf,planningAnswers,planningQuestion,takesPlanning} from '../state/planning-question.ts';
 import {splitList,unknownListItem} from '../platform/option-list.ts';
 import {reportOutput} from '../platform/report-output.ts';
 import {grantProjectStart,holdsAdmittingStartGrant,neitherPassageChanges,ownerOnlyAnswerRefusal,ownsProject,planOnlyRefusal,registeredProjectFor,staleChangeText,startGrantFreshness,type ProjectStartGrant} from './superagent-start.ts';
@@ -34,7 +35,7 @@ import {selectProject} from '../project/project-selection.ts';
 import {unknownProject} from '../state/project-identity.ts';
 import {assertRegisteredScope} from './registered-scope.ts';
 import {isStartWord} from '../state/intake-question.ts';
-import {costBudgetReason,failedPlanningHold,planningWatchHold,type WatchKind} from './watch-events.ts';
+import {waitsOn,type WatchKind} from './watch-events.ts';
 import {chatIdentities,chatIdentityLine,WatchQueue} from './watch-queue.ts';
 import {chatProcessRuns,openChat} from './chat-reopen.ts';
 import {chatTabName,markChatTab,releaseChatTab} from './chat-tab.ts';
@@ -101,7 +102,7 @@ function openOwnerRound(state:string,id:string){
   const store=new FactoryStore(file,{readOnly:true});
   try{
     const intake=store.intakes().find(item=>item.id===id);
-    return intake&&!intake.pending&&!intake.dashboardDismissedAt?ownerRound(intake):undefined;
+    return intake&&ownerRoundOf(planningQuestion(intake));
   }finally{store.close();}
 }
 
@@ -467,7 +468,8 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   canStart:(intake:Intake)=>boolean,capped:boolean,planOnly:(intake:Intake)=>string|undefined,ownerStarts:(intake:Intake)=>boolean,relayed=capped):Promise<WaitingReceipt|void>{
   const {assertIntakeTarget,processTemporalConsoleTurn}=await import('../work/temporal-delegation.ts');
   assertIntakeTarget(store,id);
-  const parent=store.intake(id),containsDecision=(intake:Intake)=>intake.messages.some(message=>
+  let parent=store.intake(id);
+  const containsDecision=(intake:Intake)=>intake.messages.some(message=>
     message.superagentDecision===key||message.superagentStart===key);
   // `crucible submit` captures no backend, and a planning turn without one runs on the built-in Copilot (#1196).
   const planningBackend=async(of:Intake)=>{
@@ -479,12 +481,19 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   let intake=containsDecision(parent)?parent:store.intakes(parent.project).find(item=>item.continuationOf===id&&containsDecision(item));
   if(!intake){
     if(parent.dashboardDismissedAt)throw new SuperagentDecisionRefused('The owner dismissed this planning conversation. It needs no answer.');
-    if(parent.deliveryStartFailure===deliveryCancelledBeforeStart&&!parent.temporalAdmission?.runId)
+    const asks=(intake:Intake)=>planningQuestion(intake,store.projects().find(project=>project.id===intake.project));
+    let asked=asks(parent);
+    if(asked?.cause.kind==='start-failed'&&!parent.deliveryStartFailure&&asked.hold===hold){
+      // Nobody recorded yet how that start ended: its route knows, and it may be at work after all.
+      parent=await recoverIntakeDeliveryStart(store,parent);
+      asked=asks(parent);
+      if(!asked)throw new SuperagentDecisionRefused('The delivery of this plan is on its way after all. It needs no answer.');
+    }
+    if(asked?.cause.kind==='start-cancelled')
       throw new SuperagentDecisionRefused('The owner cancelled this delivery before it started. Only the owner restarts it, or a new request asks for the work again.');
-    if(parent.deliveryStartFailure&&unissuedStart(parent)){
+    if(asked?.cause.kind==='start-failed'&&unissuedStart(parent)){
       // The start ended before any workflow was issued, so no planning question is open. The same settled plan starts again (public #64).
-      const index=parent.messages.findLastIndex(message=>message.role==='assistant'),last=parent.messages[index];
-      if(decision.answer!==undefined||!last||!hold||planningWatchHold(id,index,last.content)!==hold||!store.temporalRouteForIntake(id))
+      if(decision.answer!==undefined||!hold||asked.hold!==hold||!store.temporalRouteForIntake(id))
         throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
       if(!/^\s*start\b/i.test(decision.decision??''))
         throw new SuperagentDecisionRefused('Write {"decision":"start","reason":"<evidence>"} to start this settled plan again; any other reply starts nothing.');
@@ -494,18 +503,14 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
       const {delegateSelectedTemporalIntake}=await import('../work/temporal-delegation.ts');
       return waitingOf(await delegateSelectedTemporalIntake(store,state,parent.id,parent.revision,undefined,false,!capped));
     }
-    const continuing=!!openIntakeQuestion(parent),start=canStart(parent);
-    // A planning turn that failed leaves its answer last and the acceptance question before it open, so that question takes another answer (#1196).
-    const index=askedMessageIndex(parent),question=parent.messages[index];
-    // A planning turn that failed takes a decision on its own event, whether or not a question came before it (#1197).
-    const open=planningFailed(parent)?failedPlanningHold(id,parent.revision):question?.role==='assistant'&&question.ownerPending!==false?planningWatchHold(id,index,question.content):undefined;
+    const cause=asked?.cause,continuing=cause?.kind==='planner-question'&&!!cause.running,start=canStart(parent);
     const kept=!continuing&&parent.ready?planOnly(parent):undefined;
     // Passed on by an identity with owner authority, "start" is what `crucible delegate --as` does: no second command (portal fault 211).
     const startsKept=kept!==undefined&&decision.answer===undefined&&isStartWord(decision.decision)&&ownerStarts(parent);
     if(kept&&!startsKept)throw new SuperagentDecisionRefused(kept);
     if(!continuing&&(parent.temporalAdmission||parent.native||parent.job||parent.jobs?.length)||!store.temporalRouteForIntake(id))
       throw new SuperagentDecisionRefused('This planning conversation needs a reply from its owner terminal.');
-    if(decision.answer!==undefined||!continuing&&parent.pending||!hold||open!==hold)
+    if(decision.answer!==undefined||!asked||!takesPlanning(asked,'words')||!hold||asked.hold!==hold)
       throw new SuperagentDecisionRefused('The planning question changed. Read a fresh brief before answering.');
     if(startsKept){
       fence();
@@ -514,14 +519,14 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
     }
     // An owner round takes the owner's own decision for each question. A superagent relays them, with or without owner authority;
     // the owner's own answer needs none, and is checked only when it names questions itself (public #77).
-    const round=ownerRound(parent),refusal=round&&(relayed||decision.ownerDecisions)?ownerRoundRefusal(round,decision.ownerDecisions):undefined;
+    const round=ownerRoundOf(asked),refusal=round&&(relayed||decision.ownerDecisions)?ownerRoundRefusal(round,decision.ownerDecisions):undefined;
     if(refusal)throw new SuperagentDecisionRefused(refusal);
     if(capped&&!parent.pending&&repeatedPlanningRounds(parent)>=repeatedAnswerLimit)
       throw new SuperagentDecisionRefused(`The same question came back after ${repeatedAnswerLimit} identical answers. It needs the owner: escalate it with crucible notify escalate instead of answering again.`);
     if(capped&&!round&&failedPlanningAnswers(parent,decision.decision)>=repeatedAnswerLimit)
       throw new SuperagentDecisionRefused(`Planning failed ${repeatedAnswerLimit} times on this same answer. Escalate it with crucible notify escalate, then answer with what the owner says.`);
     // A settled plan waits for the go-ahead. The start grant that admitted the request gives it, like the owner (#824).
-    if(!continuing&&parent.ready&&!start)
+    if(planningAnswers(asked).some(answer=>answer.way==='words'&&answer.by==='start')&&!start)
       throw new SuperagentDecisionRefused('Starting this plan needs the owner’s approval: only the start grant that admitted the request may start it.');
     // The plan already started with a reply that kept its go question open: the grant's "start" only closes that question.
     if(continuing&&start&&goAfterStart(parent,decision.decision)){
@@ -650,7 +655,7 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
           });
       }
       // A budget wait has no hold of its own: Re-check starts the turn that the budget held (portal faults 318 and 418).
-      if(input.action==='recheck'&&event.reason===costBudgetReason){
+      if(input.action==='recheck'&&waitsOn(event,{kind:'budget'})){
         const {requestTemporalRecheck}=await import('../work/temporal-assignment-status.ts');
         fence();
         const result=await requestTemporalRecheck(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233');
@@ -665,9 +670,9 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
         throw new SuperagentDecisionRefused('Crucible is paused, so this answer cannot be taken now. Send it again after crucible resume.');
       const {requestTemporalSuperagentDecision}=await import('../work/temporal-assignment-status.ts');
       // A ticket already satisfied or superseded on the tracker closes only on the owner's answer, which owner authority for the project gives (#929).
-      if(/^(supersession|satisfaction)-/.test(hold)&&outcome!==undefined&&actor&&ownerRuling(queue.superagents,actor,event.project)&&input.action==='answer'&&input.answer!==undefined){
+      if(beforeStartHold(hold)&&outcome!==undefined&&(!actor||ownerRuling(queue.superagents,actor,event.project))&&input.action==='answer'&&input.answer!==undefined){
         if(input.answer!=='close'&&input.answer!=='dispatch')throw new SuperagentDecisionRefused('Answer this ticket with {"answer":"close"} or {"answer":"dispatch"}.');
-        queue.superagents.record({superagent:actor.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,decision:'As owner',result:'requested',authority:'owner'});
+        if(actor)queue.superagents.record({superagent:actor.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,decision:'As owner',result:'requested',authority:'owner'});
         fence();
         const {requestTemporalAnswer}=await import('../work/temporal-assignment-status.ts');
         await requestTemporalAnswer(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,{hold,answer:input.answer});
@@ -678,7 +683,10 @@ export async function respondToSuperagentEvent(queue:WatchQueue,state:string,id:
       if(asOwner)queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,
         decision:'As owner',result:'requested',authority:'owner'});
       await requestTemporalSuperagentDecision(store,event.goal,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',outcome,hold,key,input,!!actor&&!asOwner,fence,
-        actor&&neitherPassageChanges(queue.superagents,actor,{project:event.project,event:id,goal:event.goal,outcome}));
+        actor&&neitherPassageChanges(queue.superagents,actor,{project:event.project,event:id,goal:event.goal,outcome}),
+        // An offered answer that only the owner may give applies as the owner's too.
+        ownerRuling(queue.superagents,actor,event.project)?()=>queue.superagents.record({superagent:actor!.name,event:id,action:'superagent answer',reason:`Project ${event.project}`,
+          decision:'As owner',result:'requested',authority:'owner'}):undefined);
     }finally{store.close();}
   });
 }
@@ -1087,10 +1095,10 @@ export async function superagentCommand(command:string,state:string,root:string,
         const offersIds=target.holdType!=='planning'&&target.holdType!=='worker';
         const offered=input.answer===undefined||prior?.answer===input.answer||!offersIds?undefined:
           (await superagentBrief(state,superagents,name,actor,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
-        const owned=!actor||input.answer===undefined||offered||!offersIds?offered:
-          (await superagentBrief(state,superagents,name,undefined,context?.scope)).proposal?.suggestions.find(answer=>answer.id===input.answer);
+        const owners=!actor||input.answer===undefined||offered||!offersIds?undefined:await superagentBrief(state,superagents,name,undefined,context?.scope);
+        const owned=offered??owners?.proposal?.suggestions.find(answer=>answer.id===input.answer);
         // The owner's answer that integrates on the reviewer's pass is refused to a superagent without owner authority, even from a stale read.
-        const ownerOnly=owned&&ownerOnlyAnswerRefusal(superagents,actor,target.event.project,owned);
+        const ownerOnly=owned&&ownerOnlyAnswerRefusal(superagents,actor,target.event.project,owned,owners?.waitsFor as QuestionCause|undefined);
         if(ownerOnly)throw Error(ownerOnly);
         const chosen=input.ownerDecisions?ownerDecisionsReply(input.ownerDecisions,actor?.name):input.answer===undefined?input.decision:prior?.answer===input.answer?prior?.decision:target.holdType==='worker'?input.answer:offered&&(offered.amendment||offered.label);
         if(chosen===undefined){

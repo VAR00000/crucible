@@ -330,7 +330,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
         const {candidate}=await eventually(()=>blocked,'joint publication did not reach delivery',35_000);
         const openHold=(previousId)=>eventually(async()=>{
           const {aggregateHold}=await inspectTemporalGoalReports(store,intake.id,server.address,'dashboard');
-          return aggregateHold?.publication&&aggregateHold.id!==previousId?aggregateHold:undefined;
+          return aggregateHold?.cause.kind==='joint-publication'&&aggregateHold.id!==previousId?aggregateHold:undefined;
         },'the joint publication did not open a hold');
         let hold=await openHold();
         assert.ok(hold.reason.includes(JSON.stringify(blockedPath)));

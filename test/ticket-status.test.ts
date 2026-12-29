@@ -6,11 +6,10 @@ import { ticketStatus, type StepEvent } from '../src/work/ticket-status.ts';
 // The ticket workflow serves this status in its workflowReports query (#972); the portal shows its step words.
 const event = (stage: string, extra: Partial<StepEvent> = {}): StepEvent => ({ stage, directory: '/a/developer', at: '2026-12-20T10:00:00.000Z', ...extra });
 
-test('an owner hold comes first and names its hold', () => {
+test('an owner hold comes first', () => {
   const status = ticketStatus({ events: [event('Working'), event('NeedsOwner', { at: '2026-12-20T11:00:00.000Z' })],
-    needs: { id: 'h1', kind: 'recheck', reason: 'The port is busy.' }, paused: true, target: 'main' });
-  assert.deepEqual(status, { state: 'waiting', step: 'Waiting for your Re-check', since: '2026-12-20T11:00:00.000Z', waitingOn: 'owner',
-    hold: { id: 'h1', kind: 'recheck', reason: 'The port is busy.' } });
+    needs: { id: 'h1', kind: 'recheck', cause: { kind: 'check-failed' }, reason: 'The port is busy.' }, paused: true, target: 'main' });
+  assert.deepEqual(status, { state: 'waiting', step: 'Waiting for your Re-check', since: '2026-12-20T11:00:00.000Z', waitingOn: 'owner' });
 });
 
 test('a pause without a hold waits on the owner, a pausing ticket on Crucible', () => {
@@ -105,7 +104,7 @@ test('a review that waits for a place on the machine reads queued until its Veri
     writeFileSync(join(directory, 'result.json'), '{}');
     assert.deepEqual(step([]), status);
     rmSync(directory, {recursive: true});
-    const hold = ticketStatus({events, needs: {kind: 'decision', reason: 'Which port?'}, paused: false, target: 'main'});
+    const hold = ticketStatus({events, needs: {kind: 'decision', cause: {kind: 'other'}, reason: 'Which port?'}, paused: false, target: 'main'});
     assert.deepEqual(observeTemporalCheckStarts({events, revision: 0, paused: false, status: hold}, []).status, hold);
   } finally { rmSync(root, {recursive: true, force: true}); }
 });

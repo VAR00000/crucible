@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {plannerAsks} from './planning-asks.ts';
 import assert from 'node:assert/strict';
 import {mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -140,11 +141,11 @@ test('a question can arrive in the need, goal, ticket ask or rule summary',()=>{
   for (const entry of [
     {...base,needs:[{...raw,question}]},
     {...base,needs:[{...raw,summary:question}]},
-    {...base,needs:[raw],openPlanningQuestion:question},
+    {...base,needs:[raw],planningQuestion:{cause:{kind:'planner-question',replies:[]},text:question}},
     {...base,needs:[raw],question},
     {...base,needs:[{...raw,ruleCard:{summary:[question]}}]},
-    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',ask:{question}}]},
-    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',ask:{ruleCard:{summary:[question]}}}]},
+    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',asks:{ask:{question}}}]},
+    {...base,needs:[{...raw,outcome:'a'}],outcomes:[{key:'a',asks:{ask:{ruleCard:{summary:[question]}}}}]},
   ]) {
     const card = ownerCases(entry as unknown as GoalView)[0]!;
     assert.deepEqual([card.question,card.reply],[question,true]);
@@ -206,7 +207,7 @@ test('fewer and fewer places read a fact out of one of Crucible’s own sentence
     `\\b${word}\\s*[!=]==\\s*['\`A-Z]`,`\\]\\.includes\\((?:\\w+\\??\\.)*${word}\\)`].join('|'),'g');
   const count = (file:string) => readFileSync(new URL('../'+file,import.meta.url),'utf8').match(reads)?.length;
   // These numbers only fall. Rather than raise one, let the code that knows the fact hand it on in a field, such as `wait` or `ci.state`.
-  assert.deepEqual({model:count('src/dashboard/dashboard-model.ts'),page:count('tools/dashboard/view.js')},{model:57,page:33});
+  assert.deepEqual({model:count('src/dashboard/dashboard-model.ts'),page:count('tools/dashboard/view.js')},{model:45,page:31});
 });
 
 test('the shared detail view reads the delivery and its retained evidence',async t=>{
@@ -270,7 +271,7 @@ function matrixSnapshot(kind:MatrixKind,labelled:boolean,company:'alone'|'siblin
   const outcomes = company==='sibling'?[first,{...outcome('b','#42'),approval:approval('b',answered)}]:[first];
   const facts:GoalFacts = {id:'g',project:'a',projectName:'A',title:'Original request',target:'main',pending:false,noWork:false,
     turns:[],tickets:outcomes.flatMap(item=>item.ticket?[item.ticket]:[]),admitted:true,status:'RUNNING',outcomes,
-    openPlanningQuestion:kind==='question'||company==='same ticket'?'Which format?':undefined};
+    ...(kind==='question'||company==='same ticket'?plannerAsks('Which format?',{running:true}):{})};
   return dashboardView([goalView(facts,now)],{...context,projects:[]});
 }
 
@@ -687,7 +688,7 @@ test('every status has a word and an icon, so it reads without colour',()=>{
   const {label,icon,tone} = goalStatus(goal('a','p',{state:'running',active:true}));
   assert.deepEqual({label,icon,tone},{label:'Running',icon:'●',tone:'live'});
   assert.equal(goalStatus(goal('a','p',{state:'question',needsYou:true,actions:['reply','discard']})).label,'Your reply');
-  assert.equal(goalStatus(goal('a','p',{state:'question',actions:['start','reply','discard']})).label,'Plan ready');
+  assert.equal(goalStatus(goal('a','p',{state:'question',planningQuestion:{cause:{kind:'plan-settled'},text:'Settled.'},actions:['start','reply','discard']})).label,'Plan ready');
   assert.equal(goalStatus(goal('a','p',{state:'question',draft:true})).label,'Draft');
   assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for provider limit, resumes ~15:10',wait:{on:'limit'}})).label,'Provider limit');
   assert.equal(goalStatus(goal('a','p',{state:'waiting',step:'Waiting for the provider connection, next try ~15:10',wait:{on:'connection'}})).label,'No connection');
@@ -817,7 +818,7 @@ test('the ring round a ticket counts its steps: Developer, Verifier, Checks, Mer
 test('the project graph folds what is over into lines and draws one block per open request',()=>{
   const graph = graphOf([
     request('calm',[dotOf('1','delivered'),dotOf('2','running'),dotOf('3','waits-for-ticket',['2','1'],{waitsFor:['#2']}),dotOf('4','not-started')]),
-    request('stuck',[dotOf('5','needs-owner',[],{state:'waiting',needsOwner:'recheck'})]),
+    request('stuck',[dotOf('5','needs-owner',[],{state:'waiting',asks:{kind:'recheck',cause:{kind:'check-failed'},reason:'It failed.'}})]),
   ],[
     goal('early','p',{outcomes:[dotOf('6','delivered')],endedAt:before(300)}),
     goal('late','p',{outcomes:[dotOf('7','delivered'),dotOf('8','delivered')],endedAt:before(100)}),
@@ -1170,8 +1171,8 @@ test('while all work stands still, no row claims that somebody works, and rows t
   assert.deepEqual(still.get('w1'),before.get('w1'));
   assert.deepEqual(rows({...snapshot,standstill:false}),before);
   const paused = structuredClone(snapshot), goal = paused.running.find(item=>item.id==='r1')!;
-  Object.assign(goal,{state:'waiting',step:'Paused',actions:['resume','cancel']});
-  Object.assign(goal.outcomes[0]!,{state:'waiting',step:'Paused',phase:'paused'});
+  Object.assign(goal,{state:'waiting',step:'Paused',paused:true,actions:['resume','cancel']});
+  Object.assign(goal.outcomes[0]!,{state:'waiting',step:'Paused',paused:true,phase:'paused'});
   assert.deepEqual(rows({...paused,standstill:true}).get('r1'),rows(paused).get('r1'));
   assert.equal(rows(paused).get('r1')![2],'Paused');
 });

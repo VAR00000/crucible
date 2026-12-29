@@ -26,9 +26,6 @@ export interface TicketNeedCheck {
 }
 
 export interface TicketReplacement {url:string;quote:string}
-export interface TicketSupersessionHold {
-  kind:'decision';id:string;reason:string;ask:import('./record-types.ts').OwnerAsk;
-}
 export type TicketSupersessionAnswer='close'|'dispatch';
 
 export interface TicketSatisfaction {

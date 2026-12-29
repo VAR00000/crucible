@@ -141,7 +141,7 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
         assert.match(prompt,/Cite its number and short title, using `existing-contract` for a structured blocker/);
       }
     }
-    assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);
+    assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first; its invariants/);
   }finally{store.close();}
 });
 
@@ -411,7 +411,7 @@ test('of many scoped invariants the Verifier gets the few that apply in full, th
   const candidate=commit(()=>{write('src/part3/a.ts','b\n');write('src/part7/a.ts','b\n');});
   const input=(architecture:object)=>'Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture})+ROLE_EVIDENCE_TEXT;
   const assignment=suppliedAssignment(scopeVerifierArchitecture(input(recorded),repo,base,candidate))!;
-  const both=[{index:3,rule:rule(3),scope:['src/part3/']},{index:7,rule:rule(7),scope:['src/part7/']}];
+  const both=[{index:3,rule:rule(3),files:['src/part3/a.ts']},{index:7,rule:rule(7),files:['src/part7/a.ts']}];
   assert.deepEqual(suppliedInvariants(assignment).invariants,both);
   assert.equal((assignment.architecture as {outOfScope:{count:number}}).outOfScope.count,28);
   assert.equal((assignment.architecture as {document:string}).document,recorded.document,'the rest of the architecture is kept');
@@ -419,6 +419,8 @@ test('of many scoped invariants the Verifier gets the few that apply in full, th
   // At the hand-in it gets the texts it has not had: none again after a turn that gave them, and none that its input holds.
   assert.deepEqual(handInInvariants(input(titles),repo,base,candidate),{applied:both,missing:both});
   assert.deepEqual(handInInvariants(input(titles),repo,base,candidate,[both[0]!]).missing,[both[1]]);
+  // An invariant whose text changed since is given again.
+  assert.deepEqual(handInInvariants(input(titles),repo,base,candidate,[{...both[0]!,rule:'**Rule 3.** The older text.'},both[1]!]).missing,[both[0]]);
   assert.deepEqual(handInInvariants(input(recorded),repo,base,candidate),{applied:both,missing:[]});
   assert.deepEqual(handInInvariants(input(titles)+JSON.stringify({appliedInvariants:both}),repo,base,candidate).missing,[]);
   const wider=commit(()=>write('src/part9/a.ts','b\n'));
@@ -438,6 +440,80 @@ test('a title is what an invariant calls itself: its bold words, else its first 
   rmSync(root,{recursive:true,force:true});
 });
 
+test('a scoped invariant names the changed files that bring it in, and keeps its scope when they are many',async()=>{
+  const {scopeVerifierArchitecture}=await import('../src/checks/architecture.ts');
+  const {suppliedAssignment,suppliedInvariants}=await import('../src/checks/invariant-verdict.ts');
+  const document='## Invariants\n\n1. **Global.** Rule.\n\n2. **Billing.** Rule.\n   scope: src/billing/, src/pay.ts\n\n3. **Everything.** Rule.\n   scope: src/\n\n4. **Typo.** Rule.\n   scope: src/Billing/\n';
+  const {root,repo,write,commit,base}=scopedRepo('hf-architecture-files-',document,{'src/billing/a.ts':'a\n','src/pay.ts':'a\n','src/app.ts':'a\n'});
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:recordedArchitecture(repo)})+ROLE_EVIDENCE_TEXT;
+  const list=(candidate:string)=>suppliedInvariants(suppliedAssignment(scopeVerifierArchitecture(input,repo,base,candidate))).invariants;
+  const few=list(commit(()=>{write('src/billing/a.ts','b\n');write('src/app.ts','b\n');write('README.md','b\n');}));
+  assert.deepEqual(few.map(({index,files,scope})=>({index,files,scope})),[{index:1,files:undefined,scope:undefined},{index:2,files:['src/billing/a.ts'],scope:undefined},
+    {index:3,files:['src/app.ts','src/billing/a.ts'],scope:undefined},{index:4,files:undefined,scope:['src/Billing/']}],'a mistaken scope names no files, so it covers the whole change');
+  const many=list(commit(()=>{for(let at=0;at<12;at++)write(`src/new${at}.ts`,'n\n');}));
+  assert.deepEqual(many.find(item=>item.index===3),{index:3,rule:'**Everything.** Rule.',scope:['src/']});
+  rmSync(root,{recursive:true,force:true});
+});
+
+test('a goal review gets the invariants of what its tickets delivered, and every one when a range cannot be read',async()=>{
+  const {scopeGoalReviewArchitecture}=await import('../src/checks/architecture.ts');
+  const {omittedInvariants,suppliedAssignment,suppliedInvariants}=await import('../src/checks/invariant-verdict.ts');
+  const document='## Invariants\n\n1. **Global.** Rule.\n\n2. **Billing.** Rule.\n   scope: src/billing/\n\n3. **Ledger.** Rule.\n   scope: src/ledger/\n\n4. **Mail.** Rule.\n   scope: src/mail/\n';
+  const {root,repo,write,commit,base}=scopedRepo('hf-architecture-goal-',document,{'src/billing/a.ts':'a\n','src/ledger/a.ts':'a\n','src/mail/a.ts':'a\n'});
+  const first=commit(()=>write('src/billing/a.ts','b\n')),other=commit(()=>write('src/mail/a.ts','somebody else\n')),last=commit(()=>write('src/ledger/a.ts','b\n'));
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:recordedArchitecture(repo)})+ROLE_EVIDENCE_TEXT;
+  const read=(ranges:{base:string;tip:string}[])=>scopeGoalReviewArchitecture(input,repo,last,ranges);
+  const assignment=suppliedAssignment(read([{base:first+'^',tip:first},{base:last+'^',tip:last}]))!;
+  assert.deepEqual(suppliedInvariants(assignment).invariants.map(({index,files})=>[index,files]),[[1,undefined],[2,['src/billing/a.ts']],[3,['src/ledger/a.ts']]]);
+  assert.deepEqual(omittedInvariants(assignment).map(item=>item.title),['Mail.'],`${other} is not the goal's`);
+  assert.equal(read([]),input);
+  assert.equal(read([{base,tip:first},{base:'f'.repeat(40),tip:last}]),input);
+  rmSync(root,{recursive:true,force:true});
+});
+
+test('a long architecture document is given by its sections without the invariants, a short one as before',()=>{
+  const words='Plain words about the parts. '.repeat(200);
+  const long=`# App\n\n## Components\n\n${words}\n\n\`\`\`md\n## not a section\n\`\`\`\n\n## Invariants\n\n1. **A.** Rule.\n\n## Data flow\n\nIt flows.\n`;
+  const root=mkdtempSync(join(tmpdir(),'hf-architecture-sections-'));
+  writeFileSync(join(root,'ARCHITECTURE.md'),long);
+  for(const role of ['developer','verifier'] as const)assert.deepEqual(recordedArchitecture(root,role)!.sections,{Components:'3-10','Data flow':'15-17'});
+  assert.deepEqual(long.split('\n').slice(14,17),['## Data flow','','It flows.']);
+  // Nothing that an agent was not given goes unnamed: opening text, a second part of the same name, and other text among the invariants.
+  const more=long.replace('# App\n','# App\nIt sells.\n').replace('## Invariants\n','## Invariants\nBinding.\n').replace('Rule.\n','Rule.\n\n### Billing\n\n2. **B.** Rule.\n')+'\n## Components\n\nMore.\n';
+  writeFileSync(join(root,'ARCHITECTURE.md'),more);
+  const at=(range:string)=>{const [from,to]=range.split('-').map(Number);return more.split('\n').slice(from!-1,to).filter(Boolean);};
+  const parts=recordedArchitecture(root)!.sections!;
+  assert.deepEqual(Object.keys(parts),['(before the first heading)','Components','Invariants, introduction','Invariants, from the first subheading','Data flow']);
+  assert.deepEqual(at(parts['(before the first heading)']!),['# App','It sells.']);
+  assert.deepEqual(at(parts.Components!.split(', ')[1]!),['## Components','More.']);
+  assert.deepEqual(at(parts['Invariants, introduction']!),['Binding.']);
+  assert.deepEqual(at(parts['Invariants, from the first subheading']!),['### Billing','2. **B.** Rule.']);
+  // An invariant that the list lacks keeps the whole document in view.
+  for(const lost of ['1. **A.** aa:\n   1. no refunds.\n   2. no loans.\n2. **B.** Rule.','1. **A.** Rule.\n1. **B.** Rule b.','**1. Use *one* writer.** Always.\n\n2. **B.** Rule.']){
+    writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('1. **A.** Rule.',()=>lost));
+    assert.equal(recordedArchitecture(root)!.sections,undefined,lost);
+  }
+  writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('1. **A.** Rule.','1. **A.** Rule\n   over two lines.\n   scope: src/\n\n**2. B.** Rule.'));
+  assert.deepEqual(Object.keys(recordedArchitecture(root)!.sections!),['Components','Data flow']);
+  writeFileSync(join(root,'ARCHITECTURE.md'),long.replace(words,'Few words.'));
+  assert.equal(recordedArchitecture(root)!.sections,undefined);
+  writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('## Invariants','## Other'));
+  assert.equal(recordedArchitecture(root)!.sections,undefined,'without an Invariants section there is nothing to leave out');
+  rmSync(root,{recursive:true,force:true});
+});
+
+test('the Verifier gets the lines of the document as the candidate left it',async()=>{
+  const {scopeVerifierArchitecture}=await import('../src/checks/architecture.ts'),{suppliedAssignment}=await import('../src/checks/invariant-verdict.ts');
+  const text=(added:string)=>`# App\n\n## Components\n\n${'Plain words about the parts. '.repeat(200)}\n${added}\n## Invariants\n\n1. **A.** Rule.\n`;
+  const {root,repo,write,commit,base}=scopedRepo('hf-architecture-candidate-sections-',text(''),{'src/a.ts':'a\n'});
+  const input='Role'+ROLE_ASSIGNMENT_TEXT+JSON.stringify({role:'verifier',architecture:recordedArchitecture(repo)})+ROLE_EVIDENCE_TEXT;
+  const sections=(candidate:string)=>(suppliedAssignment(scopeVerifierArchitecture(input,repo,base,candidate))!.architecture as {sections?:object}).sections;
+  assert.deepEqual(sections(base),{Components:'3-6'});
+  assert.deepEqual(sections(commit(()=>write('ARCHITECTURE.md',text('\n## Queue\n\nIt waits.\n')))),{Components:'3-6',Queue:'7-10'});
+  assert.equal(sections(commit(()=>write('ARCHITECTURE.md','# App\n\n## Invariants\n\n1. **A.** Rule.\n'))),undefined);
+  rmSync(root,{recursive:true,force:true});
+});
+
 test('the architecture skill asks for as few reviewed rules as needed and documents scope lines',()=>{
   const skill=readFileSync(resolve('skills/worker/architecture/SKILL.md'),'utf8');
   assert.doesNotMatch(skill,/5 to 10/);
@@ -446,7 +522,7 @@ test('the architecture skill asks for as few reviewed rules as needed and docume
     /`scope: <directory\/>, <file>`[^\r\n]*an invariant without `scope:` applies to every ticket/,/a scope too narrow lets a ticket skip the invariant/])
     assert.match(skill,rule);
   // Every role and skill that applies invariants knows scoped ones.
-  assert.match(readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8'),/`titles` lists, under the file with the full text, the invariants that bind only part of the code/);
+  assert.match(readFileSync(resolve('prompts/roles/engineering-developer.md'),'utf8'),/`titles` lists by file the invariants binding part of the code: read each/);
   assert.match(readFileSync(resolve('skills/worker/code-review/SKILL.md'),'utf8'),/An invariant with a `scope:` line applies when the change touches a path in its scope/);
   assert.match(readFileSync(resolve('skills/superagent/crucible-intake/SKILL.md'),'utf8'),/`scope:` line on each invariant that governs only some paths/);
   const reference=readFileSync(resolve('docs/REFERENCE.md'),'utf8');

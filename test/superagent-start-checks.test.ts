@@ -6,8 +6,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {loadProject} from '../src/project/project.ts';
-import {failedPlanningNotice,planningQuestionNotice} from '../src/superagent/watch-events.ts';
-import {failedPlanningAnswers,ownerDecisionsReply,ownerRound} from '../src/work/intake-workflow.ts';
+import {ownerRoundOf,planningQuestion} from '../src/state/planning-question.ts';
+import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
+import {failedPlanningAnswers,ownerDecisionsReply} from '../src/work/intake-workflow.ts';
 import {commitProjectFile,startFixture} from './superagent-start-fixture.ts';
 
 const lintCheck={name:'lint',executable:process.execPath,args:['--lint']};
@@ -345,10 +346,10 @@ test('an owner-round planning hold takes a superagent answer only with the owner
     const draft=f.store.createIntake(f.original.id,request,{project:loadProject(f.config),backend:null});
     const held=f.store.updateIntake(draft.id,draft.revision,{pending:false,ready:false,start:false,
       messages:[...draft.messages,{role:'assistant',content:questions,ownerPending:true}]});
-    const index=held.messages.length-1,round=ownerRound(held);
+    const round=ownerRoundOf(planningQuestion(held));
     assert.deepEqual(round,{route:'grill-with-docs',audience:'owner',questions:[1,2,3]});
     f.queue.observe({time:new Date().toISOString(),complete:true,active:[held.id],uncertain:[],
-      candidates:[planningQuestionNotice(held.id,held.project,null,questions,index,undefined,round)]});
+      candidates:[planningQuestionNotice(held,null,planningQuestion(held)!)]});
     const event=f.queue.superagents.snapshot().events.find(item=>item.event.goal===held.id)!.event;
     assert.deepEqual([event.route,event.audience],['grill-with-docs','owner']);
     return {held,event:event.id};
@@ -403,7 +404,7 @@ test('an owner-round planning hold takes a superagent answer only with the owner
   const again=asked('Plan the report with grill-with-docs.');
   const failed=f.store.updateIntake(again.held.id,again.held.revision,{caseHold:{key:'goal-hold',question:questions},lastError:'The intake role did not complete successfully',
     messages:[...again.held.messages,{role:'user',content:'Q1: No.'}]});
-  assert.deepEqual(ownerRound(failed),{route:'grill-with-docs',audience:'owner',questions:[1,2,3]});
+  assert.deepEqual(ownerRoundOf(planningQuestion(failed)),{route:'grill-with-docs',audience:'owner',questions:[1,2,3]});
   assert.equal(f.run(['superagent','claim',again.event],f.name).status,0);
   assert.deepEqual(JSON.parse(f.run(['superagent','brief',again.event,'--json'],f.name).stdout).ownerRound?.questions,[1,2,3]);
   const around=join(f.state,'around.json');
@@ -421,7 +422,7 @@ test('an owner-round planning hold takes a superagent answer only with the owner
   const broken=f.store.updateIntake(plain.held.id,plain.held.revision,{lastError:'The intake role did not complete successfully',planningReadbackFailureRevision:plain.held.revision+1,
     messages:[...plain.held.messages,relayed,relayed,relayed]});
   assert.equal(failedPlanningAnswers(broken),3);
-  f.queue.observe({time:new Date().toISOString(),complete:true,active:[broken.id],uncertain:[],candidates:[failedPlanningNotice(broken.id,broken.project,broken.revision,ownerRound(broken))]});
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[broken.id],uncertain:[],candidates:[planningQuestionNotice(broken,null,planningQuestion(broken)!)]});
   const reopened=f.queue.superagents.snapshot().events.find(item=>item.event.goal===broken.id&&item.status!=='handled'&&item.event.id!==plain.event)!.event;
   assert.deepEqual([reopened.route,reopened.audience],['grill-with-docs','owner']);
   assert.equal(f.run(['superagent','claim',reopened.id],f.name).status,0);
@@ -438,7 +439,7 @@ test('an owner-round planning hold takes a superagent answer only with the owner
   // Any other request stops the same answer after three failures, and takes the owner's words in its place.
   const draft=f.store.createIntake(f.original.id,'Use JSON.',{project:loadProject(f.config),backend:null}),tries=Array.from({length:3},()=>({role:'user' as const,content:'Plan it again.'}));
   const stuck=f.store.updateIntake(draft.id,draft.revision,{pending:false,lastError:'The provider refused.',planningReadbackFailureRevision:draft.revision+1,messages:[...draft.messages,...tries]});
-  f.queue.observe({time:new Date().toISOString(),complete:true,active:[stuck.id],uncertain:[],candidates:[failedPlanningNotice(stuck.id,stuck.project,stuck.revision)]});
+  f.queue.observe({time:new Date().toISOString(),complete:true,active:[stuck.id],uncertain:[],candidates:[planningQuestionNotice(stuck,null,planningQuestion(stuck)!)]});
   const failedEvent=f.queue.superagents.snapshot().events.find(item=>item.event.goal===stuck.id)!.event.id;
   const send=(decision:string)=>{
     writeFileSync(around,JSON.stringify({decision,reason:'The failure is over.'}));

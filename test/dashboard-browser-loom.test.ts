@@ -47,12 +47,11 @@ const geometry=(page:Page)=>page.evaluate(()=>{
   });
 });
 
-test('the bundles beside the timeline reach the last event whatever their number, and every thread stays in its gutter (#1234)',()=>{
+test('the bundles beside the timeline meet every event whatever their number, and every thread stays in its gutter (#1234)',()=>{
   assert.deepEqual(timelineBundles(0),[]);assert.deepEqual(timelineBundles(1),[]);
   for(let count=2;count<=8;count++){
     const bundles=timelineBundles(count), ys=Array.from({length:count},(_,index)=>30+index*(index%2?41:47));
-    assert.ok(bundles.some(({from})=>from===0),count+' events: the first is joined');
-    assert.ok(bundles.some(({to})=>to===count-1),count+' events: the last is joined');
+    for(let event=0;event<count;event++)assert.ok(bundles.some(({from,to})=>from===event||to===event),`${count} events: number ${event+1} is joined`);
     for(const bundle of bundles)for(let index=0;index<bundle.threads;index++)for(const time of [0,40,1_000.5,86_400]){
       const {start,curves}=timelineThread(bundle,index,ys,60,time), points=[start,...curves.map(curve=>curve.slice(4))];
       assert.deepEqual([points[0],points.at(-1)],[[60,ys[bundle.from]],[60,ys[bundle.to]]],'a thread starts and ends on a dot');

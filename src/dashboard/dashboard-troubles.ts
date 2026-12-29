@@ -2,8 +2,8 @@ import {readFileSync} from 'node:fs';
 import {writeInvocationRecord} from '../memory/codebase-memory-refresh.ts';
 import {join} from 'node:path';
 import {readFactoryPause} from '../work/factory-pause.ts';
-import {signInNeedId,type DashboardView,type GoalView} from './dashboard-model.ts';
-import {cliSignIn,type CliBackend} from '../agents/backend-config.ts';
+import type {DashboardView,GoalView} from './dashboard-model.ts';
+import {cliSignIn} from '../agents/backend-config.ts';
 import {plainReason} from './dashboard-stall-view.ts';
 import {chatWarningLines} from './dashboard-superagent.ts';
 import type {SuperagentRegistration} from '../superagent/superagent-queue.ts';
@@ -66,9 +66,9 @@ export function troublesOf(view:DashboardView,extras:PageExtras={}):Trouble[] {
     }
     for(const need of goal.needs??[]){
       if(need.answered||!need.attention)continue;
-      const cli=(Object.keys(cliSignIn) as CliBackend[]).find(item=>need.id===signInNeedId(item));
+      const cli=need.wait?.kind==='signed-out'?need.wait.cli:undefined;
       if(cli)add({text:`${cliSignIn[cli].name} is signed out on the computer that runs Crucible. Sign in there with ${cliSignIn[cli].command}.`},`sign-in:${cli}`);
-      if(need.kind==='cost-budget')add({text:`A cost budget holds work: ${need.summary}`,project:goal.project},goal.project+need.summary);
+      if(need.wait?.kind==='budget')add({text:`A cost budget holds work: ${need.summary}`,project:goal.project},goal.project+need.summary);
     }
   }
   return [...found.values()];

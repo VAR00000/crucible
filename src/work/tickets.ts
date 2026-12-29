@@ -9,7 +9,7 @@ import {resolve} from 'node:path';
 import {processIdentity} from '../platform/process-identity.ts';
 import {GitDelivery} from '../project/git.ts';
 import {blockedRoots,shortReason} from '../platform/outcome-text.ts';
-import {openIntakeQuestion} from '../state/intake-question.ts';
+import {runningQuestion} from '../state/planning-question.ts';
 import {waitsUnstarted} from './intake-workflow.ts';
 import {undeliveredOutcomes} from './final-review.ts';
 import {prototypeDelivery} from '../project/prototype-delivery.ts';
@@ -637,7 +637,7 @@ function requestedRest(store:FactoryStore,origin:string):{linked:Intake[];open?:
   for(const goal of all){
     const next=goals.filter(item=>item.continuationOf===goal.id);
     linked.push(...next);all.push(...next);
-    if(!next.length&&openIntakeQuestion(goal))open??='its tickets are delivered, but a question about the rest of the request is still open';
+    if(!next.length&&runningQuestion(goal))open??='its tickets are delivered, but a question about the rest of the request is still open';
   }
   if(linked.some(goal=>store.requestedTicket(goal.id)?.settlement?.outcome!=='Delivered'))open??='its tickets are delivered, but the rest of the request is not';
   return {linked,...(open?{open}:{})};

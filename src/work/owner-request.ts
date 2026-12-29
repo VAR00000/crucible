@@ -1,4 +1,4 @@
-import {pendingQuestion} from '../state/intake-question.ts';
+import {openQuestion as asked} from '../state/planning-question.ts';
 import type {Intake} from '../store.ts';
 
 // A pasted log must not fill a worker's context, and both roles' inputs travel in one Temporal payload of at most 2 MiB.
@@ -17,7 +17,7 @@ const named=(items:NonNullable<Intake['plan']>)=>items.map(item=>JSON.stringify(
 
 /** Some replies start the plan and still ask for the go, so the note must be true for that question too. */
 function openQuestion(messages:Intake['messages']):Said[]{
-  const question=pendingQuestion(messages);
+  const question=asked(messages);
   return question?[{note:true,text:'[Crucible: this planning question was still open when the goal started. Each deliverable '+
     `it asks about that acceptance does not cover is left out of this goal as a whole and comes with a linked goal. Everything else is in this goal, and a question that only asks to start leaves nothing out.]\n${question}`}]:[];
 }

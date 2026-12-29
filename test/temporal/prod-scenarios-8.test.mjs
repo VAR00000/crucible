@@ -83,7 +83,7 @@ test('prod scenario: the project\'s folder is renamed while the Developer works;
     try{
       const view=await s.waitFor('Now to ask',async()=>{const view=await s.poll();return view.needsYou.some(item=>item.id===goal.id)?view:undefined;},60_000);
       assert.match(JSON.stringify(s.goalOf(view,goal.id)),/The folder of project sample, .*, no longer exists\. Give it its old name and place back, and running work goes on\./);
-      assert.deepEqual(s.goalOf(view,goal.id).outcomes.map(({state,needsOwner})=>[state,needsOwner]),[['waiting','recheck']],'nothing says that an agent works');
+      assert.deepEqual(s.goalOf(view,goal.id).outcomes.map(({state,asks})=>[state,asks?.kind]),[['waiting','recheck']],'nothing says that an agent works');
       await s.waitFor('the superagent to be told',async()=>{await s.poll();return told(goal.id,'An Orchestrator planning reply is needed.');},20_000);
       const {stdout}=await s.owner(['status','--intake',goal.id]);
       assert.doesNotMatch(stdout,/UNAVAILABLE/);

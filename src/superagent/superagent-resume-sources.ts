@@ -2,13 +2,13 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {dashboardCredentials,expiredDashboardSessions} from '../platform/dashboard-auth.ts';
 import {appliedSince} from '../platform/update-applied.ts';
-import {pendingQuestion} from '../state/intake-question.ts';
+import {planningQuestion} from '../state/planning-question.ts';
 import {FactoryStore} from '../store.ts';
 import {DashboardData} from '../dashboard/dashboard-data.ts';
 import type {GoalView,Need} from '../dashboard/dashboard-model.ts';
 import {holdMatches} from '../dashboard/dashboard-superagent.ts';
 import {costHoldNow,suggestedAnswer} from '../dashboard/cost-hold-view.ts';
-import {costBudgetReason} from './watch-events.ts';
+import {waitsOn} from './watch-events.ts';
 import {completeResume,type AskedOfOwner,type ResumeDigest} from './superagent-resume.ts';
 import {requestTitle,staleChangeText,startGrantFreshness} from './superagent-start.ts';
 import type {ProjectStartGrant} from './superagent-start.ts';
@@ -71,7 +71,7 @@ async function readWaits(state:string,only?:{project:string;intake:string}):Prom
   }catch{/* What the store recorded, below, still names each request. */}
   try{
     const store=new FactoryStore(file,{readOnly:true});
-    try{for(const intake of store.intakes(only?.project))waits.recorded.set(intake.id,{title:requestTitle(intake),question:intake.pending||intake.temporalAdmission?undefined:pendingQuestion(intake.messages)});}finally{store.close();}
+    try{for(const intake of store.intakes(only?.project))waits.recorded.set(intake.id,{title:requestTitle(intake),question:intake.temporalAdmission?undefined:planningQuestion(intake)?.text});}finally{store.close();}
   }catch{/* The ids stand alone. */}
   return waits;
 }
@@ -82,7 +82,7 @@ export function nameDigest<T extends NamedDigest>(digest:T,{goals,asking,recorde
   const asked=(id:string|null,key:string|undefined,card:Need|undefined,fallback?:string):AskedOfOwner=>{
     const goal=id===null?undefined:goals.get(id),title=goal?.title??(id===null?undefined:recorded.get(id)?.title);
     const ticket=key===undefined?undefined:goal?.outcomes.find(item=>item.key===key);
-    const question=(card?.kind==='question'?goal?.openPlanningQuestion:undefined)??card?.question??card?.summary??fallback;
+    const question=card?.question??card?.summary??fallback;
     // The page's own choices, so the chat knows each one the owner may name (portal faults 432 and 433). "Answer" only opens a field to write in.
     const choices:string[]=card?.suggestions.filter(item=>item.action!=='answer').map(item=>item.label)??[];
     // Discard alone reads as if the question could not be answered.
@@ -92,7 +92,7 @@ export function nameDigest<T extends NamedDigest>(digest:T,{goals,asking,recorde
   const listed=[...digest.decisions,...digest.waiting].map(item=>({goal:item.goal,hold:hold(item.event)}));
   const named=<I extends {event:string;goal:string|null;reason:string}>(item:I):I&AskedOfOwner=>{
     const goal=item.goal===null?undefined:goals.get(item.goal),its=hold(item.event);
-    const cost=item.reason===costBudgetReason?costHoldNow(goal,its.outcome):undefined;
+    const cost=waitsOn(item,{kind:'budget'})?costHoldNow(goal,its.outcome):undefined;
     if(cost)return {...item,...asked(item.goal,undefined,undefined),...cost};
     return {...item,...asked(item.goal,its.outcome,goal&&open(goal).find(card=>holdMatches(its,card,goal)),
       goal||its.type!=='planning'||item.goal===null?undefined:recorded.get(item.goal)?.question)};

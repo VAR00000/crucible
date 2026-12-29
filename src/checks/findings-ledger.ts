@@ -3,7 +3,8 @@
 
 import type {DecisionRecord,NarrowingEvidence} from './orchestrator-triage.ts';
 import {verificationCaseList} from './closed-cases.ts';
-import {changedRules,reviewedAcceptance,type Invariant} from './invariant-verdict.ts';
+import {reviewedAcceptance,type Invariant} from './invariant-verdict.ts';
+import {changedRules} from '../contracts/changed-rules.ts';
 import {LESSONS_FILE} from './change-impact.ts';
 
 /** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
@@ -44,6 +45,8 @@ export interface LedgerView {
   recurring?:{class:string;count:number};
   /** Every finding of this rejection is evidence that no candidate change can produce. */
   historicalOnly:boolean;
+  /** With `historicalOnly`: the finding that asks for evidence which no change of the code can give. */
+  unprovable?:string;
   decision?:string;
   rulings:boolean;
   /** A finding of this rejection says an active decision contradicts a cited acceptance line or invariant. */
@@ -385,7 +388,7 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
     {kind:'recurring' as const,class:recurring.class,reason:replanReason(recurring)}:undefined);
   const narrowing=triage||contradicted?undefined:narrowingEvidence(applicable,rejection);
   return {ledger:result,view:{text:ledgerText(current),...(recurring?{recurring}:{}),historicalOnly,...(contradicted?{contradicted}:{}),...(triage?{triage}:{}),
-    ...(historicalOnly?{decision:decisionReason(current)}:{}),...(narrowing?{narrowing}:{}),rulings:applicable.some(isRuling)}};
+    ...(historicalOnly?{decision:decisionReason(current),unprovable:unprovable(current)}:{}),...(narrowing?{narrowing}:{}),rulings:applicable.some(isRuling)}};
 }
 
 // Keep serialized ruling text within the prompt budget even when the ledger spans many runs.
@@ -441,9 +444,15 @@ export function replanReason(recurring:{class:string;count:number}):string{
   return `Needs re-planning: the Verifier has rejected ${recurring.count} rounds for one class of finding (${recurring.class}). Source repair stops here. The Orchestrator should add a design step, narrow or split the ticket by amending it, keep every invariant, and ask the owner one question if the acceptance itself must change.`;
 }
 
-export function decisionReason(ledger:FindingsLedger):string{
+/** The finding that asks for evidence which no change of the code can give. */
+function unprovable(ledger:FindingsLedger):string|undefined{
   const open=ledger.entries.filter(entry=>entry.status==='historical-unavailable').at(-1);
-  return `Owner decision needed: the only remaining finding is evidence that no candidate change can produce${open?` (${open.id}: ${clip(open.summary,200)})`:''}. Accept an alternative proof by amending the acceptance, or cancel the ticket.`;
+  return open&&`${open.id}: ${clip(open.summary,200)}`;
+}
+
+export function decisionReason(ledger:FindingsLedger):string{
+  const open=unprovable(ledger);
+  return `Owner decision needed: the only remaining finding is evidence that no candidate change can produce${open?` (${open})`:''}. Accept an alternative proof by amending the acceptance, or cancel the ticket.`;
 }
 
 /** The repair-brief rule for a project lesson: only a repeated class, a regression pattern or a generalising owner ruling earns one. */

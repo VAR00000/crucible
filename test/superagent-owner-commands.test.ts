@@ -10,7 +10,8 @@ import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {pageWords,statusTroubles,troubleRecorder} from '../src/dashboard/dashboard-troubles.ts';
 import {CostLedger,costLedgerFile,normalizedCostState} from '../src/checks/cost-budget.ts';
-import {costBudgetReason,planningWatchHold} from '../src/superagent/watch-events.ts';
+import {recordedHold} from './planning-asks.ts';
+import {waitReason} from '../src/superagent/watch-events.ts';
 import {FactoryStore} from '../src/store.ts';
 import {renderResume} from '../src/superagent/superagent-resume.ts';
 import {nameDigest,type EventHold} from '../src/superagent/superagent-resume-sources.ts';
@@ -330,8 +331,8 @@ async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kep
     await queue.requirePrivateSuperagentQueue();
     queue.superagents.setPermissionsAndOwnerProjects('lookout',[],[],['sample'],Date.now());
     queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'hold',stable:true,
-      ...planning?{holdType:'planning',hold:planningWatchHold(goal.id,held.messages.length-1,content)}:kind==='a ticket'?{holdType:'ticket',hold:'H2',outcome:'capture'}:{},
-      event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:kind==='a cost budget'?costBudgetReason:'It waits.'}} as never]});
+      ...planning?{holdType:'planning',hold:recordedHold(goal.id,held.messages.length-1,content)}:kind==='a ticket'?{holdType:'ticket',hold:'H2',outcome:'capture'}:{},
+      event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:kind==='a cost budget'?waitReason({kind:'budget'}):'It waits.'}} as never]});
     const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
     const shown=run(['superagent','brief',event,'--json'],'lookout');
     assert.equal(shown.status,0,shown.stderr);
@@ -458,7 +459,7 @@ test('resume and brief say about a budget wait what the page says now',async t=>
   assert.equal(ledger.admit(goal.id+'-second',scope,'claude',policy).admitted,false);
   ledger.close();
   queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'budget',stable:true,
-    event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:costBudgetReason}}]});
+    event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:waitReason({kind:'budget'})}}]});
   const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
   // No limit is set any more, as after the owner raised it.
   const now='A cost budget stopped this, and there is room in it again. Only your Re-check is missing.';
@@ -472,9 +473,9 @@ test('resume and brief say about a budget wait what the page says now',async t=>
 });
 
 test('the brief of a budget wait holds the command that sets the suggested limit, and the re-check (portal fault 312)',()=>{
-  const card={kind:'cost-budget',summary:'Full.',attention:true,command:'crucible setup budget --goal 710000 --project "sample"',suggestions:[{label:'Re-check',action:'recheck'}]};
+  const card={kind:'cost-budget',wait:{kind:'budget'},summary:'Full.',attention:true,command:'crucible setup budget --goal 710000 --project "sample"',suggestions:[{label:'Re-check',action:'recheck'}]};
   const goal={id:'g1',project:'sample',title:'T',outcomes:[],needs:[card]},view={state:'/s',history:[],drafts:[],recent:[],needsYou:[goal],running:[]} as unknown as DashboardView;
-  const superagents={event:()=>({event:{id:'e',kind:'needs-owner',project:'sample',goal:'g1',reason:costBudgetReason,time:''}}),pendingDecision:()=>undefined} as unknown as SuperagentQueue;
+  const superagents={event:()=>({event:{id:'e',kind:'needs-owner',project:'sample',goal:'g1',reason:waitReason({kind:'budget'}),time:''}}),pendingDecision:()=>undefined} as unknown as SuperagentQueue;
   assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).commands,
     ['crucible setup budget --goal 710000 --project "sample" --state "/s"','crucible superagent answer e decision.json --state "/s"','crucible recheck --intake g1 --state "/s"']);
   assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).ways.map(way=>way.answer),['recheck']);
@@ -633,7 +634,7 @@ test('one command lists what waits for the owner by title, question, choices, ev
   const early=run(['superagent','resume'],'lookout');
   assert.equal(early.status,0,early.stderr);
   assert.match(early.stdout,/"Hold a ticket"\n {2}Question: Which format do you want: \(a\) JSON or \(b\) CSV\?\n(?: {2}Choices: .*\n)? {2}event not there yet/);
-  queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'q',stable:true,hold:'q1',holdType:'planning',
+  queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[{key:'q',stable:true,hold:recordedHold(goal.id,goal.messages.length,question),holdType:'planning',
     event:{kind:'needs-owner',project:'sample',goal:goal.id,ticket:null,reason:'An Orchestrator planning reply is needed.'}}]});
   const event=queue.superagents.snapshot().events.find(item=>item.event.goal===goal.id)!.event.id;
   const listed=run(['superagent','resume'],'lookout').stdout;
@@ -662,8 +663,8 @@ test('with several questions open, a refusal names no single event but the list 
 // Two stopped tickets and an open planning question of one goal: the planning event was listed with the first ticket's text.
 test('each event shows its own question, and every open need that no event covers is listed too',()=>{
   const need=(kind:string,summary:string,outcome?:string,id?:string)=>({kind,summary,outcome,id,attention:true,suggestions:[{label:'Re-check',action:'recheck'}]});
-  const goal={id:'g',project:'sample',title:'Cart',openPlanningQuestion:'JSON or CSV?',outcomes:[{key:'first',title:'Sum'},{key:'second',title:'Count'}],
-    needs:[need('re-check','First stopped.','first','h1'),need('re-check','Second stopped.','second','h2'),need('question','The planner asks.')]} as unknown as GoalView;
+  const goal={id:'g',project:'sample',title:'Cart',planningQuestion:{cause:{kind:'planner-question',replies:[]},hold:'q',text:'JSON or CSV?'},outcomes:[{key:'first',title:'Sum'},{key:'second',title:'Count'}],
+    needs:[need('re-check','First stopped.','first','h1'),need('re-check','Second stopped.','second','h2'),{...need('question','The planner asks.'),question:'JSON or CSV?'}]} as unknown as GoalView;
   const holds:Record<string,EventHold>={planning:{type:'planning',id:'q'},first:{type:'ticket',id:'h1',outcome:'first'},second:{type:'ticket',id:'h2',outcome:'second'},old:{type:'ticket',id:'h0',outcome:'second'}};
   const list=(...events:string[])=>{
     const {decisions,soon}=nameDigest({waiting:[],decisions:events.map(event=>({event,goal:'g',project:'sample',ticket:null,reason:'A ticket needs a re-check decision.',time:'',claim:''}))},

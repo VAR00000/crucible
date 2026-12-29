@@ -76,7 +76,7 @@ test('a Developer whose commit falls under an invariant it had only the title of
   assert.equal(developer.length,2);assert.equal(verifier.length,1,'the review starts once, after it');
   assert.ok(!developer[0].includes('A correction is a new entry'));
   const told=developer[1].split('\nInvariants:\n').at(-1);
-  assert.deepEqual(JSON.parse(told),[{index:2,rule:ledger,scope:['ledger/']}],'only the one its change falls under');
+  assert.deepEqual(JSON.parse(told),[{index:2,rule:ledger,files:['ledger/a.js']}],'only the one its change falls under');
   assert.ok(developer[1].startsWith(developer[0]),'without a session to continue, the turn starts with the assignment');
   assert.equal(file('ledger/a.js'),'one\ntwo\n');
   assert.match(result.directory,/-invariants-[0-9a-f]{8}$/);

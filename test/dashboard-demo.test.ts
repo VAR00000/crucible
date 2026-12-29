@@ -2,17 +2,28 @@
 // files, so a change there that the demo's build does not know fails here and not on the public page.
 import './require-harness.ts';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {existsSync,mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {extname,join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {buildDemo} from '../scripts/dashboard-demo/build.ts';
 import {browser,overflow,skip,tab} from './dashboard-browser-fixture.ts';
 import {readerFaults} from './dashboard-screens-fixture.ts';
 
 const types:Record<string,string>={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2','.ttf':'font/ttf','.webmanifest':'application/manifest+json'};
 const DAY=86_400_000;
+
+test('the command of the public site builds the demo outside the test harness',()=>{
+  const directory=mkdtempSync(join(tmpdir(),'crucible-demo-command-')),{HERDR_FACTORY_TEST_HARNESS:_,...env}=process.env;
+  try{
+    const built=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/dashboard-demo/build.ts',import.meta.url)),join(directory,'demo')],{env,encoding:'utf8',windowsHide:true});
+    assert.equal(built.status,0,built.stderr);
+    assert.ok(existsSync(join(directory,'demo','index.html')));
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
 
 test('the demo shows every page from static files below a folder, with nothing missing and times that are current',async t=>{
   if(skip())return t.skip(skip() as string);

@@ -87,6 +87,10 @@ const RUN_ENDS = {failed:'Failed','timed-out':'Timed out',terminated:'Terminated
 /** What a goal or ticket waits for, if that ends without the owner; a goal waits for what its first waiting ticket does. */
 const waitOf = item => item.wait ?? list(item.outcomes).find(outcome=>outcome?.state==='waiting')?.wait;
 /** The status every goal and outcome shows: a word, an icon that reads without colour, and a tone. */
+/** A plan that waits for the owner's go, and one whose start came to nothing. */
+const planReady = goal => ['plan-settled','continuation-ready'].includes(goal.planningQuestion?.cause?.kind);
+const startEnded = goal => ['start-failed','start-cancelled'].includes(goal.planningQuestion?.cause?.kind);
+
 function baseStatus(item, needsYou) {
   if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
   // The delivered part passed the final review; the rest was cancelled.
@@ -98,12 +102,12 @@ function baseStatus(item, needsYou) {
     if (['needs-owner','repairing','in-progress'].includes(phase)) return {icon:PHASES[phase].icon,label:PHASES[phase].word,tone:phase==='in-progress'?'waiting':'attention'};
   }
   if (item.draft) return {label:'Draft',icon:'✎',tone:'quiet'};
-  if (item.state==='question') return item.actions?.includes('start') ? {label:'Plan ready',icon:'?',tone:'attention'} : {label:'Your reply',icon:'?',tone:'attention'};
+  if (item.state==='question') return planReady(item) ? {label:'Plan ready',icon:'?',tone:'attention'} : {label:'Your reply',icon:'?',tone:'attention'};
   if (needsYou && item.state!=='blocked') return {label:'Needs you',icon:'!',tone:'attention'};
   return ({
     planning:{label:'Planning',icon:'●',tone:'live'},
     running:{label:'Running',icon:'●',tone:'live'},
-    waiting:/^Paus/.test(item.step??'') ? {label:'Paused',icon:'⏸',tone:'waiting'}
+    waiting:item.paused ? {label:'Paused',icon:'⏸',tone:'waiting'}
       : {...waiting,label:{limit:LIMITS[waitOf(item)?.cli]??'Provider limit',connection:'No connection'}[waitOf(item)?.on]??waiting.label},
     queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
@@ -164,20 +168,20 @@ function appearanceFor(item, card) {
   if (item.state==='running' && /^(Reviewing ruling|Orchestrator triage)/.test(item.step)) {
     return {label:item.step.startsWith('Reviewing ruling')?'Ruling review':'Preparing a ruling',icon:'●',tone:'live'};
   }
-  if (!card && item.state==='waiting' && (item.needsOwner||item.needsYou||item.phase==='needs-owner'||
+  if (!card && item.state==='waiting' && (item.asks||item.needsYou||item.phase==='needs-owner'||
     [...list(item.pipeline),...list(item.rulingSteps)].some(step=>step?.owner&&step.state==='waiting'))) return ownerWaiting;
   return baseStatus(item,!card&&item.needsYou);
 }
 
 function statusFor(item={}, card) {
-  if(item.deliveryStartNeedsOwner){
+  if(startEnded(item)){
     const label=item.step;
     return {label,icon:'!',tone:'attention',rowStatus:label,stepStatus:label,stepBadge:label,ownerStep:true,
       currentText:label,graphWord:label,liveRowStatus:label};
   }
   const base = appearanceFor(item,card);
   const kind = card?.content?.kind;
-  const fault = kind ? kind==='crucible-fault' : item.step==='Crucible fault';
+  const fault = kind ? kind==='crucible-fault' : !!item.fault;
   const owner = card?.attention===true&&!fault;
   const appearance = owner ? card.answered?waiting:item.state==='blocked'?base:ownerWaiting : base;
   const label = fault ? 'Crucible fault' : owner ? (card.answered?'Waiting':'Needs you') : appearance.label;
@@ -312,7 +316,7 @@ export function stilled(view) {
   for (const goal of dashboardGoals(view)) {
     if (!goal.active) continue;
     for (const item of [goal,...list(goal.outcomes)]) {
-      if (item.state==='running'||item.state==='planning'||[item,...list(item.outcomes)].some(each=>each.pausing)) Object.assign(item,{state:'waiting',step:'Paused',since:pause.since,next,
+      if (item.state==='running'||item.state==='planning'||[item,...list(item.outcomes)].some(each=>each.pausing)) Object.assign(item,{state:'waiting',paused:true,step:'Paused',since:pause.since,next,
         ...(item.phase?{phase:'paused'}:{}),pausing:undefined,tail:undefined});
       stillSteps(item.pipeline,pause.since);
     }
@@ -370,13 +374,13 @@ export function ownerCases(goal={}) {
     const controls = removed ? suggestions.filter(item=>keepsMissingTicketControl(item,goal,approval)) : suggestions;
     const title = outcome ? text(outcome.title,outcome.key)??detailsUnavailable : text(goal.title)??detailsUnavailable;
     const trackerLabel = trackerLabelOf(outcome)??(ticketKey===undefined?requestLabel(goal):undefined);
-    const ruleCard = raw.ruleCard??outcome?.ask?.ruleCard;
+    const ruleCard = raw.ruleCard??outcome?.asks?.ask?.ruleCard;
     const ruleSummary = list(ruleCard?.summary).filter(line=>text(line));
     const summary = valid&&(Array.isArray(raw.suggestions)||kind==='question')
       ? text(raw.summary,ruleSummary.join('\n'))??detailsUnavailable : detailsUnavailable;
     // The model supplies text in Need.question, Need.summary, Need.ruleCard.summary,
-    // OutcomeView.ask.question, OutcomeView.ask.ruleCard.summary, GoalView.openPlanningQuestion and GoalView.question.
-    const question = text(raw.question,kind==='question' ? text(outcome?.ask?.question,goal.openPlanningQuestion,goal.question,
+    // OutcomeView.asks.ask.question, OutcomeView.asks.ask.ruleCard.summary, GoalView.planningQuestion.text and GoalView.question.
+    const question = text(raw.question,kind==='question' ? text(outcome?.asks?.ask?.question,goal.planningQuestion?.text,goal.question,
       raw.summary,ruleSummary.join('\n')) : undefined);
     const reply = (kind==='question'||!!raw.question)&&(!removed||list(goal.actions).includes('reply'))&&
       (!!question||controls.some(item=>item.action==='answer'));
@@ -740,7 +744,7 @@ function ticketBucket(outcome, card, workerRecoveryNeedsOwner) {
   if (phase==='paused') return workerRecoveryNeedsOwner ? 'needs' : 'queued';
   const active = workerRecoveryNeedsOwner ? 'needs' : 'running';
   if (outcome.resumingAfterHold || card?.answered || outcome.approval?.answered) return active;
-  if (phase==='needs-owner' || outcome.needsOwner || card?.attention || outcome.approval || outcome.terminalPrompt) return 'needs';
+  if (phase==='needs-owner' || outcome.asks || card?.attention || outcome.approval || outcome.terminalPrompt) return 'needs';
   return phase==='external-wait' && !['limit','sign-in','connection','merge'].includes(outcome.wait?.on) ? 'queued' : active;
 }
 
@@ -1071,7 +1075,7 @@ function nowRows(snapshot,blocks,trackers,now) {
   for(const block of blocks)for(const card of block.attention){
     const {goal,outcome}=card;
     // A planning question on a running goal has its own conversation. A ticket hold uses the ticket row.
-    const item=goal.openPlanningQuestion&&card.content.kind==='question'?undefined:outcome;
+    const item=goal.planningQuestion&&card.content.kind==='question'?undefined:outcome;
     const row=queueRow(goal,item);
     add({...row,id:results.has(row.id)?card.key:row.id,updated:waitsSince(card),wants:needLine(card),asks:!card.answered,
       ...(stalls.has(card.content.id)?{chip:{...row.chip,label:'Stuck',tone:'blocked'}}:{})},'needs');
@@ -1146,14 +1150,14 @@ function comparePriority(a,b) {
 
 /** The one figure a request's row shows: "4 of 8 delivered", "repairing (repair 2)", "blocked after 3 repairs". */
 export function figure(goal, now=Date.now(), ticketsShown=false) {
-  if(goal.deliveryStartNeedsOwner)return goal.step;
+  if(startEnded(goal))return goal.step;
   const outcomes = list(goal.outcomes);
   const single = outcomes.length===1 ? outcomes[0] : undefined;
   const rounds = single?.rounds ?? goal.rounds;
   const repairs = rounds+' repair'+(rounds===1?'':'s');
   const tally = deliveredTally(outcomes);
   const progress = text=>ticketsShown?tally+' · '+text:text;
-  if (goal.state==='question') return list(goal.actions).includes('start') ? 'plan ready' : 'waits for your answer';
+  if (goal.state==='question') return planReady(goal) ? 'plan ready' : 'waits for your answer';
   if (goal.draft) return 'draft · '+ago(goal.since,now);
   // Between the checks and the merge a split request says where it is: "3 of 3 checked · final review running".
   const checked = outcomes.filter(item=>item.checked||item.state==='delivered').length;

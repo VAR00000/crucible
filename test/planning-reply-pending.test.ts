@@ -53,7 +53,7 @@ test('an unsettled reply keeps the ownerPending it carried',()=>{
 // Live run 3: {ready,start,ownerPending:true} started delivery and left the go question open; the answer "start" then opened
 // another planning turn on the running goal instead of closing the question.
 test('a start given to the go question of a plan that already started only closes the question',()=>{
-  const running={temporalAdmission:{runId:'r'} as never,ready:true,start:true,messages:[
+  const running={id:'goal',project:'sample',revision:1,notes:'',pending:false,temporalAdmission:{runId:'r'} as never,ready:true,start:true,messages:[
     {role:'user' as const,content:'Use JSON.'},{role:'assistant' as const,content:'Plan settled; waiting for your go.',ownerPending:true}]};
   for(const answer of ['start','Start.','start it'])assert.equal(goAfterStart(running,answer),true,answer);
   for(const answer of ['yes','Which format?','start with errors first',undefined])assert.equal(goAfterStart(running,answer),false,String(answer));
