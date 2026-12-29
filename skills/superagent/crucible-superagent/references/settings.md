@@ -50,11 +50,11 @@ Requests already started keep the project settings they were approved with. Thre
 
 ## One check
 
-Each entry of `checks` is a command with a `name`, an `executable` and its `args` as a list. [Which checks to have](quality-setup.md).
+An ordinary entry of `checks` is a command with a `name`, an `executable` and its `args` as a list. [Which checks to have](quality-setup.md).
 
 | Key | What it does |
 | --- | --- |
-| `kind` | `test` (default) runs the command. `affected` picks commands by changed files. `ci` waits for a pipeline on GitHub Actions or Azure Pipelines. |
+| `kind` | `test` (default) runs the command. `affected` picks commands by changed files. `lean` protects selected Lean 4 theorems and compares production behaviour with their model. `ci` waits for a pipeline on GitHub Actions or Azure Pipelines. |
 | `tier` | `fast` (default) or `full`. Both run on every candidate; `full` always runs again before delivery. |
 | `exclusive` | `true` when it needs a shared port, database or device, so that runs take turns. |
 | `timeoutMs` | This check's own limit instead of `timeouts.check`. |
@@ -63,6 +63,8 @@ Each entry of `checks` is a command with a `name`, an `executable` and its `args
 | `runOnIntegration` | `true` always runs it again before delivery, also when its result could be reused. |
 | `verificationClass` | `short` gives a quick command its own slot, so it does not queue behind long ones. |
 | `crossBaseInputs` | `{"exclude": ["<path>"]}` names files it does not depend on, so its result can be reused after the target moved. |
+
+A `lean` entry takes exactly `name`, `kind`, `proof` (relative .lean path), `theorems` (unique names), `conformance` (relative .mjs path) and `sha256`. The digest covers the UTF-8 JSON array of proof, comparison and lean-toolchain texts in order, with CRLF normalized to LF. It always runs at integration. The checker uses the first available project file in order of precedence, `crucible.json`, `herdr-factory.json`, then `.factory/project.json`.
 
 An `affected` check has `components` (each with `paths`, `executable` and `args`), `sharedPaths` that select every component, and an optional `default` for files that no component covers. A `ci` check has `provider` (`github-actions` or `azure-pipelines`), `workflow` (the workflow's file name, or for Azure the path of the YAML file or the pipeline ID), `branchPrefix`, a Git `remote`, `timeoutMs`, and `export` when the pipeline runs on a public copy. It needs a local check beside it.
 

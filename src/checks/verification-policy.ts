@@ -1,3 +1,4 @@
+import {leanCli} from './lean.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Project } from '../project/project.ts';
@@ -17,6 +18,9 @@ export function verificationPolicyHash(project: Pick<Project, 'checks' | 'ciChec
   const folder = new URL('checks/', new URL(import.meta.url.endsWith('.ts') ? '../' : '../../../src/', import.meta.url));
   for (const source of sources) {
     hash.update(readFileSync(new URL(source, folder)));
+  }
+  if(project.checks.some(check=>check.args[0]===leanCli)){
+    for(const source of ['./lean.ts','../lean-check-cli.ts'])hash.update(readFileSync(new URL(source,folder)));
   }
   return hash.digest('hex');
 }

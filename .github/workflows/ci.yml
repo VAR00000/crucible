@@ -205,6 +205,25 @@ jobs:
           overwrite: true
       - name: Work on the fast drive
         run: .github/scripts/fast-temp.ps1
+      # As on Linux below: once, on the first shard actually scheduled.
+      - name: Require Lean verification and Temporal delivery on Windows
+        if: strategy.job-index == 0
+        shell: pwsh
+        env:
+          TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
+          CRUCIBLE_REQUIRE_LEAN: '1'
+          HERDR_CORE_PATH: ${{ github.workspace }}/.factory/herdr-core/cli/hc.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $archive = Join-Path $env:CRUCIBLE_CI_TEMP 'lean.zip'
+          curl.exe --fail --location --retry 3 --output $archive https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-windows.zip
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '2c197a74b6d9c4d46363e34e06591165ed848237ba66de849f8b8d5539eb3895') { throw 'The Lean archive does not match its pinned checksum' }
+          7z x $archive "-o$env:CRUCIBLE_CI_TEMP" -y -bso0
+          Remove-Item $archive
+          $env:PATH = (Join-Path $env:CRUCIBLE_CI_TEMP 'lean-4.19.0-windows/bin') + ';' + $env:PATH
+          lean --version
+          npm test -- test/lean.test.ts test/temporal/lean-delivery.test.mjs
       - name: Run full suite shard
         id: tests
         env:
@@ -331,6 +350,20 @@ jobs:
         run: npm run update -- temporal-cli
       - name: Prepare Herdr Core
         run: npm run update -- herdr-core
+      # Partial reruns can omit shard 1. Run once on the first shard actually scheduled.
+      - name: Require Lean verification and Temporal delivery
+        if: strategy.job-index == 0
+        env:
+          CRUCIBLE_REQUIRE_LEAN: '1'
+          HERDR_CORE_PATH: ${{ github.workspace }}/.factory/herdr-core/cli/hc
+        run: |
+          archive="$RUNNER_TEMP/lean.tar.zst"
+          curl --fail --location --retry 3 --output "$archive" https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
+          echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  $archive" | sha256sum --check
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/lean-4.19.0-linux/bin:$PATH"
+          lean --version
+          npm test -- test/lean.test.ts test/temporal/lean-delivery.test.mjs
       - name: Prepare the Playwright browsers
         run: npx --no-install playwright-core install --with-deps chromium webkit
       - name: Run full suite shard on Linux

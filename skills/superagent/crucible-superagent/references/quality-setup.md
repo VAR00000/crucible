@@ -11,6 +11,7 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Tests | Always. | Inferred at init or `crucible setup checks add tests -- <command>`. `fast` tier. |
 | Type check | Typed languages without a compiler step in the tests (TypeScript `tsc --noEmit`, Python `mypy` or `pyright`). | An ordinary `fast` check. |
 | Lint | Always; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
+| Lean 4 | An owner-selected critical invariant that can be stated precisely. | A `lean` check pins the proof and requires a comparison with production. See [check settings](settings.md#one-check). |
 | Coverage with a baseline | Projects past their first tickets. A total more than 0.5 points below the baseline committed on the target branch fails; add a minimum only when the owner wants a floor. | `crucible setup coverage --report <path> --baseline coverage-baseline.json -- <command>`. |
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
 | Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It runs on the changed files only. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
@@ -64,3 +65,9 @@ An eval is an ordinary check, so no Crucible setting is needed:
 - A ticket that adds behaviour a model produces gets eval cases in its acceptance.
 - A planned goal's final review files, as follow-up tickets, drift from the recorded invariants, vacuous checks, scaling risks and **uncovered** behaviour: something the stage added that no check, invariant in scope or eval would catch if it broke. Report those links to the owner and recommend running them.
 - When a new area needs an invariant, extend an invariant's `scope:` or propose a new invariant through the architecture route; changing a recorded invariant is the owner's decision.
+
+## Protected Lean checks
+
+Agree on the claim and assumptions. Review the standalone proof and its `verify(compare)` module. Require calls to `compare(actual, expected)` on representative production inputs including rejection cases. Only `propext`, `Classical.choice` and `Quot.sound` may appear in the theorem dependencies. A missing or mismatched Lean toolchain needs setup on the check host and a re-check.
+
+For a revision, have the owner review and commit the new baseline outside the ticket. Start a fresh goal to capture it. Never update a digest to clear a failing ticket.

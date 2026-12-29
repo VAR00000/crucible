@@ -7,7 +7,7 @@ import {dirname,join,resolve,relative,isAbsolute,sep} from 'node:path';
 const factoryRoot=new URL(import.meta.url.endsWith('.ts')?'../../':'../../../',import.meta.url);
 const adaptedSkills=['implement','tdd','code-review'];
 /** Every file under skills/worker/<name> is captured with the assigned method. */
-const factorySkills=['architecture','codebase-memory'];
+const factorySkills=['architecture','codebase-memory','lean-proof'];
 const skillFiles=(directory:string,prefix=''):string[]=>readdirSync(join(directory,prefix),{withFileTypes:true})
   .flatMap(entry=>entry.isDirectory()?skillFiles(directory,prefix+entry.name+'/'):[prefix+entry.name]).sort();
 const upstreamSkills='vendor/matt-pocock/.github/skills';
