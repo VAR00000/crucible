@@ -22,8 +22,7 @@ test('triage brings the owner the proposed ruling with no ruling review and no d
       assert.equal(reports.needs.autoApply,undefined);
       assert.equal(reports.needs.ask.review,undefined);
       // The workflow serves one status for the portal and the watcher (#972).
-      assert.deepEqual({...reports.status,since:undefined},{state:'waiting',step:'Waiting for your decision',since:undefined,waitingOn:'owner',
-        hold:{id:reports.needs.id,kind:reports.needs.kind,reason:reports.needs.reason}});
+      assert.deepEqual({...reports.status,since:undefined},{state:'waiting',step:'Waiting for your decision',since:undefined,waitingOn:'owner'});
       const {memo}=await handle.describe();
       assert.equal(memo.triageAutoApply,undefined);
       return answer(handle,reports);

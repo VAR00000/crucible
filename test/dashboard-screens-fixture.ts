@@ -71,7 +71,7 @@ export function everyPageOnEveryScreen(engine:string) {
     // The longest statuses, on Now and in History.
     const [ended] = snapshot.history, one = (id:string,extra:object,step:string):typeof goal => ({...structuredClone(ended!),id,...extra,step,outcomes:[{...structuredClone(ended!.outcomes[0]!),...extra,step}]}) as typeof goal;
     snapshot.history.push(one('unverified',{},'Delivered (not verified)'),one('by-hand',{},'Delivered (landed by hand)'));
-    snapshot.needsYou.push({...one('cancelled-start',{state:'question'},'Delivery cancelled before starting'),deliveryStartNeedsOwner:true,needsYou:true,outcomes:[],reason:'It was cancelled.',
+    snapshot.needsYou.push({...one('cancelled-start',{state:'question'},'Delivery cancelled before starting'),planningQuestion:{cause:{kind:'start-cancelled',step:'Delivery cancelled before starting'},text:'It was cancelled.'},needsYou:true,outcomes:[],reason:'It was cancelled.',
       need:{kind:'crucible-fault',attention:true,summary:'It was cancelled.',suggestions:[]},needs:[{kind:'crucible-fault',attention:true,summary:'It was cancelled.',suggestions:[]}]} as typeof goal);
     const paths = {...pages,Ticket:'/#detail='+goal.id+'&ticket='+goal.outcomes[0]!.key,Goal:'/#detail='+goal.id};
     const desktop = await open('busy',{width:1024,height:Math.round(1024*width/height),snapshot,errors}), phone = await open('busy',{width,height,mobile:true,snapshot,errors});

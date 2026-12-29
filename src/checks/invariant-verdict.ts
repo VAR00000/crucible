@@ -4,7 +4,8 @@
  * held, violated or changed, and the factory (not the model) decides what that means.
  */
 /** `scope`: the repository paths the rule applies to (directories end in `/`); without one it applies to every ticket. */
-export interface Invariant {index:number;id?:string;source?:string;rule:string;scope?:string[]}
+/** `files`: the changed files that bring a scoped invariant into a review. It then stands instead of the `scope`. */
+export interface Invariant {index:number;id?:string;source?:string;rule:string;scope?:string[];files?:string[]}
 /** A scoped invariant left out of a ticket because none of its changed paths is in the scope. A named one has its `id`; reviews before 1.5.7 also kept its number and scope. */
 export interface OmittedInvariant {index?:number;id?:string;source?:string;title?:string;scope?:string[]}
 export type InvariantStatus='held'|'violated'|'changed';
@@ -61,19 +62,6 @@ export function suppliedInvariants(assignment:Record<string,unknown>|undefined):
   const reference=(assignment?.agreedDocuments as {commit?:unknown}|undefined)?.commit;
   return {invariants,changesDecision,...(typeof reference==='string'?{reference}:{})};
 }
-
-// This one phrase with its capital, "rule" being the older word: "do not change the recorded invariant 6" names nothing, also when a line break splits it.
-const RULE_CHANGE=String.raw`Change the recorded (?:rule|invariant)s? ([A-Za-z0-9-]*\d(?:(?:, and |, | and )[A-Za-z0-9-]*\d)*)\b`;
-const ON_A_LINE=new RegExp(String.raw`^[ \t-]*(?:(?:Owner|Rule): )?${RULE_CHANGE}`,'gm');
-// The full stop of a list number ("1.", "b.") starts an option, not a sentence.
-const IN_A_SENTENCE=new RegExp(String.raw`(?<!(?:^|[.!?:;,][ \t]+)\(?(?:\d{1,2}|[A-Za-z]))[.!]\)?[ \t\u00a0]+${RULE_CHANGE}`,'gm');
-const QUOTED=/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g;
-const plain=(text:string)=>text.replace(/[*`"#\uFEFF]/g,'');
-const named=(text:string,phrase:RegExp)=>[...text.matchAll(phrase)].flatMap(match=>match[1]!.toUpperCase().split(/, AND |, | AND /));
-/** The recorded invariants a text changes, by number or ID: those a line names after it starts "Change the recorded invariant" (#1119). */
-export const lineChangedRules=(text:string):string[]=>[...new Set(named(plain(text),ON_A_LINE))];
-/** Also those a sentence names that starts so within a line, unless it is quoted (#1352). */
-export const changedRules=(text:string):string[]=>[...new Set([...lineChangedRules(text),...named(plain(text.replace(QUOTED,'')),IN_A_SENTENCE)])];
 
 /** Whether a role input supplies a scoped invariant: only then does verification narrow the list to the candidate. */
 export const suppliesScopedInvariants=(input:string|undefined)=>suppliedInvariants(suppliedAssignment(input)).invariants.some(item=>item.scope);
@@ -141,6 +129,50 @@ export function invariantsReminder(verdict:Record<string,unknown>|undefined,inpu
   const {invariants}=suppliedInvariants(assignment);
   return invariants.length&&missingInvariants(invariants,verdict.invariants).length?INVARIANTS_REMINDER:undefined;
 }
+
+// How reviewers word a doubt that they set aside: "a judgment call, noted in followUps", "a derived copy", "the owner asked for it".
+// A negation up to three words before takes the doubt back ("no caller bypasses it"), but not in "its text doesn't forbid a second copy".
+const NEGATED=String.raw`(?<!\b(?:no|not|never|without|nor|neither|nothing|nobody|cannot|tr(?:y|ied|ying)|\w+n['’]t) (?:(?!(?:forbid|mention|exclude|prohibit|rule|say|cover|name|address|but|and|yet)\w*\b)\w+ ){0,3})`;
+const SET_ASIDE=new RegExp(NEGATED+'(?:'+[
+  String.raw`\bfollow-?ups?\b|\bsee finding\b|\bjudge?ment call\b|\buncertain\b|\barguabl[ey]\b|\bstrictly speaking\b|\bnoted (?:as|in|for|under)\b`,
+  String.raw`\b(?:owner|request|ticket|acceptance)(?:'s request)? (?:explicitly )?(?:asks?|asked|requested|wants?) (?:for|that|to)\b|\bexplicitly (?:requires?|requested)\b`,
+  String.raw`\b(?:derived|second|extra|duplicate|separate|parallel) (?:copy|writer|route|path|source|list|store|way)\b|\bbypass(?:es|ed|ing)?\b|\bsidestep(?:s|ped)?\b`,
+  String.raw`\b(?:comparison|check|guard|condition|limit|requirement)\b(?:(?!\b(?:not|never|nor|still)\b|n['’]t\b)[^.;]){0,60} (?:removed|dropped|loosened|relaxed)\b|\bremoves? only\b|\bas the owner (?:asked|requested|wants)\b`,
+].join('|')+String.raw`)|\bnot (?:certain|sure)\b|\bunsure\b|\bnot (?:counted|reported|treated) as\b|\bno longer (?:compares?|compared|checks?|checked|requires?|required|binds?|bound)\b`,'i');
+const escaped=(text:string)=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const words=(value:unknown):string[]=>typeof value==='string'?[value]:value&&typeof value==='object'?Object.values(value).flatMap(words):[];
+/** The part of a long text around the words that matter. */
+const around=(text:string,at:number)=>text.length<=400?text:(at>200?'…':'')+text.slice(Math.max(0,at-200),at+200)+(at+200<text.length?'…':'');
+
+/** The invariants a verdict calls held although its own words doubt it: in their evidence, or in a note or finding that names one. */
+export function doubtedInvariants(invariants:readonly Invariant[],verdict:Record<string,unknown>):{invariant:Invariant;doubt:string}[]{
+  const given=reports(verdict.invariants,invariants),notes=[verdict.followUps,verdict.findings,(verdict.mvpReview as {findings?:unknown}|undefined)?.findings]
+    .flatMap(list=>Array.isArray(list)?list.map(item=>words(item).join(' ')):[]);
+  return invariants.flatMap(invariant=>{
+    const report=given.get(invariant.index);
+    if(report?.status!=='held')return [];
+    const name=new RegExp(invariant.id?`(?<![\\w-])${escaped(invariant.id)}(?![\\w-])`:`\\binvariant #?${invariant.index}\\b`,'i');
+    const [text,at]=[[report.evidence,report.evidence.search(SET_ASIDE)] as const,...notes.map(note=>[note,note.search(name)] as const)].find(([,found])=>found>=0)??[];
+    return text===undefined?[]:[{invariant,doubt:around(text,at!)}];
+  });
+}
+
+/** Asked once: a doubt beside `held` reaches nobody who could act on it, so the Verifier decides it. */
+export function doubtReminder(verdict:Record<string,unknown>|undefined,input:string|undefined):string|undefined{
+  const assignment=suppliedAssignment(input);
+  if(!verdict||assignment?.role!=='verifier'||verdict.waiting)return;
+  const doubted=doubtedInvariants(suppliedInvariants(assignment).invariants,verdict);
+  if(!doubted.length)return;
+  return 'Your verdict reports these invariants as `held` beside words that may doubt it:\n'+
+    doubted.map(({invariant,doubt})=>`- ${invariant.id??invariant.index}: ${doubt}`).join('\n')+
+    '\nDecide each one. It is `violated` when the change adds another way to do the job that the invariant describes, or takes something away from a check it describes, also when the request asks for that; then set `pass` to false and add the finding. '+
+    'It is `changed` instead when `changesDecision` or an owner\'s ruling names this invariant. It stays `held` when the change only uses the described way, does another job, or your words concern something else; then say in its `evidence` what keeps it. '+
+    'Reply again with only the complete JSON verdict.';
+}
+
+/** What a final review reports as violated, one line each; its `pass` can't stand beside one. */
+export const violatedReports=(reported:unknown):string[]=>(Array.isArray(reported)?reported:[]).filter(item=>item?.status==='violated')
+  .map(item=>`${item.id??item.index}${typeof item.evidence==='string'?`: ${item.evidence.slice(0,300)}`:''}`);
 
 const CANDIDATE_MARKER='\n\nVerification candidate:\n';
 /** The candidate section that closes a Verifier's input; undefined for an input without a readable one. */

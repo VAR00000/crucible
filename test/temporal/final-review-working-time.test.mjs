@@ -122,7 +122,7 @@ test('a reviewer that is gone three times asks the owner, in words that say so',
   const {hold,reviewers,stopped}=await goal(t,()=>lost);
   assert.equal(hold.reason,'Final review could not run: The review was interrupted 3 times without a result. The last time the process of the Verifier ended '+
     '(a host restart, a stop, or the system ending it, for example because memory ran out).');
-  assert.match(hold.resumeCondition,/then Re-check/);
+  assert.match(hold.cause.resumeCondition,/then Re-check/);
   assert.deepEqual([reviewers.length,stopped],[3,reviewers],'each lost reviewer is confirmed gone before the next one starts');
 });
 

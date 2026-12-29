@@ -64,7 +64,7 @@ import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE,submissionRejection} from '../work/
 import {inScopeReports,suppliedAssignment,suppliedInvariants,type Invariant} from '../checks/invariant-verdict.ts';
 import {measureFindings} from '../checks/measure-verdict.ts';
 import {installedGit,windowsLongPathWarning} from '../platform/windows-long-paths.ts';
-import {openIntakeQuestion,ownerRound} from '../work/intake-workflow.ts';
+import {planningQuestion} from '../state/planning-question.ts';
 import {dependentOffers,retainedGoalCapture,retainedPlan,settledRetryReport,verifyDependentOffer} from '../work/dependent-tickets.ts';
 import {readCodebaseMemoryUsage} from '../memory/codebase-memory-usage.ts';
 import {installationRelease,formatVersion,installedCommit,readPackageVersion} from '../platform/release.ts';
@@ -76,7 +76,7 @@ import type {WorkflowClient} from '@temporalio/client';
 import {reconcileTemporalPlanningTurn} from '../work/temporal-delegation.ts';
 import {distributionRoot} from '../platform/installation-profile.ts';
 import {runStartedAt} from '../work/temporal-rpc.ts';
-import {deliveryStartProblem,deliveryState} from '../project/delivery-start.ts';
+import {deliveryState} from '../project/delivery-start.ts';
 import {directAddress} from '../platform/temporal-address.ts';
 
 export {runStartedAt};
@@ -968,22 +968,19 @@ export class DashboardData {
         this.workerRecoveryProblems.delete(goal.id);
       else recovery.set(goal.id,{reason,command:workerStartCommand(this.state,goal.id)});
     }
+    // The answer to a running goal's question plans on as a request of its own.
     const continued=new Set(intakes.filter(intake=>!intake.dashboardDismissedAt).map(intake=>intake.continuationOf));
-    const questions=intakes.map(intake=>{
-      const question=!continued.has(intake.id)&&openIntakeQuestion(intake);
-      return question?question.trim().slice(0,6000):undefined;
-    });
-    const previous=this.classified,changes=[continuation,recovery,questions];
+    const answered=intakes.map(intake=>!!intake.temporalAdmission?.runId&&continued.has(intake.id));
+    const previous=this.classified,changes=[continuation,recovery,answered];
     if(reuse&&previous&&at>=previous.at&&at<previous.expires&&facts.length===previous.facts.length&&
       facts.every((goal,index)=>goal===previous.facts[index])&&isDeepStrictEqual(changes,previous.changes))return previous.goals;
     const current=facts.map((goal,index)=>({...goal,...continuation.get(goal.id),workerRecovery:recovery.get(goal.id),
-      openPlanningQuestion:questions[index]??goal.openPlanningQuestion,outcomes:goal.outcomes.map(outcome=>outcome.checkTime?
+      ...(answered[index]?{planningQuestion:undefined}:{}),outcomes:goal.outcomes.map(outcome=>outcome.checkTime?
         {...outcome,checkTime:{...outcome.checkTime}}:outcome)}));
     markSuperseded(current);
     checkTrends(current);
-    const selected=current.filter(goal=>goal.admitted||goal.withdrawn||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.deliveryStartProblem||
-      goal.caseHold||goal.caseOverrides?.length||
-      goal.ready&&(goal.continuedDependants||goal.ticketsTaken||goal.lastSpeaker==='assistant'&&goal.ownerPending));
+    const selected=current.filter(goal=>goal.admitted||goal.withdrawn||goal.turns.length||goal.pending||goal.starting||goal.startWait||goal.planningQuestion||
+      goal.caseOverrides?.length||goal.ready&&goal.ticketsTaken);
     const goals=selected.map(goal=>goalView(goal,at));
     const expires=selected.reduce((expiry,goal)=>Math.min(expiry,goalViewExpiry(goal,at)),Infinity);
     if(reuse)this.classified={facts,changes,goals,at,expires};
@@ -1396,7 +1393,6 @@ export class DashboardData {
     const requested = requestedIssueLink(intake.requestedIssue,bindings,intake.requestedIssue&&store.requestedTicket(intake.id));
     if (requested) tickets.push(requested);
     const native = this.artifactRoot(intake.id);
-    const lastSpeaker = messages.at(-1)?.role;
     const reply = [...messages].reverse().find(message=>message.role==='assistant')?.content;
     const firstUser = scopedMessages.find(message=>message.role==='user')?.content;
     const single = bindings.length===1 ? bindings[0] : undefined;
@@ -1632,21 +1628,18 @@ export class DashboardData {
     return {id:intake.id,project:intake.project,projectName,title,...(asked?{asked}:{}),target:project?.target??'the target branch',...(permission?{permission}:{}),
       ...(intake.release?{release:intake.release}:{}),
       ...(intake.continuationOf?{continuationOf:intake.continuationOf}:{}),
-      ...(intake.continuedDependantsOf?{continuedDependants:true}:{}),
       ...(intake.ticketsTaken?{ticketsTaken:true}:{}),
       ...(workers.length?{workers}:{}),
-      pending:intake.pending,...(unansweredPlannerChat(intake)?{plannerChatRemoved:true as const}:{}),planningClosed:!!intake.temporalTurn?.runId&&
+      pending:intake.pending,...(asks=>asks?{planningQuestion:asks}:{})(planningQuestion(intake,project,unansweredPlannerChat(intake))),planningClosed:!!intake.temporalTurn?.runId&&
         (this.turnEnds.has(intake.temporalTurn.runId)||this.turnMissing.has(intake.temporalTurn.runId)),
-      starting: delivery.kind==='queued'||delivery.kind==='starting',lastSpeaker,lastReply:reply?.trim().slice(0,6000),
+      starting: delivery.kind==='queued'||delivery.kind==='starting',lastReply:reply?.trim().slice(0,6000),
       deliveryStartUnissued:delivery.kind==='queued',
       ...(delivery.kind==='queued'&&intake.temporalTurn?.startProblem?{startProblem:intake.temporalTurn.startProblem}:{}),
       ...(!admission&&intake.ready&&!intake.start&&intake.brief?.dependencies.length?{planDependsOn:intake.brief.dependencies}:{}),
       ...(delivery.kind==='waiting'?{startWait:{goal:delivery.goal,title:delivery.title,since:intake.startWait?.since}}:{}),
-      deliveryStartProblem:deliveryStartProblem(delivery),
-      ...(intake.selfStarted?{selfStarted:true as const}:{}),ownerPending:messages.at(-1)?.ownerPending,caseHold:intake.caseHold,caseOverrides,
+      ...(intake.selfStarted?{selfStarted:true as const}:{}),...(messages.at(-1)?.role==='assistant'&&messages.at(-1)!.ownerPending===false?{settled:true as const}:{}),caseOverrides,
       caseOverrideAllowed:!!intake.caseHold&&!intake.native?.discussionOnly&&!intake.native?.codexGoalPaused&&existsSync(store.project(intake.project).repo)&&!!store.temporalRouteForIntake(intake.id),
-      planningError:intake.lastError,ready:intake.ready,revision:intake.revision,
-      ...(intake.planningReadbackFailureRevision===intake.revision?{planningReadbackFailed:true as const}:{}),
+      ready:intake.ready,revision:intake.revision,
       dismissed:!!intake.dashboardDismissedAt,
       ...(intake.withdrawn?{withdrawn:intake.withdrawn}:{}),
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
@@ -1665,7 +1658,7 @@ export class DashboardData {
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
-      ...(route?{route}:{}),...(round=>round?{ownerRound:round}:{})(ownerRound(intake)),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
+      ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
       ...(plannerSlot?{plannerSlot}:{}),...(planner?planner.startedAt?{plannerStartedAt:planner.startedAt}:{plannerWaits:true as const}:{}),
       ...((wait=>wait?{plannerWait:wait}:{})(planner&&turnDirectory?(intake.temporalTurnIssue?trackerWait:providerWait)(turnDirectory):undefined)),
       ...(planning?.now?{planningTail:{role:'Orchestrator',text:planning.now,at:planning.at}}:{}),

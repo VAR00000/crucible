@@ -222,7 +222,7 @@ function invariantList(list, at, owner, omitted) {
         h('p',{class:'evidence'},h('strong',null,'Evidence: '),item.evidence??h('span',{class:'muted'},'the Verifier gave none.')),
         item.rule?h('p',{class:'invariant-rule'},h('strong',null,'Full text: '),item.rule)
           :h('p',{class:'muted'},'The invariant text this review received was not retained.'),
-        item.scope?h('p',null,h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
+        item.files?h('p',null,h('strong',null,'Changed files it covers: '),item.files.join(', ')):item.scope?h('p',null,h('strong',null,'Scope: '),item.scope.join(', ')):null)))));
   const collapsed = list.length>4 && list.every(item=>item.status==='held');
   const who = h('p',{class:'who',title:'The recorded architecture invariants (ARCHITECTURE.md). Crucible rejects any violated one, and any changed one the ticket did not set out to change.'},'Architecture invariants'+(collapsed?'':asOf(at)));
   // All held: one line that opens to the list.
@@ -312,7 +312,8 @@ function answerInChat({goal,label,trackerLabel,content,question}, controls, amen
   const own = ownChoices([content.summary,question].join('\n')), name = trackerLabel ?? shortName(goal.title);
   const example = content.say ?? (own ? '(a)' : exampleAnswer(options));
   return h('div',{class:'answer-in-chat',role:'group','aria-label':'How to answer'+(label?': '+label:'')},
-    options.length&&own?h('p',{class:'need-choices'},'The question names choices of its own, such as (a) or (b). Answer with one of those, or with one of these instead:'):null,
+    options.length?own?h('p',{class:'need-choices'},'The question names choices of its own, such as (a) or (b). Answer with one of those, with one of these ',h('strong',null,'suggested answers'),', or just say what you want:')
+      :h('p',{class:'need-choices'},h('strong',null,options.length>1?'Suggested answers':'Suggested answer'),', or just say what you want:'):null,
     options.length?h('ul',{class:'need-options'},options.map(item=>h('li',{class:item.primary?'primary':null},
       h('strong',null,item.label),item.why?' '+item.why:'',amendments&&item.action==='amend'&&item.text?h('span',{class:'action-amendment'},item.text):null))):null,
     answerWhere(h,content.chats,[goal.projectName??goal.project]),

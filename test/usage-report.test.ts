@@ -94,8 +94,8 @@ test('unknown, unpriced and running use is never shown as zero or as a full tota
 test('a ticket has the status in Usage that every other page shows, and a ready report is no stop',()=>{
   const states:Record<string,unknown>[]=[{state:'delivered',step:'Superseded'},{state:'delivered',step:'Delivered'},{state:'delivered',step:'Delivered (landed by hand)'},
     {state:'delivered',step:'Delivered (not verified)'},{state:'stopped',step:'Report ready'},{state:'stopped',step:'Cancelled'},{state:'stopped',step:'Stopped'},
-    {state:'finished',step:'No change'},{state:'running',step:'Developer'},{state:'waiting',step:'Paused'},{state:'waiting',step:'Waiting for the provider limit'},
-    {state:'waiting',step:'Waiting for your decision',needsYou:true},{state:'blocked',step:'Blocked'},{state:'blocked',step:'Crucible fault'},{state:'queued',step:'Queued'},{state:'held',step:'Not started'}];
+    {state:'finished',step:'No change'},{state:'running',step:'Developer'},{state:'waiting',step:'Paused',paused:true},{state:'waiting',step:'Waiting for the provider limit'},
+    {state:'waiting',step:'Waiting for your decision',needsYou:true},{state:'blocked',step:'Blocked'},{state:'blocked',step:'Crucible fault',fault:true},{state:'queued',step:'Queued'},{state:'held',step:'Not started'}];
   const seen=states.map(extra=>{
     const goals=[goal(extra)],prepared=prepare([row()],goals),status=prepared.rows[0]!.status;
     assert.equal(status,queueRow(goals[0]!,goals[0]!.outcomes[0]!).status,JSON.stringify(extra));

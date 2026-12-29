@@ -1,10 +1,11 @@
 import {createHash} from 'node:crypto';
 import {signInNeedId,type DashboardView,type GoalResult,type GoalView} from '../dashboard/dashboard-model.ts';
-import {cliSignIn,type CliBackend} from '../agents/backend-config.ts';
+import {cliSignIn} from '../agents/backend-config.ts';
+import type {WaitCause,WaitKind} from '../contracts/owner-wait.ts';
 import {calledOffBy} from '../contracts/ticket-binding.ts';
 import {stallDefaults,type StallSettings} from '../project/project.ts';
 import type {RemoteWriterInput} from '../agents/remote-writer.ts';
-import type {OwnerRound} from '../work/intake-workflow.ts';
+import {ownerRoundOf,type PlanningQuestion} from '../state/planning-question.ts';
 
 export const wakeKinds=['needs-owner','stalled','banner','goal-ended','idle','escalation'] as const;
 export type WakeKind=typeof wakeKinds[number];
@@ -90,8 +91,17 @@ export interface WatchObservation {
   uncertainStalls?:string[];
 }
 
-/** What a cost budget wait's event records; what holds it now is read from the page (`costHoldNow`). */
-export const costBudgetReason='A cost budget is used up. Raise it and Re-check, or cancel the goal.';
+const outside='Work is waiting for your attention.';
+const waitReasons={budget:'A cost budget is used up. Raise it and Re-check, or cancel the goal.','dependants-ready':'Dependent tickets are ready to start.',
+  'worker-approval':'A worker needs approval.','worker-prompt':'A worker needs a reply at its terminal.','ticket-stopped':'A ticket is blocked.','crucible-fault':'A ticket is blocked.',
+  'prerequisite-cancelled':'A cancelled prerequisite prevented this ticket from starting.','final-review-stopped':'Goal blocked.',
+  'build-ended':outside,'worker-missing':outside,paused:outside,stalled:outside,outside} satisfies Record<Exclude<WaitKind,'signed-out'>,string>;
+/** What the event of a wait records. Kinds that need the same from the reader share a sentence, so the kind itself is read from the card.
+ *  Events of earlier releases hold the same sentences; only `waitsOn` reads them back. */
+export const waitReason=(wait:WaitCause):string=>wait.kind==='signed-out'
+  ?`${cliSignIn[wait.cli].name} is signed out on the computer that runs Crucible. The owner signs in there with ${cliSignIn[wait.cli].command}. All work that waits for it then goes on by itself.`:waitReasons[wait.kind];
+/** Whether this event was raised for this wait. What holds it now is read from the page. */
+export const waitsOn=(event:{reason:string},wait:WaitCause)=>event.reason===waitReason(wait);
 const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
   'worker-recovery':'The Crucible worker cannot restart.','worker-down':'The Crucible worker is down.',
@@ -124,20 +134,11 @@ export function chatMissedLine(name:string,events:string[]){
 export const isDashboardBannerSummary=(reason:string)=>Object.values(bannerReasons).includes(reason);
 export const workerApprovalWatchKey=(run:string,invocation:string,thread:string,requestId:string|number)=>
   identity(run,'approval',invocation,thread,requestId);
-export const planningWatchHold=(goal:string,index:number,question:string)=>identity(goal,'planning',index,question.trim().slice(0,6000));
-export const failedPlanningHold=(goal:string,revision:number|undefined)=>identity(goal,'planning-failed',revision);
-/** Its hold takes a decision, which plans the same request again (#1197). `round` is the owner round whose answer the failed turn carried. */
-export function failedPlanningNotice(goal:string,project:string,revision:number|undefined,round?:OwnerRound):WatchCandidate {
-  const hold=failedPlanningHold(goal,revision);
-  return {key:hold,hold,holdType:'planning',stable:true,
-    event:{kind:'needs-owner',goal,project,ticket:null,reason:'Planning failed. Answer to plan it again, or discard the draft.',...round?{route:round.route,audience:round.audience}:{}}};
-}
-export function planningQuestionNotice(goal:string,project:string,ticket:string|null,question:string|undefined,
-  index:number|undefined,fallbackTurn?:string,round?:OwnerRound,failedAnswers?:number):WatchCandidate {
-  // A failed answer leaves the same question open. It needs its own event: a turn can fail between two looks, which then never see the question gone (#1196).
-  return {key:identity(goal,'question',index??fallbackTurn,question,...failedAnswers?[failedAnswers]:[]),stable:true,holdType:'planning',
-    hold:index!==undefined&&question?planningWatchHold(goal,index,question):undefined,
-    event:{kind:'needs-owner',goal,project,ticket,reason:'An Orchestrator planning reply is needed.',...round?{route:round.route,audience:round.audience}:{}}};
+/** The event for a question that a request asks before or beside its work. Its hold takes the answer. */
+export function planningQuestionNotice(goal:{id:string;project:string},ticket:string|null,question:PlanningQuestion,since?:string):WatchCandidate {
+  const round=ownerRoundOf(question),failed=question.cause.kind==='planning-failed';
+  return {key:question.notice??identity(goal.id,'question',since,question.text),stable:true,holdType:'planning',hold:question.hold,event:{kind:'needs-owner',goal:goal.id,project:goal.project,ticket,
+      reason:failed?'Planning failed. Answer to plan it again, or discard the draft.':'An Orchestrator planning reply is needed.',...round?{route:round.route,audience:round.audience}:{}}};
 }
 const ticketLabel=(label?:string)=>label&&/^(?:AB)?#\d+$/.test(label)?label:null;
 const goalTicket=(goal:GoalView)=>goal.tickets.length===1&&!goal.outcomes.some(outcome=>outcome.cancelled)?goal.tickets[0]?.label:undefined;
@@ -258,7 +259,6 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string,legacyKeys?:string[])=>candidates.push({key,
       event:goalEvent('needs-owner',reason,ticket),...(stable?{stable:true}:{}),...(hold?{hold}:{}),holdType,outcome,...(legacyKeys?{legacyKeys}:{})});
     const run=goal.temporal??goal.id;
-    const planning=(needs.has(goal.id)||goal.draft)&&(goal.openPlanningQuestion||goal.state==='question'&&goal.need?.kind!=='dependent-continuation');
     observation.goals[goal.id]={project:goal.project,ticket:ticketLabel(goalTicket(goal))};
     if(goal.historyMissing&&!goal.result)observation.missing.push(goal.id);
     else if(goal.active)active.push(goal.id);
@@ -269,43 +269,38 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     const stallGoal=stalls?.get(goal.id);
     if(stallGoal&&goal.active&&!goal.historyMissing&&goal.state!=='unknown'&&!goal.result)
       observeStalls(goal,stallGoal,observation.time,observation);
-    if(planning&&goal.planningReadbackFailed)candidates.push(failedPlanningNotice(goal.id,goal.project,goal.revision,goal.ownerRound));
-    else if(planning) {
-      // A start that ended has no open question; its hold is the settled plan's last Orchestrator reply, which a start answer settles (public #64).
-      const question=goal.openPlanningQuestion??goal.question??(goal.deliveryStartNeedsOwner?goal.conversation?.findLast(message=>message.role==='assistant')?.text:undefined);
-      const index=goal.conversation?.findLastIndex(message=>message.role==='assistant'&&!!question&&message.text.startsWith(question));
-      candidates.push(planningQuestionNotice(goal.id,goal.project,ticketLabel(goalTicket(goal)),question,
-        index!==undefined&&index>=0?index:undefined,goal.openPlanningQuestion?undefined:goal.since,goal.ownerRound,goal.failedAnswers));
-    }
+    // The continuation of a delivered rerun is offered with that delivery.
+    if(goal.planningQuestion&&goal.planningQuestion.cause.kind!=='continuation-ready'&&(needs.has(goal.id)||goal.draft))
+      candidates.push(planningQuestionNotice(goal,ticketLabel(goalTicket(goal)),goal.planningQuestion,goal.since));
     if(!goal.stale&&needs.has(goal.id)&&goal.active&&goal.aggregateHold)
-      notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.publication
+      notice(identity(run,'final-review',goal.aggregateHold.id),goal.aggregateHold.cause.kind==='joint-publication'
         ?'Joint publication needs a re-check decision.':'The final review needs a re-check decision.',undefined,true,'final-review',goal.aggregateHold.id);
     if(!goal.stale)for(const outcome of goal.outcomes) {
       if(outcome.stale||!outcome.cancelledPrerequisites?.length)continue;
       candidates.push({key:identity(run,outcome.key,'cancelled-prerequisite'),outcome:outcome.key,stable:true,
         ...(!goal.active?{history:true,occurredAt:goal.endedAt}:{}),event:goalEvent('needs-owner',
-          'A cancelled prerequisite prevented this ticket from starting.',outcome.ticket?.label)});
+          waitReasons['prerequisite-cancelled'],outcome.ticket?.label)});
     }
     if(goal.active)for(const outcome of goal.outcomes) {
       const ticket=outcome.ticket?.label;
       const attention=needs.has(goal.id);
-      if(attention&&outcome.state==='blocked'&&!outcome.needsOwner){
+      if(attention&&outcome.state==='blocked'&&!outcome.asks){
         // A parent receipt can establish a block even when the child report is unavailable.
         candidates.push({key:identity(run,outcome.key,'blocked'),
           legacyKeys:outcome.temporal?[identity(outcome.temporal,outcome.key,'blocked')]:undefined,
-          event:goalEvent('needs-owner','A ticket is blocked.',ticket),stable:true,outcome:outcome.key});
+          event:goalEvent('needs-owner',waitReasons['ticket-stopped'],ticket),stable:true,outcome:outcome.key});
       }
       const freshProgress=attention&&!goal.stale&&!outcome.stale;
       const approval=outcome.approval;
       if(freshProgress&&approval&&!approval.answered)notice(workerApprovalWatchKey(run,approval.invocation,approval.thread,approval.requestId),
-        'A worker needs approval.',ticket,true,'worker',undefined,outcome.key);
+        waitReasons['worker-approval'],ticket,true,'worker',undefined,outcome.key);
       if(freshProgress&&outcome.terminalPrompt)
-        notice(identity(run,outcome.key,'prompt',outcome.since),'A worker needs a reply at its terminal.',ticket,!!outcome.since,'worker',undefined,outcome.key);
-      const kind=outcome.parentHold?.kind??(freshProgress?outcome.needsOwner:undefined);
+        notice(identity(run,outcome.key,'prompt',outcome.since),waitReasons['worker-prompt'],ticket,!!outcome.since,'worker',undefined,outcome.key);
+      const kind=outcome.parentHold?.kind??(freshProgress?outcome.asks?.kind:undefined);
       if(kind) {
-        const reason=kind==='recheck'?(outcome.recheckWithheld?'A ticket needs an owner decision: Re-check would fail the same way.':outcome.goOn?'A ticket waits for something outside the code. It can go on once that is there.':'A ticket needs a re-check decision.'):
+        const reason=kind==='recheck'?(outcome.asks?.recheckWithheld?'A ticket needs an owner decision: Re-check would fail the same way.':outcome.asks?.goOn?'A ticket waits for something outside the code. It can go on once that is there.':'A ticket needs a re-check decision.'):
           kind==='replan'?'A ticket needs a re-planning decision.':'A ticket needs an owner decision.';
-        const hold=outcome.parentHold?.id??outcome.hold;
+        const hold=outcome.parentHold?.id??outcome.asks?.id;
         const previousKey=identity(outcome.temporal??run,outcome.key,'hold',hold??outcome.since);
         // A ticket's hold keeps its identity across parent and child reads, including a child retry.
         const key=hold?identity(run,outcome.key,'hold',hold):previousKey;
@@ -314,17 +309,12 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
     }
     if(!goal.stale&&needs.has(goal.id))for(const card of goal.needs??[]){
       if(!card.attention||card.answered||card.outcome&&staleOutcomes.includes(card.outcome))continue;
-      const cli=(Object.keys(cliSignIn) as CliBackend[]).find(cli=>card.id===signInNeedId(cli));
-      if(cli){
-        // One event per CLI, whichever request carries it: it ends with the sign-in, and a sign-in that runs out later is a new one.
-        candidates.push({key:signInNeedId(cli),outcome:card.outcome,event:goalEvent('needs-owner',
-          `${cliSignIn[cli].name} is signed out on the computer that runs Crucible. The owner signs in there with ${cliSignIn[cli].command}. All work that waits for it then goes on by itself.`,card.ticket)});
-        continue;
-      }
-      const reason=card.kind==='external-wait'?'Work is waiting for your attention.':
-        card.kind==='cost-budget'?costBudgetReason:
-        card.kind==='dependent-continuation'?'Dependent tickets are ready to start.':undefined;
-      if(reason)notice(identity(run,card.kind,card.outcome,card.id),reason,card.ticket,true,undefined,undefined,card.outcome);
+      const {wait}=card;
+      // One event per CLI, whichever request carries it: it ends with the sign-in, and a sign-in that runs out later is a new one.
+      if(wait?.kind==='signed-out')candidates.push({key:signInNeedId(wait.cli),outcome:card.outcome,event:goalEvent('needs-owner',waitReason(wait),card.ticket)});
+      // The other kinds have an event of their own above, or end the goal.
+      else if(wait&&['budget','dependants-ready','build-ended','worker-missing','paused','outside'].includes(wait.kind))
+        notice(identity(run,card.kind,card.outcome,card.id),waitReason(wait),card.ticket,true,undefined,undefined,card.outcome);
     }
     for(const outcome of goal.outcomes)if(!outcome.stale&&outcome.state==='delivered'&&!outcome.superseded&&outcome.ticket) {
       candidates.push({key:identity(run,'progress',outcome.key),event:goalEvent('progress','Ticket delivered.',outcome.ticket.label),

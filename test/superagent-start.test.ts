@@ -451,7 +451,7 @@ test('a superagent cannot open a request that already waits, and learns how to a
   f.grant();
   const title='Add subtract(a, b) to src/math.mjs with a node:test test';
   // The planner asked its question, but no event about it was raised yet.
-  writeFileSync(f.turn,JSON.stringify({messages:[{role:'user',content:title+'.\n\nKeep it small.'},{role:'assistant',content:'Suggested route: none. Reply proceed.'}]}));
+  writeFileSync(f.turn,JSON.stringify({messages:[{role:'user',content:title+'.\n\nKeep it small.'},{role:'assistant',content:'Suggested route: none. Reply proceed.',ownerPending:true}]}));
   writeFileSync(f.request,title+'.\n\nKeep it small.');
   const first=f.run(f.intake,f.name);
   assert.equal(first.status,0,first.stderr);
@@ -475,7 +475,7 @@ test('a superagent cannot open a request that already waits, and learns how to a
   assert.equal(JSON.parse(listed.stdout).goals[0].title,title);
   // Other work passes, and so does the same work once the owner closed the first request.
   writeFileSync(f.request,'Add multiply(a, b).');
-  writeFileSync(f.turn,JSON.stringify({messages:[{role:'user',content:'Add multiply(a, b).'},{role:'assistant',content:'Reply proceed.'}]}));
+  writeFileSync(f.turn,JSON.stringify({messages:[{role:'user',content:'Add multiply(a, b).'},{role:'assistant',content:'Reply proceed.',ownerPending:true}]}));
   assert.equal(f.run(f.intake,f.name).status,0);
   f.store.updateIntake(waiting.id,f.store.intake(waiting.id).revision,{dashboardDismissedAt:new Date().toISOString()});
   writeFileSync(f.request,repeats[0]!);

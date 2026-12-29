@@ -203,13 +203,13 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     if(amend)assert.match(report.needs.findings[0],/owner ruling/);
     if(conflict){
       assert.match(report.needs.findings.join(' '),/accepted requirements conflict/);
-      assert.deepEqual([report.needs.conflicts,report.needs.lastAnswer],[['Keep the file unchanged.','Change the file.'],undefined]);
+      assert.deepEqual([report.needs.cause.passages,report.needs.cause.lastAnswer],[['Keep the file unchanged.','Change the file.'],undefined]);
       // An answer that settles neither side brings the question back, and the hold says which answer that was.
       const answer=join(root,'half-answer.txt');writeFileSync(answer,'The file is fine.');
       await cli('amend','--intake',intake.id,String(report.controlRevision),randomUUID(),answer,'first');
       report=await waitForHold(report.needs.id);
-      assert.deepEqual(report.needs.conflicts,['Keep the file unchanged.','Change the file.']);
-      assert.match(report.needs.lastAnswer,/The file is fine\./);
+      assert.deepEqual(report.needs.cause.passages,['Keep the file unchanged.','Change the file.']);
+      assert.match(report.needs.cause.lastAnswer,/The file is fine\./);
     }
     assert.equal((await handle.describe()).status.name,'RUNNING');
     assert.ok((await handle.query('controlState')).waitingFor.some(item=>item.outcome==='second'&&item.prerequisites[0].key==='first'));

@@ -37,7 +37,7 @@ import {dashboardWarnings,readableWarning,superagentWarningEvents,warningSettleM
 import {addGateSetup,openTickets} from '../src/work/tickets.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
-import {costBudgetReason,dashboardBanner,watchObservation,type WatchCandidate} from '../src/superagent/watch-events.ts';
+import {waitReason,dashboardBanner,watchObservation,type WatchCandidate} from '../src/superagent/watch-events.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {collectStalls} from '../src/dashboard/dashboard-stall-data.ts';
 import {fixtureGit,limits} from './superagent-fixture.ts';
@@ -46,7 +46,8 @@ import type {TemporalReportSnapshot} from '../src/work/temporal-workflow-reports
 import type {TicketStatus} from '../src/work/ticket-status.ts';
 import {requestedOutcome} from '../src/contracts/ticket-binding.ts';
 import {deliveryState} from '../src/project/delivery-start.ts';
-import {openIntakeQuestion,retireIntake} from '../src/work/intake-workflow.ts';
+import {runningQuestion} from '../src/state/planning-question.ts';
+import {retireIntake} from '../src/work/intake-workflow.ts';
 import {NOW,at,ticket,event,outcome,goal,context,dependentRerunFixture} from './dashboard-facts.ts';
 
 // Continued from dashboard-2.test.ts.
@@ -534,7 +535,7 @@ test('a ticket whose budget wait was released asks for nothing while it starts a
   const events=(view:DashboardView)=>watchObservation(view).candidates.filter(item=>item.event.kind==='needs-owner').map(item=>item.event.reason);
   const view=()=>dashboardView([structuredClone(base)],context);
   const held=withCostHolds(view(),[{id:'C1',goal:base.id,ticket:'main',reason:'Goal limit reached.'}]);
-  assert.deepEqual(events(held),[costBudgetReason]);
+  assert.deepEqual(events(held),[waitReason({kind:'budget'})]);
   assert.equal(held.needsYou[0]!.outcomes[0]!.phase,'needs-owner');
   assert.deepEqual([held.needsYou[0]!.outcomes[0]!.resumingAfterHold,held.needsYou[0]!.step],[undefined,'Cost budget reached']);
   const released=withCostHolds(view(),[]);
@@ -777,7 +778,7 @@ test('a failed gate re-check shows the pending narrowing in Needs you',()=>{
   assert.equal(need?.kind,'re-check');
   assert.equal(need?.id,'H2');
   assert.match(need?.summary??'',/Narrowing option: defer/);
-  assert.deepEqual(view.outcomes[0]?.holdFindings,[finding]);
+  assert.deepEqual(view.outcomes[0]?.asks?.findings,[finding]);
 });
 
 test('a prototype brief keeps its flag on the feature ticket, never on the check setup ticket',async t=>{
@@ -926,13 +927,13 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   const exhausted=await plan(unanswered.id,vague,open);
   const decision=(await snapshot()).needsYou.find(goal=>goal.id===exhausted.id);
   assert.match(decision?.question??'',/could not turn your answer for/i);
-  assert.deepEqual(decision?.actions,['reply','dispatch-as-is','discard']);
+  assert.deepEqual(decision?.actions,['dispatch-as-is','reply','discard']);
 
   // Answering again issues a new planning turn instead of refusing with the hold's own text (live run).
   const second=await plan(draft('Clarify the totals.').id,vague,open);
   store.requestIntakeMessage(second.id,cases[0]!.text);
   const secondExhausted=await plan(second.id,vague,open);
-  assert.deepEqual((await snapshot()).needsYou.find(goal=>goal.id===secondExhausted.id)?.actions,['reply','dispatch-as-is','discard']);
+  assert.deepEqual((await snapshot()).needsYou.find(goal=>goal.id===secondExhausted.id)?.actions,['dispatch-as-is','reply','discard']);
   // The owner's answer reaches planning as crucible intake <file> <message> <goal> sends it.
   store.requestIntakeMessage(secondExhausted.id,'Try again');
   assert.equal(store.intake(secondExhausted.id).pending,true);
@@ -999,7 +1000,7 @@ test('planning holds vague tickets until the owner answers or explicitly dispatc
   assert.equal(renamed.caseHold?.key,trackedQuestion.caseHold?.key);
   const renamedDecision=(await snapshot()).needsYou.find(goal=>goal.id===renamed.id);
   assert.match(renamedDecision?.question??'',/could not turn your answer for/i);
-  assert.deepEqual(renamedDecision?.actions,['reply','dispatch-as-is','discard']);
+  assert.deepEqual(renamedDecision?.actions,['dispatch-as-is','reply','discard']);
 });
 
 // #829 (public #38): starting a plan that waited for the go answers its question, so the goal leaves Needs you and its hold closes.
@@ -1078,12 +1079,12 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
     delegateTemporalIntake(store,state,id,revision,worker,client,undefined,false,true));
   await ownerDelegate(settled.id,settled.revision);
   running(settled.id);
-  assert.equal(openIntakeQuestion(store.intake(settled.id)),undefined);
+  assert.equal(runningQuestion(store.intake(settled.id)),undefined);
   const afterStart=await observe();
   assert.ok(!afterStart.needsYou.some(goal=>goal.id===settled.id),'a started plan no longer needs the owner');
   const runningGoal=afterStart.running.find(goal=>goal.id===settled.id);
   assert.ok(runningGoal);
-  assert.equal(runningGoal.openPlanningQuestion,undefined);
+  assert.equal(runningGoal.planningQuestion,undefined);
   assert.ok(!runningGoal.actions.includes('reply'));
   assert.equal(planningHold(settled.id),undefined,'the planning hold closes once delivery starts');
 
@@ -1095,7 +1096,7 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   assert.equal(goAhead.messages.at(-1)?.ownerPending,false);
   await startRoutedGoal(client,store,goAhead.id,goAhead.revision,taskQueue,join(state,randomUUID()));
   running(goAhead.id);
-  assert.equal(openIntakeQuestion(store.intake(goAhead.id)),undefined);
+  assert.equal(runningQuestion(store.intake(goAhead.id)),undefined);
   assert.ok(!(await observe()).needsYou.some(goal=>goal.id===goAhead.id));
 
   // #1125: a request for a plan only stays a plan after a "proceed" on its scope, and starts on the go-ahead for the plan itself.
@@ -1154,7 +1155,7 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   const open=await plan(draft('Adjust the report and plan the export.').id,{message:question,ready:true,start:true,ownerPending:true});
   await startRoutedGoal(client,store,open.id,open.revision,taskQueue,join(state,randomUUID()));
   running(open.id);
-  assert.equal(openIntakeQuestion(store.intake(open.id)),question);
+  assert.equal(runningQuestion(store.intake(open.id))?.text,question);
   assert.equal(open.selfStarted,undefined,'a question is open');
   const asking=(await observe()).needsYou.find(goal=>goal.id===open.id);
   assert.equal(asking?.question,question);
@@ -1165,7 +1166,7 @@ test('starting a plan that waited for the go leaves Needs you and closes its pla
   const retried=store.updateIntake(failed.id,failed.revision,{start:false,deliveryStartAt:undefined,deliveryStartFailure:'Delivery did not start.'});
   await ownerDelegate(retried.id,retried.revision);
   running(retried.id);
-  assert.equal(openIntakeQuestion(store.intake(retried.id)),question);
+  assert.equal(runningQuestion(store.intake(retried.id))?.text,question);
   assert.equal((await observe()).needsYou.find(goal=>goal.id===retried.id)?.question,question);
   assert.ok(planningHold(retried.id));
   }finally{queue.close();}
@@ -1876,7 +1877,7 @@ test('stall checks read the ticket record: a ticket waiting on its owner or a pa
   const samples=async(status?:TicketStatus)=>(await collectStalls(goal,report(status),undefined,{state:'unused',now,directory:()=>undefined}))?.samples??[];
   assert.ok((await samples()).length,'a report from an older worker without a record still gets stall checks from its fields');
   assert.ok((await samples({state:'running',step:'Developer working',since:at,waitingOn:'agent'})).length);
-  assert.deepEqual(await samples({state:'waiting',step:'Waiting for your decision',waitingOn:'owner',hold:{kind:'decision',reason:'Pick one.'}}),[]);
+  assert.deepEqual(await samples({state:'waiting',step:'Waiting for your decision',waitingOn:'owner'}),[]);
   assert.deepEqual(await samples({state:'waiting',step:'Pausing',waitingOn:'crucible'}),[]);
 });
 

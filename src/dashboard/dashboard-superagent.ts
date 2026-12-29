@@ -1,4 +1,5 @@
-import {settledPlan,type DashboardView,type Decided,type GoalView,type Need,type NeedChat} from './dashboard-model.ts';
+import {type DashboardView,type Decided,type GoalView,type Need,type NeedChat} from './dashboard-model.ts';
+import {takesPlanning} from '../state/planning-question.ts';
 import {dayAndTime,type SuperagentSnapshot} from '../superagent/superagent-queue.ts';
 import {chatMissedLine,chatSessionMissing,chatUnreachableLine,dashboardBanner,isDashboardBannerSummary} from '../superagent/watch-events.ts';
 
@@ -9,9 +10,10 @@ const deferralText=(deferred:NonNullable<SuperagentSnapshot['events'][number]['d
 const heldKinds:readonly Need['kind'][]=['question','approval','owner-decision','re-check','re-planning'];
 
 /** Whether an event's hold is this need: exactly, so that one question is never shown for another. */
-export function holdMatches(hold:{type?:string;id?:string;outcome?:string},need:Need,goal:Pick<GoalView,'deliveryStartNeedsOwner'>):boolean{
+export function holdMatches(hold:{type?:string;id?:string;outcome?:string},need:Need,goal:Pick<GoalView,'planningQuestion'>):boolean{
   // A delivery start that failed is held by a planning event too.
-  if(hold.type==='planning')return need.kind==='question'||!!goal.deliveryStartNeedsOwner&&need.outcome===undefined;
+  if(hold.type==='planning')return !!goal.planningQuestion&&(hold.id===undefined||hold.id===goal.planningQuestion.hold)&&
+    (need.kind==='question'||need.outcome===undefined&&takesPlanning(goal.planningQuestion,'start-again'));
   if(hold.outcome!==need.outcome)return false;
   if(hold.type===undefined)return !heldKinds.includes(need.kind);
   if(hold.type==='worker')return need.kind==='approval';
@@ -47,7 +49,7 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     const chats=chatsFor(goal);
     // A ruling in the owner's own words needs owner authority on a goal's ticket, so the page says when the chat lacks it (portal fault 84).
     const held=(need:Need):Need=>need.noAnswer?need:({...need,chats:!['owner-decision','re-check','re-planning'].includes(need.kind)||
-      !goal.outcomes.some(outcome=>outcome.key===need.outcome&&outcome.rulingRefused)?chats:chats.map(chat=>{
+      !goal.outcomes.some(outcome=>outcome.key===need.outcome&&outcome.asks?.rulingRefused)?chats:chats.map(chat=>{
         const owned=superagent.registrations.find(item=>item.name===chat.superagent)?.superagent?.ownerProjects??[];
         return owned.includes('*')||owned.includes(goal.project)?chat:{...chat,offeredOnly:goal.project};
       })});
@@ -55,7 +57,7 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
     // A settled plan parked behind another goal waits there as a draft: it is not something the owner must answer now. Only a settled
     // plan can be started: an open question or a failed planning stays in Needs you (#1197, #1199).
     const planWait=goalDeferrals.find(({hold})=>hold.type==='planning');
-    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length&&goal.actions.includes('start');
+    const waiting=!!planWait&&goal.state==='question'&&goal.needsYou&&!goal.outcomes.length&&takesPlanning(goal.planningQuestion,'start');
     const mark=(unheld:Need):Need=>{
       const need=held(unheld);
       const claimed=goalClaims.find(({hold})=>holdMatches(hold,need,goal));
@@ -66,7 +68,7 @@ export function withSuperagentDashboard(view:DashboardView,superagent:Superagent
       return {...need,superagentHandling:deferralText(deferred.deferred),
         ...(waiting&&deferred.hold.type==='planning'?{attention:false,deferred:true as const,
           // The owner put it aside, so it no longer waits for a go.
-          ...(need.summary===settledPlan&&!deferred.deferred.goal?{summary:'The plan is settled and kept for later. Nothing starts until you order it.'}:{})}:{})};
+          ...(goal.planningQuestion?.cause.kind==='plan-settled'&&!deferred.deferred.goal?{summary:'The plan is settled and kept for later. Nothing starts until you order it.'}:{})}:{})};
     };
     const outcomes=goal.outcomes.map(outcome=>{
       const answer=answers.get(JSON.stringify([goal.id,outcome.key]));

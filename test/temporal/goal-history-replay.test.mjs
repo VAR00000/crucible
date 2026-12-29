@@ -403,7 +403,7 @@ test('a final review before publication yields its ticket slot and Re-check resu
         slotYielded.promise.then(()=>observe('second ticket slot yielded')),
       ]);
       assert.deepEqual(held,{id:'H1',kind:'recheck',reason:'Final review could not run: The owner report is missing.',
-        resumeCondition:'The owner uploads the report.'});
+        cause:{kind:'final-review',resumeCondition:'The owner uploads the report.'}});
       assert.equal(published,0);
       assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:held.id}]}),{status:'recheck-requested'});
       observe('second ticket Re-check accepted');
@@ -559,14 +559,14 @@ async function repeatedRecheck(t,fail){
       const refused=await ticket.executeUpdate('recheck',{args:[{hold:'H2'}]});
       if(fail.withheld){
         assert.equal(again.recheckWithheld,true);
-        assert.match(again.resumeCondition,/Re-check is not offered because it would fail the same way: the reviewer is reachable, but its verdict keeps missing evidence, goalEvidence\. Amend the ticket \(an amendment with no code change runs the review again\), or change the reviewer's model or backend/);
+        assert.match(again.cause.resumeCondition,/Re-check is not offered because it would fail the same way: the reviewer is reachable, but its verdict keeps missing evidence, goalEvidence\. Amend the ticket \(an amendment with no code change runs the review again\), or change the reviewer's model or backend/);
         assert.equal(refused.status,'not-applicable');
         assert.match(refused.reason,/Re-check is not offered/);
         await assert.rejects(ticket.executeUpdate('recheck',{args:[{hold:'H2',rejectIfUnavailable:true}]}),error=>/Re-check is not offered/.test(error.cause?.message??error.message));
         assert.equal(reviews.length,afterSecond,'a refused Re-check runs no review');
       }else{
         assert.equal(again.recheckWithheld,undefined,'an environment failure keeps Re-check: the reviewer or its evidence may be back');
-        assert.match(again.resumeCondition,/Re-checking again fails the same way/);
+        assert.match(again.cause.resumeCondition,/Re-checking again fails the same way/);
         assert.deepEqual(refused,{status:'recheck-requested'});
       }
       assert.equal(published,0);
@@ -891,8 +891,8 @@ test('a whole-goal final review still missing its evidence offers the owner answ
       assert.deepEqual(first.ask.suggestions.map(item=>[item.id,item.acceptFinalReview,item.recommended]),[['A1',true,undefined]]);
       assert.deepEqual(await handle.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
       const second=await holdWith('H2');
-      assert.match(second.resumeCondition,/fails the same way/);
-      assert.match(second.resumeCondition,/Accept the reviewer pass/);
+      assert.match(second.cause.resumeCondition,/fails the same way/);
+      assert.match(second.cause.resumeCondition,/Accept the reviewer pass/);
       const delivered=f.published();
       await assert.rejects(handle.executeUpdate('answerFinalReview',{args:[{hold:'H1',answer:'A1'}]}),error=>/no longer open/.test(error.cause?.message??error.message));
       assert.equal((await handle.executeUpdate('answerFinalReview',{args:[{hold:'H2',answer:'A1'}]})).status,'answer-accepted');
@@ -947,8 +947,8 @@ test('a reviewer still missing its evidence holds with the fields and run named;
       assert.deepEqual(first.needs.ask.suggestions.map(item=>[item.id,item.acceptFinalReview]),[['A1',true]]);
       assert.deepEqual(await ticket.executeUpdate('recheck',{args:[{hold:'H1'}]}),{status:'recheck-requested'});
       const second=await holdWith('H2');
-      assert.match(second.needs.resumeCondition,/would fail the same way/);
-      assert.match(second.needs.resumeCondition,/accept the reviewer pass/);
+      assert.match(second.needs.cause.resumeCondition,/would fail the same way/);
+      assert.match(second.needs.cause.resumeCondition,/accept the reviewer pass/);
       assert.equal(second.needs.recheckWithheld,true,'the repeat withholds Re-check; the offered answer stays');
       assert.equal(f.published(),0);
       await ticket.executeUpdate('answerHold',{args:[{hold:'H2',answer:'A1',expectedRevision:second.controlRevision}]});

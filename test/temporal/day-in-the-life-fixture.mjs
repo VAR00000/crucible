@@ -18,6 +18,7 @@ import {caseOutcome} from '../case-fixture.ts';
 import {loadProject} from '../../src/project/project.ts';
 import {startGrantFreshness} from '../../src/superagent/superagent-start.ts';
 import {brief,goAsk,neededMeasures,routeQuestion,scenario} from './prod-harness.mjs';
+import {planningProblems,questionProblems,waitProblems} from './owner-question-oracle.mjs';
 import {ExitLedger,PausingLedger,readGraphRecord,stuckStates} from './stuck-state-oracle.mjs';
 import {OwnerAttention,glanceProblems} from './owner-attention-oracle.mjs';
 import {afterDeveloperCommit,graphModes,startGraph} from './graph-refresh-sim.mjs';
@@ -196,6 +197,8 @@ export async function day(t){
     return health;
   };
   let captured=0;
+  /** The kinds of question that this day raised, each with the questions of that kind. */
+  const questions={};
   const checkpoint=async(label,settling=[],{verify=false}={})=>{
     let view,problems;
     step=label;
@@ -204,7 +207,7 @@ export async function day(t){
       const events=s.queue.superagents.snapshot(now()).events;
       const graphs=graphRuns.flatMap(run=>{try{return [readGraphRecord(run.label,run.directory,run.cwd,{head:run.head})];}catch{return [];}});
       const health=await healthOf(view,verify);
-      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health,costHolds:openCostHolds(s.state)}),...ledger.loops(view),
+      problems=[...stuckStates({view,store:s.store,events,settling:new Set(settling),audit:await auditFor(),staleGrants:await staleGrants(),graphs,health,costHolds:openCostHolds(s.state)}),...ledger.loops(view),...questionProblems(view,questions),...planningProblems(view,questions),...waitProblems(view,questions),
         // The owner reads every goal's status at a glance on the dashboard.
         ...glanceProblems(view).filter(problem=>!settling.some(id=>problem.includes(id)))];
       if(!problems.length||Date.now()>deadline)break;
@@ -872,6 +875,6 @@ export async function day(t){
   };
   /** Waits until no planning turn runs and every scripted reply was read. */
   const settle=()=>s.waitFor('the Factory to settle',async()=>{await tick();return !s.store.intakes().some(item=>item.pending);},60_000);
-  return {walk,request,pauseHost,reapprove,markChecksChanged:()=>{checksChanged=true;},graphRuns,s,git,finish,heldReviews,edits,tick,checkpoint,waitFor,goal,delivered:deliveredGoal,boot,powerOff,terminateAll,current,answer,findings,ledger,now,attention,
+  return {walk,request,pauseHost,reapprove,markChecksChanged:()=>{checksChanged=true;},graphRuns,s,git,finish,heldReviews,edits,tick,checkpoint,waitFor,goal,delivered:deliveredGoal,boot,powerOff,terminateAll,current,answer,findings,ledger,now,attention,questions,
     advance:pass};
 }

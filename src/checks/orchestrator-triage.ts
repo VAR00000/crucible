@@ -2,7 +2,7 @@
 // to check a proposed rule against the captured requirements; the owner decides every rule, split and narrowing (#970).
 
 import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
-import {changedRules,lineChangedRules} from './invariant-verdict.ts';
+import {changedRules,lineChangedRules} from '../contracts/changed-rules.ts';
 export type {TriageSettings} from '../contracts/project-types.ts';
 import type {NarrowedTicket} from '../contracts/review.ts';
 export type {NarrowedTicket} from '../contracts/review.ts';

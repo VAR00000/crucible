@@ -13,6 +13,7 @@ import {startTicketAttempt} from './ticket-state.ts';
 import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
 import {MERGE_CONFLICT_STAGE,submissionRejection,SENT_BACK_STAGE,eligibleNarrowing,nextLoopAction,type RepairKinds} from '../work/loop-controller.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,MILLISECONDS_PER_HOUR} from '../contracts/owner-hold.ts';
+import {againAnswer,reviewCondition,type QuestionCause} from '../contracts/owner-question.ts';
 import type {SourceVerdictReference} from '../checks/source-verdict.ts';
 import {checksForStage} from '../checks/check-stages.ts';
 import {busyCheckOutput,busyCheckEndpoint,ENVIRONMENT_UNAVAILABLE_EXIT,environmentUnavailableOutput} from '../checks/check-resource-output.ts';
@@ -104,9 +105,9 @@ export function recheckUnavailable(run:TicketRun,hold?:string){
     return 'That hold is no longer open.';
   if(run.amendments.instructions.length>run.amendments.applied||run.pendingAnswer||run.revokes.length)
     return 'An amendment or owner decision is being applied.';
-  if(run.ownerNeed?.kind!=='recheck'&&!run.ownerNeed?.goOn||run.control.phase!=='Running')return 'There is no reviewed candidate waiting for checks.';
-  if(run.ownerNeed.recheckWithheld)return recheckWithheldReason;
-  if(run.ownerNeed.resumeCondition&&run.inherited.paused)return 'Resume the goal before requesting Re-check.';
+  if(run.ownerNeed?.recheckWithheld&&run.control.phase==='Running')return recheckWithheldReason;
+  if(!againAnswer(run.ownerNeed)||run.control.phase!=='Running')return 'There is no reviewed candidate waiting for checks.';
+  if(reviewCondition(run.ownerNeed)&&run.inherited.paused)return 'Resume the goal before requesting Re-check.';
   if(run.recheckRequests>run.recheckHandled)return 'A Re-check request is already in progress.';
 }
 
@@ -182,7 +183,7 @@ export const vanishedAfterIncomplete=(role:string)=>`The ${role} ended without a
 const onceRepaired=(problem:InvocationOutcome['projectProblem'])=>typeof problem==='string'?`Choose this once ${problem}. `:'';
 
 /** The Verifier never read a verdict twice: the owner's answer runs only the review again, on the same candidate. */
-export const vanishedVerifierHold=(reason:string,unstarted=false,problem?:InvocationOutcome['projectProblem']):OwnerHold=>({kind:'decision',reason,
+export const vanishedVerifierHold=(reason:string,unstarted=false,problem?:InvocationOutcome['projectProblem']):OwnerHold=>({kind:'decision',cause:{kind:'verifier-lost'},reason,
   ask:{question:unstarted?'Start the review now?':'Run the review again?',why:(unstarted?'It has not run yet':'No verdict was read')+', so the candidate is neither approved nor rejected; the Developer\'s work is kept.',
     suggestions:answers([{id:'',label:unstarted?'Start the review':'Run the review again',recommended:true,consequence:onceRepaired(problem)+'The finished work is kept. A new Verifier reviews it; the Developer does not run again.',
       amendment:'',rerunReview:true}])}});
@@ -193,7 +194,7 @@ export const neverStarted=(result:InvocationOutcome)=>result.launchFailure?` The
 export function vanishedDeveloperHold(run:TicketRun,result:InvocationOutcome):OwnerHold{
   // The agent's own name carries a cut title and an ID; the ticket's title stands above the question.
   const name=(run.owner.agent?.name??'Developer').split(' · ')[0]!.replace(/^developer$/i,'Developer');
-  return {kind:'decision',reason:result.projectProblem?`${result.launchFailure} The worktree and any work in it are kept.`:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result${result.launchFailure?'.':', each time by its process ending (a host restart, a stop, or the system ending it, for example because memory ran out).'}${neverStarted(result)} Its worktree and any work in it are kept.`,
+  return {kind:'decision',cause:{kind:'developer-lost'},reason:result.projectProblem?`${result.launchFailure} The worktree and any work in it are kept.`:`The ${name} was interrupted ${vanishedDeveloperRuns} times without a result${result.launchFailure?'.':', each time by its process ending (a host restart, a stop, or the system ending it, for example because memory ran out).'}${neverStarted(result)} Its worktree and any work in it are kept.`,
     ask:{question:`The ${name}'s process ended ${vanishedDeveloperRuns} times without a result, last at ${new Date(Date.now()).toISOString()}. Run it again on the work it left?`,why:'Each run ended before it reported a result, so no result was lost.',
       suggestions:answers([{id:'',label:'Run the Developer again',recommended:true,consequence:onceRepaired(result.projectProblem)+'A new Developer run inspects and keeps the existing work and finishes the assignment.',
         amendment:'Owner: the previous Developer runs were interrupted. Inspect and keep the existing work in the worktree, then finish the assignment.'}])}};
@@ -202,7 +203,7 @@ export function vanishedDeveloperHold(run:TicketRun,result:InvocationOutcome):Ow
 /** A merge conflict with the target that comes to the owner names the files and the delivered change, and offers the two ways on. */
 export function targetConflictHold(verification:Verification|undefined):OwnerHold|undefined{
   const reason=verification?.reconciliation&&/^Reconcile the candidate with the current target/.test(verification.findings[0]??'')?verification.findings[1]:undefined;
-  return reason?{kind:'decision',reason,ask:{question:'Which of the two changes counts?',
+  return reason?{kind:'decision',cause:{kind:'target-conflict'},reason,ask:{question:'Which of the two changes counts?',
     why:'Git cannot join them by itself. To end this ticket without either, cancel the request.',
     suggestions:answers([
       {id:'',label:'Join the two',recommended:true,consequence:'The Developer keeps what is already delivered and adds what this ticket still needs. Review and checks run again.',
@@ -215,7 +216,7 @@ export function targetConflictHold(verification:Verification|undefined):OwnerHol
 export function goOnHold(verification:Verification):OwnerHold{
   const {findings:[reason],resumeCondition}=verification;
   return {kind:'recheck',goOn:true,reason:reason??resumeCondition??'Something outside the code is missing.',
-    ...(resumeCondition&&resumeCondition!==reason?{findings:[`Not there yet. Before you say Go on, this has to be true: ${resumeCondition}`]}:{})};
+    cause:{kind:'outside-missing',...(resumeCondition&&resumeCondition!==reason?{condition:resumeCondition}:{})}};
 }
 
 /** A Re-check of the ticket keeps a contribution's result, so it does not reach a part of that contribution. An amendment does (#1171). */
@@ -449,7 +450,7 @@ export function classifyOutcomeAction(run:TicketRun,answerableStops:boolean,need
 
 export function contradictedDecisionHold(run:TicketRun,id:string,cites:string):OwnerHold{
   const title=run.decisions.find(item=>item.id===id)?.title??id;
-  const hold:OwnerHold={kind:'decision',reason:`The Verifier says decision ${id} (${title}) contradicts "${cites}".`,ask:{question:`Keep or revoke decision ${id} (${title})?`,
+  const hold:OwnerHold={kind:'decision',cause:{kind:'decision-contradicted',decision:id},reason:`The Verifier says decision ${id} (${title}) contradicts "${cites}".`,ask:{question:`Keep or revoke decision ${id} (${title})?`,
     why:'The Verifier cites an acceptance line or invariant the decision contradicts.',suggestions:answers([
       {id:'',label:'Revoke the decision',recommended:true,consequence:'Its class and findings count again; the ticket follows its acceptance.',amendment:'',revoke:id},
       {id:'',label:'Keep the decision',consequence:'The Verifier judges the class by it.',amendment:`Owner: decision ${id} (${title}) stands; judge its class by it.`}])}};
@@ -466,6 +467,12 @@ export function repairsSpent(run:TicketRun,verification:Verification):string{
   const made=repairsMade(run),check=verification.checkFailure,[finding]=verification.findings;
   if(made)return `Stopped after ${counted(made,'repair round')}; ${check?'the check still fails':'the last findings remain'}.`;
   return check?`The ${check.name??'required'} check fails.`:`The Verifier rejected it${finding?': '+finding:'.'}`;
+}
+
+/** The same as a fact: how many repairs were made, or else what stopped the work without one. */
+export function spentCause(run:TicketRun,verification:Verification):QuestionCause{
+  const rounds=repairsMade(run);
+  return rounds?{kind:'repairs-spent',rounds}:{kind:verification.checkFailure?'check-failed':'rejected'};
 }
 
 export function spentRepairOutcome(run:TicketRun,outcome:InvocationOutcome,repairVerification:Verification,stalled?:string):InvocationOutcome{
@@ -498,7 +505,7 @@ export function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
   if(record.settles)run.heldClass=record.settles;
   observeStage(run,'NeedsOwner',run.owner,undefined,undefined,`The owner revoked decision ${record.id}`);
   const reason=`The owner revoked decision ${record.id} (${record.title}); the brief no longer contains it and its class counts again.`;
-  const hold:OwnerHold={kind:'decision',reason,
+  const hold:OwnerHold={kind:'decision',cause:{kind:'decision-revoked',decision:record.id},reason,
     ...(record.settles?{class:record.settles}:{}),ask:{question:`How should "${record.settles??record.title}" be judged now?`,why:'A revoked decision returns to the owner.',
       suggestions:answers([{id:'',label:'Keep the acceptance',recommended:true,consequence:'What the ticket asks for stays the same. The same problem may stop it again.',
         amendment:'Owner: keep the acceptance as written. Repair the class once, through one reading point, with a generated test through the real entry point.'},
@@ -507,7 +514,7 @@ export function revokedDecisionHold(run:TicketRun,record:DecisionRecord){
 }
 
 export function pendingNarrowingHold(run:TicketRun){
-  const hold=carryNarrowing(run,{kind:'decision',reason:'Resolve the narrowing request before continuing repairs.'});
+  const hold=carryNarrowing(run,{kind:'decision',cause:{kind:'narrowing'},reason:'Resolve the narrowing request before continuing repairs.'});
   const outcome:InvocationOutcome={state:'unavailable',directory:run.owner.directory,
     ...(run.currentReview?{verification:{base:run.currentReview.base,directory:run.owner.directory,
       pass:false,status:'unavailable',findings:hold.findings??[],evidence:[]}}:{})};
@@ -612,7 +619,7 @@ export function nothingToDeliver<T extends InvocationOutcome>(outcome:T,target='
   const reason=`This work took its own change back. Compared with ${target} nothing is different, so there is nothing to deliver. `+
     'Cancel the ticket if you no longer want it, or say what should be built.';
   return {...outcome,delivery:undefined,verification:{...outcome.verification!,pass:false,status:'unavailable',findings:[reason],
-    ownerHold:{kind:'decision',ownerOnly:true,reason}}};
+    ownerHold:{kind:'decision',cause:{kind:'nothing-to-deliver'},ownerOnly:true,reason}}};
 }
 
 export function unchangedDelivery(candidate:string,policyHash?:string):Delivery{
@@ -720,7 +727,7 @@ export function unchangedCheckHold(failed:CheckObservation,rejected:Verification
   const action=checkSetup?'Restore the missing tool or dependencies, then choose Re-check.'
     :'Choose Re-check to rerun the recorded command.';
   const reason=`Required check${name?' '+name:''} failed${clean} (exit code ${failed.exitCode??'unavailable'}).${diagnosis}${last?` Last output: ${last.slice(-240)}`:''}\n${action}`;
-  return {kind:'recheck',reason,...(checkSetup?{checkSetup:true}:{}),findings:rejected.findings.slice(0,8)};
+  return {kind:'recheck',cause:{kind:'check-failed',...(checkSetup?{setup:true}:{})},reason,findings:rejected.findings.slice(0,8)};
 }
 
 export function failedAfterReview(outcome:InvocationOutcome,review:PassedCheckReview|undefined):boolean{

@@ -6,8 +6,11 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {failedPlanningAnswers,goAfterStart,intakeProject,openIntakeQuestion,ownerRound,repeatedPlanningRounds,routeSuggestion,startNeedsWord} from '../src/work/intake-workflow.ts';
+import {failedPlanningAnswers,goAfterStart,intakeProject,repeatedPlanningRounds,routeSuggestion,startNeedsWord} from '../src/work/intake-workflow.ts';
 import {chatMessage} from '../src/superagent/superagent-chat.ts';
+import {ownerRoundOf,planningQuestion} from '../src/state/planning-question.ts';
+import type {Intake} from '../src/store.ts';
+import {askedWhileRunning} from './planning-asks.ts';
 import {planningQuestionNotice} from '../src/superagent/watch-events.ts';
 import {copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {backendIntakeCommand} from '../src/agents/backend-command.ts';
@@ -23,8 +26,7 @@ import {prepareMvpHooks} from '../src/guard/mvp-native-hooks.ts';
 const user=(content:string)=>({role:'user' as const,content}),assistant=(content:string)=>({role:'assistant' as const,content});
 
 test('a delegated planning reply uses legacy question cues when ownerPending is absent',()=>{
-  const temporalAdmission={revision:0,namespace:'p',taskQueue:'q',fingerprint:'f',workflowId:'g',runId:'g'};
-  const question=(...messages:Parameters<typeof openIntakeQuestion>[0]['messages'])=>openIntakeQuestion({temporalAdmission,messages});
+  const question=(...messages:Intake['messages'])=>askedWhileRunning(messages)?.text;
   assert.equal(question(assistant('Nothing is pending in this conversation.')),undefined);
   assert.equal(question(assistant('Which format?')), 'Which format?');
   assert.equal(question(assistant('Open questions\nSelect a format.')), 'Open questions\nSelect a format.');
@@ -351,7 +353,7 @@ test('repeated planning rounds count identical answers while the plan stays unse
 test('a planning round of grilling, grill-with-docs, to-questionnaire or wayfinder is marked for the owner, with its questions',()=>{
   const seven=Array.from({length:7},(_,index)=>`${index+1}. **Question ${index+1}**: which option?\n   - a) one\n   - b) two\n   Recommended: a, because it is simpler.`).join('\n\n');
   const round=(messages:{role:'user'|'assistant';content:string;ownerPending?:boolean}[],ready=false,running=false)=>
-    ownerRound({ready,messages,...running?{temporalAdmission:{runId:'r'} as never}:{}});
+    ownerRoundOf(planningQuestion({id:'goal',project:'sample',revision:1,notes:'',pending:false,ready,messages,temporalTurn:{runId:'turn'} as never,...running?{temporalAdmission:{runId:'r'} as never}:{}}));
   // The reported case: the round announces grill-with-docs and asks seven numbered questions.
   assert.deepEqual(round([user('Design the export through the grill-with-docs route.'),{...assistant('Route: grill-with-docs.\n\nRound 1.\n\n'+seven),ownerPending:true}]),
     {route:'grill-with-docs',audience:'owner',questions:[1,2,3,4,5,6,7]});
@@ -383,7 +385,7 @@ test('a planning round of grilling, grill-with-docs, to-questionnaire or wayfind
   // A running goal's question is an owner round by the same rule, and a go question after the start is not one, so "start" still closes it.
   const started=[user('Design it with grill-with-docs.'),assistant('Route: grill-with-docs.\n\n1. A?'),user('1. Yes.'),{...assistant('Plan settled and started. Reply start to confirm?'),ownerPending:true}];
   assert.equal(round(started,true,true),undefined,'a running goal\'s go question');
-  assert.equal(goAfterStart({temporalAdmission:{runId:'r'} as never,ready:true,start:true,messages:started},'start'),true);
+  assert.equal(goAfterStart({id:'goal',project:'sample',revision:1,notes:'',pending:false,temporalAdmission:{runId:'r'} as never,ready:true,start:true,messages:started},'start'),true);
   assert.equal(round([...started.slice(0,3),assistant('Route: grilling.\n\n❓ **Q1** - Retry on failure?')],true,true)?.route,'grilling','a running goal\'s grilling round');
   // The planning contract asks the Orchestrator to announce every routed round.
   assert.match(readFileSync(resolve('prompts/roles/planning.md'),'utf8'),/Open every routed round with `Route: <route>\.`/);
@@ -391,9 +393,9 @@ test('a planning round of grilling, grill-with-docs, to-questionnaire or wayfind
 });
 
 test('a planning event and its chat message carry the owner round: route, audience and how to answer',()=>{
-  const notice=planningQuestionNotice('goal','sample',null,'1. Which format?',1,undefined,{route:'grilling',audience:'owner',questions:[1]});
+  const notice=planningQuestionNotice({id:'goal',project:'sample'},null,askedWhileRunning([user('x'),assistant('Route: grilling.\n\n1. Which format?')])!);
   assert.deepEqual([notice.event.route,notice.event.audience],['grilling','owner']);
-  const plain=planningQuestionNotice('goal','sample',null,'1. Which format?',1);
+  const plain=planningQuestionNotice({id:'goal',project:'sample'},null,askedWhileRunning([user('x'),assistant('1. Which format?')])!);
   assert.deepEqual([plain.event.route,plain.event.audience],[undefined,undefined]);
   const text=chatMessage({name:'lookout',tool:'claude',session:'chat',lease:'lease',generation:'generation',attempt:1,seq:1,
     event:{id:'event-1',time:new Date().toISOString(),...notice.event}});

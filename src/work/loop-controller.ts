@@ -1,4 +1,5 @@
 import {classRepairInstruction,ledgerText,lessonInstruction,type FindingsLedger,type LedgerView} from '../checks/findings-ledger.ts';
+import {statedFinding,type QuestionCause} from '../contracts/owner-question.ts';
 import {noProgress,type RepairMark} from './repair-progress.ts';
 import type {NarrowingEvidence,NarrowingRequest} from '../checks/orchestrator-triage.ts';
 
@@ -38,13 +39,13 @@ type LoopInputs=
   |{stage:'outcome';answerableStops:boolean;needsRepair?:boolean;hasRepairContext?:boolean;status?:'passed'|'rejected'|'unavailable';
     checkHoldAmended?:boolean;sourceRejected?:boolean;reviewedCheckFailed?:boolean;ownerRecheck?:boolean;
     guardDenied?:boolean;verifiedDelivery?:boolean;unconfirmedVerifierStop?:boolean;resumeCondition?:string}
-  |{stage:'ledger';recorded:Pick<LedgerView,'contradicted'|'historicalOnly'|'decision'|'triage'|'recurring'|'rulings'>;
+  |{stage:'ledger';recorded:Pick<LedgerView,'contradicted'|'historicalOnly'|'decision'|'unprovable'|'triage'|'recurring'|'rulings'>;
     hasReview:boolean;contradictionEnabled?:boolean;contributionLedger?:FindingsLedger}
   |{stage:'execution-repair';exhausted:boolean;hasReview:boolean;sourceContribution?:boolean}
   |{stage:'spent-check';repeated:boolean}
   |{stage:'spent-settlement';applied?:boolean;answerableStops?:boolean;settled?:boolean};
 
-type LedgerHold={kind:'decision'|'replan';reason:string;class?:string;afterRuling?:true;
+type LedgerHold={kind:'decision'|'replan';cause:QuestionCause;reason:string;class?:string;afterRuling?:true;
   contradiction?:LedgerView['contradicted'];ledger?:string};
 
 export function eligibleNarrowing(narrowing:NarrowingEvidence|undefined,rounds:number|undefined,
@@ -101,10 +102,14 @@ export function nextLoopAction(inputs:LoopInputs):LoopAction{
       if(inputs.hasReview){
         if(inputs.contradictionEnabled&&recorded.contradicted&&recorded.triage?.kind!=='after-ruling')
           return {kind:'contradiction',contradiction:recorded.contradicted};
-        if(recorded.historicalOnly)return {kind:'historical-only',hold:{kind:'decision',reason:recorded.decision!}};
+        if(recorded.historicalOnly){
+          const finding=recorded.unprovable??statedFinding(recorded.decision);
+          return {kind:'historical-only',hold:{kind:'decision',reason:recorded.decision!,cause:{kind:'evidence-lost',...(finding?{finding}:{})}}};
+        }
         if(recorded.triage){
           const triage=recorded.triage;
           return {kind:triage.kind,hold:{kind:'replan',reason:triage.reason,class:triage.class,
+            cause:triage.kind==='recurring'?{kind:'repeated-finding',rounds:recorded.recurring!.count}:{kind:triage.kind==='after-ruling'?'ruling-did-not-hold':triage.kind},
             ...(triage.kind==='after-ruling'?{afterRuling:true}:{}),
             ...(recorded.contradicted?{contradiction:recorded.contradicted}:{}),
             ...(inputs.contributionLedger?{ledger:ledgerText(inputs.contributionLedger,triage.class)}:{})}};

@@ -24,7 +24,8 @@ import type {CiBranchCleanup,CiExportScope} from './contracts/ci.ts';
 import {validatePlan} from './state/plan-validation.ts';
 import {assertProjectFolder} from './state/project-identity.ts';
 import {deliveryState} from './state/delivery-state.ts';
-import {isGoAhead,isStartWord,openIntakeQuestion} from './state/intake-question.ts';
+import {isGoAhead,isStartWord} from './state/intake-question.ts';
+import {runningQuestion} from './state/planning-question.ts';
 import {goalReview,type GoalReview} from './state/goal-review.ts';
 import {requestedOutcome} from './contracts/ticket-binding.ts';
 import {RepositoryOwnership} from './state/repository-ownership.ts';
@@ -555,7 +556,7 @@ export class FactoryStore {
       const parent=this.intake(id);
       if(parent.revision!==revision)throw Error('Stale intake revision');
       this.assertTemporalProject(parent.project,project,parent.temporalProject?.delivery);
-      if(!message.trim()||!openIntakeQuestion(parent))throw Error('This goal has no unanswered planning question. Start separate work with crucible intake <project.json> <message.txt>.');
+      if(!message.trim()||!runningQuestion(parent))throw Error('This goal has no unanswered planning question. Start separate work with crucible intake <project.json> <message.txt>.');
       const existing=this.intakes(parent.project).find(item=>item.continuationOf===id&&!item.dashboardDismissedAt);
       if(existing){
         if(existing.messages[existing.continuationMessageIndex??parent.messages.length]?.content!==message)

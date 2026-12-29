@@ -1,6 +1,6 @@
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
-import {type FinalReviewHold} from './final-review.ts';
-import type {TicketNeedCheck,TicketSupersessionHold} from '../contracts/ticket-need.ts';
+import type {OpenQuestion,OwnerQuestion} from '../contracts/owner-question.ts';
+import type {TicketNeedCheck} from '../contracts/ticket-need.ts';
 import {readScopedInvocationArtifact} from '../contracts/invocation-input.ts';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
@@ -23,9 +23,8 @@ export interface TemporalProgress {
  status?:import('./ticket-status.ts').TicketStatus;
  ticketIntegration?:TicketIntegrationStep;
  pausing?:true;
- /** The outcome waits in its workflow for the owner: a re-check, a decision or re-planning. */
- needs?:{kind:'recheck'|'decision'|'replan';reason:string;id?:string;class?:string;findings?:string[];resumeCondition?:string;publication?:true;rulingRefused?:true;recheckWithheld?:true;goOn?:true;conflicts?:string[];conflictRules?:Record<string,string>;lastAnswer?:string;
-  ask?:import('../contracts/owner-ask.ts').OwnerAsk};
+ /** What the outcome waits for in its workflow until the owner answers. */
+ needs?:OwnerQuestion;
  /** Decisions the Orchestrator applied to the ticket without the owner. */
  decided?:import('../contracts/owner-ask.ts').Decided[];
  activityWait?:{name:string;at?:string};
@@ -40,9 +39,9 @@ export interface TemporalReportSnapshot {
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;
- aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateConformance?:string[];aggregateHold?:FinalReviewHold;
+ aggregateUnavailable?:string;aggregateFindings?:string[];aggregateContractCoverage?:string;aggregateConformance?:string[];aggregateHold?:OpenQuestion;
  ticketChecks?:Record<string,TicketNeedCheck[]>;
- ticketHolds?:Record<string,TicketSupersessionHold>;
+ ticketHolds?:Record<string,OpenQuestion>;
  progressUnavailable?:boolean;
  unavailableOutcomes?:string[];
  workPending?:true;

@@ -18,7 +18,8 @@ import {watchWorker} from './runtime/worker-watch.ts';
 import {openWorkerView} from './agents/herdr-view.ts';
 import {failedTurn,intakeReplyText,startNotice,writeIntakeReply} from './work/intake-output.ts';
 import {requestedIssueLine,requestedIssueNotice,resolveRequestedIssue,withIssueTitle} from './project/tracker.ts';
-import {answeredQuestion,goAfterStart,openIntakeQuestion,retireIntake,retryOrigin} from './work/intake-workflow.ts';
+import {runningQuestion} from './state/planning-question.ts';
+import {answeredQuestion,goAfterStart,retireIntake,retryOrigin} from './work/intake-workflow.ts';
 import {isStartWord} from './state/intake-question.ts';
 import {activeRelease,formatVersion,installationRelease,installedCommit,readPackageVersion} from './platform/release.ts';
 import {formatWhatsNew,fragmentNotes,precedingCommit,precedingVersion,readChangelog,releaseNotes,withFragmentNotes} from './install/changelog.ts';
@@ -92,6 +93,7 @@ const commands: Record<string, CommandSyntax> = {
   'env list': {usage: ' [project] [--json]'+superagentUsage, operands: [0,1], options: ['json']},
   'env check': {usage: ' <name> [project] [--yes] [--json]'+superagentUsage, operands: [1,2], options: ['yes','json']},
   'architecture check': {usage: ' [directory] [--words <n>]', operands: [0,1], options: ['words']},
+  'architecture copies': {usage: ' [directory]', operands: [0,1]},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
   cleanup: {usage: ' [--scratch | <project.json>]', options: ['scratch'], operands: [0,1]},
@@ -357,6 +359,10 @@ const input = process.argv.slice(2);
 const {args,options,spec,command:commandName,factoryWide,watcher,commandArgs,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
 // A project check: it reads only the repository, before any Factory state or startup work.
+if(commandName==='architecture copies'){
+  const {invariantCopiesCheck}=await import('./checks/invariant-copies.ts');
+  process.exit(invariantCopiesCheck(args[2]));
+}
 if(commandName==='architecture check'){
   const {architectureCheck}=await import('./checks/architecture-budget.ts');
   process.exit(architectureCheck(args[2],options.get('words')));
@@ -1040,7 +1046,7 @@ try {
     // Recorded only once the request is known to belong to the project, so a refused one changes nothing (#1045).
     if(!start)(await import('./dashboard/dashboard-actions.ts')).rememberProjectFile(state,project.id,file);
     {
-      const continuing=previous?.temporalAdmission?.runId&&!!openIntakeQuestion(previous);
+      const continuing=!!previous&&!!runningQuestion(previous);
       if (previous && (!store.temporalRouteForIntake(previous.id) || !continuing && (previous.native&&!(previous.caseHold&&previous.native.input?.completed) || previous.job ||
           previous.jobs?.length || previous.temporalAdmission || previous.invocation))) {
         throw new Error(`Start separate work with crucible intake "${args[1]}" "${args[2]}"${stateOption!==undefined?` --state "${state}"`:''}. To change an assigned outcome, use crucible amend --intake ${previous.id} <revision> <request-id> <message.txt> <outcome>.`);

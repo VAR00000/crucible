@@ -9,7 +9,7 @@ import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,
 import {nativeModelArgs} from '../agents/native-model.ts';
 import {narrowedTicket,type Split,type NarrowingEvidence} from '../checks/orchestrator-triage.ts';
 import {amendedValueRule,effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
-import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,acceptedContribution,repairsSpent} from './ticket-decisions.ts';
+import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,acceptedContribution,repairsSpent,spentCause} from './ticket-decisions.ts';
 import {recoveryInput} from './contribution-context.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,submissionRejection,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
 import type {RepairMark} from '../work/repair-progress.ts';
@@ -366,6 +366,7 @@ export function classifyRepairLadder(run:TicketRun,controlled:ReturnType<typeof 
 export function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typeof classifyRepairLadder>['ladder']>,ladderHold:OwnerHold|undefined,repairVerification:Verification,narrowing:NarrowingEvidence|undefined,answerableStops:boolean){
   const gate=repairVerification.gateRejected;
   const baseHold:OwnerHold=ladderHold??{kind:gate?'recheck':'decision',findings:repairVerification.findings.slice(0,8),
+    cause:narrowing?{kind:'narrowing'}:gate?{kind:'check-failed'}:ladder.action==='triage'?{kind:'rejected'}:spentCause(run,repairVerification),
     reason:narrowing?`The Verifier found new defects within acceptance in ${narrowing.rounds} ${narrowing.rounds===1?'review':'successive reviews'}.`
       :gate?`Required checks still fail after ${ladder.loop.round} rejected attempts. ${repairVerification.findings[0]??''}`
       :ladder.action==='triage'?`The Verifier rejected the ticket in ${ladder.loop.round} reviews.`

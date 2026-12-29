@@ -430,7 +430,7 @@ test('a hold that refuses a superagent ruling offers it only to the owner and to
   const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
   const goal=view.needsYou[0]!;
   goal.project='sample';
-  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',rulingRefused:true,ask:undefined});
+  Object.assign(goal.outcomes[0]!,{asks:{id:'H2',kind:'recheck',cause:{kind:'check-failed'},reason:'It failed.',rulingRefused:true}});
   const answers=(brief:{commands:string[]})=>brief.commands.some(command=>command.startsWith('crucible superagent answer '));
   const scoped=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
   assert.equal(scoped.rulingRefused,true);
@@ -472,7 +472,8 @@ test('an answer that is the owner\'s alone is offered to and accepted from the o
   const goal=view.needsYou[0]!;
   goal.project='sample';
   const accept={id:'A1',label:'Integrate on the reviewer pass and the recorded evidence',acceptFinalReview:true as const,consequence:'Delivers.',amendment:'Owner: integrate.'};
-  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',rulingRefused:true,finalReviewResumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields.',ask:{question:'Integrate?',why:'Re-check asks again.',suggestions:[accept]}});
+  Object.assign(goal.outcomes[0]!,{asks:{id:'H2',kind:'recheck',reason:'It could not run.',rulingRefused:true,ask:{question:'Integrate?',why:'Re-check asks again.',suggestions:[accept]},
+    cause:{kind:'final-review',resumeCondition:'Re-checking again fails the same way: the reviewer left out the same fields.'}}});
   const answers=(brief:{commands:string[]})=>brief.commands.some(command=>command.startsWith('crucible superagent answer '));
   const scoped=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
   assert.deepEqual(scoped.ways.map(way=>way.answer),['recheck'],JSON.stringify(scoped.ways));
@@ -489,13 +490,13 @@ test('an answer that is the owner\'s alone is offered to and accepted from the o
   // An answer that changes a recorded rule is the owner's too (#1119).
   const rule={id:'A1',label:'Use the proposed ruling',consequence:'Changes the recorded invariant 6.',amendment:'Settled by the owner, ruling 1 for "rounding": Round to even.\nRule: Change the recorded invariant 6: round half to even.'};
   const keep={id:'A2',label:'Keep trying under the current wording',consequence:'Work may stop again.',amendment:'Owner: keep the current acceptance.'};
-  goal.outcomes[0]!.ask!.suggestions=[rule,keep];
+  goal.outcomes[0]!.asks!.ask!.suggestions=[rule,keep];
   const withheld=buildSuperagentBrief(superagents,event,actor,view,[],start+1);
   assert.deepEqual(withheld.proposal?.suggestions,[keep]);
   assert.match(withheld.ruling??'',/One answer of this hold is the owner's and is not listed here\. Escalate/);
   assert.match(ownerOnlyAnswerRefusal(superagents,actor,'sample',rule)??'',/Changing a recorded invariant is the owner's answer\. Escalate it with crucible notify escalate; /);
   assert.equal(ownerOnlyAnswerRefusal(superagents,actor,'sample',keep),undefined);
-  goal.outcomes[0]!.ask!.suggestions=[accept];
+  goal.outcomes[0]!.asks!.ask!.suggestions=[accept];
   superagents.setPermissionsAndOwnerProjects('lookout',[],['amend'],['sample'],start+2);
   const delegated=buildSuperagentBrief(superagents,event,actor,view,[],start+3);
   assert.deepEqual(delegated.proposal?.suggestions.map(item=>item.id),['A1']);
@@ -511,7 +512,7 @@ test('only the owner says that neither passage of a contradiction has to change:
   const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
   const goal=view.needsYou[0]!;
   goal.project='sample';
-  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'decision',goOn:true,rulingRefused:true,ask:undefined,conflicts:['It costs 33 cents.','It costs 50 cents.']});
+  Object.assign(goal.outcomes[0]!,{asks:{id:'H2',kind:'decision',reason:'Two prices.',goOn:true,rulingRefused:true,cause:{kind:'contradiction',passages:['It costs 33 cents.','It costs 50 cents.']}}});
   const read=(who?:typeof actor)=>buildSuperagentBrief(superagents,event,who,view,[],start+3),offered=(who?:typeof actor)=>read(who).ways.some(way=>way.answer==='recheck');
   assert.equal(offered(),true,'the owner');
   assert.equal(offered(actor),false);
@@ -524,7 +525,7 @@ test('only the owner says that neither passage of a contradiction has to change:
   superagents.setPermissionsAndOwnerProjects('lookout',[],[],['another'],start+2);
   assert.equal(offered(actor),false,'owner authority for another project');
   // What is missing outside the code keeps the recheck permission.
-  Object.assign(goal.outcomes[0]!,{needsOwner:'recheck',conflicts:undefined});
+  Object.assign(goal.outcomes[0]!,{asks:{...goal.outcomes[0]!.asks,kind:'recheck',cause:{kind:'outside-missing'}}});
   assert.equal(offered(actor),true);
 });
 
@@ -537,10 +538,10 @@ test('a hold that withholds Re-check lists no recheck command in the brief',asyn
   const view=structuredClone(fixtureStates(start)['phone-hold-after-replan']!);
   const goal=view.needsYou[0]!;
   goal.project='sample';
-  Object.assign(goal.outcomes[0]!,{hold:'H2',needsOwner:'recheck',finalReviewResumeCondition:'Re-check is not offered: it would fail the same way.'});
+  Object.assign(goal.outcomes[0]!,{asks:{id:'H2',kind:'recheck',reason:'It could not run.',cause:{kind:'final-review',resumeCondition:'Re-check is not offered: it would fail the same way.'}}});
   const rechecks=(brief:{ways:{answer:string|null}[]})=>brief.ways.filter(way=>way.answer==='recheck');
   assert.equal(rechecks(buildSuperagentBrief(superagents,event,actor,view,[],start+1)).length,1,'offered while nothing is withheld');
-  Object.assign(goal.outcomes[0]!,{recheckWithheld:true});
+  Object.assign(goal.outcomes[0]!.asks!,{recheckWithheld:true});
   for(const who of [actor,undefined]){
     const brief=buildSuperagentBrief(superagents,event,who,view,[],start+1);
     assert.deepEqual(rechecks(brief),[]);

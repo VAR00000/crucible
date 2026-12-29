@@ -23,6 +23,7 @@ for(const seed of seeds)test(`day in the life: random walk, seed ${seed}`,{timeo
     trail=await d.walk(seed,Number(process.env.DAY_IN_THE_LIFE_STEPS)||16);
     t.diagnostic(`seed ${seed}: ${trail.join(' | ')}`);
     t.diagnostic(`seed ${seed}: owner attention ${JSON.stringify(d.attention.report())}`);
+    t.diagnostic(`seed ${seed}: questions raised: ${Object.entries(d.questions).map(([kind,ids])=>ids.size+" "+kind).join(", ")||"none"}`);
   }finally{await d.terminateAll();}
   assert.deepEqual(d.findings,[],`seed ${seed}, steps: ${trail.join(' | ')}`);
 });

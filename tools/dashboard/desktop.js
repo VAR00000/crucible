@@ -580,14 +580,14 @@ export function desktopDashboard(root, ui) {
   function refreshQuestions(shown) {
     const box = content.querySelector('.desk-questions');
     if (!box) return;
-    const asked = shown.filter(({goal})=>goal.state==='question'&&(goal.openPlanningQuestion||goal.question)), places = answerPlaces(asked);
+    const asked = shown.filter(({goal})=>goal.state==='question'&&goal.question), places = answerPlaces(asked);
     // The minute's redraw must not drop text the reader selected here.
-    const key = JSON.stringify([asked.map(({title,goal})=>[title,goal.openPlanningQuestion||goal.question]),places]);
+    const key = JSON.stringify([asked.map(({title,goal})=>[title,goal.question]),places]);
     if (box.dataset.key===key) return;
     box.dataset.key = key;
     box.hidden = !asked.length;
     box.replaceChildren(h('h2',{id:'desk-questions-title'},'Open questions'),...asked.map((row,index)=>h('div',null,
-      asked.length>1?h('strong',null,row.title):null,h('p',{class:'desk-question'},row.goal.openPlanningQuestion||row.goal.question),
+      asked.length>1?h('strong',null,row.title):null,h('p',{class:'desk-question'},row.goal.planningQuestion?.text||row.goal.question),
       places.rows[index]?.chats?answerWhere(h,places.rows[index].chats,places.rows[index].projects,true):null)),
     ...places.shared?[answerWhere(h,places.shared.chats,places.shared.projects)]:[]);
   }
@@ -963,7 +963,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
   const dependencies = (item.dependsOn??[]).map(key=>goal.outcomes.find(ticket=>ticket.key===key)).filter(Boolean);
   // Closed until asked for, except what explains the result and, while a worker runs, what it does.
   // A hold that already says its failure in one line keeps the whole output folded.
-  const openContext = new Set([...item.needsOwner&&item.findings?.length?[]:['Findings'],'Check results',...goal.active?['Worker output']:[]]);
+  const openContext = new Set([...item.asks&&item.findings?.length?[]:['Findings'],'Check results',...goal.active?['Worker output']:[]]);
   const context = (heading, ...children) => ui.kept(owner+':context:'+heading,{class:'desk-context-section',open:openContext.has(heading)},
     h('summary',null,heading),...children);
   const recent = activityBlock(item,owner) ?? (item!==goal && goal.outcomes.length===1 ? activityBlock(goal,owner) : null);

@@ -38,3 +38,16 @@ export function deliveryState(intake:Intake,project?:Project,now=Date.now(),
   if(admission&&admission.startIssued!==false)return {kind:stalled?'never-started':'starting',admission};
   return {kind:'queued',admission,stalled};
 }
+
+/** Why a start needs somebody, for a person to read. */
+export function deliveryStartProblem(state:DeliveryState) {
+  if(state.kind==='ended'&&state.failure)return {
+    step:state.failure===deliveryCancelledBeforeStart?'Delivery cancelled before starting':
+      state.wasIssued?'Delivery never started':'Delivery admission stalled',
+    reason:state.failure,
+  };
+  if(state.kind==='never-started')
+    return {step:'Delivery start unconfirmed',reason:'The delivery start needs to be checked on its Temporal route.'};
+  if(state.kind==='queued'&&state.stalled)
+    return {step:'Delivery admission stalled',reason:deliveryAdmissionStalled};
+}

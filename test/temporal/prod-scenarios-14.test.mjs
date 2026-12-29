@@ -436,7 +436,7 @@ test('prod scenario: a superagent passes on that a contradiction stays as writte
     await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
     const {inspectTemporalGoalReports}=await import('../../src/work/temporal-assignment-status.ts');
     const {key}=await s.waitFor('the contradiction',async()=>(await inspectTemporalGoalReports(s.store,goal.id,s.binding.address).catch(()=>undefined))
-      ?.progress?.find(item=>item.needs?.conflicts?.length===2&&item.needs.goOn),120_000);
+      ?.progress?.find(item=>item.needs?.cause.passages?.length===2&&item.needs.goOn),120_000);
     // Nobody has looked yet, so the hold has no event: the command itself is refused.
     const refused=async args=>{
       const {status,stdout,stderr}=await s.run.async(args,s.name);

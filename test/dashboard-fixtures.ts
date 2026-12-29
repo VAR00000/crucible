@@ -1,5 +1,6 @@
 // Canned dashboard states built through the real view model, for the browser tests and screenshots.
 // `node test/dashboard-fixtures.ts <directory>` writes one <state>.json per state for `src/dashboard.ts --fixture`.
+import {plannerAsks} from './planner-asks.ts';
 import type {ChildProcess} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -170,14 +171,14 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
   ];
   const multi = goal({id:'m1',title:'Monthly budgets per category',tickets:multiOutcomes.map(item=>item.ticket!),startedAt:at(41),ticketsAt:at(41),
     turns:[{at:at(60),end:at(55)},{at:at(50),end:at(47)},{at:at(44),end:at(41.5)}],outcomes:multiOutcomes});
-  const question = goal({id:'q1',admitted:false,status:undefined,title:'Show entry count in --top section header',turns:[{at:at(4),end:at(3)}],lastSpeaker:'assistant',
-    lastReply:'Suggested route: architecture, then to-spec - the change adds a budgets file and a new report column, which changes the data model. Reply proceed, skip, or name another route.'});
-  const grilling = goal({id:'q2',admitted:false,status:undefined,title:'Export the report as CSV',turns:[{at:at(30),end:at(28)},{at:at(9),end:at(7)}],lastSpeaker:'assistant',
-    lastReply:'Repo facts are in: reports are plain text today and there is no CSV writer.\n\n**Q1 - Columns**: export the same columns as the text report (date, description, category, amount)? Recommended: yes.\n**Q2 - Encoding**: UTF-8 with a header row and RFC 4180 quoting? Recommended: yes.\n**Q3 - Location**: write to stdout unless --out names a file? Recommended: yes.\n\nAnswer Q1 to Q3, or say "as recommended".'});
-  const settled = goal({id:'q3',admitted:false,status:undefined,ready:true,revision:7,title:'Category totals as a bar chart',turns:[{at:at(20),end:at(19)}],lastSpeaker:'assistant',
-    lastReply:'Settled: a text bar chart under the totals, scaled to the widest bar, 40 characters wide. Nothing starts until you say go.'});
-  const draft = goal({id:'d1',admitted:false,status:undefined,title:'Fix the crash on a CSV with a header but no data rows',turns:[{at:at(300),end:at(299)}],lastSpeaker:'assistant',ownerPending:true,
-    lastReply:'Suggested route: diagnosing-bugs - crash report, so reproduce it and find the root cause before the ticket. Reply proceed, skip, or name another route.'});
+  const question = goal({id:'q1',admitted:false,status:undefined,title:'Show entry count in --top section header',turns:[{at:at(4),end:at(3)}],
+    ...plannerAsks('Suggested route: architecture, then to-spec - the change adds a budgets file and a new report column, which changes the data model. Reply proceed, skip, or name another route.',{id:'q1'})});
+  const grilling = goal({id:'q2',admitted:false,status:undefined,title:'Export the report as CSV',turns:[{at:at(30),end:at(28)},{at:at(9),end:at(7)}],
+    ...plannerAsks('Repo facts are in: reports are plain text today and there is no CSV writer.\n\n**Q1 - Columns**: export the same columns as the text report (date, description, category, amount)? Recommended: yes.\n**Q2 - Encoding**: UTF-8 with a header row and RFC 4180 quoting? Recommended: yes.\n**Q3 - Location**: write to stdout unless --out names a file? Recommended: yes.\n\nAnswer Q1 to Q3, or say "as recommended".',{id:'q2'})});
+  const settled = goal({id:'q3',admitted:false,status:undefined,revision:7,title:'Category totals as a bar chart',turns:[{at:at(20),end:at(19)}],
+    ...plannerAsks('Settled: a text bar chart under the totals, scaled to the widest bar, 40 characters wide. Nothing starts until you say go.',{id:'q3',ready:true})});
+  const draft = goal({id:'d1',admitted:false,status:undefined,title:'Fix the crash on a CSV with a header but no data rows',turns:[{at:at(300),end:at(299)}],
+    ...plannerAsks('Suggested route: diagnosing-bugs - crash report, so reproduce it and find the root cause before the ticket. Reply proceed, skip, or name another route.',{id:'d1'})});
   const blocked = goal({id:'b1',title:'Add --format json to the report',tickets:[ticket('18','Add --format json to the report')],status:'COMPLETED',startedAt:at(80),closedAt:at(52),ticketsAt:at(80),
     turns:[{at:at(83),end:at(80.5)}],outcomes:[outcome({title:'Add --format json to the report',ticket:ticket('18','Add --format json to the report'),
       events:[event('Working',79),event('Submitted',70),event('Verifying',70,'w/verifier'),event('Rejected',66,'w/verifier'),event('Working',65,'w/developer-repair-1'),
@@ -473,8 +474,8 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
         cwd:'C:/work/owned',scopes:JSON.stringify({additionalPermissions:{fileSystem:{write:['C:/outside']}},networkApprovalContext:{host:'example.invalid',protocol:'https'}})}}))},...history]),context()),
     contribution:dashboardView(views([contribution,...history]),context()),
     multi:dashboardView(views([multi,...history]),context()),
-    'planning-refused':dashboardView(views([{...question,lastSpeaker:'user',planningError:'Planning failed after 3 refusals.\n'+[1,2,3].map(number=>number+
-      '. security needs {signals:[{kind,where}],deployment,review,reason}: kind is untrusted-input, secrets, outbound-network or outside-writes').join('\n')}]),context()),
+    'planning-refused':dashboardView(views([{...question,...plannerAsks(question.lastReply!,{id:'q1',lastError:'Planning failed after 3 refusals.\n'+[1,2,3].map(number=>number+
+      '. security needs {signals:[{kind,where}],deployment,review,reason}: kind is untrusted-input, secrets, outbound-network or outside-writes').join('\n')})}]),context()),
     question:dashboardView(views([question,grilling,settled,draft,...history]),context()),
     blocked:dashboardView(views([blocked,...history]),context()),
     repair:dashboardView(views([repair,...history]),context()),

@@ -166,6 +166,7 @@ test('day in the life: an owner and a superagent across three days of one instal
     await d.terminateAll();
   }
   t.diagnostic(`owner attention over three days: ${JSON.stringify(d.attention.report())}`);
+  t.diagnostic(`questions that the days raised: ${Object.entries(d.questions).map(([kind,ids])=>ids.size+" "+kind).join(", ")||"none"}`);
   assert.deepEqual(d.findings,[],'the stuck-state oracle found these during the day');
   assertGraphRuns(d.graphRuns);
 });

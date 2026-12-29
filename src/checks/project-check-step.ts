@@ -2,9 +2,11 @@ import type {Invocation} from '../agents/herdr.ts';
 
 export const missingProjectCheckStep='Project checks are missing a step';
 
+export const addProjectCheckStep=(step:string)=>`Add ${step} as a project check after Install and before the check that needs it.`;
+
 export function projectCheckStepHold(step:string){
-  return {kind:'decision' as const,ownerOnly:true as const,
-    reason:`${missingProjectCheckStep}. Add ${step} as a project check after Install and before the check that needs it.`};
+  return {kind:'decision' as const,cause:{kind:'project-check-missing' as const,step},ownerOnly:true as const,
+    reason:`${missingProjectCheckStep}. ${addProjectCheckStep(step)}`};
 }
 
 export function npmCheckCommand({executable,args}:Pick<Invocation,'executable'|'args'>){

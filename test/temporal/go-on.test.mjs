@@ -102,7 +102,7 @@ test('a ticket whose Developer misses a program goes on with the same acceptance
     assert.equal(needs.kind,'recheck');
     assert.equal(needs.goOn,true);
     assert.equal(needs.reason,waiting.reason);
-    assert.deepEqual(needs.findings,['Not there yet. Before you say Go on, this has to be true: shelf-lint runs.']);
+    assert.deepEqual(needs.cause,{kind:'outside-missing',condition:'shelf-lint runs.'});
     assert.equal(status.step,'Waiting for your decision');
   }
   assert.ok(notices.length&&notices.every(notice=>notice.reason===waiting.reason&&notice.way==='go-on'),JSON.stringify(notices));
@@ -145,7 +145,7 @@ test('a ticket that contradicts itself goes on unchanged once the owner put righ
   assert.equal(result.verification?.pass,true,JSON.stringify(result));
   assert.equal(asked.length,1);
   const [{needs,after}]=asked;
-  assert.deepEqual([needs.kind,needs.goOn,needs.conflicts],['decision',true,contradiction.conflicts]);
+  assert.deepEqual([needs.kind,needs.goOn,needs.cause.passages],['decision',true,contradiction.conflicts]);
   assert.equal(notices[0].way,'decide');
   assert.deepEqual(after,['ticket-developer','check','ticket-verifier']);
   assert.match(specs.filter(spec=>spec.agent?.name==='ticket-developer')[1].stdin,/^Do the work\.\n\nThis work goes on\. .*neither passage has to change, because the cause lay outside the ticket.*Its acceptance has not changed\..*lacks roundTo/s);
@@ -199,7 +199,7 @@ for(const role of ['ticket-developer','ticket-verifier'])
       observe:(name,repo)=>{if(name===role&&!gone){gone=Date.now();renameSync(repo,repo+'-renamed');}},
       answer:async(_handle,needs,repo)=>{told=Date.now();assert.equal(needs.goOn,true);renameSync(repo+'-renamed',repo);
         assert.equal(needs.reason,`The folder of project go-on, ${repo}, no longer exists. Give it its old name and place back, and running work goes on. To keep the new name, run crucible setup sync in the folder once no work runs: new work then starts there.`);
-        assert.deepEqual(needs.findings,[`Not there yet. Before you say Go on, this has to be true: The folder is back at ${repo}. Running work can't move to another folder.`]);}});
+        assert.deepEqual(needs.cause,{kind:'outside-missing',condition:`The folder is back at ${repo}. Running work can't move to another folder.`});}});
     assert.equal(result.verification?.pass,true,JSON.stringify(result));
     assert.equal(asked.length,1);
     assert.ok(told-gone<15_000,'told after '+(told-gone)+' ms');

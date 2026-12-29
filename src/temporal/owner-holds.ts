@@ -8,6 +8,7 @@ import {ActivityFailure,ApplicationFailure,CancellationScope,workflowInfo,condit
 import {retiredPatch} from './retired-patches.ts';
 import {waitForInheritedResume} from './invocation-control.ts';
 import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
+import {againAnswer,ownerQuestion,reviewCondition} from '../contracts/owner-question.ts';
 import {sameFailure} from '../work/repair-progress.ts';
 
 /** Applies the owner's chosen answer: a revocation, a recorded owner decision (a split files its remainder first) or an amendment. */
@@ -53,7 +54,10 @@ export async function applyAnswer(run:TicketRun,answer:TriageSuggestion,hold:Own
 }
 
 /** What the owner can do about a hold besides deciding, for the comment on its ticket (#1244). */
-const holdWay=(hold:OwnerHold):'go-on'|'recheck'|'decide'=>hold.kind!=='recheck'?'decide':hold.goOn?'go-on':hold.recheckWithheld?'decide':'recheck';
+const holdWay=(hold:OwnerHold):'go-on'|'recheck'|'decide'=>{
+  const again=hold.kind==='recheck'?againAnswer(hold):undefined;
+  return again?.way??'decide';
+};
 
 export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'|'accepted'>{
   const previous=run.ticketState;
@@ -65,7 +69,7 @@ export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:numbe
   publishOwnerHold(run,current,deadline);
   await yieldSlot(run);
   try{
-    if(run.goalOutcome&&run.ledgerLocation&&!hold.resumeCondition&&run.recheckRequests===run.recheckHandled){
+    if(run.goalOutcome&&run.ledgerLocation&&!reviewCondition(hold)&&run.recheckRequests===run.recheckHandled){
       const notice=`${workflowInfo().runId}/${current.id}`;
       if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason,holdWay(current));
       else{
@@ -158,6 +162,8 @@ export async function waitOnFinalReviewHold(run:TicketRun,hold:OwnerHold,options
   }finally{run.finalReviewHold=false;}
 }
 
+const startsNothing=({cause}:OwnerHold)=>cause.kind==='check-failed'&&!!cause.setup;
+
 export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outcome:InvocationOutcome,verification:Verification|undefined,hold:OwnerHold):Promise<InvocationOutcome|undefined>{
   if(run.loop&&hold.kind!=='recheck'){
     run.loop.hold();
@@ -167,11 +173,11 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
   const checkHold=hold.kind==='recheck'&&!hold.goOn&&(run.rejectedAttempt?.ownerRecheck||verification?.checkFailure);
   // Only a program that could not be started says anything about the command. A hosted run says itself what to do.
   const failed=checkHold&&verification?observedFailedCheck(outcome):undefined;
-  const notStarted=hold.checkSetup||!!failed&&!!unchangedCheckHold(failed,verification!).checkSetup;
+  const notStarted=startsNothing(hold)||!!failed&&startsNothing(unchangedCheckHold(failed,verification!));
   if(verification?.checkFailure?.kind==='ci')
     hold={...hold,findings:[...new Set([...(hold.findings??[]),...verification.findings])]};
   const guidance='Wrong command? Fix crucible.json in the project, commit it, then cancel and start the request again.';
-  if(checkHold&&notStarted)hold={...hold,reason:`${hold.reason}\n${guidance}`};
+  if(checkHold&&notStarted)hold={...hold,cause:{kind:'check-failed',setup:true},reason:`${hold.reason}\n${guidance}`};
   // The outcome waits for the owner in its workflow, so its dependents stay queued in the same goal.
   for(;;){
     observeStage(run,'NeedsOwner',run.owner,outcome.verification?.candidate,outcome.verification?.base,hold.reason);
@@ -209,12 +215,14 @@ export async function waitOnOutcome(run:TicketRun,options:OutcomeEscalation,outc
 }
 
 /** Which passages contradict each other, and the answer since they were last asked about: it left them all in place. */
-function contradiction(run:TicketRun,verification:Verification|undefined):Pick<OwnerHold,'conflicts'|'conflictRules'|'lastAnswer'|'goOn'>{
+function contradiction(run:TicketRun,verification:Verification|undefined):Partial<Pick<OwnerHold,'cause'|'goOn'>>{
   if(!verification?.conflicts?.length)return {};
   const {instructions}=run.amendments,asked=run.conflictAskedAt;
   run.conflictAskedAt=instructions.length;
   // One passage alone stands against a rule of Crucible: nothing outside the ticket can settle that, so it does not offer to go on as written.
-  return {conflicts:verification.conflicts,...(verification.conflicts.length>1&&run.currentReview?.livePatches?.includes('go-on-after-contradiction')?{goOn:true}:{}),...(verification.conflictRules?{conflictRules:verification.conflictRules}:{}),...(asked!==undefined&&instructions.length>asked?{lastAnswer:instructions.at(-1)}:{})};
+  return {cause:{kind:'contradiction',passages:verification.conflicts,...(verification.conflictRules?{rules:verification.conflictRules}:{}),
+    ...(asked!==undefined&&instructions.length>asked?{lastAnswer:instructions.at(-1)}:{})},
+    ...(verification.conflicts.length>1&&run.currentReview?.livePatches?.includes('go-on-after-contradiction')?{goOn:true}:{})};
 }
 
 export function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:OwnerHold,outcome:InvocationOutcome,verification:Verification|undefined,checkStop:RejectedAttempt|undefined,settled:TriageSettlement|undefined,bindCheck:boolean){
@@ -225,8 +233,9 @@ export function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:O
       settled??=run.rejectedAttempt.ownerRecheckTriage;
     run.rejectedAttempt={...checkStop,ownerRecheck:true,...(settled?{ownerRecheckTriage:settled}:{})};
   }
+  const before=hold.failsBefore?{failsBefore:hold.failsBefore}:{};
   const resolved:OwnerHold=options.holdKind==='reviewed-check-or-decision'
-    ?checkStop?{kind:'recheck',reason:hold.reason}:{kind:'decision',reason:hold.reason,findings:verification?.findings.slice(0,8),...contradiction(run,verification)}
+    ?checkStop?{kind:'recheck',cause:hold.cause.kind==='check-failed'?hold.cause:{kind:'check-failed'},reason:hold.reason,...before}:{kind:'decision',cause:hold.cause,reason:hold.reason,...before,findings:verification?.findings.slice(0,8),...contradiction(run,verification)}
     :{...hold};
   // What had to be put right outside the ticket stays true while the old version fails too and the failure is the one the question was about.
   const {name:check,print}=verification?.checkFailure??{},asked=settled&&typeof settled==='object'&&'ask' in settled?settled.ask:undefined;
@@ -253,6 +262,8 @@ export function escalate(run:TicketRun,hold:OwnerHold,options:WaitEscalation):Pr
 export function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation&{triage:false}):Promise<InvocationOutcome|undefined>;
 export function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation):Promise<InvocationOutcome|'applied'|undefined>;
 export function escalate(run:TicketRun,hold:OwnerHold,options:OutcomeEscalation|WaitEscalation|ContributionEscalation):InvocationOutcome|Promise<InvocationOutcome|'applied'|'recheck'|'expired'|'accepted'|undefined>{
+  // A part of the ticket that an earlier release ran returns the question in its form.
+  hold=ownerQuestion(hold);
   if(options.needs==='contribution'){
     hold=carryNarrowing(run,hold);
     // A contribution returns the request to its parent, which holds with the contribution's identity.

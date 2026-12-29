@@ -256,7 +256,7 @@ test('Verifier guidance applies one rejection bar while reviewing recurring caus
   assert.equal(readFileSync(resolve('prompts/roles/verifier.md'),'utf8').match(/\*\*Recorded invariant or decision\.\*\*[^\r\n]*supplied invariant[^\r\n]*project decision record[^\r\n]*exact text[^\r\n]*ordinary case/g)?.length,1);
   assert.doesNotMatch(adaptation,/P0|one priority/,'Nothing reads a priority or a P0 escalation from a verdict');
   // The method reads the architecture documents only for standalone review; ticket review needs them for the Recorded rule ground.
-  assert.match(adaptation,/Read the applicable architecture document and ADRs\. For each supplied invariant, trace the real production caller/);
+  assert.match(adaptation,/Don't read the invariants in `architecture` again in their files, unless its `warnings` name gaps or duplicates\.[^\n]* Read the ADRs that govern it\. For each supplied invariant, trace the real production caller/);
   assert.doesNotMatch(adaptation,/A candidate fails/);
   assert.match(adaptation,/real production caller[\s\S]*second path or a second operation against existing state/);
   assert.match(adaptation,/verify that `ARCHITECTURE\.md` and the affected ADR match what was built/);
