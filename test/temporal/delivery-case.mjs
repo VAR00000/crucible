@@ -1,7 +1,9 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
+import {loadProject} from '../../src/project/project.ts';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {cpSync,mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,unlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -28,6 +30,11 @@ const failFast=activity=>async(...args)=>{
 };
 /** One local-delivery scenario; delivery.test.mjs and delivery-recovery.test.mjs each register a coherent half. */
 export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified local delivery`,{skip: herdrCoreTestSkip(`Temporal reconciles ${kind} verified local delivery`)},async t=>{
+  const lean=kind.startsWith('lean-');
+  if(lean&&spawnSync('lean',['--version']).status!==0){
+    if(process.env.CRUCIBLE_REQUIRE_LEAN==='1')assert.fail('CI requires Lean');
+    return t.skip('Lean CLI unavailable');
+  }
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-delivery-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');
   await git.command(repo,'config','user.email','proof@example.invalid');writeFileSync(join(repo,'README.md'),'Baseline');
@@ -35,6 +42,24 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   const project={id:'delivery',repo,target:'main',checks:[{name:'documentation',kind:'test',executable:process.execPath,
     ...(kind==='integration-failure'?{runOnIntegration:true}:{}),
     args:['-e',`require('node:assert/strict').equal(require('node:fs').readFileSync('README.md','utf8'),'Complete usage example');if(require('node:fs').existsSync(${JSON.stringify(join(root,'integration-fails'))}))process.exit(1);`]}]};
+  if(lean){
+    cpSync('docs/examples/lean',repo,{recursive:true});
+    writeFileSync(join(repo,'escrow.mjs'),'export function release(pending){return {next:pending,paid:pending}}');
+    await git.command(repo,'add','.');
+    await git.command(repo,'commit','-m','Capture escrow policy and initial implementation');
+    const config=join(repo,'crucible.json');
+    if(kind==='lean-revised'){
+      // An owner updates the baseline on the target before the next assignment captures its checks.
+      const proof=join(repo,'Escrow.lean');
+      writeFileSync(proof,readFileSync(proof,'utf8')+'\ntheorem closed : (release false).2 = false := by simp [release]\n');
+      const policy=JSON.parse(readFileSync(config,'utf8'));
+      policy.checks[0].theorems.push('closed');
+      policy.checks[0].sha256=execFileSync(process.execPath,['digest.mjs'],{cwd:repo,encoding:'utf8'}).trim();
+      writeFileSync(config,JSON.stringify(policy));
+      await git.command(repo,'commit','-am','Approve the revised escrow guarantee');
+    }
+    project.checks=loadProject(config).checks;
+  }
   const projectChecks=kind.startsWith('project-checks');
   const contribution=kind==='project-checks-contribution';
   const receiptRace=kind==='project-checks-race';
@@ -55,6 +80,8 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID();
   const author={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
     args:['-e',String.raw`const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('README.md','Complete usage example');
+      ${lean?"fs.writeFileSync('escrow.mjs','export function release(pending){return {next:false,paid:pending}}');":''}
+      ${kind==='lean-weakened'?"fs.writeFileSync('Escrow.lean','theorem releaseOnce : True := trivial');fs.writeFileSync('check.mjs','');":''}
       ${projectChecks?`fs.writeFileSync('increment.cjs',${JSON.stringify(kind==='project-checks-git-failure'?'module.exports=value=>value+1;\n<<<<<<< ours\n=======\n>>>>>>> theirs\n':'module.exports=value=>value+1;\n')});`:''}
       fs.appendFileSync(${JSON.stringify(join(root,'authors'))},'author\n');cp.execFileSync('git',['add','.']);cp.execFileSync('git',['commit','-m','candidate']);`]};
   const verdictMarker='Detailed independent verifier output kept in its artifact';
@@ -307,6 +334,18 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
       assert.match(result.verification.findings.join('\n'),/Declare at least one command under `checks`/);
       assert.equal(await git.target(project),base);
       return;
+    }
+    if(kind==='lean-weakened'){
+      assert.notEqual(result.delivery?.status,'delivered');
+      assert.equal(await git.target(project),base);
+      assert.match(readFileSync(join(author.directory,'check-0','stderr.log'),'utf8'),/Protected Lean inputs changed/);
+      return;
+    }
+    if(lean){
+      const receipt=result.integrationChecks.at(-1);
+      assert.equal(receipt?.exitCode,0,JSON.stringify(result.integrationChecks));
+      assert.equal(receipt.reusedFrom,undefined);
+      if(kind==='lean-revised')assert.match(readFileSync(join(author.directory,'check-0','stdout.log'),'utf8'),/'closed'/);
     }
     const blocked=['integration-failure','uncertain-effect','failed-child','failed-grandchild'].includes(kind);
     const nativeError=join(root,'native-verifier-error.log');

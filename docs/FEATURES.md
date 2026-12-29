@@ -40,6 +40,7 @@ What Crucible does, one line each. Each name links to more detail.
 ## Check before delivery
 
 - **[Your own checks](CHECKS.md):** the tests, lint, coverage and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
+- **[Lean 4 proofs](LEAN.md):** prove one critical rule in a small model and compare your real code with it on every ticket. Off until you ask for it.
 - **[Hosted CI](HOSTED-CI.md):** delivery can also wait for your pipeline on GitHub Actions or Azure Pipelines to pass.
 - **[Real environments](ENVIRONMENTS.md):** run checks against a test or staging system and investigate problems there, within the access you set.
 - **[Running-app check](REFERENCE.md#running-app-check):** the Verifier also looks at screenshots or output of the running app, and a pull request you ask for can show the screenshots. Off until you turn it on.

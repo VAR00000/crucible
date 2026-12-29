@@ -1,3 +1,4 @@
+import {leanCommand,leanFields,type LeanSpec} from '../checks/lean.ts';
 import {parseCostBudgets} from '../checks/cost-budget.ts';
 import type { Invocation } from '../agents/herdr.ts';
 import { createHash } from 'node:crypto';
@@ -22,7 +23,7 @@ export type {CheckCommand,Project,StallSettings,ParallelismCaps,Parallelism,Inta
 import {stallDefaults} from '../contracts/project-types.ts';
 export {stallDefaults} from '../contracts/project-types.ts';
 
-type CheckDeclaration=Omit<CheckCommand,'kind'> & {kind:'test'} |
+type CheckDeclaration=LeanSpec|Omit<CheckCommand,'kind'> & {kind:'test'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
 const checkCommandKeys=new Set<keyof CheckCommand>(['name','kind','executable','args','timeoutMs','runOnIntegration',
   'runOnContribution','crossBaseInputs','verificationClass','exclusive','tier','environment']);
@@ -146,7 +147,7 @@ function appEvidenceCheck(setting:AppEvidenceSetting,environments:()=>Environmen
 }
 
 /** The `kind` values a check declaration may use; a declaration without one is a command (`test`). */
-export const checkKinds=['test','affected','ci'] as const;
+export const checkKinds=['test','affected','ci','lean'] as const;
 
 function invalidCheck(check:unknown,problem:string){
   const name=check&&typeof check==='object'&&typeof (check as {name?:unknown}).name==='string'?` ${JSON.stringify((check as {name:string}).name)}`:'';
@@ -181,7 +182,7 @@ export function unknownSettingWarnings(value:object):string[]{
     ?Object.keys(part).filter(key=>!known.includes(key)&&!key.startsWith('$')).map(key=>where+key):[];
   const unknown=[...strange(project,[...projectSettings,'autonomy']),
     ...(Array.isArray(project.checks)?project.checks:[]).flatMap(check=>check?.kind==='ci'?[]:[
-      ...strange(check,[...checkCommandKeys,...(check?.kind==='affected'?['components','sharedPaths','default']:[])],`check ${check?.name}: `),
+      ...strange(check,[...checkCommandKeys,...(check?.kind==='lean'?leanFields:[]),...(check?.kind==='affected'?['components','sharedPaths','default']:[])],`check ${check?.name}: `),
       ...(check?.kind==='affected'?['components','default']:[]).flatMap(key=>[check[key]].flat()
         .flatMap(command=>strange(command,['executable','args',...(key==='components'?['paths']:[])],`check ${check.name}: ${key}.`)))]),
     ...Object.entries(settingKeys).flatMap(([key,known])=>strange(project[key],known,key+'.'))];
@@ -204,6 +205,7 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
     if(check&&typeof check==='object'&&'environment' in check&&check.kind!=='test')
       throw new ConfigurationRuleError('Only a command check can name an environment');
     if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
+    if(check?.kind==='lean')return [leanCommand(check)];
     if (!check || typeof check.name !== 'string'
       || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
       || (check.runOnContribution !== undefined && typeof check.runOnContribution !== 'boolean')
