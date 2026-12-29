@@ -6,6 +6,7 @@ import type {MvpReviewBinding} from '../guard/mvp-verdict.ts';
 import type {ClosedCase} from '../checks/closed-cases.ts';
 import type {TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,RECOVERED_VERIFIER_PAUSED} from '../contracts/temporal-evidence-signatures.ts';
 import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
+import type {OwnerQuestion} from '../contracts/owner-question.ts';
 import type {SourceVerdictReference} from '../checks/source-verdict.ts';
 import type {LedgerNote,LedgerView,emptyLedger} from '../checks/findings-ledger.ts';
 import type {invocationProof} from './invocation-workflow.ts';
@@ -90,37 +91,17 @@ export interface CheckFailure {name?:string;tier?:'fast'|'full';stage:'candidate
   /** What the check said, to compare with other runs of it (#1181). */
   print?:FailurePrint}
 
-export interface OwnerHold {kind:'recheck'|'decision'|'replan';reason:string;
+/** A question to the owner while the ticket's workflow still works on it: the shared record and what only this workflow needs. */
+export interface OwnerHold extends Omit<OwnerQuestion,'ask'|'rulingRefused'> {
   ownerOnly?:true;
-  resumeCondition?:string;
-  publication?:true;
-  /** Set when Re-check is not offered: the reviewer refused the same verdict again and nothing it reads has changed. */
-  recheckWithheld?:true;
-  /** The Developer stopped because something outside the code is missing: Re-check runs it again on its own work (#1244).
-   * With `conflicts` the owner says by it that neither passage changes, because the cause lay outside the ticket. */
-  goOn?:true;
-  checkSetup?:true;
-  /** What has to be put right outside the ticket: known since an earlier stop, and the check still fails that way on the base too. */
-  outside?:string;
-  /** It is a file of this repository on the target branch, as the Orchestrator said. */
-  inRepository?:true;
-  /** Names this wait, so an answer can only settle the question it was given for. */
-  id?:string;
   /** The Orchestrator's one question with its suggested answers; the chosen answer is applied as the amendment. */
   ask?:{question:string;suggestions:TriageSuggestion[];why?:string;review?:RulingReview;ruleCard?:OwnerRuleCard;failedAnswer?:{id:string;reason:string};outside?:string;inRepository?:true};
   autoApply?:TriageAutoApplyDecision;
-  /** The finding class the hold is about, so an owner ruling restarts its count. */
-  class?:string;
   afterRuling?:true;
   ledger?:string;
   narrowing?:NarrowingEvidence;
   narrowingRequest?:NarrowingRequest;
-  contradiction?:LedgerView['contradicted'];
-  findings?:string[];
-  /** The passages of the ticket that contradict each other. The owner says which one holds. */
-  conflicts?:string[];conflictRules?:Record<string,string>;
-  /** The answer to the same contradiction before, which left both passages in place. */
-  lastAnswer?:string}
+  contradiction?:LedgerView['contradicted']}
 
 /** Only workflows started before 1.4.3 carry these (#970): the dry run of the removed triage.autoApply setting. */
 export interface TriageAutoApplyDecision {wouldApply:boolean;reason:string}

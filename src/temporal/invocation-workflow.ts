@@ -15,6 +15,7 @@ import {contributionIdentities,identified} from './contribution-identity.ts';
 import {handInInstruction,handInStep,withAssignmentAcceptance,type Invariant} from '../checks/invariant-verdict.ts';
 import {repairEvidence,specificFinding} from './outcome-reason.ts';
 import {DEFAULT_OWNER_TIMEOUT_HOURS,expiredOwnerResponse,MILLISECONDS_PER_HOUR,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
+import {ownerQuestion,unplannedRuleReason} from '../contracts/owner-question.ts';
 import {sourceVerdictCorrection,finalReviewCouldNotRun,} from '../work/final-review.ts';
 import {bindsSourceMvpReview} from './source-mvp-binding.ts';
 import {integrationPublicationHold,type IntegratedDelivery,
@@ -33,7 +34,7 @@ import {correctPlanningReply,} from '../work/planning-correction.ts';
 import {emptyLedger,recordRejection,recordRulings,rulingsView,type LedgerView} from '../checks/findings-ledger.ts';
 import {clearsNarrowing,type Split,} from '../checks/orchestrator-triage.ts';
 import {type ObserveStage,type SourceMvpReview,type Amendments,type Contribution,type VerifierTransportFailure,type Verification,type OwnerHold,type TriageSettlement,type Policy,type Review,type Delivery,type CheckObservation,type CheckReceiptOrigin,type ReconciliationReviewOrigin,type InvocationOutcome,type PassedCheckReview,type InvocationAttemptOutcome,type RejectedAttempt,type PauseAcknowledgement,type TicketRun,type AttemptPhase,type UnavailablePass,type StartAssignmentChild,type CheckRetry,type TransportRecoveryControl,type AwaitDeliveryEvidence,} from './invocation-types.ts';
-import {invocationLocation,derivedArtifactDirectory,dependsOnFailed,contributionFinding,acceptedContribution,contributionExecution,candidateCiGateRecovery,scopedInvariantReview,NativeInvocationInterrupted,goOnHold,targetConflictHold,repairsSpent,neverStarted,restoreTicketReview,recheckUnavailable,amend,revoke,ticketLedgerSection,withVerifierLedger,transportControlRevision,checkSuggestionTicket,vanishedDeveloperRuns,vanishedCheckRuns,vanishedDeveloper,vanishedRole,vanishedTwice,vanishedAfterIncomplete,vanishedVerifierHold,vanishedDeveloperHold,innerContributionHold,retainInvocationModels,collectTicketOutcome,finishRepairPreparation,startAttempt,repeatedCheckFailure,blockedOutcomeReason,classifyCheckStop,completedRepairKinds,recordAttempt,completedRepairHistory,observeAttemptPhase,observeStage,blockedAssignmentOutcome,recordVerdict,captureOwnerNarrowing,classifyOutcomeAction,contradictedDecisionHold,spentRepairOutcome,acceptReviewerPass,revokedDecisionHold,pendingNarrowingHold,collectReviewNotes,combineFirstPasses,verifierFailureReason,contributionKeepsBlock,unchangedDelivery,nothingToDeliver,retainedVerifierLaunchFailure,verifierTransportCause,incompleteTwice,incompleteWithChanges,incompleteWithoutCleanWorktree,guardModelRetryWorktree,incompleteModelTurn,retainCompletedChecks,failedCheckForRetry,observedFailedCheck,isEnvironmentalCheckFailure,unchangedCheckHold,underlyingFailureMessage,acceptedEvidence,planningFailure} from './ticket-decisions.ts';
+import {invocationLocation,derivedArtifactDirectory,dependsOnFailed,contributionFinding,acceptedContribution,contributionExecution,candidateCiGateRecovery,scopedInvariantReview,NativeInvocationInterrupted,goOnHold,targetConflictHold,repairsSpent,spentCause,neverStarted,restoreTicketReview,recheckUnavailable,amend,revoke,ticketLedgerSection,withVerifierLedger,transportControlRevision,checkSuggestionTicket,vanishedDeveloperRuns,vanishedCheckRuns,vanishedDeveloper,vanishedRole,vanishedTwice,vanishedAfterIncomplete,vanishedVerifierHold,vanishedDeveloperHold,innerContributionHold,retainInvocationModels,collectTicketOutcome,finishRepairPreparation,startAttempt,repeatedCheckFailure,blockedOutcomeReason,classifyCheckStop,completedRepairKinds,recordAttempt,completedRepairHistory,observeAttemptPhase,observeStage,blockedAssignmentOutcome,recordVerdict,captureOwnerNarrowing,classifyOutcomeAction,contradictedDecisionHold,spentRepairOutcome,acceptReviewerPass,revokedDecisionHold,pendingNarrowingHold,collectReviewNotes,combineFirstPasses,verifierFailureReason,contributionKeepsBlock,unchangedDelivery,nothingToDeliver,retainedVerifierLaunchFailure,verifierTransportCause,incompleteTwice,incompleteWithChanges,incompleteWithoutCleanWorktree,guardModelRetryWorktree,incompleteModelTurn,retainCompletedChecks,failedCheckForRetry,observedFailedCheck,isEnvironmentalCheckFailure,unchangedCheckHold,underlyingFailureMessage,acceptedEvidence,planningFailure} from './ticket-decisions.ts';
 import {assessment,publication,intakeReplies,finalReviewExecution,dispatchWaiting,resumeAssessment,decisionActivities,activities,replacementExecution,replacementStop,ticketCheckExecution,finalReviewStop,finalReviewDispatch,amendAssignment,inheritGoalPause,goalPrerequisites,holdResumeGranted,setAssignmentPaused,amendInstruction} from './invocation-activities.ts';
 import {decidedPatch,retryModelInvocation,correctionInvocation,renewResumedInvocation,renewCheckAttempt,classifyRepair,classifyLedgerAction,classifyRepairLadder,repairLadderHold,buildLedgerRejection,regainSlot,withoutRevokedRulings,amendTicketInput,amendReview,restoreTicketOwner,reconcileResumedContribution,resolveAttemptHold,submitAfterOwnerRecording,collectAdmittedAssignments,prepareRepair} from './ticket-run-steps.ts';
 import {runFinalGoalReview} from './final-goal-review.ts';
@@ -361,8 +362,8 @@ function developTicket(run:TicketRun,briefRevision:number,offerIntegration:Retur
   const owner=run.repairs===0&&ledgerSection?{...run.owner,stdin:(run.owner.stdin??'')+ledgerSection}:run.owner;
   const review=ledgerSection&&run.currentReview?{...run.currentReview,invocation:withVerifierLedger(run.currentReview.invocation,ledgerSection)}:run.currentReview;
   return invocationAttempt(owner,run.loop,
-    (waiting,deadline)=>escalate(run,{kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
-      ...(waiting.publication?{publication:true}:{}),...(waiting.recheckWithheld?{recheckWithheld:true}:{}),...(waiting.acceptPass?{ask:acceptReviewerPass}:{})},{needs:'final-review',deadline}),
+    (waiting,deadline)=>escalate(run,{kind:'recheck',reason:waiting.reason,cause:{kind:waiting.publication?'joint-publication':'final-review',resumeCondition:waiting.resumeCondition},
+      ...(waiting.recheckWithheld?{recheckWithheld:true}:{}),...(waiting.acceptPass?{ask:acceptReviewerPass}:{})},{needs:'final-review',deadline}),
     run.repairs===0?run.children:[],review,run.repairs===0
     ?run.currentReview?.contributionLead&&!run.children.length?run.observation?.contributions:[]:run.contributions,run.observation,
     run.children.flatMap(child=>child.key?[child.key]:[]),
@@ -582,7 +583,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     if(verification?.vanished&&run.currentReview&&decidedPatch(run.currentReview,'hold-vanished-verifier')){
       // The ticket's Re-check keeps the contribution's work and runs only its review again.
       if(run.currentReview.sourceContribution&&run.currentReview.livePatches?.includes('contribution-asks-its-ticket'))
-        return escalate(run,{kind:'recheck',reason:verification.findings[0]!},{needs:'contribution',outcome:{...outcome,verification:{...verification,findings:[]}}});
+        return escalate(run,{kind:'recheck',cause:{kind:'verifier-lost'},reason:verification.findings[0]!},{needs:'contribution',outcome:{...outcome,verification:{...verification,findings:[]}}});
       const expired=await escalate(run,vanishedVerifierHold(verification.findings[0]!,verification.unstarted,verification.projectProblem),{needs:'outcome',deadline:'owner-response',
         context:{outcome,checkStop:undefined,triage:triageFor(run,outcome)},holdKind:'provided',triage:false});
       if(expired)return expired;
@@ -630,7 +631,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
         const reason=blockedOutcomeReason(run,outcome,checkStop,verification);
         const expired=verification?.externalWait&&!checkStop
           ?await escalate(run,goOnHold(verification),{...outcomeEscalation,holdKind:'provided',triage:false})
-          :await escalate(run,{kind:'decision',reason},{...outcomeEscalation,
+          :await escalate(run,{kind:'decision',cause:{kind:'other'},reason},{...outcomeEscalation,
             holdKind:'reviewed-check-or-decision',triage:false,bindCheck:true});
         if(expired)return expired;
         continue;
@@ -701,7 +702,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       const conflict=targetConflictHold(verification);
       // The old version still fails the same way: no other work of this ticket can pass, so Re-check stays the way on.
       const known=!conflict&&old?.certain&&verification?.gateRejected;
-      const expired=await escalate(run,conflict??(known?{kind:'recheck',reason:`${old!.text} ${reason}`}:{kind:'decision',reason}),
+      const expired=await escalate(run,conflict??(known?{kind:'recheck',cause:{kind:'check-failed'},reason:`${old!.text} ${reason}`,failsBefore:old!.failsBefore}:{kind:'decision',cause:{kind:'other'},reason}),
         {...outcomeEscalation,...(known?{context:{outcome,triage,checkStop:{outcome,briefRevision,policyHash:run.attemptPolicy?.policyHash,checks:run.attemptChecks}}}:{}),
           holdKind:conflict||known?'provided':'reviewed-check-or-decision',triage:false,bindCheck:true});
       if(expired)return expired;
@@ -711,7 +712,8 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     let stalledHold:OwnerHold|undefined;
     if((stalled||doubtful)&&(ladder?ladder.action==='triage'||ladder.action==='owner-hold':!run.currentReview?.sourceContribution)){
       stalledHold={kind:repairVerification.gateRejected?'recheck':'replan',findings:repairVerification.findings.slice(0,8),
-        reason:[stalled?`Repairs stopped, because ${stalled}.`:unplanned?'Repairs wait, because the work changes a recorded rule and the plan does not name that change.':old?.certain?undefined:'Repairs wait, because the failure is in doubt.',old?.text,repairVerification.findings[0]].filter(Boolean).join(' ')};
+        cause:{kind:'repairs-stalled',...(!stalled&&unplanned?{unplannedRule:true}:{})},...(old?.failsBefore?{failsBefore:old.failsBefore}:{}),
+        reason:[stalled?`Repairs stopped, because ${stalled}.`:unplanned?unplannedRuleReason:old?.certain?undefined:'Repairs wait, because the failure is in doubt.',old?.text,repairVerification.findings[0]].filter(Boolean).join(' ')};
       ladderHold??=stalledHold;
     }
     if(ladder){
@@ -739,7 +741,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
             !run.loop?.pendingNarrowing?observedFailedCheck(outcome):undefined;
           if(failed){
             const checkHold=unchangedCheckHold(failed,repairVerification);
-            const held=await escalate(run,{...checkHold,reason:`Required checks still fail after ${ladder.loop.round} attempts.${old?' '+old.text:''}\n${checkHold.reason}`},
+            const held=await escalate(run,{...checkHold,...(old?.failsBefore?{failsBefore:old.failsBefore}:{}),reason:`Required checks still fail after ${ladder.loop.round} attempts.${old?' '+old.text:''}\n${checkHold.reason}`},
               {...outcomeEscalation,holdKind:'provided',context:{outcome,triage,checkStop:gateStop},triage:'recheck'});
             if(held==='applied')return await CancellationScope.current().cancelRequested;
             if(held)return held;
@@ -773,6 +775,7 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       // A spent budget is triaged too: a ruling or split gives a fresh allowance, a question holds for the owner.
       const spent=stalledHold&&!exhausted?stalledHold.reason
         :repairsSpent(run,current);
+      const spentFacts=stalledHold&&!exhausted?{cause:stalledHold.cause,...(stalledHold.failsBefore?{failsBefore:stalledHold.failsBefore}:{})}:{cause:spentCause(run,current)};
       const settled=await triage('repairs-spent',spent,run.ledgerView?.recurring?.class,undefined,offersApproach&&!exhausted);
       if(settled&&typeof settled==='object'&&'approach' in settled){
         classNote=settled.approach+classNote;
@@ -783,13 +786,13 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
       switch(repairAction.kind){
         case 'applied':return await CancellationScope.current().cancelRequested;
         case 'hold-spent-blocked':{
-          const expired=await escalate(run,{kind:'decision',reason:spent},{...outcomeEscalation,holdKind:'reviewed-check-or-decision',
+          const expired=await escalate(run,{kind:'decision',reason:spent,...spentFacts},{...outcomeEscalation,holdKind:'reviewed-check-or-decision',
             triage:false,bindCheck:true,settlement:settled});
           if(expired)return expired;
           continue;
         }
         case 'hold-spent-owner':{
-          const expired=await escalate(run,targetConflictHold(current)??{kind:'decision',reason:spent},{...outcomeEscalation,holdKind:'provided',
+          const expired=await escalate(run,targetConflictHold(current)??{kind:'decision',reason:spent,...spentFacts},{...outcomeEscalation,holdKind:'provided',
             triage:false,settlement:settled});
           if(expired)return expired;
           continue;
@@ -1042,7 +1045,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           const {class:cls,reason}=decision.rulingRequest;
           return {...result,contributions,...(loop?{developerRulingRequest:true as const}:{}),
             verification:{base:review.base,pass:false,status:'unavailable',findings:[reason],evidence:[],
-            directory:executing.directory,ownerHold:{kind:'replan',class:cls,reason}}};
+            directory:executing.directory,ownerHold:{kind:'replan',cause:{kind:'undefined-term'},class:cls,reason}}};
         }
         if(decision.finding)return {...result,contributions,verification:{base:review.base,pass:false,status:'rejected',findings:[decision.finding],evidence:[],directory:executing.directory}};
         if(decision.failureCode&&decision.failure)return {...result,contributions,failureCode:decision.failureCode,failure:decision.failure,
@@ -1091,9 +1094,9 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       // A contribution waiting for a decision makes its owner wait for it, naming the contribution.
       const guardFault=failed.find(child=>child.failureCode===CRUCIBLE_GUARD_DENIED);
       const held=failed.find(child=>child.verification?.ownerHold);
-      const heldRequest=held?.verification?.ownerHold;
+      const heldRequest=held?.verification?.ownerHold&&ownerQuestion(held.verification.ownerHold);
       const heldEvidence=heldRequest?{
-        ...(heldRequest.class?{class:heldRequest.class}:{}),...(heldRequest.ask?{ask:heldRequest.ask}:{}),
+        ...(heldRequest.class?{class:heldRequest.class}:{}),...(heldRequest.failsBefore?{failsBefore:heldRequest.failsBefore}:{}),...(heldRequest.ask?{ask:heldRequest.ask}:{}),
         ...(heldRequest.afterRuling?{afterRuling:true as const}:{}),...(heldRequest.ledger?{ledger:heldRequest.ledger}:{}),
         ...(heldRequest.contradiction?{contradiction:heldRequest.contradiction}:{}),
         ...(loop&&heldRequest.ownerOnly?{ownerOnly:true as const}:{}),
@@ -1104,7 +1107,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       if(failed.length)return {...result,contributions,
         ...(guardFault&&!heldRequest?{failureCode:CRUCIBLE_GUARD_DENIED,failure:guardFault.failure}:{}),
         verification:{base:review.base,pass:false,status:'unavailable',
-        ...(heldRequest?{ownerHold:{kind:(!loop||innerRecheck)&&heldRequest.kind==='recheck'?'decision' as const:heldRequest.kind,
+        ...(heldRequest?{ownerHold:{cause:heldRequest.cause,kind:(!loop||innerRecheck)&&heldRequest.kind==='recheck'?'decision' as const:heldRequest.kind,
           reason:`Contribution ${held!.contribution?.key??held!.directory}: ${heldRequest.reason}`,...heldEvidence,
           ...(innerRecheck?innerContributionHold(heldRequest):{})}}:{}),
         findings:failed.map(child=>`Required contribution ${child.contribution?.key??child.directory} did not complete successfully: ${contributionFinding(child)}`),
@@ -1144,7 +1147,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const mergeNeverStarted=(merged:InvocationOutcome):Verification=>{
         const reason=merged.projectProblem?merged.launchFailure!:`Crucible's own Git merge could not start: ${merged.launchFailure}`;
         return {base:review.base,pass:false,status:'unavailable',directory:merged.directory,findings:[reason],evidence:[],
-          ownerHold:{kind:'recheck',reason},resumeCondition:reason};
+          ownerHold:{kind:'recheck',cause:{kind:'merge-not-started'},reason},resumeCondition:reason};
       };
       reconcileCandidate: for(;;){
       if(transportFailures.length)
@@ -1266,7 +1269,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck&&!rejected.gateRejected&&rejected.checkFailure?.kind==='ci'){
         const reason='The hosted CI finding still applies to the unchanged candidate. Choose Re-check to try the same commit again.';
         return {...result,contributions,ciChecks:rejectedAttempt.outcome.ciChecks,ciReview:rejectedAttempt.outcome.ciReview,verification:{...rejected,status:'unavailable',
-          ownerHold:{kind:'recheck',reason,findings:rejected.findings},resumeCondition:reason}};
+          ownerHold:{kind:'recheck',cause:{kind:'check-failed'},reason,findings:rejected.findings},resumeCondition:reason}};
       }
       if(sameRejectedCandidate&&!rejectedAttempt.ownerRecheck){
         const failed=rejectedAttempt.checks?failedCheckForRetry(rejectedAttempt.outcome,rejected,rejectedAttempt.checks):undefined;

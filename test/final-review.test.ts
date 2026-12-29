@@ -16,7 +16,7 @@ import type {ConformanceFinding} from '../src/checks/review-obligations.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {assertTemporalIssueSources,captureIssue,issueArgs,issueBudget} from '../src/project/issues.ts';
 import {amendedValueRule} from '../src/checks/closed-cases.ts';
-import {suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {suppliedAssignment,suppliedInvariants} from '../src/checks/invariant-verdict.ts';
 import {readInvocationInput} from '../src/contracts/invocation-input.ts';
 import {FactoryStore} from '../src/store.ts';
 import type {GoalReview} from '../src/work/goal-review.ts';
@@ -40,6 +40,9 @@ invariants:
 ambiguities: []
 `;
   writeFileSync(file,contract);
+  writeFileSync(join(repo,'ARCHITECTURE.md'),'## Invariants\n\n1. Contracts keep their order.\n   scope: .factory/\n2. Reports read one snapshot.\n   scope: ARCHITECTURE.md\n');
+  await git.command(repo,'add','ARCHITECTURE.md');
+  await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','Record the invariants');
   await git.command(repo,'add','.factory/contract.yaml');
   await git.command(repo,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial delivery');
   const project={id:'fixture',repo,target:'main',checks:[]};
@@ -82,6 +85,11 @@ ambiguities: []
   ]);
   assert.match(review.invocation.stdin!,/pending coverage as informational goalEvidence/);
   assert.ok(review.invocation.stdin!.includes(amendedValueRule),'an amended outcome is judged with its new value (#1127)');
+  // The recorded invariants follow the delivered changes, and all stay while one outcome has no recorded change.
+  const invariants=(prepared:typeof review)=>suppliedInvariants(suppliedAssignment(prepared.invocation.stdin)).invariants.map(({index,files})=>[index,files]);
+  assert.deepEqual(invariants(review),[[1,undefined],[2,undefined]]);
+  assert.deepEqual(invariants(await prepareAggregateGoalReview(manifest,[{...retained[0]!,deliveredCommits:[base]},retained[1]!,cancelled],'known-changes')),
+    [[1,['.factory/contract.yaml']]]);
   const verdict=async (prepared:typeof review)=>{
     const directory=prepared.invocation.directory;
     mkdirSync(directory);
@@ -506,6 +514,12 @@ process.stdout.write(JSON.stringify({url,number,title:'Ticket '+number,body,comm
   reply({candidate,pass:false,findings:[],waiting});
   assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory,correctable:true,fields:['findings'],
     reason:'The final review rejected the goal without a finding.'});
+  const passing={candidate,pass:true,findings:[],evidence:['Observed the export'],goalEvidence:['The archive contains that export'],conformance:[]};
+  reply({...passing,invariants:[{index:1,status:'held',evidence:'x'},{index:4,status:'violated',evidence:'src/a.ts:3 writes a second copy.'}]});
+  assert.deepEqual(await read(),{status:'invalid',candidate,fingerprint:first.fingerprint,directory,correctable:true,fields:['pass','findings','invariants'],
+    reason:'The final review passed but reports an invariant as violated (4: src/a.ts:3 writes a second copy.). Reject with a finding for it, or correct the report.'});
+  reply({...passing,invariants:[{index:4,status:'held',evidence:'x'}]});
+  assert.equal((await read() as {pass?:boolean}).pass,true);
   reply({candidate,pass:true,findings:[],evidence:['Observed the export'],conformance:[]});
   assert.match((await read() as {reason?:string}).reason!,/passed without observed evidence/);
   // #61: the verdict's own fields are named so the same reviewer can resubmit; only a clean pass lacking just evidence is acceptable.
@@ -698,7 +712,7 @@ test('the final review of a stage needs its conformance review and a required se
   assert.deepEqual(store.selectTemporalRoute(repo,'fixture'),[]);
   const keys=['feed','report'];
   const ready=store.updateIntake(intake.id,intake.revision,{instructions:captureInstructions(root),plan:keys.map((key,index)=>({
-    key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],
+    key,outcome:caseOutcome(key,acceptance[index]!),acceptance:[acceptance[index]!],covers:[index],dependencies:[],...(index?{}:{changesDecision:[4]}),
   }))});
   const manifest=await captureGoalManifest(store,ready.id,ready.revision,join(root,'native',intake.id,'artifacts','temporal-'+ready.revision));
   const receipts=keys.map((key):AggregateOutcomeEvidence=>({key,status:'Delivered',workflowId:key,evidenceDirectory:join(root,key),
@@ -710,6 +724,7 @@ test('the final review of a stage needs its conformance review and a required se
   const noted=await prepareAggregateGoalReview(manifest,[{...receipts[0]!,followUps:[wrong]},receipts[1]!],'noted-review');
   assert.match(noted.invocation.stdin!,judge);
   assert.deepEqual((suppliedAssignment(noted.invocation.stdin)?.goalReview as GoalReview).outcomes.map(item=>item.followUps),[[wrong],undefined]);
+  assert.deepEqual(suppliedAssignment(review.invocation.stdin)?.changesDecision,[4],'a change that a ticket was approved to make is known here too');
   assert.match(review.invocation.stdin!,/also its conformance review/);
   assert.match(review.invocation.stdin!,/security review against these signals: \[\{"kind":"untrusted-input"/);
   assert.deepEqual(review.obligations,{conformance:true,security});

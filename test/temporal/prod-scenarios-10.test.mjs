@@ -73,10 +73,10 @@ test('prod scenario: a ticket held for a re-check takes a ruling only from the o
     await s.owner(['delegate',plan.id,String(s.store.intake(plan.id).revision)]);
     const held=await s.waitFor('the ticket to wait for a re-check',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },240_000).catch(async error=>assert.fail(error.message+'\n'+JSON.stringify(s.goalOf(await s.poll(),plan.id)?.outcomes.map(item=>[item.key,item.state,item.step,item.reason,
       item.pipeline.map(step=>[step.name,step.state,step.note])]))));
-    assert.equal(held.rulingRefused,true,'the hold takes only its offered answers');
+    assert.equal(held.asks.rulingRefused,true,'the hold takes only its offered answers');
     const event=await s.waitFor('the hold reaches the superagent',()=>s.planningEvent(plan.id)??
       s.queue.superagents.snapshot().events.find(item=>item.event.kind==='needs-owner'&&item.event.goal===plan.id&&item.status!=='handled')?.event.id);
     await s.superagent(['superagent','claim',event]);
@@ -355,7 +355,7 @@ test('prod scenario: a superagent re-checks a held ticket with no enrolled event
     await s.owner(['delegate',plan.id,String(s.store.intake(plan.id).revision)]);
     const held=await s.waitFor('the ticket to wait for a re-check',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },240_000);
     // No listener was connected and no event was claimed: the permission alone re-checks the held ticket.
     const noReason=await s.run.async(['recheck','--intake',plan.id,held.key],s.name);
@@ -427,7 +427,7 @@ test('prod scenario: a Re-check after another goal moved the target integrates t
     await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
     const hold=await s.waitFor('the final review hold',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },300_000);
     assert.equal(hold.key,'second',JSON.stringify([hold.key,hold.reason,hold.pipeline.map(step=>[step.name,step.state,step.note])]));
     const event=await s.waitFor('the hold reaches the superagent',()=>s.planningEvent(goal.id)??
@@ -445,7 +445,7 @@ test('prod scenario: a Re-check after another goal moved the target integrates t
       const view=await s.poll();
       return view.history.some(item=>item.id===goal.id)||undefined;
     },240_000).catch(async error=>assert.fail(error.message+' finalReviews='+finalReviews+' roles='+JSON.stringify(s.roles.map(item=>[item.agent?.role,item.id.slice(0,8)]))+
-      JSON.stringify(s.goalOf(await s.poll(),goal.id)?.outcomes.map(item=>[item.key,item.state,item.step,item.reason,item.needsOwner,
+      JSON.stringify(s.goalOf(await s.poll(),goal.id)?.outcomes.map(item=>[item.key,item.state,item.step,item.reason,item.asks?.kind,
         item.pipeline.map(step=>[step.name,step.state,step.note])]))));
     assert.equal(finalReviews-reviewsBefore,1,'the final review runs once, on the integrated candidate');
     assert.equal(s.prompts.length,promptsBefore,'no Orchestrator message');

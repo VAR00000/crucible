@@ -12,7 +12,8 @@ import {invocationDirectories,temporalWorkflowUrl} from './dashboard-data.ts';
 import {repositoryProjectFile} from '../agents/backend-config.ts';
 import {projectFile} from '../project/project-file.ts';
 export {projectFile,recordedProjectFile,rememberProjectFile} from '../project/project-file.ts';
-import {openIntakeQuestion,recoverIntakeDeliveryStart} from '../work/intake-workflow.ts';
+import {recoverIntakeDeliveryStart} from '../work/intake-workflow.ts';
+import {runningQuestion} from '../state/planning-question.ts';
 import {dependentOffers,type GoalReport,verifyDependentOffer} from '../work/dependent-tickets.ts';
 import {retainedTicketReports} from '../work/ticket-verdict.ts';
 import {deliveryState} from '../project/delivery-start.ts';
@@ -192,7 +193,7 @@ async function takeAction(state:string,request:ActionRequest,options:{launch?:(a
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
         // Tickets that waited for a cancelled one still wait for the owner's choice, so the goal keeps standing under Needs you (#1246).
         const undecided=dependentOffers(store,store.intakes(intake.project),options.report??(id=>reports?.[id]?.value)).has(intake.id);
-        try {if(!undecided&&!running&&!openIntakeQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
+        try {if(!undecided&&!running&&!runningQuestion(intake))store.updateIntake(intake.id,intake.revision,{dashboardDismissedAt:new Date().toISOString()});}
         catch (error) {options.onError?.(error);}
         return {ok:true,message:`Sent to the Orchestrator to run ${ticket.url} again.`};
       }

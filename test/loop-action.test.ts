@@ -54,7 +54,7 @@ const rows:[string,Inputs,LoopAction['kind']][]=[
   ['an undefined term goes to triage',
     {...ledger,recorded:{...ledger.recorded,triage:{kind:'undefined-term',class:recurring.class,reason:'The term is undefined'}}},'undefined-term'],
   ['classified recurrence goes to triage',
-    {...ledger,recorded:{...ledger.recorded,triage:{kind:'recurring',class:recurring.class,reason:'Repeated finding'}}},'recurring'],
+    {...ledger,recorded:{...ledger.recorded,recurring,triage:{kind:'recurring',class:recurring.class,reason:'Repeated finding'}}},'recurring'],
   ['ledger hold without a review falls through',{...ledger,hasReview:false,recorded:{...ledger.recorded,historicalOnly:true}},'continue-repair'],
   ['spent budget with a ticket review looks for a repeated check',repair,'assess-spent-check'],
   ['spent contribution budget stops',{...repair,sourceContribution:true},'stop-spent'],
@@ -114,5 +114,5 @@ test('after-ruling triage retains its contradiction and contribution ledger',()=
   const reason='The failure returned',className=recurring.class;
   assert.deepEqual(nextLoopAction({...ledger,contributionLedger:{version:1,entries:[]},
     recorded:{...ledger.recorded,contradicted:contradiction,triage:{kind:'after-ruling',class:className,reason}}}),
-    {kind:'after-ruling',hold:{kind:'replan',reason,class:className,afterRuling:true,contradiction,ledger:'{"omitted":0,"entries":[]}'}});
+    {kind:'after-ruling',hold:{kind:'replan',cause:{kind:'ruling-did-not-hold'},reason,class:className,afterRuling:true,contradiction,ledger:'{"omitted":0,"entries":[]}'}});
 });

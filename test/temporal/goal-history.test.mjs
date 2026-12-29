@@ -1,76 +1,20 @@
 import '../require-harness.ts';
 import assert from 'node:assert/strict';
-import {AsyncLocalStorage} from 'node:async_hooks';
 import {test} from 'node:test';
 import {livePatchIds} from '../../src/temporal/live-patches.ts';
-import {defaultPayloadConverter as codec} from '@temporalio/common';
-import proto from '@temporalio/proto';
+import {decode,encode,execution as execute,failActivity,finished,initialize,resolveActivity,scheduled,signal,started} from './workflow-activation.mjs';
 
-// Supply the same async scope primitive the Worker injects into its isolate.
-globalThis.AsyncLocalStorage??=AsyncLocalStorage;
-const {Activator}=await import('@temporalio/workflow/lib/internals');
-const {setActivator}=await import('@temporalio/workflow/lib/global-attributes');
-const sdk=await import('@temporalio/workflow/lib/worker-interface');
 const {goalWorkflow}=await import('../../src/temporal/goal-workflow.ts');
 const {invocationProof}=await import('../../src/temporal/invocation-workflow.ts');
 
-const encode=value=>codec.toPayload(value),decode=payload=>codec.fromPayload(payload);
-const completed=value=>({completed:{result:encode(value)}});
+const execution=(t,workflow=goalWorkflow,identity)=>execute(t,workflow,identity);
+
 const manifest={path:'fixture',sha256:'fixture'};
 const plan=(...keys)=>keys.map(key=>({key,effect:'change',dependencies:[]}));
 const outcomeId=key=>'fixture-goal/outcome/'+key;
 const outcome=key=>({state:'completed',exitCode:0,directory:key,
   verification:{pass:true,candidate:key,base:'base',directory:key},
   delivery:{status:'delivered',commit:key,base:'base',policyHash:'policy'}});
-const resolveActivity=(seq,value)=>({resolveActivity:{seq,result:completed(value)}});
-const failActivity=(seq,message)=>({resolveActivity:{seq,result:{failed:{failure:{
-  message,applicationFailureInfo:{nonRetryable:true},
-}}}}});
-const signal=(signalName,value)=>({signalWorkflow:{signalName,input:[encode(value)]}});
-const started=(seq,runId)=>({resolveChildWorkflowExecutionStart:{seq,succeeded:{runId}}});
-const finished=(seq,value)=>({resolveChildWorkflowExecution:{seq,result:completed(value)}});
-const initialize=(...args)=>({initializeWorkflow:{arguments:args.map(encode)}});
-
-async function execution(t,workflow=goalWorkflow,identity={}){
-  const runId='first';
-  const info={workflowType:workflow.name,workflowId:'fixture-goal',runId,firstExecutionRunId:'first',
-    namespace:'default',taskQueue:'fixture',unsafe:{},...identity};
-  const activator=new Activator({info,randomnessSeed:[1],now:0,showStackTraceSources:false,
-    registeredActivityNames:new Set(),getTimeOfDay:()=>0});
-  activator.workflow=workflow;
-  t.after(()=>{setActivator(activator);sdk.dispose();});
-  let timestamp=1,historyBound=1;
-  const activate=async(jobs,options={})=>{
-    setActivator(activator);
-    const activation=proto.coresdk.workflow_activation.WorkflowActivation.fromObject({
-      runId,timestamp:{seconds:timestamp++},jobs,...options,
-    });
-    const queryOnly=jobs.every(job=>job.queryWorkflow);
-    activator.checkConditions=!queryOnly;
-    if(!queryOnly){
-      activator.now=Number(activation.timestamp.seconds)*1000;
-      activator.mutateWorkflowInfo(previous=>({...previous,historyLength:options.historyLength??historyBound,
-        unsafe:{isReplaying:options.isReplaying??false}}));
-    }
-    const init=activation.jobs.find(job=>job.initializeWorkflow)?.initializeWorkflow;
-    if(init)sdk.initialize(init);
-    for(const job of activation.jobs.filter(job=>job.notifyHasPatch))activator.notifyHasPatch(job.notifyHasPatch);
-    activation.jobs=activation.jobs.filter(job=>!job.notifyHasPatch);
-    sdk.activate(activation);
-    await new Promise(setImmediate);
-    while(sdk.tryUnblockConditions())await new Promise(setImmediate);
-    const commands=sdk.concludeActivation().successful.commands;
-    // Charge a workflow task and the input/output events conservatively. Queries have no history cost.
-    if(!queryOnly)historyBound+=3+3*(jobs.length+commands.length);
-    return commands;
-  };
-  return {activate,historyBound:()=>historyBound,query:async (queryType,...args)=>{
-    const commands=await activate([{queryWorkflow:{queryId:queryType,queryType,arguments:args.map(encode)}}]);
-    return decode(commands.find(command=>command.respondToQuery).respondToQuery.succeeded.response);
-  }};
-}
-
-const scheduled=(commands,name)=>commands.find(command=>command.scheduleActivity?.activityType===name)?.scheduleActivity;
 async function begin(workflow,keys,concurrency=3){
   const planRead=scheduled(await workflow.activate([initialize(manifest)]),'readGoalPlan');
   const concurrencyRead=scheduled(await workflow.activate([resolveActivity(planRead.seq,
@@ -148,7 +92,7 @@ test('a dirty target opens a publication hold and Re-check retries the same revi
   assert.ok(!held.some(command=>command.completeWorkflowExecution));
   const {needs}=await workflow.query('workflowReports');
   assert.equal(needs?.reason,finding);
-  assert.equal(needs.publication,true);
+  assert.equal(needs.cause.kind,'joint-publication');
   const release=held.find(command=>command.signalExternalWorkflowExecution?.signalName==='outcomeHold').signalExternalWorkflowExecution;
   assert.equal(decode(release.args[0]).held,true);
   await workflow.activate([{resolveSignalExternalWorkflow:{seq:release.seq}}]);
@@ -710,7 +654,7 @@ test('a final review refreshes evidence at the pinned target and refuses a delay
   assert.ok(commands.some(command=>command.startTimer));
   assert.ok(!commands.some(command=>command.completeWorkflowExecution));
   assert.deepEqual((await workflow.query('controlState')).aggregateHold,{id:'H1',kind:'recheck',
-    reason:'Final review could not run: '+externalEvidence.reason,resumeCondition:externalEvidence.resumeCondition});
+    reason:'Final review could not run: '+externalEvidence.reason,wholeGoal:true,cause:{kind:'final-review',resumeCondition:externalEvidence.resumeCondition}});
 
   const retry=scheduled(await workflow.activate([recheck('retry','H1')]),'prepareAggregateGoalReview');
   assert.deepEqual(decode(retry.arguments[6]),{expectedTarget:'merged',delivered:true});

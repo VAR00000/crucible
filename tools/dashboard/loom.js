@@ -7,15 +7,16 @@ const TAU = Math.PI*2, INTERVAL = 42, STILL = 40; // 24 pictures a second; with 
 const chance = seed => {const value = Math.sin(seed*127.1+11.7)*43758.5453;return (value-Math.floor(value))*2-1;};
 
 /**
- * Which events the bundles beside the timeline join: pairs of indexes, newest first. Bundles overlap and cross on purpose, and the last event
- * always belongs to one, whatever the number of events.
+ * Which events the bundles beside the timeline join: pairs of indexes, newest first. Bundles overlap and cross on purpose, and every event is
+ * an end of at least one, whatever the number of events: a dot that the threads only pass looks disconnected.
  */
 export function timelineBundles(count) {
   const last = count-1, bundles = [];
   if (last<1) return bundles;
   bundles.push({from:0,to:Math.min(3,last),threads:7,style:0});
   if (last>3) bundles.push({from:0,to:4,threads:5,style:1});
-  if (last===3) bundles.push({from:1,to:2,threads:3,style:1});
+  if (last===2) bundles.push({from:0,to:1,threads:3,style:1});
+  if (last>1) bundles.push({from:1,to:2,threads:3,style:1});
   for (let to = 5; to<=last; to++) bundles.push({from:to-3,to,threads:7,style:to%2+1});
   return bundles;
 }

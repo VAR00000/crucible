@@ -71,7 +71,7 @@ async function missingEvidenceFinalReview(t,{corrects}){
     }
     const hold=await s.waitFor('the final review hold',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },300_000);
     assert.equal(reviewers.length,2,'one correction turn, then the hold: '+hold.reason);
     assert.match(hold.reason,/Missing or malformed: evidence, goalEvidence\./);
@@ -202,7 +202,7 @@ test('prod scenario: a superagent reads a held goal\'s brief, runs the offered c
     await s.owner(['delegate',plan.id,String(s.store.intake(plan.id).revision)]);
     await s.waitFor('the ticket to wait for a re-check',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,plan.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },240_000);
     await s.owner(['superagent','permissions',s.name,'--grant','owner','--project','sample']);
 

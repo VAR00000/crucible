@@ -250,7 +250,7 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
   }
   const open=goal.outcomes.filter(outcome=>outcome.ticket&&outcome.ticket.closed!==true);
   const running=report.workPending||active.size||work.some(child=>!child.stop);
-  const owner=goal.openPlanningQuestion||goal.workerRecoveryNeedsOwner||report.aggregateHold||Object.keys(report.ticketHolds??{}).length||goal.outcomes.some(outcome=>outcome.needsOwner||
+  const owner=goal.planningQuestion||goal.workerRecoveryNeedsOwner||report.aggregateHold||Object.keys(report.ticketHolds??{}).length||goal.outcomes.some(outcome=>outcome.asks||
     outcome.approval&&!outcome.approval.answered||outcome.terminalPrompt);
   const strandedUnknown=!!unavailableOutcomes?.length&&!running&&!report.queued?.length&&!owner;
   if(open.length&&!running&&!report.queued?.length&&!owner&&!strandedUnknown){

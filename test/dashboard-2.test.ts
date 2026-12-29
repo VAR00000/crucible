@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import {troublesOf} from '../src/dashboard/dashboard-troubles.ts';
 import {costHoldNow} from '../src/dashboard/cost-hold-view.ts';
+import {plannerAsks} from './planning-asks.ts';
 import {runAgainTicket} from '../src/work/intake-workflow.ts';
 import {requestTitle} from '../src/superagent/superagent-start.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
@@ -34,7 +35,8 @@ import {readDashboardProject} from '../src/dashboard/dashboard-project.ts';
 import {projectSetupFiles,projectSetupFindings} from '../src/project/project-setup-findings.ts';
 import {verificationPolicyHash} from '../src/checks/verification-policy.ts';
 import {performAction} from '../src/dashboard/dashboard-actions.ts';
-import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,changedRules} from '../src/checks/invariant-verdict.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
+import {changedRules} from '../src/contracts/changed-rules.ts';
 import {buildSuperagentBrief} from '../src/superagent/superagent-brief.ts';
 import {dashboardCredentials,dashboardNotificationsFile,dashboardRecordFile,dashboardRequestConfig,ownerKey,ownerLink} from '../src/platform/dashboard-auth.ts';
 import {OwnerNotifications} from '../src/superagent/owner-notifications.ts';
@@ -207,7 +209,7 @@ for(const status of ['RUNNING','COMPLETED'] as const)test(`a Crucible guard faul
   assert.equal(view.step,'Crucible fault');
   assert.equal(view.outcomes[0]?.step,'Crucible fault');
   assert.ok(view.reason?.includes(command));
-  assert.equal(view.outcomes[0]?.needsOwner,undefined);
+  assert.equal(view.outcomes[0]?.asks,undefined);
   assert.doesNotMatch(view.next??'',/amend|cancel/i);
   const need=needOf(view);
   assert.equal(need?.kind,'crucible-fault');
@@ -251,13 +253,13 @@ test('the planning clock leaves out the time the planner waited for the owner',(
   const turns=[{at:event('x',30).at,end:event('x',29.5).at},{at:event('x',10).at,end:event('x',9.5).at}];
   const planning=(extra:Partial<GoalFacts>)=>goalView(goal({turns,...extra}),NOW).pipeline.find(step=>step.name==='Planning')!;
   assert.equal(stepDuration(planning({}),NOW),'1 min');
-  assert.equal(stepDuration(planning({admitted:false,outcomes:[],lastSpeaker:'assistant',lastReply:'Which format?'}),NOW),'1 min');
+  assert.equal(stepDuration(planning({admitted:false,outcomes:[],...plannerAsks('Which format?')}),NOW),'1 min');
   assert.equal(stepDuration(planning({admitted:false,outcomes:[],pending:true,turns:[turns[0]!,{at:turns[1]!.at}]}),NOW),'10 min 30 s');
 });
 
 test('a planning question that stands behind a finding is part of the headline',()=>{
-  const {summary,asksOnly}=needOf(goalView(goal({admitted:false,outcomes:[],lastSpeaker:'assistant',
-    lastReply:'1. Returning `0` contradicts the project rule. The rule wants an error. Which do you want? (a) The error. (b) Zero. I recommend (a).'}),NOW))!;
+  const {summary,asksOnly}=needOf(goalView(goal({admitted:false,outcomes:[],
+    ...plannerAsks('1. Returning `0` contradicts the project rule. The rule wants an error. Which do you want? (a) The error. (b) Zero. I recommend (a).')}),NOW))!;
   assert.equal(asksOnly,true,'the page need not show both');
   assert.equal(summary,'The Orchestrator asks: Returning 0 contradicts the project rule. Which do you want?');
 });
@@ -686,7 +688,7 @@ test('repository contention is visible in the dashboard and intake status before
   assert.equal(item.step,'Waiting for repository');
   assert.equal(item.reason,reason);
   const hold=goalView(goal({outcomes:[outcome({events:[waiting],needs:{kind:'recheck',id:'H1',reason}})]}),NOW).outcomes[0]!;
-  assert.equal(hold.needsOwner,'recheck');
+  assert.equal(hold.asks?.kind,'recheck');
   assert.match(hold.next??'',/deliver again/i);
 
   const repo=mkdtempSync(join(tmpdir(),'hf-waits-repo-'));
@@ -719,29 +721,28 @@ test('repository contention is visible in the dashboard and intake status before
 
 test('an acceptance question whose last answer ended in a failed planning turn stays open and says so (#1196)',()=>{
   const question='What must be true when “Use JSON” is done?';
-  const held=(extra:Partial<GoalFacts>)=>goalView(goal({admitted:false,outcomes:[],tickets:[],caseHold:{key:'k',question},conversation:[{role:'assistant',text:question}],...extra}),NOW);
-  assert.equal(held({}).reason,undefined);
-  const failed=held({planningError:'The intake role did not complete successfully',planningReadbackFailed:true,
-    conversation:[{role:'assistant',text:question},{role:'user',text:'JSON'}]});
-  assert.deepEqual([failed.state,failed.needsYou,failed.question,failed.planningReadbackFailed],['question',true,question,undefined]);
+  const held=(lastError?:string,...answers:string[])=>goalView(goal({admitted:false,outcomes:[],tickets:[],...plannerAsks(question,{caseHold:{key:'k',question},lastError,
+    messages:[{role:'assistant',content:question,ownerPending:true},...answers.map(content=>({role:'user' as const,content}))]})}),NOW);
+  assert.equal(held().reason,undefined);
+  const failed=held('The intake role did not complete successfully','JSON');
+  assert.deepEqual([failed.state,failed.needsYou,failed.question,failed.planningQuestion?.cause.kind],['question',true,question,'acceptance']);
   // A turn can fail between two looks: the failed answer alone makes the next event, on the same hold.
-  const conversation=(...answers:string[])=>[{role:'assistant' as const,text:question},...answers.map(text=>({role:'user' as const,text}))];
-  const notice=(extra:Partial<GoalFacts>)=>watchObservation(dashboardView([held(extra)],context)).candidates.find(item=>item.holdType==='planning')!;
-  const [asked,again,third]=[notice({conversation:conversation()}),...[['JSON'],['JSON','JSON']].map(answers=>notice({conversation:conversation(...answers),planningError:'It failed.'}))];
+  const notice=(...given:Parameters<typeof held>)=>watchObservation(dashboardView([held(...given)],context)).candidates.find(item=>item.holdType==='planning')!;
+  const [asked,again,third]=[notice(),notice('It failed.','JSON'),notice('It failed.','JSON','JSON')];
   assert.equal(new Set([asked!.key,again!.key,third!.key]).size,3);
   assert.ok(asked!.hold);
   assert.deepEqual([again!.hold,third!.hold],[asked!.hold,asked!.hold]);
   assert.match(needOf(failed)!.summary,/^The planning turn after the last answer failed, so the question is still open\. The intake role did not complete successfully\. The Orchestrator asks: What must be true when/);
   // The brief reads the reason, so it carries the whole error; the card keeps the first sentence (#1199).
-  const long=held({planningError:'The CLI is signed out. Run claude auth login in a terminal. Then answer again.',conversation:conversation('JSON')});
+  const long=held('The CLI is signed out. Run claude auth login in a terminal. Then answer again.','JSON');
   assert.match(long.reason!,/signed out\. Run claude auth login in a terminal\. Then answer again\.$/);
   assert.match(needOf(long)!.summary,/still open\. The CLI is signed out\. The Orchestrator asks: /);
-  const refused=held({planningError:'Planning failed after 3 refusals.\n1. security needs {signals:[]}\n2. The same\n3. The same',conversation:conversation('JSON')});
+  const refused=held('Planning failed after 3 refusals.\n1. security needs {signals:[]}\n2. The same\n3. The same','JSON');
   assert.match(needOf(refused)!.summary,/still open\. The planner's own answer was incomplete three times\. The Orchestrator asks: /);
 });
 
 test('a question that starts with a number keeps its first sentence on the card (#1197)',()=>{
-  const asks=(lastReply:string)=>needOf(goalView(goal({admitted:false,outcomes:[],tickets:[],lastSpeaker:'assistant',ownerPending:true,lastReply}),NOW))!.summary;
+  const asks=(lastReply:string)=>needOf(goalView(goal({admitted:false,outcomes:[],tickets:[],...plannerAsks(lastReply)}),NOW))!.summary;
   assert.equal(asks('1. Confirm the architecture draft below. Then start.'),'The Orchestrator asks: Confirm the architecture draft below.');
   assert.equal(asks('1. Confirm the architecture draft below'),'The Orchestrator asks: Confirm the architecture draft below.');
   assert.equal(asks('1. Confirm the draft below\n2. Choose a format'),'The Orchestrator asks: 1. Confirm the draft below.');
@@ -991,7 +992,7 @@ test('a public CI retry keeps one row and a failed retry exposes the attempt evi
     const check=held.outcomes[0]?.pipeline.find(step=>step.runUrl===url);
     assert.equal(check?.state,status==='failed'?'failed':'done');
     assert.equal(Boolean(check?.neutral),status==='unavailable');
-    const findings=held.outcomes[0]?.holdFindings?.join('\n')??'';
+    const findings=held.outcomes[0]?.asks?.findings?.join('\n')??'';
     assert.match(findings,/execution timeout[\s\S]*checkout@v6[\s\S]*could not lock config[\s\S]*Failed job: ci[\s\S]*setup-node@v6/);
     if(conclusion==='unavailable')assert.match(findings,/deadline expired[\s\S]*registry unavailable[\s\S]*Log reading stopped/);
     else if(conclusion==='cancelled')assert.match(findings,/concluded cancelled[\s\S]*GitHub Actions cancelled the run/);
@@ -1037,7 +1038,7 @@ test('banners name an unreachable Temporal and a missing worker only while work 
 
 test('a provider wait and an owner question carry independent attention flags',()=>{
   const provider = outcome({events:[event('Waiting',1,'a/developer',{detail:'Provider usage limit',resumeAt:at(-20)})]});
-  const model = dashboardView([goalView(goal({outcomes:[provider],openPlanningQuestion:'Which format?'}),NOW)],context);
+  const model = dashboardView([goalView(goal({outcomes:[provider],...plannerAsks('Which format?',{running:true})}),NOW)],context);
   const current = model.running[0]!;
   assert.deepEqual(current.needs?.map(need=>[need.kind,need.attention]),[['external-wait',false],['question',true]]);
   assert.deepEqual(ownerCases(model.needsYou[0]!).filter(card=>card.attention).map(card=>card.question),['Which format?']);
@@ -1338,7 +1339,7 @@ test('missing, unreadable, malformed and oversized worker logs leave snapshots a
   store.close();
   const data=new DashboardData(state,'http://localhost:8233/');
   data.observeTemporal=async()=>{};
-  data.goalFacts=async()=>goal({openPlanningQuestion:'Which format?',turns:[{end:new Date().toISOString()}]});
+  data.goalFacts=async()=>goal({...plannerAsks('Which format?',{running:true}),turns:[{end:new Date().toISOString()}]});
   const log=join(state,'worker.log');
   const results=[];
   for(const kind of ['unreadable','missing','malformed','oversized']) {
@@ -1363,7 +1364,7 @@ test('unreadable release history and a supervision error leave watcher detection
   mkdirSync(join(state,'releases.json'));
   const data=new DashboardData(state,'http://localhost:8233/');
   data.observeTemporal=async()=>{};
-  data.goalFacts=async()=>goal({openPlanningQuestion:'Which format?',turns:[{end:new Date().toISOString()}]});
+  data.goalFacts=async()=>goal({...plannerAsks('Which format?',{running:true}),turns:[{end:new Date().toISOString()}]});
   const supervisor=new WorkerSupervisor();
   let observed=0;
   supervisor.update=()=>{
@@ -2577,10 +2578,11 @@ test('a cancelled or lost CI run is named with its address',()=>{
 });
 
 test('the ways out of a broken rule fit its finding, and findings read without inner words',()=>{
-  const decide=(findings?:string[])=>needOf(goalView(goal({outcomes:[outcome({ticket:ticket('6'),needs:{kind:'decision',reason:'The request breaks the rule PRICE-001.',...(findings?{findings}:{})},
+  const decide=(findings?:string[],reason='The request breaks the rule PRICE-001.')=>needOf(goalView(goal({outcomes:[outcome({ticket:ticket('6'),needs:{kind:'decision',reason,...(findings?{findings}:{})},
     events:[event('Working',10),event('NeedsOwner',1)]})]}),NOW))!.suggestions[0]!.why;
   assert.equal(decide(['Change PRICE-001, or put the function outside src/price.mjs.']),'Say in your own words which way to go, for example change the ticket or the rule it breaks, or cancel the ticket.');
-  assert.equal(decide(),'Say in your own words which other proof is enough, for example a different test, or cancel the ticket.');
+  assert.equal(decide(),decide(['Change PRICE-001.']),'a broken rule is no missing proof, also without findings');
+  assert.equal(decide(undefined,'The review needs evidence that no candidate change can produce.'),'Say in your own words which other proof is enough, for example a different test, or cancel the ticket.');
   assert.equal(readableFinding('Assignment admission is unresolved: Requirements waiting needs at least two different passages in conflicts, each quoted exactly from the outcome, a criterion of the brief or, for one side, a recorded invariant: '+
     'a whole one, or two or more words of it. The reported contradiction: Prices stay in one file. It can go on when: the rule changes.'),
     "Crucible could not use the Developer's report. It says that the request contradicts itself, but does not quote both sides. The reported contradiction: Prices stay in one file. It can go on when: the rule changes.");
@@ -2851,8 +2853,8 @@ test('opening a worker that finishes meanwhile reports it finished instead of fa
 });
 
 test('live walkthrough rules: a plan being started, a repair that never submitted, accepting all recommendations',()=>{
-  const settled = goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',ready:true,starting:true,
-    lastReply:'Settled.',turns:[{at:at(3),end:at(1)}]});
+  const settled = goal({admitted:false,status:undefined,tickets:[],outcomes:[],starting:true,
+    ...plannerAsks('Settled.',{ready:true}),turns:[{at:at(3),end:at(1)}]});
   const starting = goalView(settled,NOW);
   assert.deepEqual([starting.state,starting.active,starting.needsYou,starting.actions],['planning',true,false,['cancel']],'an approved plan can be cancelled while delivery starts');
   const events = terminalEvents({directory:'x/developer-repair-1',repairHistory:{attempts:[
@@ -2864,8 +2866,8 @@ test('live walkthrough rules: a plan being started, a repair that never submitte
   assert.deepEqual(blocked.pipeline.slice(2).map(step=>[step.name,step.state]),[['Developer','done'],['Verifier','failed'],['Repair 1','failed'],['Verifier','todo'],['Checks','todo'],['Merged','todo']]);
   assert.equal(blocked.rounds,1);
   assert.deepEqual(blocked.actions,['retry','dismiss'],'stopped work with a ticket can run again');
-  assert.deepEqual(goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',turns:[{at:at(3),end:at(1)}],
-    lastReply:'Q1 - Format: CSV? ➡️ Yes.\nQ2 - Months: scale? ➡️ Yes.'}),NOW).replies,['as recommended']);
+  assert.equal(needOf(goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],turns:[{at:at(3),end:at(1)}],
+    ...plannerAsks('Q1 - Format: CSV? ➡️ Yes.\nQ2 - Months: scale? ➡️ Yes.')}),NOW))?.suggestions[0]?.label,'Accept all');
 });
 
 test('dashboard events retain incomplete Verifier results for blocked and opted-in reviews', t=>{
@@ -3106,6 +3108,11 @@ test('a ticket shows each judged invariant with its scope and the invariants lef
   const shown = render(ticket.invariants,ticket.invariantsOutOfScope)!.text;
   assert.match(shown,/Scope:\s+src\/ledger\//);
   assert.match(shown,/1 out of scope for this ticket: 3 Reports read one snapshot\./);
+  // A review since 1.6.0 names the changed files instead of the scope.
+  const byFile=[supplied[0]!,{index:2,rule:supplied[1]!.rule,files:['src/ledger/book.ts']}];
+  const named=render(verdictView(raw,false,byFile,input.replace(JSON.stringify(supplied),JSON.stringify(byFile)))!.invariants,undefined)!.text;
+  assert.match(named,/Changed files it covers:\s+src\/ledger\/book\.ts/);
+  assert.doesNotMatch(named,/Scope:/);
   assert.match(render([],omitted)!.text,/No invariant applies to this ticket's changes\.[\s\S]*1 out of scope/);
   assert.equal(render([],undefined),null);
 });
@@ -3567,7 +3574,7 @@ test('a ticket waiting for a re-check uses the owner state and keeps its repair 
   assert.equal(view.actions[0],'recheck');
   assert.equal(view.recheck,'a');
   const ticketView = view.outcomes.find(item=>item.key==='a')!;
-  assert.equal(ticketView.state,'waiting');assert.equal(ticketView.needsOwner,'recheck');
+  assert.equal(ticketView.state,'waiting');assert.equal(ticketView.asks?.kind,'recheck');
   assert.equal(ticketView.phase,'needs-owner','the graph says the ticket waits for you, not outside Crucible');
   assert.deepEqual(ticketView.repairKinds,{verifier:0,check:2,merge:1});
   assert.equal(view.pipeline.find(step=>step.name==='Tickets')!.state,'current','a running goal is not red because one ticket waits');
@@ -3621,16 +3628,16 @@ test('every waiting goal carries a need: what happened in one sentence and the w
     assert.doesNotMatch(need!.summary,/\*\*|`/);
   };
   // An Orchestrator question: its quick replies, then a free answer, the discard behind More.
-  const asked = goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',
-    lastReply:'Suggested route: **architecture**. Reply proceed, skip, or name another route.',turns:[{at:at(6),end:at(5)}]}),NOW);
+  const asked = goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],
+    ...plannerAsks('Suggested route: **architecture**. Reply proceed, skip, or name another route.'),turns:[{at:at(6),end:at(5)}]}),NOW);
   const question = needOf(asked)!;shape(question);
   assert.equal(question.kind,'question');
   assert.equal(question.summary,'The Orchestrator asks: Suggested route: architecture.');
   assert.deepEqual(labels(question),['Proceed','Skip route','Answer','Discard']);
   assert.deepEqual(question.suggestions.slice(0,2).map(item=>[item.action,item.text]),[['reply','proceed'],['reply','skip']]);
   assert.equal(question.suggestions.at(-1)!.rare,true);
-  const settled = needOf(goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',ready:true,revision:2,
-    lastReply:'Settled. Nothing starts until you say go.',turns:[{at:at(6),end:at(5)}]}),NOW))!;
+  const settled = needOf(goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],revision:2,
+    ...plannerAsks('Settled. Nothing starts until you say go.',{ready:true}),turns:[{at:at(6),end:at(5)}]}),NOW))!;
   shape(settled);assert.deepEqual(labels(settled),['Start delivery','Answer','Not now','Discard']);
   // A worker approval prompt: approve or decline it in the superagent chat, or answer it in the terminal.
   const approval = states.approval!.needsYou[0]!.need!;shape(approval);
@@ -4607,7 +4614,7 @@ test('a hold that takes only its offered answers from a superagent carries that 
   const brief=(rulingRefused:boolean)=>{
     const held=goalView(goal({outcomes:[outcome({key:'a',ticket:ticket('24'),needs:{kind:'recheck',id:'H1',reason,...(rulingRefused?{rulingRefused:true as const}:{})},
       events:[event('NeedsOwner',1)]})]}),NOW);
-    assert.equal(held.outcomes[0]?.rulingRefused,rulingRefused?true:undefined);
+    assert.equal(held.outcomes[0]?.asks?.rulingRefused,rulingRefused?true:undefined);
     const view=dashboardView([held],context);
     queue.observe(watchObservation(view));
     const id=queue.superagents.snapshot().events.filter(item=>item.event.kind==='needs-owner').at(-1)!.event.id;
@@ -5806,7 +5813,7 @@ test('when no change of the ticket can pass, the first way is to put it right ou
     const view=dashboardView([goalView(goal({outcomes:[outcome({key:'a',ticket:ticket(name),needs:needs as never,events:[event('NeedsOwner',1)]})]}),NOW)],context),held=view.needsYou[0]!;
     const superagents={event:()=>({event:{id:'e',kind:'needs-owner',project:held.project,goal:held.id,reason:'',time:''},hold:'H1',holdType:'ticket',outcome:'a'}),pendingDecision:()=>undefined,markStaleGoalEvent:()=>{},notes:()=>[],
       get:()=>({permissions:['watch','answer','recheck'],ownerProjects:[held.project]})} as unknown as Parameters<typeof buildSuperagentBrief>[0];
-    return {page:held.need!.suggestions[0]!,brief:buildSuperagentBrief(superagents,'e',{name:'lookout',run:'r'},view,[],NOW,false,{projectFile:'/p/crucible.json'})};
+    return {page:held.need!.suggestions[0]!,brief:buildSuperagentBrief(superagents,'e',{name:'lookout',run:'r'},view,[],NOW,{projectFile:'/p/crucible.json'})};
   };
   const {page,brief}=briefed({kind:'recheck',id:'H1',reason:sameBefore,outside:repair,inRepository:true}),[first,...others]=brief.ways as {answer:string|null;label:string;message?:string;commands?:string[];note?:string}[];
   assert.deepEqual([first!.label,first!.answer,first!.message],[page.label,null,page.request]);
@@ -5940,7 +5947,7 @@ test('a check that Crucible runs on the old version is work in progress and asks
 });
 
 test('proceed starts the work unless a route was suggested, and a turn without a running agent says that the Orchestrator starts',()=>{
-  const asked=(lastReply:string)=>dashboardView([goalView(goal({admitted:false,status:undefined,outcomes:[],lastSpeaker:'assistant',ownerPending:true,lastReply,turns:[{at:at(5),end:at(4)}]}),NOW)],context).needsYou[0]!.need!.suggestions[0]!;
+  const asked=(lastReply:string)=>dashboardView([goalView(goal({admitted:false,status:undefined,outcomes:[],...plannerAsks(lastReply),turns:[{at:at(5),end:at(4)}]}),NOW)],context).needsYou[0]!.need!.suggestions[0]!;
   assert.equal(asked('Scope: only src/cart.mjs. Reply proceed or skip.').why,'Starts the work as described.');
   assert.equal(asked('Suggested route: research - the format is unknown. Reply proceed or skip.').why,'Does that first, then the work.');
   assert.equal(goalView(goal({admitted:false,status:undefined,outcomes:[],pending:true,plannerWaits:true}),NOW).step,'Starting the Orchestrator');

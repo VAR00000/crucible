@@ -48,7 +48,7 @@ export function withEarlier(goal:GoalView,history:GoalView[]):GoalView&{earlier:
 export function splitProgress(goal:GoalView):string;
 export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'stopped'|'unreached'|'neutral';
 export function stepsWithRulings(item:Pick<OutcomeView,'pipeline'|'rulingSteps'>):StepView[];
-export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'needsOwner'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
+export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'asks'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
   {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string;decisions?:OutcomeView['decisions']})[]}[];
 export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;/** What the row's pill says, when that is not its status, and the full stages when the pill has no room for them. */pill?:string;stages?:string[];updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
 export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):QueueRow&{goal:GoalView};

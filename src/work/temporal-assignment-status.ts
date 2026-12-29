@@ -12,7 +12,8 @@ import { isKeptRequest, type FactoryStore, type Intake, type TemporalAdmission }
 import { temporalEvidenceLookup, type TemporalEvidenceLookup } from '../checks/recovery-evidence.ts';
 import { GitDelivery, type Workspace } from '../project/git.ts';
 import { HerdrAdapter } from '../agents/herdr.ts';
-import { finalReviewReport, projectFinalReview, type FinalReviewHold, type FinalReviewResult, type GoalAggregate } from './final-review.ts';
+import {beforeStartHold,ownerOnlyAnswer,ownerQuestion,type OpenQuestion} from '../contracts/owner-question.ts';
+import { finalReviewReport, projectFinalReview, type FinalReviewResult, type GoalAggregate } from './final-review.ts';
 import { readPriorDiagnoses } from './temporal-diagnosis.ts';
 import {observeTemporalCheckStarts,terminalEvents,type TemporalProgress,type TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {failingSteps,type FailingStep} from './failing-steps.ts';
@@ -696,6 +697,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
       const finished=mode==='dashboard'&&child.execution.status.name==='COMPLETED';
       const report=finished?{events:[],revision:0,controlRevision:0,paused:false}:
         await child.handle.query<Omit<TemporalProgress,'key'|'workflowId'|'runId'>>('workflowReports');
+      if(report.needs)report.needs=ownerQuestion(report.needs);
       const observation=observeTemporalCheckStarts(report,active);
       const scheduled=mode==='dashboard' ? child.execution.raw.pendingActivities?.find(activity=>activity.state===1 && (activity.attempt??1)<=1) : undefined;
       const seconds=scheduled ? scheduled.scheduledTime?.seconds : undefined;
@@ -768,7 +770,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
       mode==='dashboard'?readFailingSteps(client,goal.execution):[],
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
       goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),
-      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:FinalReviewHold}&
+      goal.handle.query<{pausedByUser:boolean;phase:string;queued?:string[];aggregateHold?:OpenQuestion}&
         Pick<TemporalReportSnapshot,'ticketChecks'|'ticketHolds'>>('controlState'),
       mode==='dashboard'?temporalWorkerViews(client,goal):routedTemporalWorkerViews(client,store,intake),
     ]);
@@ -803,19 +805,18 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
     }
     const shared=integrations.length?await observeProgress(integrations,invocations):undefined;
     for(const key of shared?.unavailableOutcomes??[])unavailableOutcomes.add(key);
-    const jointHold=shared?.progress.find(({needs,executionStatus})=>needs?.publication&&executionStatus==='RUNNING');
+    const jointHold=shared?.progress.find(({needs,executionStatus})=>needs?.cause.kind==='joint-publication'&&executionStatus==='RUNNING');
     const needs=jointHold?.needs;
-    const hold=control.aggregateHold??(jointHold&&needs?.id&&needs.resumeCondition?{
-      kind:'recheck' as const,publication:true as const,id:jointHoldPrefix(jointHold.workflowId,jointHold.runId)+needs.id,
-      reason:needs.reason,resumeCondition:needs.resumeCondition,
-    }:undefined);
+    // The question of the ticket that leads the publication, under an address that names its workflow.
+    const hold=control.aggregateHold?{...ownerQuestion(control.aggregateHold),wholeGoal:true as const}:jointHold&&needs?.id
+      ?{...needs,wholeGoal:true as const,id:jointHoldPrefix(jointHold.workflowId,jointHold.runId)+needs.id}:undefined;
     return {runId,status:status.name,receipts,paused:control.pausedByUser||control.phase!=='Running',
       ...observed,invocations,...timing,...(failing.length?{failing}:{}),
       ...(shared?.progress.length?{integrationProgress:shared.progress}:{}),
       ...(unavailableOutcomes.size?{unavailableOutcomes:[...unavailableOutcomes]}:{}),
       ...(mode==='dashboard'&&(goal.execution.raw.pendingActivities?.length||pendingIntegrations.length)?{workPending:true as const}:{}),
       ...(hold?{aggregateHold:hold}:{}),
-      ...(control.ticketChecks?{ticketChecks:control.ticketChecks}:{}),...(control.ticketHolds?{ticketHolds:control.ticketHolds}:{}),
+      ...(control.ticketChecks?{ticketChecks:control.ticketChecks}:{}),...(control.ticketHolds?{ticketHolds:Object.fromEntries(Object.entries(control.ticketHolds).map(([key,asked])=>[key,ownerQuestion(asked)]))}:{}),
       ...(mode==='dashboard'?{pausedByUser:control.pausedByUser,controlPhase:control.phase,...(control.queued?.length?{queued:control.queued}:{})}:{})};
   };
   if(mode==='dashboard'){
@@ -1192,7 +1193,7 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
       record?.('answer',request.answer);
       return 'answer';
     }
-    if('hold' in request&&/^(supersession|satisfaction)-/.test(request.hold)){
+    if('hold' in request&&beforeStartHold(request.hold)){
       await goal.handle.executeUpdate('answerTicketSupersession',{args:[{key,hold:request.hold,answer:request.answer}]})
         .catch(error=>{throw error instanceof WorkflowUpdateFailedError?error.cause??error:error;});
       record?.('answer',request.answer);
@@ -1215,7 +1216,7 @@ export async function requestTemporalAnswer(store:FactoryStore,intake:string,add
 
 /** Use the event and ruling key as the Temporal update ID on the exact retained run. */
 export async function requestTemporalSuperagentDecision(store:FactoryStore,intake:string,address:string,outcome:string|undefined,
-  hold:string,updateId:string,decision:Decision,superagent:boolean,fence:()=>void,ownerDecides?:()=>void){
+  hold:string,updateId:string,decision:Decision,superagent:boolean,fence:()=>void,ownerDecides?:()=>void,ownerAnswers?:()=>void){
   if(hold.startsWith('supersession-'))throw new SuperagentDecisionRefused('Ticket supersession requires the owner’s answer.');
   if(hold.startsWith('satisfaction-'))throw new SuperagentDecisionRefused('Closing an already-satisfied ticket requires the owner’s answer.');
   return withTemporalIntake(store,intake,address,async client=>{
@@ -1250,11 +1251,13 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
         await handle.executeUpdate('answerFinalReview',{updateId,args:[{hold,answer:decision.answer}]});
         return;
       }
-      const {controlRevision}=await handle.query<{controlRevision:number}>('workflowReports');
+      const {controlRevision,needs}=await handle.query<{controlRevision:number}&TicketNeeds>('workflowReports');
+      const ownerAnswer=superagent&&!!ownerAnswers&&givesOwnerAnswer(needs,hold,decision);
+      if(ownerAnswer)ownerAnswers();
       fence();
       if(decision.answer!==undefined){
         await handle.executeUpdate('answerHold',{updateId,args:[{hold,answer:decision.answer,expectedRevision:controlRevision,
-          ...(superagent?{superagentDecision:decision.decision}:{})}]});
+          ...(superagent&&!ownerAnswer?{superagentDecision:decision.decision}:{})}]});
       }else await handle.executeUpdate('amendAssignment',{updateId,args:[{hold,expectedRevision:controlRevision,instruction:decision.decision,
         ...(superagent?{superagent:true}:{})}]});
     }catch(error){
@@ -1266,9 +1269,16 @@ export async function requestTemporalSuperagentDecision(store:FactoryStore,intak
   });
 }
 
+/** Whether this offered answer is one that only the owner may give. Owner authority sends it as the owner's, so it has to be the one that was read. */
+export function givesOwnerAnswer(needs:TicketNeeds['needs'],hold:string,{answer,decision}:Pick<Decision,'answer'|'decision'>):boolean{
+  const offered=needs?.id===hold?needs.ask?.suggestions.find(item=>item.id===answer):undefined;
+  if(!offered||!ownerOnlyAnswer(offered,ownerQuestion(needs!).cause))return false;
+  if((offered.amendment||offered.label)!==decision)throw new SuperagentDecisionRefused('The answer changed. Read a fresh brief before choosing.');
+  return true;
+}
 type TicketNeeds=Pick<TemporalProgress,'needs'|'paused'|'ticketIntegration'>;
 /** Going on with a ticket that contradicts itself says that neither passage has to change, which only the owner decides. */
-const contradicts=(needs:TicketNeeds['needs'])=>!!needs?.goOn&&!!needs.conflicts;
+const contradicts=(needs:TicketNeeds['needs'])=>!!needs?.goOn&&ownerQuestion(needs).cause.kind==='contradiction';
 
 /** Work without a hold goes on, unless one of its workers waits for a permission or at its terminal, which no Re-check answers. */
 function goesOn(workers:({directory:string}|undefined)[]=[]){

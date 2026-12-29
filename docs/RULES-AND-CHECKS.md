@@ -32,7 +32,7 @@ A static check is a spell-checker, a test is a rehearsal, and an invariant is a 
 
 Crucible treats static checks and tests the same way: both are commands that pass or fail. An invariant is different because someone has to understand the code to judge it.
 
-The Verifier must report on every invariant that applies to the change. A broken invariant or a missing report sends the work back, even if the Verifier passed everything else.
+The Verifier must report on every invariant that applies to the change. A broken invariant or a missing report sends the work back, even if the Verifier passed everything else. A second way beside the one an invariant describes breaks it too, such as a second copy of the data, also when the text doesn't forbid it, unless you let that request change the invariant.
 
 ## Where journeys fit
 

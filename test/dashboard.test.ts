@@ -46,7 +46,8 @@ import {loadProject,type StallSettings} from '../src/project/project.ts';
 import type {TemporalReportSnapshot} from '../src/work/temporal-workflow-reports.ts';
 import {assignmentFingerprint} from '../src/temporal/assignment-client.ts';
 import {deliveryState} from '../src/project/delivery-start.ts';
-import {openIntakeQuestion,retireIntake} from '../src/work/intake-workflow.ts';
+import {plannerAsks,askedWhileRunning,recordedHold} from './planning-asks.ts';
+import {retireIntake} from '../src/work/intake-workflow.ts';
 import {watchAcl,watchHookState} from './watch-fixtures.ts';
 import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 import {NOW,at,ticket,event,outcome,goal,context} from './dashboard-facts.ts';
@@ -108,7 +109,7 @@ test('the dashboard shows a wayfinder suggestion while intake is waiting',async 
   assert.equal(facts.route,'wayfinder');
   assert.equal(facts.lastReply,suggestion);
   assert.equal(facts.ready,false);
-  assert.equal(facts.ownerPending,true);
+  assert.deepEqual(facts.planningQuestion?.cause,{kind:'planner-question',replies:['proceed','skip'],route:{name:'wayfinder',reason:'several decisions block the migration.'}});
 });
 
 test('dashboard data includes hosted Developer requests and refreshes their state and session link',async t=>{
@@ -209,9 +210,9 @@ test('a settled plan whose start ended offers a start in the dashboard and in th
   assert.match(goal?.reason??'',/crucible run --intake /);
   assert.deepEqual(ownerCases(goal!).flatMap(card=>card.controls.map(control=>control.label)).sort(),['Discard','Run again']);
   // The watcher raises one planning event for it, with a hold a start answer can name.
-  const {watchObservation,planningWatchHold}=await import('../src/superagent/watch-events.ts');
+  const {watchObservation}=await import('../src/superagent/watch-events.ts');
   const candidate=watchObservation(view).candidates.find(item=>item.holdType==='planning'&&item.event.goal===ended.id);
-  assert.equal(candidate?.hold,planningWatchHold(ended.id,ended.messages.length-1,ended.messages.at(-1)!.content));
+  assert.equal(candidate?.hold,recordedHold(ended.id,ended.messages.length-1,ended.messages.at(-1)!.content));
 });
 
 test('delivery state and cancellation follow the retained start and run records',async t=>{
@@ -986,7 +987,7 @@ test('ticket tiles partition the retained tickets by phase and owner attention',
     {state:'waiting',step:'Final review waiting for provider limit, resumes ~12:00',wait:{on:'limit'},bucket:'running'},
     {state:'waiting',step:'Leaving joint integration',wait:{on:'merge'},bucket:'running'},
     {state:'waiting',step:'Waiting to resume',resumingAfterHold:true,bucket:'running'},
-    {state:'waiting',step:'Waiting for CI',needsOwner:'recheck',bucket:'needs'},
+    {state:'waiting',step:'Waiting for CI',asks:{kind:'recheck',cause:{kind:'check-failed'},reason:'It failed.'},bucket:'needs'},
     {state:'waiting',step:'Developer waiting at a terminal prompt',terminalPrompt:true,bucket:'needs'},
     {state:'waiting',step:'Waiting for subscription access',bucket:'queued'},
     {state:'waiting',step:'Waiting for overlapping tickets',wait:{on:'tickets'},bucket:'queued'},
@@ -1431,12 +1432,13 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
   assert.equal(run(['superagent','claim',hold.event.id],name).status,0);
   assert.equal(run(['superagent','defer',hold.event.id,'--reason','Waits for goal-x','--until-goal','goal-x'],name).status,0);
   // A failed planning turn is no settled plan: deferred, it stays the owner's to see (#1197).
-  const failed={...view,needsYou:view.needsYou.map(goal=>goal.id==='q3'?{...goal,step:'Planning failed',planningReadbackFailed:true as const,actions:['reply','discard'] as typeof goal.actions}:goal)};
+  const failed={...view,needsYou:view.needsYou.map(goal=>goal.id==='q3'?{...goal,step:'Planning failed',actions:['reply','discard'] as typeof goal.actions,
+    planningQuestion:{...goal.planningQuestion!,cause:{kind:'planning-failed' as const}}}:goal)};
   const shown=withSuperagentDashboard(failed,queue.superagents.snapshot()).needsYou.find(goal=>goal.id==='q3')!;
   assert.deepEqual([shown.step,shown.need?.superagentHandling],['Planning failed','Deferred: Waits for goal-x (waits for goal goal-x to land)']);
   // Nor is an open question, such as the one about acceptance (#1199).
-  const withNeed=(facts:Partial<GoalFacts>)=>{const shown=goalView(goal({id:'q3',project:plan.project,...facts}),now);return {...shown,need:needOf(shown)};};
-  for(const facts of [{caseHold:{key:'k',question:'What counts as acceptance?'}},{lastSpeaker:'assistant' as const,ownerPending:true,lastReply:'CSV or JSON?',turns:[{at:new Date(now).toISOString(),end:new Date(now).toISOString()}]}]){
+  const withNeed=(facts:Partial<GoalFacts>)=>{const shown=goalView(goal({id:'q3',project:plan.project,...facts,planningQuestion:{...facts.planningQuestion!,hold:plan.planningQuestion!.hold!}}),now);return {...shown,need:needOf(shown)};};
+  for(const facts of [plannerAsks('What counts as acceptance?',{caseHold:{key:'k',question:'What counts as acceptance?'}}),{...plannerAsks('CSV or JSON?'),turns:[{at:new Date(now).toISOString(),end:new Date(now).toISOString()}]}]){
     const open=withNeed({admitted:false,outcomes:[],tickets:[],...facts});
     const kept=withSuperagentDashboard({...view,needsYou:[open]},queue.superagents.snapshot());
     assert.deepEqual([kept.needsYou.map(item=>item.step),kept.drafts.some(item=>item.id==='q3')],[[open.step],false]);
@@ -1444,9 +1446,9 @@ test('a deferred hold shows its reason, and a settled plan waiting on a goal lea
     assert.notEqual(kept.needsYou[0]!.need!.attention,false);
   }
   // A delivery start that failed keeps its place too, and says that it was put off.
-  const unstarted=withNeed({admitted:false,outcomes:[],tickets:[],ready:true,
-    deliveryStartProblem:{step:'Delivery could not start',reason:'The worker is unreachable.'}});
-  assert.equal(unstarted.deliveryStartNeedsOwner,true);
+  const unstarted=withNeed({admitted:false,outcomes:[],tickets:[],
+    ...plannerAsks('Settled.',{ready:true,deliveryStartFailure:'The worker is unreachable.'})});
+  assert.equal(unstarted.planningQuestion?.cause.kind,'start-failed');
   const put=withSuperagentDashboard({...view,needsYou:[unstarted]},queue.superagents.snapshot()).needsYou[0]!;
   assert.deepEqual([put.step,put.need?.kind],[unstarted.step,'crucible-fault']);
   assert.match(put.need!.superagentHandling!,/^Deferred: /);
@@ -2239,7 +2241,7 @@ test('a whole-goal rejection with no review evidence says no reason was recorded
 
 test('the watcher reads dashboard attention, ticket and terminal states without copying project content',()=>{
   const secret='secret project text';
-  const current=goalView(goal({openPlanningQuestion:secret+'?',outcomes:[
+  const current=goalView(goal({...plannerAsks(secret+'?',{running:true}),outcomes:[
     outcome({key:'held',ticket:ticket('8',secret),events:[event('NeedsOwner',1)],needs:{id:'H1',kind:'recheck',reason:secret}}),
     outcome({key:'asking',ticket:ticket('9',secret),events:[event('Working',1)],approval:{invocation:'worker',thread:'thread',requestId:1,method:'approval',role:'Developer',command:secret}}),
     outcome({key:'done',ticket:ticket('10',secret),receipt:{status:'Delivered'},deliveryMatch:'exact',events:[event('Delivered',1)]}),
@@ -2321,7 +2323,7 @@ test('every dashboard owner card kind has one matching watcher event across repe
   const hold=(kind:'decision'|'recheck'|'replan')=>outcome({ticket:ticket('8'),events:[event('NeedsOwner',1)],
     needs:{id:'H1',kind,reason:'A decision is due.'}});
   const cases={
-    question:{admitted:false,lastSpeaker:'assistant',lastReply:'Which input?'},
+    question:{admitted:false,...plannerAsks('Which input?')},
     're-check':{outcomes:[hold('recheck')]},
     approval:{outcomes:[outcome({ticket:ticket('8'),events:[event('Working',1)],
       approval:{invocation:'worker',thread:'thread',requestId:1,method:'approval',role:'Developer'}})]},
@@ -2333,7 +2335,7 @@ test('every dashboard owner card kind has one matching watcher event across repe
     'crucible-fault':{outcomes:[{...blocked,receipt:{status:'Blocked',failureCode:'CRUCIBLE_GUARD_DENIED'}},running]},
     'external-wait':{workerRecovery:{reason:'Worker recovery stopped.',command:'crucible worker'}},
     'cost-budget':{outcomes:[{...running,key:'main',ticket:ticket('8')}]},
-    'dependent-continuation':{admitted:false,ready:true,continuedDependants:true},
+    'dependent-continuation':{admitted:false,...plannerAsks('',{ready:true,continuedDependantsOf:{} as never,messages:[]})},
   } satisfies Record<NeedKind,Partial<GoalFacts>>;
   for(const [kind,facts] of Object.entries(cases))await t.test(kind,()=>{
     const state=mkdtempSync(join(tmpdir(),'hf-card-event-')),queue=new WatchQueue(state);
@@ -2584,16 +2586,14 @@ test('the watcher permission warning is visible on the dashboard even when no go
 });
 
 test('an explicit owner-pending false settles a conversation outside Needs you',()=>{
-  const reply=goalView(goal({admitted:false,lastSpeaker:'assistant',lastReply:'Nothing is pending in this conversation.',ownerPending:false}),NOW);
+  const reply=goalView(goal({admitted:false,lastReply:'Nothing is pending in this conversation.',settled:true}),NOW);
   const view=dashboardView([reply],context);
   assert.deepEqual(view.needsYou,[]);
   assert.equal(view.history[0]?.step,'Conversation settled');
   assert.deepEqual(view.history[0]?.actions,['discard']);
-  const admission={revision:0,namespace:'p',taskQueue:'q',fingerprint:'f',workflowId:'g',runId:'g1'};
   const questions=[{role:'assistant' as const,content:'Which export format should we use?'}];
-  assert.equal(openIntakeQuestion({temporalAdmission:admission,messages:questions}),questions[0]!.content);
-  assert.equal(openIntakeQuestion({temporalAdmission:admission,
-    messages:[...questions,{role:'assistant',content:'Nothing is pending in this conversation.',ownerPending:false}]}),undefined);
+  assert.equal(askedWhileRunning(questions)?.text,questions[0]!.content);
+  assert.equal(askedWhileRunning([...questions,{role:'assistant',content:'Nothing is pending in this conversation.',ownerPending:false}]),undefined);
 });
 
 test('the dashboard shows the active release and retains the release each goal started on',async t=>{
@@ -2665,7 +2665,7 @@ test('release notes persist across dashboard refreshes for each activation; dism
 
 test('an ambiguous Orchestrator reply stays under Needs you',()=>{
   const view=goalView(goal({admitted:false,status:undefined,tickets:[],outcomes:[],
-    lastSpeaker:'assistant',lastReply:'Please select CSV or JSON',ready:false,turns:[{at:at(61),end:at(60)}]}),NOW);
+    ...plannerAsks('Please select CSV or JSON'),turns:[{at:at(61),end:at(60)}]}),NOW);
   assert.equal(view.needsYou,true);
   assert.ok(view.actions.includes('reply'));
 });
@@ -2692,12 +2692,10 @@ test('legacy replies retain unanswered drafts and explicit replies honor ownerPe
   const lists=(items:{id:string;state:string}[])=>items.map(({id,state})=>[id,state]);
   for(const ownerPending of [undefined,true,false]){
     const views=Object.entries(cases).map(([id,facts])=>{
-      const request=goal({id,lastSpeaker:'assistant',lastReply:'Which format should reporting use?',...facts,
-        ...(ownerPending===undefined?{}:{ownerPending})});
-      const admission={revision:0,namespace:'p',taskQueue:'q',fingerprint:'f',workflowId:id,runId:id};
-      const question=openIntakeQuestion({...(request.admitted?{temporalAdmission:admission}:{}),messages:[{
-        role:'assistant',content:request.lastReply!,...(ownerPending===undefined?{}:{ownerPending})}]});
-      return goalView({...request,openPlanningQuestion:question},NOW);
+      const request=goal({id,lastReply:'Which format should reporting use?',...facts});
+      const messages=[{role:'assistant' as const,content:request.lastReply!,...(ownerPending===undefined?{}:{ownerPending})}];
+      return goalView({...request,...(ownerPending===false?{settled:true as const}:{}),
+        ...plannerAsks(request.lastReply!,{messages,...(request.admitted?{running:true as const}:{}),...(request.noWork?{brief:{outcome:'Nothing to do.',acceptance:[],dependencies:[]}}:{})})},NOW);
     });
     const view=dashboardView(views,context);
     const history=ownerPending===false?[...terminalHistory.slice(0,5),['question','finished'],['draft','finished'],['older draft','finished'],
@@ -2712,7 +2710,7 @@ test('legacy replies retain unanswered drafts and explicit replies honor ownerPe
 
 test('planning questions remain answerable while another ticket is delivering',()=>{
   const question='Which export format should the second stage support?';
-  const current=goalView(goal({lastSpeaker:'assistant',lastReply:question,openPlanningQuestion:question,
+  const current=goalView(goal({...plannerAsks(question,{running:true}),
     outcomes:[outcome({events:[event('Working',1)]})]}),NOW);
   const view=dashboardView([current],context);
   assert.equal(view.running[0]?.id,'g1');
@@ -2720,14 +2718,14 @@ test('planning questions remain answerable while another ticket is delivering',(
   assert.equal(view.needsYou[0]?.question,question);
   assert.equal(view.needsYou[0]?.need?.suggestions.find(item=>item.primary)?.action,'answer');
   assert.ok(current.actions.includes('reply'));
+  const said=(ownerPending?:boolean)=>plannerAsks(question,{running:true,messages:[{role:'assistant',content:question,...(ownerPending===undefined?{}:{ownerPending})}]});
   for (const ownerPending of [undefined,true]) {
-    const older=goalView(goal({openPlanningQuestion:question,turns:[{end:at(120)}],
-      ...(ownerPending===undefined?{}:{ownerPending})}),NOW);
+    const older=goalView(goal({...said(ownerPending),turns:[{end:at(120)}]}),NOW);
     const snapshot=dashboardView([older],context);
     assert.deepEqual(nowBoard(snapshot,projectBlocks(snapshot))[0]?.rows.map(row=>row.goal?.id),[older.id]);
     assert.ok(older.actions.includes('reply'));
   }
-  const settled=goalView(goal({openPlanningQuestion:question,ownerPending:false}),NOW);
+  const settled=goalView(goal(said(false)),NOW);
   assert.deepEqual(dashboardView([settled],context).needsYou,[]);
   assert.ok(!settled.actions.includes('reply'));
 });
@@ -2796,7 +2794,7 @@ test('an answerable repair cap offers re-check before any other action',()=>{
   assert.equal(view.needsYou[0]?.need?.ticket,'#13');
   assert.equal(current.outcomes[1]?.phase,'waits-for-ticket');
   assert.equal(current.active,true);
-  const withQuestion=goalView(goal({openPlanningQuestion:'Which format is next?',outcomes:[stopped,dependent]}),NOW);
+  const withQuestion=goalView(goal({...plannerAsks('Which format is next?',{running:true}),outcomes:[stopped,dependent]}),NOW);
   const combined=dashboardView([withQuestion],context).needsYou[0]!;
   assert.equal(combined.need?.suggestions.find(item=>item.primary)?.action,'recheck');
   assert.equal(combined.question,'Which format is next?');
@@ -2805,7 +2803,7 @@ test('an answerable repair cap offers re-check before any other action',()=>{
     ['re-check','first',undefined],['question',undefined,'Which format is next?']
   ]);
   assert.equal(combined.needs?.[1]?.summary,'The Orchestrator asks: Which format is next?','the ticket\'s reason stays with the ticket');
-  const single=goalView(goal({openPlanningQuestion:'Which format is next?',outcomes:[stopped]}),NOW);
+  const single=goalView(goal({...plannerAsks('Which format is next?',{running:true}),outcomes:[stopped]}),NOW);
   const oneTicket=dashboardView([single],context).needsYou[0]!;
   assert.deepEqual(oneTicket.needs?.map(need=>[need.kind,need.outcome,need.question]),[
     ['re-check','first',undefined],['question','first','Which format is next?']
@@ -3065,8 +3063,8 @@ test('a superseded ticket names its replacement and leaves its acceptance untick
   ]};
   const held=goalView(goal({outcomes:[{...facts,started:false,needs:{kind:'decision',id:'supersession-fixture',reason:ask.question,ask}}]}),NOW);
   assert.equal(held.outcomes[0]?.phase,'needs-owner');
-  assert.equal(held.outcomes[0]?.hold,'supersession-fixture');
-  assert.equal(held.outcomes[0]?.ask?.question,ask.question);
+  assert.equal(held.outcomes[0]?.asks?.id,'supersession-fixture');
+  assert.equal(held.outcomes[0]?.asks?.ask?.question,ask.question);
 });
 
 test('a ticket keeps its inconclusive dispatch reason in the dashboard after delivery',async()=>{
@@ -3199,24 +3197,24 @@ test('the dashboard keeps planning active during corrections and surfaces a stop
 });
 
 test('an unanswered Orchestrator question stays visible as a draft until discarded',()=>{
-  const asked = goal({admitted:false,status:undefined,tickets:[],outcomes:[],lastSpeaker:'assistant',
-    lastReply:'Suggested route: architecture. Reply proceed, skip, or name another route.',ownerPending:true,turns:[{at:at(6),end:at(5)}]});
+  const asked = goal({admitted:false,status:undefined,tickets:[],outcomes:[],
+    ...plannerAsks('Suggested route: architecture. Reply proceed, skip, or name another route.'),turns:[{at:at(6),end:at(5)}]});
   const fresh = goalView(asked,NOW);
   assert.deepEqual([fresh.state,fresh.needsYou,fresh.active,fresh.draft],['question',true,false,undefined]);
   assert.match(fresh.question!,/Suggested route/);
-  assert.deepEqual(fresh.replies,['proceed','skip']);
+  assert.deepEqual(needOf(fresh)?.suggestions.map(item=>item.label),['Proceed','Skip route','Answer','Discard']);
   assert.deepEqual(fresh.actions,['reply','discard']);
   assert.equal(JSON.stringify(fresh).includes('<project.json>'),false,'no command syntax as the action');
   const draft = goalView({...asked,turns:[{at:at(300),end:at(299)}]},NOW);
   assert.deepEqual([draft.needsYou,draft.draft,draft.hidden],[false,true,undefined]);
   assert.equal(goalView({...asked,turns:[{at:at(1500),end:at(1499)}]},NOW).draft,true);
   assert.equal(goalView({...asked,superseded:true},NOW).hidden,true,'a repeated request shows once');
-  assert.equal(goalView({...asked,dismissed:true},NOW).hidden,true,'a discarded draft is gone');
-  const settled = goalView({...asked,ready:true,revision:4,lastReply:'Settled. Nothing starts until you say go.'},NOW);
+  assert.equal(goalView({...asked,planningQuestion:undefined,dismissed:true},NOW).hidden,true,'a discarded draft is gone');
+  const settled = goalView({...asked,revision:4,...plannerAsks('Settled. Nothing starts until you say go.',{ready:true})},NOW);
   assert.deepEqual([settled.step,settled.actions,settled.revision],['Plan settled; waiting for your go',['start','reply','discard'],4]);
-  const grilling = goalView({...asked,lastReply:'**Q1**: CSV? Recommended: yes.\nAnswer Q1, or say "as recommended".'},NOW);
-  assert.deepEqual(grilling.replies,['as recommended']);
-  const closed = goalView({...asked,noWork:true,ownerPending:false},NOW);
+  const grilling = goalView({...asked,...plannerAsks('**Q1**: CSV? Recommended: yes.\nAnswer Q1, or say "as recommended".')},NOW);
+  assert.equal(needOf(grilling)?.suggestions[0]?.label,'Accept all');
+  const closed = goalView({...asked,planningQuestion:undefined,noWork:true,settled:true},NOW);
   assert.deepEqual([closed.state,closed.step],['finished','Closed without work']);
   const view = dashboardView([fresh,draft,closed,goalView({...asked,id:'gone',turns:[{at:at(1500),end:at(1499)}]},NOW)],context);
   assert.deepEqual([view.needsYou.map(item=>item.id),view.drafts.length,view.history.map(item=>item.state)],[['g1'],2,['finished']]);
@@ -3225,7 +3223,7 @@ test('an unanswered Orchestrator question stays visible as a draft until discard
 test('a project with running work counts an unanswered draft in Needs you',()=>{
   const running = goalView(goal({outcomes:[outcome({ticket:ticket('8'),events:[event('Working',4)]})]}),NOW);
   const draft = goalView(goal({id:'draft',admitted:false,status:undefined,tickets:[],outcomes:[],
-    lastSpeaker:'assistant',lastReply:'Which export format should we use?',ownerPending:true,
+    ...plannerAsks('Which export format should we use?'),
     turns:[{at:at(300),end:at(299)}]}),NOW);
   const block = projectBlocks(dashboardView([running,draft],context),NOW)[0]!;
   assert.equal(block.line,'1 goal · 1 ticket in progress · 1 needs you');

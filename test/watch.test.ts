@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {plannerAsks} from './planning-asks.ts';
 import assert from 'node:assert/strict';
 import childProcess,{execFile,type ExecException,type ExecFileOptionsWithStringEncoding,type ExecFileSyncOptionsWithStringEncoding} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -47,7 +48,7 @@ test('hook fixtures use the first private root in temp, LocalAppData, checkout o
 test('legacy finished goals emit goal-ended without a needs-owner event for their last reply',()=>{
   const observation=snapshot(['COMPLETED','CANCELLED','TERMINATED','TIMED_OUT','blocked','final review','delivered'].map(id=>
     goal(id,'p',{status:['blocked','final review','delivered'].includes(id)?'COMPLETED':id,closedAt:now(),turns:[{end:now()}],
-      lastSpeaker:'assistant',lastReply:'Which format?',openPlanningQuestion:'Which format?',
+      ...plannerAsks('Which format?',{running:true}),
       ...(id==='blocked'?{outcomes:[{...goal(id,'p').outcomes[0]!,receipt:{status:'Blocked'}}]}:{}),
       ...(id==='delivered'?{outcomes:[{...goal(id,'p').outcomes[0]!,receipt:{status:'Delivered'}}]}:{}),
       ...(id==='final review'?{aggregatePassed:false}:{})})));

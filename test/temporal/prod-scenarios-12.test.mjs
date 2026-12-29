@@ -34,7 +34,7 @@ async function deliversUnasked(s,goal){
   await s.waitFor('the goal to deliver',async()=>{
     const view=await s.poll();
     const ticket=lastTicket(s,view,goal);
-    assert.equal(ticket?.needsOwner,undefined,JSON.stringify([ticket?.step,ticket?.reason]));
+    assert.equal(ticket?.asks?.kind,undefined,JSON.stringify([ticket?.step,ticket?.reason]));
     return view.history.some(item=>item.id===goal.id&&item.state==='delivered')||undefined;
   },240_000);
   assert.deepEqual(s.queue.superagents.snapshot().events.filter(item=>item.event.kind==='needs-owner'&&item.event.goal===goal.id&&/final review/i.test(item.event.reason??'')),[]);
@@ -93,7 +93,7 @@ test('prod scenario: the whole-goal reviewer reaches a usage limit that resets a
     const goal=await startGoal(s,s.config,twoParts);
     const ticket=await waitsForLimit(s,goal);
     assert.match(ticket.step,/^Final review waiting for the Claude limit, resumes ~\d\d:\d\d$/);
-    assert.equal(ticket.needsOwner,undefined);
+    assert.equal(ticket.asks?.kind,undefined);
     assert.equal(reviewers[0].timeoutMs,40_000);
     await deliversUnasked(s,goal);
     assert.equal(reviewers.length,1,'the same reviewer went on after the limit');

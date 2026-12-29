@@ -8,9 +8,9 @@ import {specificFinding} from './outcome-reason.ts';
 import {outcomeDependentsQuery,staleControlRevision,type OutcomeDependents,type OutcomeControlRequest,type OutcomeControlResult,
   type OutcomeControlState,type PendingOutcomeAcknowledgement} from '../work/temporal-outcome-control.ts';
 import {expiredOwnerResponse,type FinalReviewAnswerResult,type RecheckRequest,type RecheckResult} from '../contracts/owner-hold.ts';
-import {undeliveredOutcomes,type FinalReviewAnswer,type FinalReviewHold,type FinalReviewResult} from '../work/final-review.ts';
+import {undeliveredOutcomes,type FinalReviewAnswer,type FinalReviewResult} from '../work/final-review.ts';
 import type {AggregateOutcomeEvidence,AggregateReviewOutcome,prepareGoalIntegration} from './goal-preparation.ts';
-import type {TicketNeedCheck,TicketSupersessionAnswer,TicketSupersessionHold} from '../contracts/ticket-need.ts';
+import type {TicketNeedCheck,TicketSupersessionAnswer} from '../contracts/ticket-need.ts';
 import {checkGoalTicket,inconclusive,ticketCheckActivities,type TicketCheckResult} from './ticket-need-workflow.ts';
 import {admissionActivityOptions,admissionStopped} from './admission-activity-options.ts';
 import {integrationCollectionMs,integrationMessageMs,integrationPublicationHold,integrationRunMs,integrationSettlementMs,offerTicketIntegration,
@@ -20,6 +20,7 @@ import {acknowledgeGoalPause,invocationProof} from './invocation-workflow.ts';
 import {runFinalGoalReview} from './final-goal-review.ts';
 import {amendInstruction,goalPrerequisites,holdResumeGranted,inheritGoalPause,outcomeHold,setAssignmentPaused} from './invocation-activities.ts';
 import {acceptedEvidence,acceptReviewerPass} from './ticket-decisions.ts';
+import type {OpenQuestion} from '../contracts/owner-question.ts';
 import {type AwaitFinalReviewEvidence,type GoalManifest,type GoalOutcome,type InvocationOutcome,type PauseAcknowledgement,type Review} from './invocation-types.ts';
 
 const goalPreparation=proxyActivities<{
@@ -94,7 +95,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   // The marker is read where a goal reaches affected work (a live run never recorded the older startup marker).
   const interruptiblePendingWork=()=>retiredPatch('interruptible-pending-outcome-work-at-use');
   let pausedByUser=false,controlRevision=0,activeStages=0,unconfirmedVerifierStop=false;
-  let aggregateHold:FinalReviewHold|undefined,holdSequence=0,recheckRequested=false,acceptRequested=false;
+  let aggregateHold:OpenQuestion|undefined,holdSequence=0,recheckRequested=false,acceptRequested=false;
   // The Verifier's recorded evidence of each delivered outcome: what an owner's acceptance of the final reviewer's pass stands on (#61).
   const recordedEvidence=new Map<string,string[]>();
   let admission:{key:string;scope:CancellationScope}|undefined;
@@ -115,7 +116,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   const receipts=new Map<string,GoalOutcomeReceipt>();
   const settlingTickets=new Set<string>();
   const ticketChecks=new Map<string,TicketNeedCheck[]>();
-  const ticketHolds=new Map<string,TicketSupersessionHold>();
+  const ticketHolds=new Map<string,OpenQuestion>();
   const ticketAnswers=new Map<string,TicketSupersessionAnswer>();
   const prerequisitesByOutcome=new Map<string,{kind:'dependency'|'aggregate';keys:string[]}>();
   // Outcomes ready to run that wait for the machine's ticket limit; a query-only view, no command depends on it.
@@ -591,7 +592,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
       const unchecked=async(proposal:TicketCheckResult,detail:string)=>{
         await recordNeed(item.key,inconclusive(proposal.check,detail,proposal.acceptance));
       };
-      const openTicketHold=(hold:TicketSupersessionHold)=>{
+      const openTicketHold=(hold:OpenQuestion)=>{
         ticketHolds.set(item.key,hold);
         readyForSlot.delete(item.key);
         activeStages--;
@@ -650,7 +651,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
           }
           if(preflightChanged())return stopped();
           const question='This ticket is already satisfied. Close it or run it anyway?';
-          const clearHold=openTicketHold({kind:'decision',id:`satisfaction-${uuid4()}`,reason:question,ask:{question,
+          const clearHold=openTicketHold({kind:'decision',cause:{kind:'already-satisfied'},id:`satisfaction-${uuid4()}`,reason:question,ask:{question,
             why:`The independent Verifier confirmed the acceptance and required checks at ${commit.slice(0,12)}.`,suggestions:[
               {id:'close',label:'Close ticket',consequence:'Closes the verified ticket on the tracker.',amendment:'Close the satisfied ticket.'},
               {id:'dispatch',label:'Run anyway',consequence:'Dispatches the original acceptance.',amendment:'Run the original ticket.'},
@@ -696,7 +697,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         if(preflightChanged())return stopped();
         const {check,ownerTimeoutMs}=proposal,replacement=check.replacement!;
         const question=`Close this ticket as superseded by ${replacement.url}?`;
-        const clearHold=openTicketHold({kind:'decision',id:`supersession-${uuid4()}`,reason:question,ask:{question,why:replacement.quote,suggestions:[
+        const clearHold=openTicketHold({kind:'decision',cause:{kind:'superseded'},id:`supersession-${uuid4()}`,reason:question,ask:{question,why:replacement.quote,suggestions:[
           {id:'close',label:'Close as superseded',consequence:'Closes the original ticket and records its replacement.',amendment:question},
           {id:'dispatch',label:'Run original ticket',consequence:'Dispatches the original acceptance.',amendment:'Run the original ticket.'},
         ]}});
@@ -998,7 +999,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
   if((remaining.length>1||lastOneLeft)&&blocked.length===0){
     const awaitEvidence:AwaitFinalReviewEvidence=async (waiting,deadline)=>{
       activeStages--;
-      aggregateHold={id:`H${++holdSequence}`,kind:'recheck',reason:waiting.reason,resumeCondition:waiting.resumeCondition,
+      aggregateHold={id:`H${++holdSequence}`,wholeGoal:true,kind:'recheck',reason:waiting.reason,cause:{kind:'final-review',resumeCondition:waiting.resumeCondition},
         ...(waiting.acceptPass?{ask:acceptReviewerPass}:{})};
       try{
         const remaining=deadline-Date.now();

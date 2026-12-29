@@ -12,7 +12,7 @@ export function withStallNotices(view:DashboardView,open:readonly {event:WatchEv
   for(const {event,outcome} of open){
     if(!event.goal)continue;
     const cards=needs.get(event.goal)??[];
-    cards.push({kind:'external-wait',id:event.id,ticket:event.ticket??undefined,outcome,
+    cards.push({kind:'external-wait',wait:{kind:'stalled'},id:event.id,ticket:event.ticket??undefined,outcome,
       summary:plainReason(event.reason)+(event.detail?` The last failure: ${event.detail}`:''),attention:true,suggestions:[]});
     needs.set(event.goal,cards);
   }

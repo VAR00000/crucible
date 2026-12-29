@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
-import {changedRules,criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {changedRules} from '../src/contracts/changed-rules.ts';
 import {emptyLedger,LEDGER_HEADER,ledgerText,ownerChangedRules,recordRejection,recordRulings,revokeRuling,type FindingsLedger} from '../src/checks/findings-ledger.ts';
 import {roleReminder,FORMAT_REMINDER} from '../src/checks/role-result.ts';
 import {validateIntakeReply} from '../src/work/planning.ts';
@@ -55,6 +56,28 @@ test('one reminder each: the JSON first, then the complete invariants list for a
   assert.equal(roleReminder('{"candidate":"abc1234","pass":true}',input({role:'developer',architecture:{invariants}}),new Set()),undefined);
   assert.equal(roleReminder('{"candidate":"abc1234","pass":true,"invariants":[{"index":1,"status":"held"},{"index":6,"status":"held"}]}',verifier,new Set()),undefined);
   assert.equal(suppliedAssignment('no assignment here'),undefined);
+});
+
+test('a doubt beside `held` is asked about once',()=>{
+  const verifier=input({role:'verifier',architecture:{invariants:[invariants[0],{index:77,id:'MAIL-001',rule:'**Mails go out through the outbox.**'}]}});
+  const verdict=(evidence:string,extra:object={},status='held')=>JSON.stringify({candidate:'abc1234',pass:true,invariants:[{index:1,status:'held',evidence:'src/a.ts:3 keeps the total in cents.'},{index:77,status,evidence}],...extra});
+  const ask=(reply:string)=>roleReminder(reply,verifier,new Set());
+  for(const evidence of ['src/mail.ts:4 sends directly. Judgment call, noted in followUps.','The file is a derived copy.','The owner request explicitly asks for it.','It adds a second writer beside the outbox, which still works.','I am not sure that this counts.','The gate no longer compares the base.','Only the comparison against the current base is removed, as the owner asked.',
+    "The invariant's text does not forbid a second copy.",'The rule does not mention a second writer; src/b.ts:4 adds one.','This is not blocking but arguable.'])
+    assert.match(ask(verdict(evidence))!,/^Your verdict reports these invariants as `held`[^]*\n- MAIL-001: [^]*\nDecide each one\./,evidence);
+  assert.doesNotMatch(ask(verdict('A judgment call.'))!,/\n- 1: /,'only the doubted invariant is named');
+  assert.match(ask(verdict('Unchanged.',{followUps:[{kind:'idea',note:'mail-001 should name the new route.'}]}))!,/- MAIL-001: idea mail-001 should name/);
+  assert.match(ask(verdict('Unchanged.',{findings:[{summary:'Invariant 1 may not hold.',case:'none'}]}))!,/- 1: Invariant 1 may not hold/);
+  for(const plain of [verdict('src/mail.ts:4 queues the mail with queueMail.'),verdict('Unchanged.',{followUps:[{kind:'idea',note:'Invariant 12 has no test.'}]}),verdict('A judgment call.',{},'violated'),verdict('A judgment call.',{waiting:{kind:'external'}}),
+    ...['No caller bypasses the outbox.','It cannot be bypassed.','It isn’t a second copy.','No check is removed or loosened.','The guard is never relaxed.','The check still passes after the dead helper is removed.',
+      'I tried a second path: src/b.ts:7 also goes through the outbox.'].map(evidence=>verdict(evidence)),verdict('There is no second copy of the data.'),verdict('The ticket requires a new mail; src/mail.ts:9 queues it.'),verdict('Unchanged.',{followUps:[{kind:'idea',note:'E-MAIL-001 is another one.'}]})])
+    assert.equal(ask(plain),undefined,plain);
+  assert.match(ask(verdict('Unchanged.',{mvpReview:{findings:[{classification:'FOLLOW-UP',summary:'x'.repeat(900)+' MAIL-001 has a new route'}]}}))!,/- MAIL-001: …x+ MAIL-001 has a new route\n/,'a long text is quoted around the name');
+  assert.match(ask(verdict('A judgment call.'))!,/`changed` instead when `changesDecision`/);
+  const asked=new Set<string>();
+  assert.ok(roleReminder(verdict('A judgment call.'),verifier,asked));
+  assert.equal(roleReminder(verdict('Not sure.'),verifier,asked),undefined,'the second answer stands');
+  assert.equal(roleReminder(verdict('Not sure.'),input({role:'developer',architecture:{invariants}}),new Set()),undefined);
 });
 
 test('intake may mark the recorded invariants an outcome changes; anything else is refused',()=>{

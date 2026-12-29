@@ -307,9 +307,9 @@ test('the glossary defines every dashboard status, goal result, status value, ev
   for(const [item,card] of [
     [{state:'stopped',step:'Cancelled'}],[{state:'delivered',step:'Superseded'}],[{state:'stopped',step:'Report ready'}],
     [{state:'delivered',step:'Delivered (not verified)'}],[{state:'delivered',step:'Delivered (landed by hand)'}],
-    [{state:'waiting',step:'Waiting for provider limit'}],[{state:'waiting',step:'Paused'}],[{state:'question',step:'',draft:true}],
-    [{state:'question',step:'',actions:['start']}],[{state:'running',step:'',needsYou:true}],[{state:'waiting',step:'',needsOwner:true}],
-    [{state:'queued',step:'',inProgressElsewhere:true}],[{state:'blocked',step:'Crucible fault'}],
+    [{state:'waiting',step:'Waiting for provider limit'}],[{state:'waiting',step:'Paused',paused:true}],[{state:'question',step:'',draft:true}],
+    [{state:'question',step:'',actions:['start']}],[{state:'running',step:'',needsYou:true}],[{state:'waiting',step:'',asks:{}}],
+    [{state:'queued',step:'',inProgressElsewhere:true}],[{state:'blocked',step:'Crucible fault',fault:true}],
     [{state:'running',step:'Reviewing ruling'}],[{state:'running',step:'Orchestrator triage'}],
     [{state:'waiting',step:''},{attention:true,answered:true,content:{kind:'question'}}],
     [{state:'waiting',step:''},{attention:true,content:{kind:'question'}}],

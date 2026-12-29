@@ -1,4 +1,5 @@
 import {deliveryState} from '../project/delivery-start.ts';
+import { currentRuleNumbers, numberedRules, scopeGoalReviewArchitecture } from '../checks/architecture.ts';
 import { assertCaseDispatch } from '../checks/case-dispatch.ts';
 import {ticketAdmission} from '../runtime/machine-probe.ts';
 import type {MachineSample} from '../runtime/parallelism.ts';
@@ -12,6 +13,7 @@ import { assignmentWait, evidenceStrings, type GoalOutcomeReceipt } from '../wor
 import { backendAgentCommand } from '../agents/backend-command.ts';
 import { optionalProjectContract, readContractCoverage } from '../checks/contract-coverage.ts';
 import { contractFile, parseProjectContract } from '../project/project-contract.ts';
+import {violatedReports} from '../checks/invariant-verdict.ts';
 import { conformanceFindings, conformanceGuidance, fileConformanceTickets, securitySection, securitySectionFindings, type ConformanceFinding, type FiledConformance } from '../checks/review-obligations.ts';
 import { amendedValueRule, withoutCaseBlocks } from '../checks/closed-cases.ts';
 import { finalReviewTimeout, type BoundedFinalReviewRead } from '../work/final-review.ts';
@@ -1023,9 +1025,13 @@ export async function prepareAggregateGoalReview(
   const goalReview: GoalReview = { intake: intake.id, fingerprint, original, outcomes: reviewedOutcomes,
     ...parentEvidence,...supersessionEvidence,...cancellationEvidence,...contractEvidence };
   const instructions = intake.instructions!;
+  // What the owner let a ticket change is no violation here either, also when only a decision record names it.
+  const approvedRules=[...new Set((intake.plan??[]).filter(item=>bindings.some(outcome=>outcome.key===item.key)).flatMap(item=>item.changesDecision??[]).concat(intake.plan?[]:intake.brief?.changesDecision??[]))];
+  const changesDecision=approvedRules.length&&intake.brief?.numberedRules
+    ?currentRuleNumbers(approvedRules,intake.brief.numberedRules,numberedRules(workspace.path),approvedRules).numbers:approvedRules;
   const job: Job = { id: identity, project: project.id, ...original, dependencies: [], phase: 'Verifying', revision: 0,
     generation: 1, candidate, workspace: {...workspace, base: target}, instructions, goalReview, sources: intakeSources, context: intake.notes,
-    ownerRequest: goal.ownerRequest };
+    ownerRequest: goal.ownerRequest, ...(changesDecision.length?{changesDecision}:{}) };
   const commandForRole = backendAgentCommand(goal.backend?.configuration, goal.backend?.commands ?? {}, goal.backend?.admitted, goal.backend?.frozenPermissions);
   const command = commandForRole('verifier', job, reviewProject);
   const repairGuidance = unpublished
@@ -1052,7 +1058,10 @@ export async function prepareAggregateGoalReview(
     : '';
   const captured = new Set(reviewSources.filter(source => source.status==='read'));
   const sources = captured.size ? [...intakeSources??[], ...captured] : intakeSources;
-  const invocation: Invocation = { ...command, stdin: (command.stdin ?? '') + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + noteGuidance + amendmentGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
+  // An outcome without a recorded range, such as one that was already satisfied, rests on code this goal did not change: every invariant stays.
+  const changesKnown=bindings.every(outcome=>outcome.status==='Verified'||outcome.deliveredCommits?.length);
+  const reviewInput=changesKnown?scopeGoalReviewArchitecture(command.stdin??'',workspace.path,candidate,[...ranges.values()]):command.stdin??'';
+  const invocation: Invocation = { ...command, stdin: reviewInput + repairGuidance + ticketGuidance + supersessionGuidance + cancellationGuidance + noteGuidance + amendmentGuidance + contractGuidance + conformanceGuidance + securityGuidance, id: invocationId ?? identity + '-verifier', directory: join(directory, 'verifier'), cwd: workspace.path,
     timeoutMs: finalReviewTimeout(invocationTimeouts(reviewProject).verifier), instructions, codebaseMemory: reviewProject.codebaseMemory,
     ...(sources?.length ? { temporalIssueSources: sources } : {}),
     ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
@@ -1122,6 +1131,10 @@ export async function readAggregateGoalReview(manifest: GoalManifest, prepared: 
     const security = result.pass ? securitySectionFindings(obligations?.security, result) : [];
     const missing = result.pass ? [...(evidenceStrings(result.evidence) ? [] : ['evidence']), ...(goalEvidence.length ? [] : ['goalEvidence']),
       ...(conformance ? [] : ['conformance'])] : [];
+    const violated = result.pass ? violatedReports(result.invariants) : [];
+    if (violated.length) {
+      return fix('The final review passed but reports an invariant as violated ('+violated.join('; ')+'). Reject with a finding for it, or correct the report.', ['pass', 'findings', 'invariants']);
+    }
     if (result.pass && result.findings.length === 0 && !security.length && conformance && !hasEvidence && sourceEvidence?.length &&
         !contractReport?.findings?.length) {
       return { ...location, pass:true, repairable:false, status:'passed', findings:[], evidence:sourceEvidence,

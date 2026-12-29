@@ -2,14 +2,14 @@
 // query, so the portal, the watcher and the stall checks read the same words instead of rebuilding them from events.
 // Plain functions only: the workflow bundle imports this module.
 import {MERGE_CONFLICT_STAGE,SENT_BACK_STAGE} from './loop-controller.ts';
+import {againAnswer,type OwnerQuestion} from '../contracts/owner-question.ts';
 import type {TemporalLifecycleEvent} from './temporal-workflow-reports.ts';
 
 export type StepEvent = Pick<TemporalLifecycleEvent,'stage'|'directory'|'at'|'detail'|'check'>;
 
 /** Who the ticket waits on: a model turn (agent), Crucible's own step, the owner, another ticket or the repository. */
 export type WaitingOn = 'agent'|'crucible'|'owner'|'goal'|null;
-export interface TicketStatus {state:'running'|'waiting';step:string;since?:string;waitingOn:WaitingOn;
-  hold?:{id?:string;kind:string;reason:string}}
+export interface TicketStatus {state:'running'|'waiting';step:string;since?:string;waitingOn:WaitingOn}
 
 const agentStages = new Set(['Working','Submitted','Verifying','Triage','Reviewing ruling','Rejected','GateRejected','Unavailable',
   MERGE_CONFLICT_STAGE,SENT_BACK_STAGE]);
@@ -24,12 +24,11 @@ export const BUDGET_WAIT_STAGE = 'Waiting for the budget';
 export const SLOT_WAIT_STEP = 'Waiting for a free place on this machine';
 
 /** The status of a running ticket: its owner hold first, then a pause, then the final review, then the step its last lifecycle event names. */
-export function ticketStatus(input:{events:readonly StepEvent[];needs?:{id?:string;kind:string;reason:string;goOn?:true};paused:boolean;pausing?:boolean;
+export function ticketStatus(input:{events:readonly StepEvent[];needs?:OwnerQuestion;paused:boolean;pausing?:boolean;
   finalReview?:boolean;target:string}):TicketStatus {
   const {events,needs}=input;
-  if (needs) return {state:'waiting',step:needs.kind==='recheck'&&!needs.goOn?'Waiting for your Re-check':'Waiting for your decision',
-    since:events.findLast(event=>event.stage==='NeedsOwner')?.at,waitingOn:'owner',
-    hold:{...(needs.id?{id:needs.id}:{}),kind:needs.kind,reason:needs.reason}};
+  if (needs) return {state:'waiting',step:againAnswer(needs)?.way==='recheck'?'Waiting for your Re-check':'Waiting for your decision',
+    since:events.findLast(event=>event.stage==='NeedsOwner')?.at,waitingOn:'owner'};
   if (input.pausing) return {state:'waiting',step:'Pausing',waitingOn:'crucible'};
   if (input.paused) return {state:'waiting',step:'Paused',waitingOn:'owner'};
   if (input.finalReview) return {state:'running',step:FINAL_REVIEW_STEP,waitingOn:'agent'};

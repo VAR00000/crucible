@@ -320,6 +320,41 @@ test('the owner hears of a new identity and of another launcher, not of refreshe
     ['crucible superagent install known --launcher auto','crucible superagent install new']);
 });
 
+test('whether a ticket that is already done still runs is answered by the owner, with or without --as, and by no other superagent (#1357)',t=>{
+  const {state,queue}=fixture(t,requireHookFixtureRoot());
+  const project={id:'sample',repo:state,target:'main',checks:[]},store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject(project);
+  const goal=store.createIntake(project.id,'Round prices.',{project}).id;
+  store.close();
+  for(const name of ['delegate','other'])install(queue,name);
+  queue.superagents.setPermissionsAndOwnerProjects('delegate',[],[],['sample']);
+  const double=`export const requestTemporalAnswer=async(_store,goal,_address,outcome,answer)=>{console.log(JSON.stringify([outcome,answer]));};
+    export const requestTemporalSuperagentDecision=async()=>{throw Error('sent as an ordinary answer');};`;
+  const script=`import {registerHooks} from 'node:module';
+    registerHooks({resolve(specifier,context,next){return specifier.endsWith('/temporal-assignment-status.ts')&&context.parentURL?.endsWith('/superagent-cli.ts')
+      ?{url:${JSON.stringify('data:text/javascript,'+encodeURIComponent(double))},shortCircuit:true}:next(specifier,context);}});
+    const {respondToSuperagentEvent}=await import(${JSON.stringify(new URL('../src/superagent/superagent-cli.ts',import.meta.url).href)});
+    const {WatchQueue}=await import(${JSON.stringify(new URL('../src/superagent/watch-queue.ts',import.meta.url).href)});
+    const [state,event,name,answer]=process.argv.slice(1),queue=new WatchQueue(state);
+    const context=name?{actor:{name,run:crypto.randomUUID()},scope:{},token:crypto.randomUUID()}:undefined;
+    if(name)queue.superagents.claim(event,context.actor);
+    try{await respondToSuperagentEvent(queue,state,event,context,{action:'answer',answer,decision:'Close ticket.',reason:'The owner said: close it.'});}
+    catch(error){console.log(error.message);}finally{queue.close();}`;
+  const answered=(name:string,answer='close')=>{
+    const hold='satisfaction-'+randomUUID(),at=Date.now();
+    queue.observe({time:new Date(at).toISOString(),complete:true,active:[goal],uncertain:[],candidates:[{key:hold,stable:true,hold,outcome:'price',holdType:'ticket',
+      event:{kind:'needs-owner',project:'sample',goal,ticket:'#7',reason:'A ticket needs an owner decision.'}}]});
+    const event=queue.superagents.snapshot(at).events.find(item=>item.status!=='handled'&&item.event.goal===goal)!.event.id;
+    const run=spawnSync(process.execPath,['--no-warnings','--input-type=module','-e',script,state,event,name,answer],{encoding:'utf8',windowsHide:true});
+    assert.equal(run.status,0,run.stderr);
+    return run.stdout.replace(hold,'H').trim();
+  };
+  assert.equal(answered(''),'["price",{"hold":"H","answer":"close"}]','the owner, who names nobody');
+  assert.equal(answered('','anything'),'Answer this ticket with {"answer":"close"} or {"answer":"dispatch"}.');
+  assert.equal(answered('delegate'),'["price",{"hold":"H","answer":"close"}]');
+  assert.match(answered('other'),/ordinary answer/,'the workflow side refuses it');
+});
+
 test('superagent CLI protects and revokes identity, denies missing grants, and never prints credentials',async t=>{
   const {state,queue}=fixture(t,requireHookFixtureRoot()),cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
   const home=watchState(t);

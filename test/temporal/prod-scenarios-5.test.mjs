@@ -417,9 +417,9 @@ test('prod scenario #906: a reviewer that twice refuses the same verdict leaves 
     await s.owner(['delegate',goal.id,String(s.store.intake(goal.id).revision)]);
     const first=await s.waitFor('the final review hold',async()=>{
       const view=await s.poll();
-      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck');
+      return s.goalOf(view,goal.id)?.outcomes.find(item=>item.asks?.kind==='recheck');
     },300_000);
-    assert.equal(first.recheckWithheld,undefined,'the first hold offers Re-check');
+    assert.equal(first.asks.recheckWithheld,undefined,'the first hold offers Re-check');
     const event=await s.waitFor('the hold reaches the superagent',()=>s.planningEvent(goal.id)??holdEvents(goal.id)[0]?.event.id);
     await s.superagent(['superagent','claim',event]);
     const offered=JSON.parse((await s.superagent(['superagent','brief',event,'--json'])).stdout);
@@ -432,11 +432,11 @@ test('prod scenario #906: a reviewer that twice refuses the same verdict leaves 
     },240_000);
     const held=await s.waitFor('the repeated hold on the dashboard',async()=>{
       const view=await s.poll();
-      const outcome=s.goalOf(view,goal.id)?.outcomes.find(item=>item.needsOwner==='recheck'&&item.hold!==first.hold);
+      const outcome=s.goalOf(view,goal.id)?.outcomes.find(item=>item.asks?.kind==='recheck'&&item.asks?.id!==first.asks.id);
       return outcome&&{outcome,goal:s.goalOf(view,goal.id)};
     },120_000);
-    assert.equal(held.outcome.recheckWithheld,true,JSON.stringify([first.hold,held.outcome.hold,held.outcome.reason,held.outcome.finalReviewResumeCondition]));
-    assert.match(held.outcome.finalReviewResumeCondition,/Re-check is not offered because it would fail the same way/);
+    assert.equal(held.outcome.asks.recheckWithheld,true,JSON.stringify([first.asks.id,held.outcome.asks.id,held.outcome.reason,held.outcome.asks.cause.resumeCondition]));
+    assert.match(held.outcome.asks.cause.resumeCondition,/Re-check is not offered because it would fail the same way/);
     assert.ok(!held.goal.actions.includes('recheck'),JSON.stringify(held.goal.actions));
     await s.superagent(['superagent','claim',second]);
     const withheld=JSON.parse((await s.superagent(['superagent','brief',second,'--json'])).stdout);
@@ -454,6 +454,6 @@ test('prod scenario #906: a reviewer that twice refuses the same verdict leaves 
     const owner=await s.run.async(['recheck','--intake',goal.id,held.outcome.key,'--reason','Again.']);
     assert.notEqual(owner.status,0,owner.stdout);
     assert.match(owner.stdout+owner.stderr,/Re-check is not offered/);
-    assert.ok(s.goalOf(await s.poll(),goal.id)?.outcomes.find(item=>item.recheckWithheld),'the hold is still open');
+    assert.ok(s.goalOf(await s.poll(),goal.id)?.outcomes.find(item=>item.asks?.recheckWithheld),'the hold is still open');
   });
 });

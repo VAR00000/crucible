@@ -6,8 +6,7 @@ import {isKeptRequest,notDiscarded,unansweredPlannerChat,type FactoryStore,type 
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
 import {retainedTicketReports} from './ticket-verdict.ts';
 import {deliveryCancelledBeforeStart,deliveryState} from '../project/delivery-start.ts';
-import {openIntakeQuestion} from '../state/intake-question.ts';
-export {openIntakeQuestion} from '../state/intake-question.ts';
+import {planningQuestion,runningQuestion,type OwnerRound} from '../state/planning-question.ts';
 
 export {intakeSteeringInstruction,routeSuggestion,startNeedsWord,type RouteSuggestion} from '../project/intake-route.ts';
 
@@ -21,8 +20,9 @@ export function intakeProject(store:{project(id:string):Project},intake:Pick<Int
  * still marking the owner pending, live run 3). Nothing is left to start, so the answer only closes that question; it must
  * not open another planning turn for a goal that is running.
  */
-export function goAfterStart(intake:Pick<Intake,'temporalAdmission'|'messages'|'dashboardDismissedAt'|'ready'|'start'>,message:string|undefined):boolean{
-  return !!openIntakeQuestion(intake)&&!!intake.ready&&!!intake.start&&/^\s*start( it| delivery)?[\s.!]*$/i.test(message??'');
+export function goAfterStart(intake:Intake,message:string|undefined):boolean{
+  const cause=runningQuestion(intake)?.cause;
+  return cause?.kind==='planner-question'&&!!cause.started&&/^\s*start( it| delivery)?[\s.!]*$/i.test(message??'');
 }
 
 /** The messages with the last question marked answered. */
@@ -30,57 +30,12 @@ export function answeredQuestion(messages:Intake['messages']):Intake['messages']
   return messages.map((message,index)=>index===messages.length-1&&message.role==='assistant'?{...message,ownerPending:false}:message);
 }
 
-/** Skill routes whose rounds put decisions to the owner (public #77): the grilling family, the questionnaire's send and wayfinder's blockers. */
-export const ownerRoutes=['grill-with-docs','grilling','to-questionnaire','wayfinder'];
-
-/** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
-export interface OwnerRound{route:string;audience:'owner';questions:number[]}
 export type OwnerDecision={question:number;decision:string};
-
-// `Route: grilling.`, `**Route:** to-questionnaire.`, ``Route: `wayfinder`.``, `## Route: _grilling_`: the round's own announcement.
-const announcedRoute=/^[\s>#*_-]*route[*_]*\s*:[\s*_`]*([a-z][a-z0-9-]*)/im;
-// The grilling skill's round format: `❓ **Q1**`, `❓ **Q3 - Title**`.
-const grillingQuestion=/^[\s>]*❓\s*\*\*Q(\d+)\b/gm;
-const questionMarker=/^[\s>]*(?:❓\s*)?\*\*Q(\d+)\b/gm;
-// `1. Which format?`, `**1.** Which format?`: a numbered line that asks something.
-const numberedQuestion=/^[\s>]*(?:\*\*)?(\d+)[.)](?:\*\*)?\s[^\n]*\?/gm;
 
 /** Whether a request still waits for a reply, a start or its own turn. One the owner cancelled, closed or settled without work does not. */
 export function waitsUnstarted(intake:Intake){
-  const last=intake.messages.at(-1);
   return !intake.dashboardDismissedAt&&!intake.job&&!intake.jobs?.length&&intake.deliveryStartFailure!==deliveryCancelledBeforeStart&&
-    (intake.pending||intake.ready||!!intake.start||!!intake.caseHold||!!intake.lastError||last?.role==='assistant'&&last.ownerPending!==false);
-}
-
-type AskedIntake=Pick<Intake,'messages'>&Partial<Pick<Intake,'ready'|'lastError'|'pending'>>;
-
-/** The last planning turn failed and left no question that is asked again by itself: a decision on its event plans the request again (#1197). */
-export const planningFailed=(intake:Pick<Intake,'caseHold'|'ready'|'lastError'|'planningReadbackFailureRevision'|'revision'>):boolean=>
-  !intake.caseHold&&!intake.ready&&!!intake.lastError&&intake.planningReadbackFailureRevision===intake.revision;
-
-/** Where the message is that may still ask something: the last one, or the question before answers whose planning turn failed (#1196). */
-export function askedMessageIndex(intake:AskedIntake):number{
-  return !intake.ready&&intake.lastError&&!intake.pending?intake.messages.findLastIndex(message=>message.role==='assistant'):intake.messages.length-1;
-}
-
-/**
- * The owner round the open planning question asks, or undefined. Only the last Orchestrator message decides it: it announces one of the
- * owner routes (`Route: <route>.`), or it asks in the grilling skill's own format (❓ **Q1**). The request, a route suggestion and its reply,
- * and the routes of earlier rounds never make a round the owner's, so a later round on another route, or with neither marker, is not one.
- */
-export function ownerRound(intake:AskedIntake&Pick<Intake,'ready'>&Partial<Pick<Intake,'temporalAdmission'>>):OwnerRound|undefined{
-  const last=intake.messages[askedMessageIndex(intake)];
-  // A settled plan asks for its go, not a round; a running goal's open question can still be one, by the same rule.
-  if(intake.ready&&!intake.temporalAdmission?.runId||last?.role!=='assistant'||last.ownerPending===false)return;
-  const announced=announcedRoute.exec(last.content)?.[1]?.toLowerCase();
-  const grilling=[...last.content.matchAll(grillingQuestion)].length>0;
-  const route=announced??(grilling?'grilling':undefined);
-  if(!route||!ownerRoutes.includes(route))return;
-  // Q markers number the round; otherwise count the numbered lines that ask, not facts or options.
-  const marked=[...last.content.matchAll(questionMarker)].map(match=>Number(match[1]));
-  const numbers=marked.length?marked:[...last.content.matchAll(numberedQuestion)].map(match=>Number(match[1]));
-  const questions=[...new Set(numbers.filter(number=>number>0))].sort((a,b)=>a-b);
-  return {route,audience:'owner',questions:questions.length?questions:[1]};
+    (intake.pending||intake.ready||!!intake.start||!!planningQuestion(intake));
 }
 
 /** "questions 1-7", "questions 1, 3", "question 1". */

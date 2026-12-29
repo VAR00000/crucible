@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.6.0
+
+### What changed
+
+- **In short:** Everything Crucible asks you is now one record that the dashboard, your superagent, the commands and the tracker comment all read, so they offer the same answers. The Verifier checks each invariant where a change touches it, and rejects a second way beside the one an invariant describes.
+
+**Questions**
+
+- A question of a ticket or a request offers the same answers wherever you read it. Questions that an earlier version asked stay open and can be answered after the update.
+- What a request asks while it is planned (a question, a failed turn, a settled plan, a start that came to nothing) is such a record too, and so are a used budget, an agent's request, stopped work, a pause and a wait for something outside Crucible. The brief of a superagent names the reason in `waitsFor`, so it no longer has to guess it from a sentence.
+- An offered answer that narrows or splits a ticket, or revokes a decision, is now offered and taken exactly where it is allowed. It was shown to a superagent that may not give it, and refused even under owner authority.
+- `crucible superagent answer` without `--as` takes the owner's own answer on a ticket that is already done or replaced. It was refused before, and a superagent without owner authority was offered it although it may not give it.
+- After a delivery start that failed without a recorded reason, the superagent is no longer offered an answer that Crucible then refuses.
+
+**Invariants**
+
+- The Verifier rejects a change that adds a second way beside the one an invariant describes, such as a second copy of the data, also when the invariant's text doesn't forbid it in so many words. When the request itself asks for that, the Developer reports the conflict instead of building it.
+- The Verifier sees which changed files each invariant is about, so it checks an invariant where it matters. The final review of a goal gets only the invariants that concern what the goal changed.
+- The final review of a goal can no longer pass while it reports an invariant as violated.
+- When the Verifier calls an invariant kept but notes a doubt about it, Crucible asks it once more to decide. Before, such a doubt ended as a note.
+- Agents no longer read an invariant a second time in a long `ARCHITECTURE.md`: they get the invariants themselves and the lines of the other sections.
+- An invariant whose text changed while a ticket runs is given to the Developer again at the hand-over. Before, one with the same number counted as already given.
+- `crucible architecture copies` finds invariants whose text is repeated in `AGENTS.md`, `REVIEW.md` or a second invariant, so that each one stands in one place.
+- The guide on invariants and the superagent now also ask what an invariant forbids, not only how things work.
+
+**Dashboard**
+
+- The list under a question says what it is: **Suggested answers, or just say what you want**.
+- The dashboard no longer says that a proof is missing for some decisions that wait for something else.
+- Beside **Since you last looked**, the threads meet the dot of every event. With three events they passed the middle one, and with five or more the second one, which looked disconnected.
+
+### What to do after updating
+
+- Reload an open dashboard.
+
 ## 1.5.8
 
 ### What changed
