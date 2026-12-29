@@ -31,17 +31,22 @@ export function parseSuiteShard(value:string):SuiteShard{
 
 const runsAlone=(file:string)=>SERIAL_FILES.has(file)||file===pythonFile;
 
+/** Files that slow down everything beside them: a real browser, or a long row of Windows programs. A run starts one at a time (#1329). */
+export const runsApart=(file:string)=>highSubprocessLoad(file)||file==='test/watch.test.ts'||
+ file.startsWith('test/dashboard-browser');
+
 /** Estimated seconds a shard takes: its serial files one by one, after four slots shared by the others, of which Temporal files get three. */
 export function shardSeconds(files:string[],seconds:(file:string)=>number):number{
- let alone=0,slots=0,longest=0;
+ let alone=0,slots=0,longest=0,apart=0;
  for(const file of files){
   const time=seconds(file);
   if(runsAlone(file)){alone+=time;continue;}
   // The heavy Temporal files also run one at a time.
   slots+=time*(highSubprocessLoad(file)?4:file.startsWith('test/temporal/')?4/3:1);
   longest=Math.max(longest,time);
+  if(runsApart(file))apart+=time;
  }
- return alone+Math.max(slots/4,longest);
+ return alone+Math.max(slots/4,longest,apart);
 }
 
 export function shardFiles(files:string[],{index,count}:SuiteShard,previous:Record<string,number>):string[]{
@@ -225,7 +230,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
    missing?'skipped: python is not on PATH':output,python.status,retry);
  };
  const queues=[{files:pools.unit,max:pools.unitJobs,active:0},{files:pools.temporal,max:pools.temporalJobs,active:0}];
- // Keep the files that launch the most native processes apart within the Temporal pool.
+ // Keep the browser files and those that launch the most native processes apart, over both pools.
  let heavyFileActive=false;
  try{
   // SDK-only files remain runnable without the CLI. A file that needs it still surfaces its fixture launch error.
@@ -247,13 +252,13 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
   await Promise.all(Array.from({length:pools.totalJobs},async()=>{
    while(!interrupted){
     const next=queues.filter(queue=>queue.files.length&&queue.active<queue.max)
-     .map(queue=>({queue,index:heavyFileActive?queue.files.findIndex(file=>!highSubprocessLoad(file)):0}))
+     .map(queue=>({queue,index:heavyFileActive?queue.files.findIndex(file=>!runsApart(file)):0}))
      .filter(({index})=>index>=0)
      .sort((a,b)=>estimate(b.queue.files[b.index]!)-estimate(a.queue.files[a.index]!))[0];
     if(!next)return;
     const {queue,index}=next;
     const file=queue.files.splice(index,1)[0]!;
-    const heavy=highSubprocessLoad(file);
+    const heavy=runsApart(file);
     queue.active++;
     if(heavy)heavyFileActive=true;
     try{await runFile(file);}finally{queue.active--;if(heavy)heavyFileActive=false;}
@@ -311,7 +316,7 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  */
 export function failureDiagnostics(file:string,output:string,perTest=40,perFile=200):string{
  const lines=output.split(/\r?\n/),shown:string[]=[];
- const audit=lines.findIndex(line=>line.includes('ERR_FIXTURE_CONSISTENCY'));
+ const audit=lines.findIndex(line=>/\bERR_FIXTURE_(?:CONSISTENCY|AUDIT_UNFINISHED)\b/.test(line));
  if(audit>=0){
   const end=lines.findIndex((line,n)=>n>audit&&/^\s*(?:not )?ok \d+ |^# Subtest/.test(line));
   shown.push(...lines.slice(audit,Math.min(end<0?lines.length:end,audit+perTest)));

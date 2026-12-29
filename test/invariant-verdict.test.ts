@@ -139,13 +139,24 @@ test('an approved rule change follows its rule when the numbers shift, and never
   assert.deepEqual(currentRuleNumbers([7],[{index:1,name:'a'}],[{index:1,name:'a'}]),{numbers:[7],gone:[]},'a named rule has its own number');
 });
 
-test('an amendment changes the recorded rules it names at the start of a line, and no others (#1119)',()=>{
+test('an amendment changes the recorded rules it names at the start of a line or a sentence, and no others (#1119)',()=>{
   for(const [text,named] of [
     ['Change the recorded invariant MATH-001: range(n) returns a list.',['MATH-001']],
     // The older wording of the same phrase still gives the approval.
     ['Change the recorded rule MATH-001: range(n) returns a list.',['MATH-001']],
     ['Keep the tests.\n- Owner: Change the recorded invariants math-001, `6` and 13: see below.',['MATH-001','6','13']],
     ['\uFEFFChange the recorded rule 13 to allow floats.',['13']],
+    // The owner's answer, passed on in one line, and the ruling Crucible proposed for it (#1352): both were asked for again without an end.
+    ['Keep toRoman in src/math.mjs and return the numeral as text. Change the recorded invariant MATH-001: it may return a string.',['MATH-001']],
+    ['Use the proposed ruling. Change the recorded invariant 6: floats are allowed.',['6']],
+    ['Keep the invariant, unless the owner answers with a line that starts "Change the recorded invariant MATH-001:".',[]],
+    ['Round half up at 10.  Change the recorded invariant 6: floats are allowed.',['6']],
+    ['OK. Change the recorded invariant 6: floats are allowed.',['6']],
+    ['No, keep it. "Change the recorded invariant 6: floats" is not what I want.',[]],
+    ['“Round up.” holds. “Round down. Change the recorded invariant 6: floats.” no longer holds.',[]],
+    ['Options: 1. Change the recorded invariant 6. 2. Keep it.',[]],
+    ['1. Change the recorded invariant 6\nb. Change the recorded invariant 7',[]],
+    ['Should I ask? The options are: Change the recorded invariant 6, or keep it.',[]],
     ['Do not change the recorded invariant 6.',[]],
     ['Do not change the recorded rule 6.',[]],
     ['Ask me first if you need to\nchange the recorded invariant 6.',[]],

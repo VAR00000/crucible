@@ -2254,6 +2254,15 @@ function describeNeed(goal:GoalView,selected?:OutcomeView):Need|undefined {
       }),owed.goOn&&{...recheckHold('For a cause outside the ticket, such as a file, a program or a setting on the computer. Choose this once it is put right. The same work then goes on, and what the ticket asks for stays as written.'),
         label:'Neither has to change: I put right what is outside the ticket, then go on'},decide(),askOwed(' contradicts itself')])};
   }
+  if (owed?.conflicts?.length===1&&owed.needsOwner==='decision') {
+    // One passage alone stands against what Crucible itself does with a prototype. No answer changes that, so only the passage can give way.
+    const line=`“${plain(owed.conflicts[0]!)}”`;
+    return {kind:'owner-decision',...about,
+      summary:`${it} asks for something that Crucible never does with a throwaway prototype, whose code stays out of the project: ${line}. ${ended(plain(owed.reason))}`+
+        (owed.lastAnswer?` The last answer, “${clip(plain(owed.lastAnswer).replace(/^Owner: /,''),200)}”, left it in place.`:''),
+      suggestions:ordered([{label:'Leave that out',action:'compose' as const,primary:true,why:'The prototype is still built and tried, and you get what it showed. To keep the code in the project, ask for it in a new request that is no prototype.',
+        text:`Decide for ${named(owed)}: ${line} no longer holds as written. The prototype's code stays outside the repository; the rest of the ticket stays.`},decide(),askOwed(' asks for something that a prototype never does')])};
+  }
   if (owed?.goOn) {
     // Go on says what has to be true, whole: it is what the owner has to do. A finding would only repeat it.
     const condition=/^Not there yet\. Before you say Go on, this has to be true: ([\s\S]+)$/.exec(owed.holdFindings?.[0]??'')?.[1];

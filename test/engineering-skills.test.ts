@@ -192,10 +192,15 @@ test('Developer Waiting and Verifier rejection examples parse through the Tempor
   const ruled=await git.command(repo,'rev-parse','HEAD'),half={outcome:'Add exactHalf(cents)',acceptance:['exactHalf(101) returns 50.5.']};
   const broken=(id:string,conflicts:string[],brief:typeof half|undefined,task:object={})=>readAssignments({...invocation(id,JSON.stringify({waiting:{...JSON.parse(waitExample).waiting,conflicts}})),
     stdin:ROLE_ASSIGNMENT+JSON.stringify({...half,...task})+ROLE_EVIDENCE},ruled,'change',[],brief as typeof half) as Promise<{waiting?:{conflicts:string[];conflictRules?:Record<string,string>};finding?:string}>;
-  for(const [at,rule] of ['Every price is a whole number of cents.','PRICE-001: Every price is a whole number of cents.','**PRICE-001** Every price is a whole number','PRICE-001'].entries())for(const brief of [half,undefined]){
+  for(const [at,rule] of ['Every price is a whole number of cents.','PRICE-001: Every price is a whole number of cents.','**PRICE-001** Every price is a whole number','PRICE-001',
+    'PRICE-001: a whole number of cents.','Every price is a whole number of cents. (PRICE-001, docs/invariants/price.md)','"a whole number of cents" (PRICE-001)','PRICE-001 (docs/invariants/price.md:4): a whole number of cents','(PRICE-001) `a whole number of cents`.',
+    'a whole number of cents (docs/invariants/price.md)','"a whole number of cents" — PRICE-001','a whole number of cents (invariant PRICE-001)','a whole number of cents (PRICE-001, line 4)',
+    'a whole number of cents (PRICE-001 in docs\\invariants\\price.md)','a whole number of cents (docs/invariants/PRICE-001.md)','Invariant PRICE-001: a whole number of cents'].entries())for(const brief of [half,undefined]){
     const conflicts=[half.acceptance[0]!,rule],read=await broken(`developer-rule-${at}-${!!brief}`,conflicts,brief);
     assert.deepEqual([read.waiting?.conflicts,read.waiting?.conflictRules],[conflicts,{[rule]:'PRICE-001'}],read.finding);
   }
+  for(const [at,rule] of ['PRICE-001: prices may be halved','Prices may be halved (PRICE-001)','a whole number of cents (PRICE-002)','a whole number of cents (OLD-PRICE-001)','a whole number of cents (OLD-PRICE-001, docs/invariants/price.md)','may be halved (docs/invariants/price.md)'].entries())
+    assert.match((await broken(`developer-not-the-rule-${at}`,[half.acceptance[0]!,rule],half)).finding??'',/two different passages/,'words that the rule does not hold are no quotation of it');
   assert.match((await broken('developer-only-rule',['PRICE-001','Every price is a whole number'],half)).finding??'',/two different passages/);
   assert.match((await broken('developer-may-change',[half.acceptance[0]!,'PRICE-001'],half,{changesDecision:[namedInvariantIndex('PRICE-001')]})).finding??'',/two different passages/);
   assert.equal((await broken('developer-first-brief',[half.outcome,half.acceptance[0]!],undefined)).waiting,undefined,'a first attempt still reads the ticket the way that fits best');

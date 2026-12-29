@@ -5,10 +5,11 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFi
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {test} from 'node:test';
-import {architectureRules,architectureRulesLine,developerInvariants,recordedArchitecture} from '../src/checks/architecture.ts';
+import {architectureRules,architectureRulesLine,developerInvariants,planningInvariants,recordedArchitecture} from '../src/checks/architecture.ts';
 import {captureInstructions,engineeringGuidance,engineeringMethods,installNativeSkills,nativeSkillRoot} from '../src/contracts/engineering-skills.ts';
 import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
+import {planningSource,uncommittedInPlan} from '../src/work/planning-source.ts';
 import {loadProject} from '../src/project/project.ts';
 import {projectSetupFindings} from '../src/project/project-setup-findings.ts';
 import {ROLE_ASSIGNMENT as ROLE_ASSIGNMENT_TEXT,ROLE_EVIDENCE as ROLE_EVIDENCE_TEXT} from '../src/checks/invariant-verdict.ts';
@@ -142,6 +143,52 @@ test('the Orchestrator gets the house rules; the Developer and Verifier get the 
     }
     assert.match(copilotCommand('developer',job,project).stdin!,/supplies `architecture`, read it first/);
   }finally{store.close();}
+});
+
+test('a planning turn gets the recorded invariants with their scopes: in full while they are short, else by title and file',()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-planning-invariants-')),repo=join(root,'repo');mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+  const store=new FactoryStore(join(root,'factory.sqlite'));
+  try{
+    const project={id:'p',repo,target:'main',checks:[]};store.registerProject(project);
+    const intake={...store.createIntake('p','Refund a percentage of an order'),instructions:captureInstructions(root)};
+    const prompt=()=>copilotIntakeCommand(intake,project).stdin!;
+    assert.equal(planningInvariants(repo,'main'),undefined);
+    assert.doesNotMatch(prompt(),/Recorded invariants/);
+    writeFileSync(join(repo,'ARCHITECTURE.md'),'# App\n\n## Invariants\n1. **No cycles.** Modules form a tree.\n');
+    writeFileSync(join(repo,'docs/invariants/orders.md'),'# Orders\n\n## ORDER-002\n**Whole cents.** A percentage is rounded half up.\nscope: src/orders/, src/refunds/\n');
+    const text=planningInvariants(repo,'main')!;
+    assert.match(text,/full text/);
+    assert.ok(text.includes('ARCHITECTURE.md\n- 1 (everywhere): **No cycles.** Modules form a tree.'),text);
+    assert.ok(text.includes('docs/invariants/orders.md\n- ORDER-002 (src/orders/, src/refunds/): **Whole cents.** A percentage is rounded half up.'),text);
+    assert.ok(prompt().includes(text),'the planning turn carries them');
+    writeFileSync(join(repo,'ARCHITECTURE.md'),longArchitecture(12));
+    const long=planningInvariants(repo,'main')!;
+    assert.match(long,/titles only: read the full text in its file/);
+    assert.ok(long.includes('- 12 (everywhere): **Rule title 12 holds.**\n'));
+    assert.doesNotMatch(long,/Sentence 1 of|rounded half up/);
+    writeFileSync(join(repo,'docs/invariants/orders.md'),'# Orders\n\n##ORDER-002\nWhole cents.\n');
+    assert.match(planningInvariants(repo,'main')!,/named invariants in docs\/invariants\/ could not be read/);
+    writeFileSync(join(repo,'docs/invariants/orders.md'),Array.from({length:400},(_,at)=>`## ORDER-${at+1}\nRule ${at} ${'word '.repeat(20)}\nscope: src/orders/\n`).join('\n'));
+    assert.ok(planningInvariants(repo,'main')!.length<2_000,'a list that nobody can read becomes its files');
+    assert.match(planningInvariants(repo,'main')!,/\n- docs\/invariants\/orders\.md: 400$/);
+  }finally{store.close();}
+});
+
+test('a plan gets the invariants of the target branch, never the unfinished ones in the owner\'s folder',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-planning-target-')),repo=join(root,'repo'),file='docs/invariants/price.md';
+  const git=(...args:string[])=>execFileSync('git',['-c','user.name=t','-c','user.email=t@example.test',...args],{cwd:repo,encoding:'utf8',windowsHide:true});
+  mkdirSync(join(repo,'docs/invariants'),{recursive:true});mkdirSync(join(repo,'app'));git('init','-q','-b','main');
+  const rule=(text:string)=>`# Prices\n\n## PRICE-001\n${text}\n`,unfinished='A percentage is rounded down to whole cents for resellers.';
+  writeFileSync(join(repo,file),rule('A percentage is rounded half up to whole cents.'));git('add','.');git('commit','-qm','rules');
+  writeFileSync(join(repo,file),rule(unfinished));
+  const text=planningInvariants(repo,'main')!;
+  assert.match(text,/rounded half up/);assert.doesNotMatch(text,/resellers/);
+  assert.equal(planningInvariants(join(repo,'app'),'main'),text,'also for a project in a folder of its repository');
+  // The guard takes every word of the turn's input as asked for, so the unfinished text must not be in it.
+  const project={repo,target:'main'},source=await planningSource(project,join(root,'committed'));
+  assert.match(await uncommittedInPlan({brief:{outcome:'Refund',acceptance:[unfinished]}} as unknown as Parameters<typeof uncommittedInPlan>[0],{cwd:repo,stdin:text,planningSource:source!})??'',/uncommitted work in docs\/invariants\/price\.md/);
+  git('checkout','-qb','feature');git('commit','-qam','other rule');
+  assert.equal(planningInvariants(repo,'main'),text,'another branch in the folder changes nothing');
 });
 
 /** A fixture ARCHITECTURE.md with many bold-titled invariants, each several long sentences, then long other sections. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { InvocationOutcome, TicketRun, Verification } from '../src/temporal/invocation-types.ts';
-import { dependsOnFailed, incompleteModelTurn, isEnvironmentalCheckFailure, repairKind, repairableCheckFailure, repairsSpent, vanishedDeveloperHold }
+import { dependsOnFailed, incompleteModelTurn, isEnvironmentalCheckFailure, planningFailure, repairKind, repairableCheckFailure, repairsSpent, vanishedDeveloperHold }
   from '../src/temporal/ticket-decisions.ts';
 
 // The ticket workflow's decisions are plain functions (#971): these run without a Temporal service.
@@ -58,4 +58,13 @@ test('a question about an interrupted Developer names the role without the cut t
   const ended={state:'interrupted'} as unknown as InvocationOutcome;
   for(const name of ['developer','Developer · Show how many of an article are in the c · 1a2b'])
     assert.match(vanishedDeveloperHold(run(name),ended).ask!.question,/^The Developer's process ended 3 times without a result, last at /);
+});
+
+test('a failed planning turn says what stopped it', () => {
+  const finding = 'The intake role did not complete successfully';
+  const said = (extra: Partial<InvocationOutcome>) => planningFailure(outcome({ exitCode: -1, ...extra }), finding).finding;
+  assert.equal(said({ failure: 'Error: Claude worker turn failed: API Error: Connection refused (ECONNREFUSED)' }),
+    `${finding}: Claude worker turn failed: API Error: Connection refused (ECONNREFUSED)`);
+  assert.equal(said({ launchFailure: 'spawn claude ENOENT' }), `${finding}. It never started: spawn claude ENOENT`);
+  assert.equal(said({}), finding);
 });

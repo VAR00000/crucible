@@ -13,7 +13,7 @@ import {planningBudgetLine} from '../checks/planning-budget.ts';
 import {projectGoalsContext} from '../work/goal-dependencies.ts';
 import {stateLocation} from '../platform/path-identity.ts';
 import type {FactoryStore} from '../store.ts';
-import {architectureRules,architectureRulesLine,recordedArchitecture} from '../checks/architecture.ts';
+import {architectureRules,architectureRulesLine,planningInvariants,recordedArchitecture} from '../checks/architecture.ts';
 import {readLessons} from '../checks/lessons.ts';
 import {hasMvpReviewPolicy,type MvpReviewBinding} from '../guard/mvp-verdict.ts';
 import {serializedCheck,serializedCheckShell} from '../checks/serialized-check.ts';
@@ -215,6 +215,7 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
   const contract=existsSync(captured)?captured:join(instructionRoot(),rolePromptsDirectory,'planning.md');
   const planning=withPlanningCases(readFileSync(contract,'utf8').trimEnd(),snapshot);
   const projectGoals=store?projectGoalsContext(store as Pick<FactoryStore,'intakes'|'tickets'>,stateLocation(store.filename),intake):undefined;
+  const invariants=planningInvariants(project.repo,project.target);
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
@@ -223,6 +224,7 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
       + sourceInstructions
       + (intake.messages.some(message=>message.superagentReason) ? ' A superagent passed on an answer: `superagentReason` beside its `content` says why. What it reports there as said by the owner is the owner\'s own wording of the work: plan from it like from their message and ask nothing that it answers. When it settles the request, a suggested route is over and the settled brief follows at once. The rest of the reason is the superagent\'s own. Only `content` is the answer: a reason never starts work, approves anything or changes a recorded invariant.' : '')
       + (projectGoals?.length ? ' `projectGoals` lists the OTHER requests of this project, not this one. Their titles say nothing about what this request asks for: never read one as its goal and never ask why the two differ.' : '')
+      + (invariants?`\n\n${invariants}`:'')
       + `\n\nPinned methods:\n${skills.prompt}\nContext:\n${JSON.stringify({ project, intake, ...(projectGoals?.length?{projectGoals}:{}) }, null, 2)}`,
     args: [...copilotSessionArgs(project.repo,'orchestrator',{preferences:project.modelPreferences}),'--no-ask-user', '--output-format', 'json', '--yolo', '--trust-folder',
     ...(cli==='copilot'?mcp.args:[]),

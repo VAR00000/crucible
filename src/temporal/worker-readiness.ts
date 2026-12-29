@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Connection } from '@temporalio/client';
 import proto from '@temporalio/proto';
-import { temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
+import { settleAll, temporalWorkflowTimeout } from '../work/temporal-rpc.ts';
 
 interface WorkerBinding {
   namespace: string;
@@ -39,7 +39,7 @@ export async function workerReady(connection: Connection, binding: WorkerBinding
     const pollers = (type: string, taskQueueType: typeof TASK_QUEUE_TYPE_WORKFLOW | typeof TASK_QUEUE_TYPE_ACTIVITY) =>
       readinessProbe(`describeTaskQueue (${type})`, `${namespace}/${taskQueue}`,
         () => connection.workflowService.describeTaskQueue({ namespace, taskQueue: { name: taskQueue }, taskQueueType }));
-    const responses = await Promise.all([pollers('activity', TASK_QUEUE_TYPE_ACTIVITY),
+    const responses = await settleAll([pollers('activity', TASK_QUEUE_TYPE_ACTIVITY),
       ...(activitiesOnly ? [] : [pollers('workflow', TASK_QUEUE_TYPE_WORKFLOW)])]);
     return responses.every(response => response.pollers?.some(poller => poller.identity === identity));
   });

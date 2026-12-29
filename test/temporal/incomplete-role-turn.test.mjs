@@ -84,7 +84,7 @@ for(const [name,failures,role='verifier',edit] of [['one incomplete response',[i
       if(role==='intake'){
         const intake={...spec('intake'),nativeCopilot:true};
         const reply=await client.workflow.execute('intakeTurnWorkflow',{workflowId:taskQueue,taskQueue,args:[intake]});
-        assert.deepEqual(reply,{finding:'The intake role did not complete successfully',directory:intake.directory});
+        assert.deepEqual(reply,{finding:'The intake role did not complete successfully: '+failures[0].replace('Error: ',''),directory:intake.directory});
         assert.equal(attempts.length,1);
         return;
       }

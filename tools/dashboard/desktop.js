@@ -1,5 +1,5 @@
 import {ticketUsage,usagePage} from './usage.js';
-import {ago,answerPlaces,answerWhere,arrangement,checkSeconds,clock,dayName,goalStatus,lastKnown,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
+import {ago,answerPlaces,answerWhere,arrangement,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
 import {decisionKey,stopCard,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
@@ -983,7 +983,11 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
     }
   };
   const temporal = external('Technical log (Temporal) ↗',item.temporal??goal.temporal,'secondary desk-workflow');
-  const tracker = value.wholeGoalHold?[]:trackerLinks(goal,outcome??(goal.outcomes.length===1?item:undefined));
+  // The tracker's ticket stands beside it on every tab: this ticket's own, or the one that the whole goal came from.
+  const single = outcome??(goal.outcomes.length===1?item:undefined);
+  const source = single?.ticket??(outcome&&goal.outcomes.length>1?undefined:goal.tickets?.find(ticket=>ticket.requested)??(goal.tickets?.length===1?goal.tickets[0]:undefined));
+  const ticketLink = external('Open ticket'+(source?.label?' '+source.label:'')+' ↗',source?.url,'secondary desk-workflow');
+  const tracker = value.wholeGoalHold?[]:trackerLinks(goal,single);
   const workers = stoodSince?[]:goal.workers??[];
   const permission = goal.active&&permissions[goal.permission];
   const beside = tab==='pipeline'||!!checkProof;
@@ -1002,7 +1006,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
   return h('article',{id:'desk-detail',class:'desk-detail','aria-label':item.title??goal.title},
     h('header',{class:'desk-detail-heading'},h('div',null,
       h('h2',{'aria-level':'1'},plainText(scoped.title)),
-      goal.state==='planning'&&tracker.length?links(tracker.map(link=>external(`${link.text} ${link.title}`,link.url,'link desk-tracker-link'))):null,
+      goal.state==='planning'&&tracker.length>1?links(tracker.map(link=>external(`${link.text} ${link.title}`,link.url,'link desk-tracker-link'))):null,
       h('p',{class:'desk-current'},currentText),
       stageSince||permission?h('div',{class:'desk-detail-meta'},
         stageSince?live(stageSince):null,
@@ -1013,7 +1017,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
         : !outcome&&goal.outcomes.length>1
           ? h('div',{class:'desk-request-progress'},goal.split?splitLine(goal):h('p',{class:'muted'},splitProgress(goal)))
           : null),
-    temporal?h('div',{class:'desk-run-controls'},temporal):null),
+    ticketLink||temporal?h('div',{class:'desk-run-controls'},ticketLink,temporal):null),
     item.runAgain?button('Open the newer run',()=>open(item.runAgain)):
     goal.result==='cancelled'&&goal.replacedBy?button('Replaced by '+plainText(goal.replacedBy.title),()=>open(goal.replacedBy)):
     asks?null:superagentDecisionLink(h,(outcome??goal).superagentAnswer),
@@ -1122,14 +1126,13 @@ function spendBlock(h, goal, ticket) {
       : (own?'':'Nothing recorded for this ticket itself yet. ')+'The spend on the page Now is that of the whole goal, which also counts planning'+(several?', the other tickets':'')+' and the final review.')];
 }
 
-/** What happened, newest first, as the same line of lamps the pipeline has. */
+/** What happened, oldest first like the pipeline, as the same line of lamps. */
 function eventHistory({h},item) {
   const markOf = step => ({failed:'failed',stopped:'stopped',current:'running',waiting:'neutral'})[step.state] ?? 'passed';
-  const events = [...(item.pipeline??[]).filter(step=>step.state!=='todo'&&step.at&&!item.rulingSteps?.some(ruling=>ruling.name===step.name&&ruling.at===step.at)),
-    ...item.rulingSteps??[]].flatMap(step=>[
+  const events = stepsWithRulings(item).filter(step=>step.state!=='todo'&&step.at).flatMap(step=>[
       step.at?{at:step.at,label:step.label??step.name,text:step.end&&step.end!==step.at?'Started':step.note??step.verdict?.summary,mark:step.end&&step.end!==step.at?'started':markOf(step)}:null,
       step.end&&step.end!==step.at?{at:step.end,label:step.label??step.name,text:step.stopReason??step.verdict?.summary??step.note??'Finished',mark:markOf(step)}:null,
-    ]).filter(Boolean).reverse().sort((a,b)=>b.at.localeCompare(a.at)); // where two have the same time, the later step stands on top
+    ]).filter(Boolean).sort((a,b)=>a.at.localeCompare(b.at)); // where two have the same time, the later step stands below
   return events.length ? h('ol',{class:'desk-events'},events.map((event,index)=>h('li',{class:'desk-step'+(index?' connected':''),'data-marker':event.mark},
     h('span',{class:'desk-marker','aria-hidden':'true'},event.mark==='started'?'›':markers[event.mark][0]),
     h('div',{class:'desk-step-content'},h('div',{class:'desk-step-line'},h('strong',null,event.label),h('time',{class:'desk-step-time',dateTime:event.at,title:event.at},clock(event.at))),

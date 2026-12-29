@@ -616,6 +616,21 @@ async function startTemporal(system: InstallerSystem, profile: Installation): Pr
   return true;
 }
 
+/** How to start the server when it does not answer. Setup's own containers only need to be started; their data stays. */
+function temporalStartFix(profile:Installation):string{
+  const {answers,temporalProject}=profile;
+  if(answers.Q3.mode!=='bundled'||!temporalProject)return 'Start the selected server or verify its address and firewall settings.';
+  if(existsSync(unfinishedTemporalUpdate(profile)))
+    return 'An update of Temporal is running or was cut off, and starting the old server now could lose its newer data. If none is running, finish it with crucible update.';
+  return `Nothing answers at ${answers.Q3.address}. Start Docker, then run docker compose --project-name ${temporalProject} start. If it finds no containers, run crucible setup: the data is kept.`;
+}
+
+/** A resume that Temporal stopped says how to start it and still names the failure itself; any other failure stays as it is. */
+export async function explainResumeFailure(system:Pick<InstallerSystem,'temporal'>,profile:Installation,error:unknown):Promise<never>{
+  if((await system.temporal(profile.answers.Q3)).reachable)throw error;
+  throw Error(`Temporal is not running${readFactoryPause(profile.state)?', so Crucible stays paused':''}. ${temporalStartFix(profile)} Then run crucible resume again. The resume stopped at: ${(error as Error).message}`,{cause:error});
+}
+
 function superagentSkillRow(system: InstallerSystem, profile: Installation, fix: boolean): Row {
   const name='Superagent skill';
   let copies: ReturnType<typeof checkSuperagentSkills>;
@@ -956,7 +971,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   if (opts.fix && profile.answers.Q3.mode === 'existing' && !temporal.reachable)
     await offerTemporalCli(offers, profile.answers.Q3, profile.state, {ask: !opts.json});
   rows.push(row('Temporal server', temporal.reachable, temporal.reachable ? profile.answers.Q3.address :
-    'Start the selected server or verify its address and firewall settings.'));
+    temporalStartFix(profile)));
   rows.push(row('Temporal namespace', temporal.namespace, temporal.namespace ? profile.answers.Q3.namespace :
     `Start the bundled service or ask the server owner to create namespace ${profile.answers.Q3.namespace}.`));
   const backend = backendRows(system, bindings, Object.fromEntries(found));
@@ -1527,7 +1542,7 @@ async function factoryControl(system: InstallerSystem, profile: Installation, op
   const states = [...new Map([...named, ...recorded].map(state => [pathKey(state), canonicalPath(state)])).values()];
   const host = factoryHost(system, profile, states);
   const result = pause ? await pauseFactory(host, {timeoutMs: opts.timeout === undefined ? factoryTimeoutMs : Number(opts.timeout) * 1000})
-    : await resumeFactory(host);
+    : await resumeFactory(host).catch(error => explainResumeFailure(system, profile, error));
   printFactory(system, opts, result);
   return 0;
 }

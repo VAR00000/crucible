@@ -19,7 +19,7 @@ import {failingSteps,type FailingStep} from './failing-steps.ts';
 import { retainedTemporalVerifierLocation } from './temporal-artifact-path.ts';
 import { liveWorkerModel } from '../agents/native-worker-model.ts';
 
-import { readbackUnavailable, TemporalConnectionError, TemporalRpcError, temporalConnectTimeout, temporalReadbackRpc,
+import { readbackUnavailable, settleAll, TemporalConnectionError, TemporalRpcError, temporalConnectTimeout, temporalReadbackRpc,
   temporalRpc, temporalWorkflowTimeout } from './temporal-rpc.ts';
 import { settleObservedTickets, settleRequestedItem, settleTicket, ticketCloseFailure, ticketLabel, ticketView } from './tickets.ts';
 import { blockedRoots } from '../platform/outcome-text.ts';
@@ -258,7 +258,7 @@ async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnTy
     if(node.execution.status.name!=='RUNNING')return [];
     const view=await temporalReadbackRpc('Temporal QueryWorkflow (activeWorkerViews)',()=>node.handle.query<WorkerViews>('activeWorkerViews'));
     if(view.phase)observePhase?.(view.phase);
-    const descendants=await Promise.all(view.children.map(async workflowId=>{
+    const descendants=await settleAll(view.children.map(async workflowId=>{
       try{return await visit(await recordedChild(client,node.execution,workflowId));}
       catch(error){if(error instanceof WorkflowNotFoundError)return [];throw error;}
     }));
@@ -270,7 +270,7 @@ async function temporalWorkerViews(client: WorkflowClient, root:Awaited<ReturnTy
 /** The failing steps of a run and everything below it. Reads descriptions only, because a workflow that fails answers no query. */
 async function readFailingSteps(client:WorkflowClient,execution:WorkflowExecutionDescription):Promise<FailingStep[]>{
   if(execution.status.name!=='RUNNING')return [];
-  const children=await Promise.all((execution.raw.pendingChildren??[]).map(async({workflowId,runId})=>{
+  const children=await settleAll((execution.raw.pendingChildren??[]).map(async({workflowId,runId})=>{
     if(!workflowId||!runId)return [];
     // A child that is gone has no failing step. Any other error leaves the answer open, so that nothing told before counts as over.
     try{return await readFailingSteps(client,await client.getHandle(workflowId,runId,{followRuns:false}).describe());}
@@ -636,7 +636,7 @@ async function cleanupStopConfirmed(client:WorkflowClient,node:Awaited<ReturnTyp
   const terminal=status==='COMPLETED'?last?.workflowExecutionCompletedEventAttributes:last?.workflowExecutionCanceledEventAttributes;
   const recorded=terminal&&events&&rollbackChildEvidence(events,execution,client.options.namespace);
   if(!recorded)return false;
-  const stopped=await Promise.all([...recorded.children.values()].map(async child=>{
+  const stopped=await settleAll([...recorded.children.values()].map(async child=>{
     const descendant=await recordedChild(client,execution,child.workflowId,child.runId);
     const expected=child.terminal.childWorkflowExecutionCompletedEventAttributes?'COMPLETED':'CANCELLED';
     return descendant.execution.status.name===expected&&cleanupStopConfirmed(client,descendant);
@@ -764,7 +764,7 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
         ...(finding?{aggregateFinding:finding}:{}),...timing};
     }
     if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
-    const [failing,receipts,outcomes,control,invocations]=await Promise.all([
+    const [failing,receipts,outcomes,control,invocations]=await settleAll([
       mode==='dashboard'?readFailingSteps(client,goal.execution):[],
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
       goal.handle.query<{key:string;workflowId:string}[]>('outcomeExecutions'),

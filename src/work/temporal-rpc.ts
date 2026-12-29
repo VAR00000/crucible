@@ -41,3 +41,12 @@ export async function temporalReadbackRpc<T>(operation: string, use: () => Promi
     throw new TemporalRpcError(operation, error);
   }
 }
+
+/**
+ * `Promise.all` for calls on one Temporal connection: it fails only once every call has ended. A failure closes the connection, and a call
+ * that still waits for its retry then throws from the client's timer, where nothing can catch it and the process ends (#1346).
+ */
+export async function settleAll<T extends readonly unknown[]|[]>(calls:T):Promise<{-readonly [K in keyof T]:Awaited<T[K]>}>{
+  await Promise.allSettled(calls);
+  return Promise.all(calls);
+}

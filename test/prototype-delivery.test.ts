@@ -7,8 +7,9 @@ import {test} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {LESSONS_FILE} from '../src/checks/lessons.ts';
+import {assignmentWait} from '../src/work/assignment-result.ts';
 import {validateIntakeReply} from '../src/work/planning.ts';
-import {prototypeCodePaths,prototypeDelivery,refusesPrototypeOnBootstrap} from '../src/project/prototype-delivery.ts';
+import {prototypeCodePaths,prototypeDelivery,prototypeRules,refusesPrototypeOnBootstrap} from '../src/project/prototype-delivery.ts';
 import {roleInvocationPolicy} from '../src/guard/role-invocation-policy.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import type {Project} from '../src/project/project.ts';
@@ -38,6 +39,28 @@ test('intake marks a throwaway prototype on the brief or a plan ticket; anything
   assert.equal(combined({changesDecision:[]})().brief!.prototype,true,'an empty changesDecision changes nothing');
   assert.throws(()=>reply(true,[{key:'spike',outcome:'Try streaming',acceptance:['a'],covers:[0],dependencies:[]}]),
     /on the prototype ticket, not on the brief/,'a plan ignores the brief flag, so it is refused');
+});
+
+test('a prototype plan cannot put its code in the repository, where no delivery may leave it (#1354)',()=>{
+  const reply=(outcome:string,acceptance:string[],prototype=true)=>validateIntakeReply({message:'m',notes:'n',ready:true,start:true,
+    brief:{outcome,acceptance,dependencies:[],prototype}},false);
+  assert.throws(()=>reply('Compare a Vector class with plain functions. The prototype lives under prototype/vector/.',['a']),/names the folder prototype\/vector\/ in the repository/);
+  assert.throws(()=>reply('Compare both forms',['The code is in `./spikes/vector.mjs`']),/leave the place out/);
+  for(const fine of ['Build two prototypes/variants of it','Write a prototype/spike that compares both','No file under prototype/ is delivered','It runs in the artifact directory under prototype/vector.mjs','Measure the existing spikes/stream.mjs'])
+    assert.ok(reply('Compare both forms',[fine]).brief,fine);
+  assert.ok(reply('Compare both forms for src/math.mjs',['The note docs/prototypes/vector.md names the chosen form']).brief);
+  assert.ok(reply('Move prototype/vector/ to src/vector/',['a'],false).brief,'an ordinary ticket may change such a folder');
+});
+
+test('a Developer whose brief contradicts the prototype rule asks the owner instead of being sent back (#1354)',()=>{
+  const outcome='Compare both forms. The prototype lives under prototype/vector/, and changes no product code.',
+    ours='build and run the prototype only in the assignment\'s artifactDirectory, outside the worktree',
+    waiting={kind:'requirements',reason:'Both cannot hold.',resumeCondition:'The owner says where it goes.',evidence:['read both'],conflicts:['The prototype lives under prototype/vector/',ours]};
+  assert.throws(()=>assignmentWait(waiting,[outcome]),/at least two different passages/);
+  assert.deepEqual(assignmentWait(waiting,[outcome],[],[prototypeDelivery]).conflicts,['The prototype lives under prototype/vector/'],'no answer changes our own rule');
+  for(const quote of [`prototype.rule: ${ours}`,"Keep the prototype in the assignment's artifactDirectory and remove these files from the candidate"])
+    assert.equal(assignmentWait({...waiting,conflicts:[outcome,quote]},[outcome],[],prototypeRules).conflicts.length,1,quote);
+  assert.throws(()=>assignmentWait({...waiting,conflicts:[ours,'changes nothing on the target']},[outcome],[],[prototypeDelivery]),/at least two different passages/,'one side is the ticket');
 });
 
 test('only Markdown decision notes under docs/prototypes count as a prototype delivery',()=>{

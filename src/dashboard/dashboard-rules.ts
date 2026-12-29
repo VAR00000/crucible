@@ -215,7 +215,8 @@ export function rulesView(facts:RulesFacts):RulesView{
   const recent=delivered.filter(({outcome})=>inWindow(outcome.deliveredAt));
   const typos=new Set(facts.scopeTypos);
   const contract=new Map((facts.contract??[]).map(item=>[item.id,item]));
-  const label=(outcome:OutcomeView)=>outcome.ticket?.label??outcome.key;
+  // Work without a tracker item goes by its title: its key is internal, and the same word for every single-ticket goal.
+  const label=(outcome:OutcomeView)=>outcome.ticket?.label??outcome.title;
   // A check's latest result is the last run on the newest delivery that has one. A failure that the ticket marked flaky passed on a plain re-run.
   const lastRuns=new Map<string,NonNullable<RuleBinding['lastRun']>>();
   for(const {outcome} of delivered){

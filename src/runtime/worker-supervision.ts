@@ -7,13 +7,19 @@ import {assertIntakeTarget} from '../work/temporal-delegation.ts';
 import {activationInProgress,assertWorkerState,lockWorkerStartup,ownsWorker,workerInstallation} from '../worker-ownership.ts';
 import {isCleanWorkerStop,lastWorkerExit,recordMissingWorkerExit,workerEvents,workerLine,workerLogger} from './worker-log.ts';
 import {quotedArgument} from '../platform/shell-quote.ts';
-import {readFactoryPause} from '../work/factory-pause.ts';
+import {factoryPausedLine,readFactoryPause} from '../work/factory-pause.ts';
 
 const restartWindow = 5 * 60_000;
 const restartLimit = 3;
 const restartBackoff = 5_000;
 export const noWorker = 'No worker is running for this state';
 export const workerStartCommand = (state:string,id='<id>') => `crucible run --intake ${id} --state ${quotedArgument(state)}`;
+/** What `crucible status` says while no worker runs. During a pause that is intended, and starting one would be refused. */
+export function noWorkerLines(state:string,intake:string,lastExit?:string,temporalFirst=false):string[]{
+  const pause=readFactoryPause(state),start=workerStartCommand(state,intake);
+  return pause?[`${factoryPausedLine(pause)}. To go on, run crucible resume.`]
+    :[temporalFirst?`Then start the worker with ${start}.`:`${noWorker}. To start it, run ${start}.`,...(lastExit?[lastExit]:[])];
+}
 /** Why no worker runs and how it comes back: `restarts` while a restart is really tried, else the command that starts it, where one is known. */
 export interface WorkerStart {reason?:string;restarts?:true;command?:string}
 const workerStartWords = (command:string) => `To start it, run ${command}.`;

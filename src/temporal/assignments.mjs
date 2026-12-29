@@ -15,6 +15,7 @@ import {committedInvariants,currentRuleNumbers,developerInvariants,namedRules,nu
 import {ownerChangedRules} from '../checks/findings-ledger.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
+import {prototypeRules} from '../project/prototype-delivery.ts';
 import {reviewGuideAt} from '../checks/review-guide.ts';
 
 export function bindContributionReview(input,base){
@@ -26,19 +27,19 @@ export function bindContributionReview(input,base){
 
 /**
  * A requirements wait. A recorded invariant can be its second side, unless this ticket may change it. Without `acceptedBrief`, on a first attempt,
- * only such a contradiction counts: the Developer may read a ticket another way, never a recorded invariant. With an uncommitted draft there is
+ * only such a contradiction, or one with Crucible's own prototype rule, counts: the Developer may read a ticket another way, never those rules. With an uncommitted draft there is
  * no candidate that shows another reading, so there a contradiction within the ticket counts at once too.
  */
 async function requirementsWait(invocation,base,value,acceptedBrief){
   const input=readInvocationInput(invocation),task=suppliedAssignment(input),{changesDecision}=suppliedInvariants(task);
   const invariants=committedInvariants(invocation.cwd,base),changed=[...changesDecision,...ownerChangedRules(input,invariants)];
-  const rules=invariants.filter(item=>!changed.includes(item.index));
-  if(acceptedBrief)return assignmentWait(value,[acceptedBrief.outcome,...acceptedBrief.acceptance],rules);
+  const rules=invariants.filter(item=>!changed.includes(item.index)),fixed=task?.prototype?[task.prototype.rule,...prototypeRules].filter(Boolean):[];
+  if(acceptedBrief)return assignmentWait(value,[acceptedBrief.outcome,...acceptedBrief.acceptance],rules,fixed);
   if(!task)return;
   let waiting;
-  try{waiting=assignmentWait(value,[task.outcome,...task.acceptance],rules);}catch{return;}
+  try{waiting=assignmentWait(value,[task.outcome,...task.acceptance],rules,fixed);}catch{return;}
   const draft=await new GitDelivery().candidate(invocation.cwd).then(()=>false,error=>error instanceof UncommittedChangesError);
-  return waiting.conflictRules||draft?waiting:undefined;
+  return waiting.conflictRules||waiting.conflicts.length<value.conflicts.length||draft?waiting:undefined;
 }
 
 export async function readAssignments(invocation,base,effect,retainedKeys=[],acceptedBrief,allowRulingRequest){

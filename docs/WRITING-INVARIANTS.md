@@ -52,7 +52,7 @@ A promise that you can only explain with "it's cleaner that way" is not an invar
 
 ### 1. Put the whole promise in the title
 
-For an invariant with a scope, the title is all that the Developer sees while it designs the change. It gets the full text when it hands in its work, before the review. So the title alone should stop it from building the wrong thing.
+For an invariant with a scope, the title is all that the Developer sees while it designs the change. It gets the full text when it hands in its work, before the review. In a project with many invariants, the plan is made from the titles too. So the title alone should stop both from going the wrong way.
 
 | Weak title | Better title |
 | --- | --- |
