@@ -6,6 +6,8 @@ A test tries some cases. A proof covers all of them. [Lean 4](https://lean-lang.
 
 It is off unless you ask for it. Use it for a rule that is small, can be stated exactly and would be costly to get wrong: money, permissions, a state that may be entered only once. For everything else, tests are cheaper.
 
+A project can have several proofs: add one `lean` check per model, and list all of its theorems. Keep them few: a proof is the [top of the pyramid](RULES-AND-CHECKS.md). You read and approve each one yourself, and every check runs on every ticket.
+
 ## An example
 
 An escrow holds money until it is released. The rule: **a release pays exactly when money is pending, and a second release never pays.**

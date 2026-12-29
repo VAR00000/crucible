@@ -15,7 +15,7 @@ Start with the [README](../README.md): what Crucible does and how to install it.
 | [The dashboard](DASHBOARD.md) | Every page and status word. |
 | [Phone and notifications](PHONE.md) | Open the dashboard on your phone and get a push when something needs you. |
 | [Checks](CHECKS.md) | Set up tests, lint and coverage, and see that they can stop a bad change. |
-| [Lean 4 proofs](LEAN.md) | Prove one critical rule, and stop every later change that breaks it. |
+| [Lean 4 proofs](LEAN.md) | Prove critical rules, and stop every later change that breaks one. |
 | [Hosted CI](HOSTED-CI.md) | Make delivery wait for your GitHub Actions or Azure Pipelines run. |
 | [Real environments](ENVIRONMENTS.md) | Connect a preview or test system, run checks on it and let the superagent try your app. |
 | [Hosted Developers](HOSTED-DEVELOPERS.md) | Let Developers work in Claude cloud, Codex cloud or Copilot. |

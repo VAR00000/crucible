@@ -48,7 +48,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Requirements first.** Crucible clarifies open questions, records acceptance criteria and splits large requests into [coordinated tickets](docs/HOW-IT-WORKS.md#how-a-ticket-flows).
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
 - **Enforced quality checks.** Nothing that fails your [tests, lint, coverage or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
-- **Proofs for critical rules.** Prove one rule that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks it is stopped. Off until you ask for it.
+- **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
