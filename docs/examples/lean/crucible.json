@@ -1,0 +1,13 @@
+{
+  "id": "escrow",
+  "repo": ".",
+  "target": "main",
+  "checks": [{
+    "name": "Escrow release",
+    "kind": "lean",
+    "proof": "Escrow.lean",
+    "theorems": ["releaseOnce"],
+    "conformance": "check.mjs",
+    "sha256": "44fd8f1fcafc7df9dd5632a5501fd6523786bf14fc7cf5cf3991de51a6814e63"
+  }]
+}

@@ -11,6 +11,7 @@
   "src/temporal/worker-startup.mjs",
   "src/temporal/run-worker.mjs",
   "src/affected-check-cli.ts",
+  "src/lean-check-cli.ts",
   "src/app-evidence-cli.ts",
   "src/backend-inspection-worker.ts",
   "src/codebase-memory-mcp.ts",
@@ -118,6 +119,7 @@
    "level": 8,
    "files": [
     "affected-check-cli.ts",
+    "lean-check-cli.ts",
     "app-evidence-cli.ts",
     "backend-inspection-worker.ts",
     "cli.ts",

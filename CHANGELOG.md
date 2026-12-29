@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.1
+
+### What changed
+
+- **In short:** You can prove one critical rule of a project with Lean 4, such as "a payment is released once". Crucible then refuses every later change that breaks it. It is off until a project asks for it. [The guide](docs/LEAN.md) explains when a proof is worth it, what happens on a ticket and what a proof cannot show.
+- A check with `"kind": "lean"` in `crucible.json` protects the proof, the comparison with your real code and the Lean version. A ticket cannot change them. The check runs on every candidate and again just before delivery.
+- The proof has to be finished and may use only Lean's three standard axioms. The comparison has to run to its end, compare at least one case and find no difference.
+- When Lean is missing on the machine or has another version, the ticket asks for setup and a re-check instead of a repair.
+- Planning lists the proven rules of a project. The Orchestrator, Developer and Verifier get instructions about Lean only when the project has a proof or the request asks for one. Every other project's work stays as it was.
+
+### What to do after updating
+
+- Nothing. To use a proof, install the pinned Lean version on the machine that runs your checks and follow [the guide](docs/LEAN.md).
+
 ## 1.6.0
 
 ### What changed

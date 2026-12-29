@@ -6,12 +6,14 @@ Crucible runs on native Windows and on Linux ([requirements and limits](INSTALL.
 
 ## Project checks
 
+[Lean 4 proofs](LEAN.md) explains the `lean` check, and the [escrow example](examples/lean/README.md) lists its fields.
+
 Put `crucible.json` at the repository root. Discovery prefers it over `herdr-factory.json` and `.factory/project.json`, in that order. Commands that accept a project file can also take its explicit path. The [configuration table](SETTINGS.md#configuration) covers both files.
 
 | Check field | Value and effect |
 | --- | --- |
 | `name` | Display name. It identifies an exclusive check within the repository. |
-| `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. `"ci"` requires a [remote pipeline result](#hosted-ci-checks). |
+| `kind` | `"test"` (default) runs a command. `"affected"` selects commands from changed paths. `"lean"` requires a [protected proof and conformance check](examples/lean/README.md) at integration. `"ci"` requires a [remote pipeline result](#hosted-ci-checks). |
 | `executable` and `args` | Program and string argument array for an ordinary check. |
 | `tier` | `"fast"` (default) runs on every candidate before review, and at integration only when its result cannot be reused. `"full"` runs on every candidate too, and always again at integration. |
 | `exclusive` | Set `true` when checks need a shared port, database or device. Runs of the same named project check take turns. Configured full-tier checks and agent evidence commands for them already share this queue. |
