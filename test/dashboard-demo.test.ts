@@ -109,11 +109,15 @@ test('the demo shows every page from static files below a folder, with nothing m
       await page.locator('#desk-detail .need-summary, #desk-detail .need').first().waitFor();
       assert.equal(await page.locator('#desk-detail .need .orchestrator').count(),0);
       // Usage: a rise from almost nothing, a total too long for the ring, and lines that stand on each other (#1321).
-      await page.goto('about:blank');
-      await page.goto(base+'usage?period=Today');
-      await page.getByText('>999%').first().waitFor();
-      assert.doesNotMatch(await page.locator('main:visible').innerText(),/\+\d{4,}/);
-      if(mobile)assert.match(await page.locator('.ur-consumption .ur-read').innerText(),/^Top line is the total/);
+      // In the afternoon, because just after midnight there is no such rise: the same hour of yesterday had no work to compare with.
+      const afternoon=await browser!.newPage({viewport:page.viewportSize()!,...(mobile?{isMobile:true,hasTouch:true}:{})});
+      afternoon.setDefaultTimeout(8_000);
+      await afternoon.clock.setFixedTime(new Date().setUTCHours(15,0,0,0));
+      await afternoon.goto(base+'usage?period=Today');
+      await afternoon.getByText('>999%').first().waitFor();
+      assert.doesNotMatch(await afternoon.locator('main:visible').innerText(),/\+\d{4,}/);
+      if(mobile)assert.match(await afternoon.locator('.ur-consumption .ur-read').innerText(),/^Top line is the total/);
+      await afternoon.close();
       await page.goto('about:blank');
       await page.goto(base+'usage?period=All+time');
       const wide=await page.locator('.ur-ring svg text').first().evaluate(node=>(node as SVGTextElement).getBBox().width);

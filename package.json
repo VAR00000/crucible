@@ -1,6 +1,6 @@
 {
   "name": "crucible",
-  "version": "1.5.7",
+  "version": "1.5.8",
   "crucibleReleaseCapabilities": [
     "canary-sequence",
     "stable-release-request"
@@ -27,7 +27,8 @@
     "dist/release.json",
     "CHANGELOG.md",
     "docs/install-questions.yaml",
-    "skills/superagent/"
+    "skills/superagent/",
+    "upstream.json"
   ],
   "type": "module",
   "bin": {

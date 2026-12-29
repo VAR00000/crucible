@@ -32,6 +32,9 @@ test('the worker protocol comes from the release source and goals are named once
   assert.equal(workerProtocol('export const OTHER=1;'),undefined);
   assert.equal(describeOpen([workflow('a','Build the shop'),{...workflow('child'),intake:'intake-a',title:'Build the shop'},workflow('b')]),
     '"Build the shop", intake-b');
+  // A request still in planning is titled with its own text (its case list included).
+  assert.equal(describeOpen([workflow('a','Add a points line to the receipt.\n\n```crucible-cases\n{"cases":[]}\n```'),{...workflow('b'),title:'word '.repeat(40)}]),
+    `"Add a points line to the receipt.", "${'word '.repeat(20).trimEnd()}…"`);
 });
 
 test('an update that a running step holds back says how long that can take and how to go on (#1137)',()=>{

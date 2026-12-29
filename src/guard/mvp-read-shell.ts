@@ -368,6 +368,8 @@ function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:G
  if(!revisions.length||!binding)return;
  const anchors=[`refs/heads/${binding.branch}`];
  if(binding.base&&fullObjectId.test(binding.base))anchors.push(binding.base);
+ // A repair may read what it merges: the current target, or the merge the Runner left in conflict for it.
+ if(binding.target)anchors.push(`refs/heads/${binding.target}`,'MERGE_HEAD');
  const requested=[...new Set(revisions.flatMap(argument=>argument.split(rangeSeparator)
   .flatMap(term=>[term.split(/[~^]/,1)[0]!,term])))];
  const terms=[...new Set([...anchors,...requested])];
@@ -383,7 +385,7 @@ function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:G
  for(const revision of requested){
   const hash=commits.get(revision);
   if(!hash||!checked.has(hash)&&!tips.some(tip=>hash===tip||git(['merge-base','--is-ancestor',hash,tip]).status===0))
-   throw new ReadScopeError(revision,'must name a commit reachable from the assigned Git branch or base');
+   throw new ReadScopeError(revision,'must name a commit reachable from the assigned Git branch, its base, the current target branch or the merge in progress');
   checked.add(hash);
  }
 }

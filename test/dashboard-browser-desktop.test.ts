@@ -906,12 +906,15 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       assert.ok((await context.boundingBox())!.x > (await detail.locator('.desk-detail-main').boundingBox())!.x);
       assert.equal(await detail.getByRole('button',{name:/^(Pause|Cancel goal)$/}).count(),0,'the page changes nothing');
       assert.match((await detail.getByRole('link',{name:/Technical log \(Temporal\)/}).getAttribute('href'))!,/^http:\/\/localhost:8233/);
+      assert.equal(await detail.getByRole('link',{name:'Open ticket #8'}).isVisible(),true,'the ticket stands beside the technical log on every tab');
       assert.doesNotMatch(await detail.innerText(),/working rule for agents/);
       await detail.getByRole('tab',{name:'Evidence'}).click();
       assert.match(await detail.innerText(),/2 commands went against a working rule for agents\. .*there is nothing for you to do/);
       await detail.getByRole('tab',{name:'Event history'}).click();
-      assert.ok(await detail.locator('.desk-events li').count());
-      assert.equal(await detail.locator('.desk-events li').first().getAttribute('data-marker'),'running','the step at work is not shown as passed');
+      const times = await detail.locator('.desk-events time').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('datetime')!));
+      assert.ok(new Set(times).size>1);
+      assert.deepEqual(times,[...times].sort(),'oldest first, in the direction of the Pipeline');
+      assert.equal(await detail.locator('.desk-events li').last().getAttribute('data-marker'),'running','the step at work is not shown as passed');
       assert.equal(await context.count(),0,'the context explains the steps, and stands beside them only');
       await detail.getByRole('tab',{name:'Pipeline'}).click();
       await page.setViewportSize({width:899,height});
@@ -962,6 +965,9 @@ for (const [width,height] of [[1280,800],[1920,1080]] as const) {
       assert.equal(await current.locator('.desk-step-current').count(),0);
       assert.equal((await page.locator('#sheet-state').innerText()).trim(),'Needs you');
       assert.equal(await pipeline.locator('[data-marker=unreached]').filter({hasText:'Merged'}).evaluate(node=>node.classList.contains('connected')),false);
+      // The ruling review ends in the moment the wait for the owner begins.
+      await detail.getByRole('tab',{name:'Event history'}).click();
+      assert.deepEqual((await detail.locator('.desk-events strong').allInnerTexts()).slice(-3),['Ruling review','Ruling review','Waiting for you']);
       await page.keyboard.press('Escape');
       await detail.waitFor({state:'hidden'});
       await nav.getByRole('button',{name:'Projects',exact:true}).click();
@@ -1064,5 +1070,53 @@ test('desktop lists Re-check without run controls, and reconnects at startup',as
     await detail.waitFor({state:'hidden'});
     await nav.getByRole('button',{name:/^Needs you/}).click();
     await offersInChat(await openNeed(page,desk.locator('.desk-case',{hasText:/capture/i}).first()),'Re-check');
+  } finally {await page.close();}
+});
+
+for (const width of [390,1440]) for (const [host,label,url] of [['GitHub','#507','https://github.com/example-owner/ledger-lab/issues/507'],
+  ['Azure DevOps','#507','https://dev.azure.com/example-org/ledger-lab/_workitems/edit/507']] as const) test(`the ticket opens from beside the technical log on every tab, ${host}, ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states.busy!), goal = snapshot.history[0]!, ticket = goal.outcomes[0]!;
+  goal.outcomes = [{...ticket,ticket:{label,url,identity:url},commit:{sha:'0002a6a0002a6a0002a6a0002a6a0002a6a00000'}}] as typeof goal.outcomes;
+  goal.temporal = 'http://localhost:8233/run';
+  const page = await open('busy',{width,mobile:width===390,snapshot});
+  try {
+    await page.goto(base+'/#detail='+goal.id);
+    const detail = page.locator('#desk-detail'), link = detail.getByRole('link',{name:'Open ticket #507'}), log = detail.getByRole('link',{name:/Technical log/});
+    for (const tab of ['Pipeline','Event history','Evidence','Usage']) {
+      await detail.getByRole('tab',{name:tab}).click();
+      assert.equal(await link.getAttribute('href'),url);
+      const [a,b] = [(await link.boundingBox())!,(await log.boundingBox())!];
+      assert.ok(Math.abs(a.y-b.y)<1&&Math.abs(a.height-b.height)<1,'side by side: '+JSON.stringify([a,b]));
+      assert.equal(await overflow(page),0);
+      if (tab==='Evidence') {
+        const line = await detail.locator('.desk-detail-links').evaluate(node=>[...node.children].map(child=>{
+          const range = document.createRange();range.selectNodeContents(child);const box = range.getBoundingClientRect();return [box.top,box.bottom];}));
+        assert.equal(line.length,2);
+        assert.ok(Math.abs(line[0]![1]!-line[1]![1]!)<3,'the commit stands on the line of the link: '+JSON.stringify(line));
+        await shot(page,`ticket-link-${host.replace(' ','')}-${width}`);
+      }
+    }
+  } finally {await page.close();}
+});
+
+test('a whole goal opens the ticket it came from, and a ticket without one of its own says nothing',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const link = (n:number,extra={}) => ({label:'#'+n,url:'https://github.com/example-owner/ledger-lab/issues/'+n,title:'Ticket '+n,...extra});
+  const snapshot = structuredClone(states.busy!), base0 = snapshot.history[0]!, {ticket:_,...bare} = base0.outcomes[0]!;
+  const goals = {
+    split:{tickets:[link(8),link(9),link(5,{requested:true})],outcomes:[{...bare,key:'a',ticket:link(8)},{...bare,key:'b'}]},
+    several:{tickets:[link(8),link(9)],outcomes:[{...bare,key:'a',ticket:link(8)},{...bare,key:'b',ticket:link(9)}]},
+    unbound:{tickets:[link(5,{requested:true})],outcomes:[{...bare,key:'a'}]},
+  };
+  snapshot.history = Object.entries(goals).map(([id,extra])=>({...base0,...extra,id})) as typeof snapshot.history;
+  const page = await open('busy',{width:1440,snapshot});
+  try {
+    for (const [address,name] of [['split','Open ticket #5 ↗'],['split&ticket=a','Open ticket #8 ↗'],['split&ticket=b',undefined],['several',undefined],['unbound','Open ticket #5 ↗']] as const) {
+      await page.goto('about:blank');
+      await page.goto(base+'/#detail='+address);
+      await page.locator('#desk-detail').waitFor();
+      assert.deepEqual(await page.locator('.desk-run-controls a',{hasText:'Open ticket'}).allInnerTexts(),name?[name]:[],address);
+    }
   } finally {await page.close();}
 });

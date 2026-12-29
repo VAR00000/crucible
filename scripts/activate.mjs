@@ -65,6 +65,14 @@ export function inspectInstallation(root, defaultState, pid) {
   return installationProcesses(root, inspectProcesses(pid), { defaultState });
 }
 
+/** Like Promise.all, but fails only once every call has ended: closing a connection under a call that waits for its retry crashes the process (#1346). */
+async function settleAll(calls) {
+  const results = await Promise.allSettled(calls);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  return results.map(result => result.value);
+}
+
 export async function runningGoals(states, temporal = () => import('@temporalio/client'), { ownerHolds = true, uncertainStarts = false } = {}) {
   const groups = new Map();
   for (const state of states) {
@@ -100,7 +108,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
       const client = new Client({ connection, namespace }).workflow;
       const records = [...group.values()];
       for (let offset = 0; offset < records.length; offset += 12) {
-        await connection.withDeadline(Date.now() + 5_000, () => Promise.all(records.slice(offset, offset + 12)
+        await connection.withDeadline(Date.now() + 5_000, () => settleAll(records.slice(offset, offset + 12)
           .map(async ({ state, workflowId, runId, intake, title, tickets, workflowType, unconfirmedStart }) => {
             try {
               // Describe is authoritative even before a just-started execution appears in visibility.
@@ -110,7 +118,7 @@ export async function runningGoals(states, temporal = () => import('@temporalio/
               let blockedTickets=[];
               if(tickets.length){
                 const outcomes=await handle.query('outcomeExecutions');
-                const held=await Promise.all(tickets.map(async ticket=>{
+                const held=await settleAll(tickets.map(async ticket=>{
                   const child=outcomes.find(outcome=>outcome.key===ticket.key);
                   if(!child)return;
                   try{

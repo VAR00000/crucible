@@ -589,7 +589,7 @@ test('History and Drafts show recent work with its pipeline, review evidence and
     await page.locator('#sheet-close').click();
     await delivered.locator('.desk-ticket').click();
     await card.getByRole('tab',{name:'Evidence'}).click();
-    const tracker = card.locator('a[href$="/issues/16"]');
+    const tracker = card.locator('.desk-evidence a[href$="/issues/16"]');
     assert.equal(await tracker.getAttribute('href'),'https://github.com/example-owner/fixture-toolkit/issues/16');
     assert.match(await tracker.innerText(),/Open .*#16/);
     const {width,height} = (await tracker.boundingBox())!;

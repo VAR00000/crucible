@@ -319,6 +319,43 @@ function titlesByFile(items:readonly Invariant[]):Record<string,string[]>{
   return files;
 }
 
+/** Up to this many characters of rule text, a planning turn gets every invariant in full; above it, a line each while the list stays readable. */
+const PLANNING_INVARIANT_TEXT=8_000,PLANNING_INVARIANT_LIST=24_000;
+
+/** The rules of the target branch; the folder's own only while there is no such commit. The folder can hold the owner's unfinished work. */
+function targetRules(repo:string,target:string):{invariants:Invariant[];warnings:string[]}|undefined{
+  let commit:string,root:string;
+  try{
+    const git=repositoryGit(repo,installedGit(repo));
+    root=git(['rev-parse','--show-toplevel']).trim();
+    commit=git(['rev-parse','--verify',`refs/heads/${target}^{commit}`]).trim();
+  }catch{
+    const {invariants=[],warnings=[]}=recordedArchitecture(repo)??{};
+    return {invariants,warnings};
+  }
+  try{return committedRules(root,commit);}catch{return;}
+}
+
+/**
+ * The invariants recorded on the target branch for a planning turn, by file and with their scopes. The contract tells the Orchestrator
+ * to read them, but a small model skips that and then plans against one, which only the Verifier finds. Undefined when there are none.
+ */
+export function planningInvariants(repo:string,target:string):string|undefined{
+  const {invariants=[],warnings=[]}=targetRules(repo,target)??{},trouble=warnings.map(line=>line.replace(/[^.!?]$/,'$&.')).join(' ');
+  if(!invariants.length)return trouble?`Recorded invariants: ${trouble} Read them before you plan.`:undefined;
+  const full=invariants.reduce((sum,item)=>sum+item.rule.length,0)<=PLANNING_INVARIANT_TEXT;
+  const files=new Map<string,string[]>();
+  for(const item of invariants){
+    const {lead,title}=invariantTitle(item),source=item.source??'ARCHITECTURE.md',short=title.length>200?title.slice(0,199)+'…':title;
+    files.set(source,[...files.get(source)??[],`- ${item.id??item.index} (${item.scope?.join(', ')??'everywhere'}): ${full?item.rule.slice(lead.length):short}`]);
+  }
+  const list=[...files].map(([source,lines])=>`${source}\n${lines.join('\n')}`).join('\n'),long=list.length>PLANNING_INVARIANT_LIST;
+  return `Recorded invariants of this project${long?', by file':', each with the paths it covers'} (${full?'full text':
+    `${long?'too many to list':'titles only'}: read the full text in its file for each one that the request can touch`}). `+
+    'Hold the request, every criterion and each of your own assumptions, such as rounding, limits or defaults, against them. Where the request leaves a detail open, take what the invariant says; a request that contradicts one is a question for the owner.\n'+
+    (long?[...files].map(([source,lines])=>`- ${source}: ${lines.length}`).join('\n'):list)+(trouble?`\n${trouble}`:'');
+}
+
 /** Every invariant a Developer's `architecture` names; the rule of one that it has only the title of is that title. */
 export function developerInvariants(architecture:RecordedArchitecture|undefined):Invariant[]{
   return [...architecture?.invariants??[],...titledInvariants(architecture?.titles).map(({index,id,source,title})=>

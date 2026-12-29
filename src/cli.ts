@@ -1213,7 +1213,7 @@ try {
       const {withdrawn,...ended}=store.intake(intake);
       console.log(output().json({title:requestTitle(ended),result:`Cancelled${calledOffBy(withdrawn!.by??'owner')} at ${withdrawn!.at}, before any work began. Nothing was built.`,status:'CANCELLED'},2));
     } else if (command === 'status') {
-      const {noWorker,workerStartCommand}=await import('./runtime/worker-supervision.ts');
+      const {noWorkerLines}=await import('./runtime/worker-supervision.ts');
       const {TemporalConnectionError}=await import('./work/temporal-rpc.ts');
       let goalRunning: boolean | undefined;
       let unreachable: string | undefined;
@@ -1239,12 +1239,10 @@ try {
         console.log(report);
       }
       if (goalRunning ?? ['RUNNING', 'UNAVAILABLE'].includes(status.status)) {
-        if (!store.runnerIsAlive()) console.error(unreachable
-          ? `Then start the worker with ${workerStartCommand(state,intake)}.`
-          : `${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
         const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const lastExit=lastWorkerExit(workerEvents(state));
-        if(lastExit) console.error(lastExit);
+        if (!store.runnerIsAlive()) for (const line of noWorkerLines(state,intake,lastExit,!!unreachable)) console.error(line);
+        else if (lastExit) console.error(lastExit);
       }
       if (!unreachable) console.log(report);
     } else if (command === 'cancel') {
@@ -1366,14 +1364,12 @@ try {
         console.error(`Could not confirm active work. ${String(error)}`);
       });
       if(intake &&superagentSees(superagentContext,store.intake(intake))&&!store.runnerIsAlive()){
-        const {noWorker,restartStatus,workerStartCommand}=await import('./runtime/worker-supervision.ts');
+        const {noWorkerLines,restartStatus}=await import('./runtime/worker-supervision.ts');
         const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const events=workerEvents(state);
         const recovery=restartStatus(events);
         if(recovery) console.error(recovery);
-        console.error(`${noWorker}. To start it, run ${workerStartCommand(state,intake)}.`);
-        const lastExit=lastWorkerExit(events);
-        if(lastExit) console.error(lastExit);
+        for(const line of noWorkerLines(state,intake,lastWorkerExit(events)))console.error(line);
       }
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';

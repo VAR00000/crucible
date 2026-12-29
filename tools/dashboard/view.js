@@ -537,8 +537,8 @@ const stepStates = new Set(['done','current','failed','stopped','waiting','todo'
 const availableStep = step => typeof step?.name==='string'&&(step.gap||stepStates.has(step.state)) ? step
   : {name:detailsUnavailable,state:'unavailable'};
 
-/** Each marker describes its own event. The current location is independent of historical results. */
-export function pipelineLanes(item={}, card) {
+/** The steps of the pipeline with the ruling steps at their place in time. */
+export function stepsWithRulings(item={}) {
   const steps = list(item.pipeline).map(availableStep);
   for (const ruling of list(item.rulingSteps).map(availableStep)) {
     const same = steps.findIndex(step=>step.name===ruling.name&&step.at===ruling.at);
@@ -546,6 +546,12 @@ export function pipelineLanes(item={}, card) {
     if (same>=0) steps.splice(same,1,ruling);
     else steps.splice(after<0?steps.length:after,0,ruling);
   }
+  return steps;
+}
+
+/** Each marker describes its own event. The current location is independent of historical results. */
+export function pipelineLanes(item={}, card) {
+  const steps = stepsWithRulings(item);
   const value = statusFor(item,card);
   const currentLabel = card ? value.stepStatus : undefined;
   const waitingForOwner = value.ownerStep;

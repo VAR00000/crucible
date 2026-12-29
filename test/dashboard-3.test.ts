@@ -2596,6 +2596,13 @@ test('a linked check fails only by a delivery: work still open and flaky failure
   assert.equal(ledger().bindings[0]!.lastRun?.result,'passed');
 });
 
+test('a delivery without a tracker item goes by its title, never by its internal key',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z')),outcome=facts.view.history![0]!.outcomes[0]!;
+  delete outcome.ticket;outcome.key='outcome';
+  const view=rulesView(facts),ledger=view.areas.flatMap(area=>area.rules).find(row=>row.id==='LEDGER-001')!;
+  assert.deepEqual([ledger.bindings[0]!.lastRun?.on,view.columns[0]!.label,view.deliveries[0]!.label],[outcome.title,outcome.title,outcome.title]);
+});
+
 test('a check: note is found on its own line, in a list and behind a sentence, and prose is none',()=>{
   assert.deepEqual(checkNotes('check: test/a.test.ts "one"\r\n- check: npm run lint\n1. **No cycles.** Modules form a tree. check: dependency lint (fast) review: none\n**Short.** check: b\nBefore the check: read it.\ncheck:\n'),
     ['check: test/a.test.ts "one"','check: npm run lint','check: dependency lint (fast)','check: b']);

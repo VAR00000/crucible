@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.5.8
+
+### What changed
+
+- **In short:** Setup works again on a computer without Herdr. Plans now take your invariants into account, and Crucible no longer asks again about a change you have already allowed. When planning fails, you see why.
+
+**Setup and commands**
+
+- `npx "github:VAR00000/crucible#<tag>" setup` works again on a computer without Herdr Core, or with a local Temporal address where nothing answers yet. Since 1.5.0 it stopped with "upstream.json was not found" before it could offer to install them.
+- `crucible doctor` no longer crashes with "Channel has been shut down" when the Temporal server is stopped while requests are open. It names the command that starts the containers that setup created, and so does `crucible resume`.
+- `crucible status` during a pause says to run `crucible resume`. It advised starting a worker, which a pause refuses.
+- `crucible update` names the running goals by a short title instead of their whole request.
+
+**Planning**
+
+- The planner gets the project's recorded invariants together with the request; before, it was only told to read them. A plan could assume "rounded down" where an invariant says "rounded half up", and only the Verifier noticed.
+- "Planning failed" says what stopped the planning turn, for example that Claude, Codex or Copilot could not be reached. It gave no reason before.
+- Planning with Copilot ends with that message when Copilot CLI opens without a connection. It stayed in planning forever.
+- A plan for a throwaway prototype can no longer put its code in a folder of the repository, such as `prototype/`, which Crucible never delivers. The Developer was sent back again and again.
+
+**Questions and repairs**
+
+- Your "Change the recorded invariant <number or ID>: …" also counts in the middle of an answer, when it starts a sentence. Crucible passed the work and still asked the same question after every round.
+- When a Developer reports that its ticket contradicts an invariant, the question reaches you at once. Crucible refused the report when it named the invariant's ID, number or file beside the quoted words, and you were asked only after three repairs.
+- When a ticket contradicts Crucible's rule for prototypes, you are asked too, with an answer that works for a prototype. The Developer's report of it was refused before.
+- A Developer who brings a ticket up to date with the target branch can now take a file from that branch. Crucible refused it, although the same Developer may merge the branch, and the ticket got stuck when two requests changed the same file.
+
+**Dashboard**
+
+- On a ticket's page, **Event history** now runs oldest first, like **Pipeline**, so both tabs read in the same direction.
+- A ticket's page has **Open ticket** beside **Technical log (Temporal)** on every tab, on GitHub and Azure DevOps. On a phone, the commit under **Evidence** now stands level with the link beside it.
+- On the project page, **Invariants** names work without a tracker item by its title. It said "Check passed on outcome".
+
+### What to do after updating
+
+- Reload an open dashboard.
+
 ## 1.5.7
 
 ### What changed

@@ -1201,7 +1201,7 @@ const {loadProject}=await import(from('src/project/project.ts'));
 const register=path=>{const store=new FactoryStore(join(state,'factory.sqlite'));try{store.registerProject(loadProject(path));}finally{store.close();}};
 const readStore=use=>{const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true});try{return use(store);}finally{store.close();}};
 const later=week({note,finding,cli,must,owner,intake,driveUntil,poll,progressing,unblock,onPoll,untilWorking,goalId,wait,capture,captureWhen,onChance,booted,startDashboard,
-  startChat,owned,stop,install,actors,projects,goals,file,env,root,input,register,saveRecord,data,readStore,setClaudeEnv,ended,night,nightMs});
+  startChat,owned,stop,install,actors,projects,goals,file,env,root,input,register,saveRecord,data,readStore,setClaudeEnv,ended,night,nightMs,wakesAlone});
 async function comprehensive(){
   if(process.platform==='win32')throw Error('--comprehensive runs in a Linux development container.');
   const full=input.size==='full';

@@ -377,7 +377,7 @@ time { font-variant-numeric: tabular-nums; }
 .desk-triage ul { margin: 0; padding-inline-start: 28px; white-space: pre-wrap; }
 .desk-check-runs { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 4px 0; }
 .desk-check-runs ul { margin: 0; padding-inline-start: 16px; }
-.desk-detail-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.desk-detail-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin: 10px 0; }
 @media (min-width: 1024px) and (max-width: 1150px) {
   .desk-col-ticket { width: 35%; }
   .desk-col-project { width: 84px; }
@@ -654,6 +654,7 @@ button.primary:not(:disabled) { box-shadow:inset 0 1px 0 #ffffff35,0 0 14px colo
 .rules-area .rules-area-name { color: var(--text); font-size: 15px; font-weight: 600; }
 .rules-col { text-align: center !important; }
 .rules-col > * { display: block; }
+.rules-col-name { max-width: 14ch; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rules-count { text-align: right !important; white-space: nowrap; }
 .rules-count[data-sent], .rules-count [data-sent] { color: var(--attention); font-weight: 600; }
 .rules-rule { background: none; border: 0; padding: 4px 0; text-align: left; display: block; width: 100%; color: var(--soft); font: inherit; font-size: 13px; cursor: pointer; }

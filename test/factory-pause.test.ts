@@ -13,9 +13,10 @@ import {recoverPlanningTurns} from '../src/temporal/planning-recovery.ts';
 import {activeWorkerIntake, requestTemporalControl} from '../src/work/temporal-assignment-status.ts';
 import {retireIntake} from '../src/work/intake-workflow.ts';
 import {unissuedPlanningTurns} from '../src/work/unissued-planning-turns.ts';
-import {recoverMissingWorker} from '../src/runtime/worker-supervision.ts';
+import {noWorkerLines,recoverMissingWorker} from '../src/runtime/worker-supervision.ts';
 import {factoryTaskQueue} from '../src/runtime/worker-queue.ts';
 import {workerInstallation} from '../src/worker-ownership.ts';
+import {settleAll} from '../src/work/temporal-rpc.ts';
 import {canonicalPath} from '../src/platform/path-identity.ts';
 
 function fixture() {
@@ -384,4 +385,36 @@ test('the pause record lists every state, so resume run with fewer named states 
   await resumeFactory(f.host);
   assert.ok(!existsSync(factoryPauseFile(f.state)));
   assert.ok(!existsSync(factoryPauseFile(second)), 'the other state keeps no stale record');
+});
+
+test('during a pause status names resume instead of a worker start that would be refused (#1346)',async t=>{
+  const f=fixture();t.after(f.cleanup);
+  assert.deepEqual(noWorkerLines(f.state,'goal-1','Last exit: killed'),
+    [`No worker is running for this state. To start it, run crucible run --intake goal-1 --state "${f.state}".`,'Last exit: killed']);
+  await pauseFactory(f.host,{timeoutMs:60_000});
+  assert.match(noWorkerLines(f.state,'goal-1',undefined,true)[0]!,/run crucible resume/,'also while Temporal is down');
+  const lines=noWorkerLines(f.state,'goal-1','Last exit: killed');
+  assert.equal(lines.length,1);assert.match(lines[0]!,/^Crucible paused since .* by owner\. To go on, run crucible resume\.$/);
+});
+
+test('a resume without Temporal says how to start it, what stopped, and whether Crucible stays paused (#1346)',async t=>{
+  const {explainResumeFailure}=await import('../src/install/installer.ts');
+  const f=fixture();t.after(f.cleanup);
+  const system=(reachable:boolean)=>({temporal:async()=>({reachable,namespace:reachable})}),failure=Error('The dashboard port is taken');
+  const profile=(Q3:object)=>({state:f.state,answers:{Q3},temporalProject:'crucible-temporal-ab12'}) as never;
+  const bundled=profile({mode:'bundled',address:'127.0.0.1:7233'}),existing=profile({mode:'existing',address:'t:7233'});
+  await assert.rejects(explainResumeFailure(system(false),bundled,failure),
+    /^Error: Temporal is not running\. Nothing answers at 127\.0\.0\.1:7233\. Start Docker, then run docker compose --project-name crucible-temporal-ab12 start\. .*Then run crucible resume again\. The resume stopped at: The dashboard port is taken$/);
+  await assert.rejects(explainResumeFailure(system(true),bundled,failure),error=>error===failure);
+  await pauseFactory(f.host,{timeoutMs:60_000});
+  await assert.rejects(explainResumeFailure(system(false),existing,failure),/so Crucible stays paused\. Start the selected server or verify its address/);
+  mkdirSync(join(f.state,'temporal'));writeFileSync(join(f.state,'temporal','temporal-update.json'),'{}');
+  await assert.rejects(explainResumeFailure(system(false),bundled,failure),error=>/finish it with crucible update/.test(String(error))&&!/docker compose/.test(String(error)));
+});
+
+test('calls on one Temporal connection all end before a failure is told (#1346)',async()=>{
+  let ended=false;
+  await assert.rejects(settleAll([Promise.reject(Error('first')),new Promise<void>(resolve=>setTimeout(()=>{ended=true;resolve();},50))]),/first/);
+  assert.equal(ended,true);
+  assert.deepEqual(await settleAll([Promise.resolve(1),'two']),[1,'two']);
 });
