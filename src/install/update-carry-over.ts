@@ -137,8 +137,14 @@ export function installedWorkerProtocol(root:string):number|undefined {
   try{return workerProtocol(readFileSync(join(root,'src','store.ts'),'utf8'));}catch{return;}
 }
 
+/** An open goal's title can be its whole request; the first line, cut short, is enough to recognize it. */
+function shortTitle(title:string):string{
+  const line=title.trim().split('\n',1)[0]!.trim();
+  return line.length>100?line.slice(0,99).trimEnd()+'…':line;
+}
+
 export function describeOpen(workflows:OpenWorkflow[]):string {
   const goals=new Map<string,OpenWorkflow>();
   for(const workflow of workflows)goals.set(workflow.intake??workflow.workflowId,workflow);
-  return [...goals.values()].map(workflow=>workflow.title?`"${workflow.title}"`:workflow.intake??workflow.workflowId).join(', ');
+  return [...goals.values()].map(workflow=>workflow.title?.trim()?`"${shortTitle(workflow.title)}"`:workflow.intake??workflow.workflowId).join(', ');
 }

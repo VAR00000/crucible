@@ -4841,6 +4841,16 @@ test('a condition for Go on stands there whole, with the words that stood in cod
   assert.deepEqual(need.findings,['Seen: no file docs/prices.md.']);
 });
 
+test('a prototype that asks for its code in the project offers to leave that out, and never to change our own rule (#1354)',()=>{
+  const place='The prototype lives under prototype/vector/.',reason='The ticket puts the prototype in the repository and the prototype rule keeps it out.';
+  const need=needOf(goalView(goal({outcomes:[outcome({key:'source',ticket:ticket('41'),events:[event('Working',9),event('Ended',3),event('NeedsOwner',2,'a/developer',{detail:reason})],
+    needs:{kind:'decision',id:'H1',reason,findings:[reason,place],conflicts:[place],lastAnswer:'Owner: keep it there.'}})]}),NOW))!;
+  assert.ok(need.summary.includes(`“${place}”`)&&need.summary.includes(reason),need.summary);
+  assert.match(need.summary,/The last answer, “keep it there\.”, left it in place\.$/);
+  assert.deepEqual(need.suggestions.map(item=>item.label),['Leave that out','Decide','Ask about it']);
+  assert.ok(need.suggestions[0]!.text!.includes(`“${place}” no longer holds as written.`));
+});
+
 test('a ticket that contradicts itself offers each side, says what the last answer left, and calls no question a failure',()=>{
   const example='A parcel of 2 kg costs 33 cents.',formula='The price is 50 cents for each started kilogram.';
   const reason='The example gives 33 cents and the formula gives 100 cents for the same parcel of 2 kg, so whichever one the code follows, a test for the other one fails, and nothing in the request says which one was meant to hold.';

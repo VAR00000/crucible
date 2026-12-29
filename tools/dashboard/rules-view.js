@@ -18,6 +18,8 @@ const resultText = item => {
   const on = item.lastRun?.on?' on '+item.lastRun.on:'';
   return ({passed:'passed'+on,failed:'failed'+on,'not-run':'was skipped',unavailable:'has an unreadable result'})[bindingResult(item)]??'has no result yet';
 };
+/** A delivery's tracker number and title; without a tracker item its label is the title already. */
+const ticketName = (h,{label,title}) => label===title?[title]:[h('code',null,label),' '+title];
 const noResult = item => !['passed','failed'].includes(bindingResult(item));
 /** Its text names a test or check, but nothing connects that to a result. Crucible doesn't know whether it exists or runs, so no word here may say so. */
 const namesOne = row => !row.bindings.length&&row.notes.length>0;
@@ -139,7 +141,7 @@ function compareTab(h,view,state,select) {
         h('span',{class:'muted'},[area.file,...(area.prefixes.length?[area.prefixes.map(prefix=>prefix+'-…').join(', ')]:[])].join(' · ')),
         area.purpose?h('span',{class:'muted'},area.purpose):null),
       h('th',{scope:'col'},'Guarded by'),
-      columns.map(column=>h('th',{scope:'col',class:'rules-col'},h('code',null,column.label),h('span',{class:'muted'},day(column.deliveredAt)))),
+      columns.map(column=>h('th',{scope:'col',class:'rules-col'},h('code',{class:'rules-col-name',title:column.label},column.label),h('span',{class:'muted'},day(column.deliveredAt)))),
       h('th',{scope:'col',class:'rules-count'},'Sent back / applied, '+view.windowDays+' days'))),
     h('tbody',null,area.rules.map(row=>h('tr',{'aria-current':row===current?'true':undefined},
       h('th',{scope:'row'},h('button',{type:'button',class:'rules-rule','data-desk-focus':'rule:'+row.id,'aria-pressed':String(row===current&&!state.delivery),onclick:pick(row.id)},
@@ -192,7 +194,7 @@ h('p',{class:'rules-text'},row.text),
         const delivery = deliveries.get(cell.delivery), mark = MARKS[cell.mark];
         return h('li',{'aria-current':state.delivery===cell.delivery?'true':undefined},
           h('span',{class:'rules-mark','data-mark':cell.mark,'aria-hidden':'true'},mark.sym),
-          h('span',null,h('code',null,delivery?.label??''),' '+(delivery?.title??'')+' ',h('span',{class:'muted'},'· '+mark.label),
+          h('span',null,...delivery?ticketName(h,delivery):[],' ',h('span',{class:'muted'},'· '+mark.label),
             cell.evidence?h('span',{class:'rules-evidence'},cell.evidence):null));
       })):h('p',{class:'muted'},'No deliveries yet.')),
     row.changes.length?h('section',{'aria-label':'History of this invariant'},h('h4',null,'History of this invariant'),
@@ -289,7 +291,7 @@ function deliveriesTab(h,view,state,select) {
     const sent = delivery.rules.filter(rule=>rule.mark==='sent-back'||rule.mark==='changed');
     let group = '';
     return h('li',{class:'rules-card'},
-      h('h4',null,h('code',null,delivery.label),' '+delivery.title,h('span',{class:'muted'},' · '+clock(delivery.deliveredAt)+' · '+plural(delivery.rounds,'round'))),
+      h('h4',null,...ticketName(h,delivery),h('span',{class:'muted'},' · '+clock(delivery.deliveredAt)+' · '+plural(delivery.rounds,'round'))),
       delivery.rules.length?h('ul',{class:'rules-chips','aria-label':'Invariants that applied'},delivery.rules.map(rule=>h('li',{'data-mark':rule.mark},h('code',null,rule.name),' '+MARKS[rule.mark].word)))
         :h('p',{class:'muted'},'No invariant applied to this delivery.'),
       sent.map(rule=>rule.evidence?h('p',{class:'rules-evidence'},h('code',null,rule.name),' '+rule.evidence):null),

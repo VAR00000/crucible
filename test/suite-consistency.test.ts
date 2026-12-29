@@ -163,3 +163,33 @@ test('the audit leaves out the profile of a browser that another test file runs'
   for(const folder of [profile,root])writeFileSync(join(folder,'observer.db'),'');
   assert.deepEqual([...fixtureStores(root)].map(store=>store.path),[join(root,'observer.db')]);
 });
+
+test('a finding still counts when the audit then runs out of time (#1329)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-audit-slow-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const fixture=join(root,'fixture.mjs');
+  const guard=new URL('./require-harness.ts',import.meta.url).href;
+  const preload=new URL('./suite-consistency-hook.ts',import.meta.url).href;
+  // Each locked store is a finding, and takes the audit a quarter of a second.
+  writeFileSync(fixture,`
+    import ${JSON.stringify(guard)};
+    import {join} from 'node:path';
+    import {DatabaseSync} from 'node:sqlite';
+    globalThis.held=Array.from({length:60},(_,n)=>{
+      const database=new DatabaseSync(join(process.env.TEMP,'locked-'+n+'.sqlite'));
+      database.exec('CREATE TABLE a(b); BEGIN EXCLUSIVE');
+      return database;
+    });
+  `);
+  assert.throws(()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+    env:{...process.env,TEMP:root,TMP:root,TMPDIR:root,NODE_TEST_CONTEXT:undefined,CRUCIBLE_TEST_AUDIT_MS:'6000'},
+    encoding:'utf8',stdio:'pipe',
+  }),error=>{
+    const output=(error as {stdout?:string}).stdout??'';
+    assert.match(output,/ERR_FIXTURE_CONSISTENCY/);
+    assert.match(output,/audit skipped: .*locked-\d+\.sqlite locked/);
+    assert.match(output,/ETIMEDOUT/);
+    assert.doesNotMatch(output,/ERR_FIXTURE_AUDIT_UNFINISHED/);
+    return true;
+  });
+});

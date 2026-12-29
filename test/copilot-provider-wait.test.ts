@@ -81,6 +81,13 @@ test('a Copilot role that opens without a connection never sends its prompt; it 
   assert.match(ran.wait.reason,/did not start the turn/);
 });
 
+test('a Copilot planning turn that opens without a connection ends with the reason instead of hanging (#1350)',async t=>{
+  const ran=await role(t,[{silent:true}],{});
+  assert.equal(ran.launches.length,1);
+  assert.equal(ran.wait,undefined,'a person can ask again, so it does not wait');
+  assert.match(ran.result?.failure??'no result',/did not start the turn/);
+});
+
 test('the wait of a Copilot role does not use up its time limit (#1114, #1137)',async t=>{
   const ran=await role(t,[{error:limited},{answer}],{agent:{role:'verifier',name:'Verifier: fixture'},timeoutMs:25_000});
   assert.equal(ran.result?.exitCode,0,JSON.stringify(ran.result));

@@ -31,7 +31,7 @@ When a separable part could ship independently and further repairs would delay i
 
 - Covered by documents, earlier owner answers, or it only *tightens or clarifies* without changing the product → you answer, and report it.
 - Changes what the product does or how it reads to users (style rules, what gets rejected, what gets shown) and nothing settles it → the owner. Give your recommendation and the cost of waiting (which tickets are stuck behind it).
-- Changes a recorded invariant (a finding says that the ticket "does not change that decision") → the owner, unless you hold owner authority for the project. The ticket may change the invariant only after an answer or amendment with a line that starts `Change the recorded invariant <number or ID>:`. An approval in other words is refused again at the next review.
+- Changes a recorded invariant (a finding says that the ticket "does not change that decision") → the owner, unless you hold owner authority for the project. The ticket may change the invariant only after an answer or amendment with a line or sentence that starts `Change the recorded invariant <number or ID>:`. An approval in other words is refused again at the next review.
 - The owner said this project runs "without you" → never answer for them; recommend.
 
 ## 4. Choose an answer

@@ -431,7 +431,7 @@ const captureJournal=(mode?:'settled')=>{
   if(!journal!.assignmentStarted&&!journal!.error&&!mode&&Date.now()-(openedAt??launchedAt)>nativeStartMs){
     if(signIn==='unread')void readSignIn();
     else if(signIn==='missing'){journal!.error='Copilot CLI is not signed in.';journal!.hold={reason:journal!.error,signedOut:true};}
-    else if(signIn==='other'&&openedAt&&waitsForConnection(invocation)){journal!.error=unstarted;journal!.hold={reason:unstarted,offline:true};}
+    else if(signIn==='other'&&openedAt){journal!.error=unstarted;journal!.hold={reason:unstarted,offline:true};}
   }
   if(journal!.answered){
     const attempt=nativeWaits.answered();

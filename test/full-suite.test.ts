@@ -93,6 +93,15 @@ test('a shard is timed by its longest file, its four slots and the files that ru
   assert.equal(suite.shardSeconds(['test/long.test.ts', 'test/herdr.test.ts'], seconds), 130);
 });
 
+test('browser files and watch.test.ts count one after another, so a shard gets few of them (#1329)', () => {
+  const seconds = () => 30, browser = Array.from({length: 4}, (_, n) => `test/dashboard-browser-${n}.test.ts`);
+  assert.equal(suite.shardSeconds([...browser, 'test/watch.test.ts'], seconds), 150);
+  // Counted as slots, one heavy file would join the first two, because the ordinary files make the other shard longer.
+  const files = [...browser, ...Array.from({length: 8}, (_, n) => `test/${n}.test.ts`)];
+  const shards = [1, 2].map(index => suite.shardFiles(files, {index, count: 2}, Object.fromEntries(files.map(file => [file, 30]))));
+  assert.deepEqual(shards.map(shard => shard.filter(file => suite.runsApart(file)).length), [2, 2], JSON.stringify(shards));
+});
+
 test('shard indexes are one-based and bounded by the shard count', () => {
   assert.deepEqual(suite.parseSuiteShard('2/6'), {index: 2, count: 6});
   for (const invalid of ['0/6', '1/0', '7/6', '1.5/6', '1', '1/9007199254740992']) {
@@ -100,7 +109,9 @@ test('shard indexes are one-based and bounded by the shard count', () => {
   }
 });
 
-test('a consistency finding fails the CI shard without retrying against a new state',async t=>{
+for(const {code,retried} of [{code:'ERR_FIXTURE_CONSISTENCY',retried:false},{code:'ERR_FIXTURE_AUDIT_UNFINISHED',retried:true}])
+// The titles leave the codes out: TAP prints them, and this file must keep its own retry.
+test(retried?'an audit that ran out of time leaves the file its retry (#1329)':'a consistency finding fails the CI shard without retrying against a new state',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'hf-audit-suite-')),previous=process.env;
   t.after(()=>{process.env=previous;rmSync(directory,{recursive:true,force:true});});
   mkdirSync(join(directory,'test','temporal','deploy'),{recursive:true});
@@ -111,7 +122,7 @@ test('a consistency finding fails the CI shard without retrying against a new st
     if(existsSync('attempt'))console.log('ok 1 - fresh fixture');
     else {
       writeFileSync('attempt','original fixture');
-      console.log("not ok 1 - consistency audit\\n  error: 'ERR_FIXTURE_CONSISTENCY'");
+      console.log("not ok 1 - consistency audit\\n  error: '${code}'");
       process.exitCode=1;
     }
   `);
@@ -120,9 +131,33 @@ test('a consistency finding fails the CI shard without retrying against a new st
   delete process.env.HERDR_FACTORY_TEST_FILES;
   delete process.env.CRUCIBLE_TEST_FLAKE_REPORT;
   t.mock.method(console,'log',()=>{});
-  assert.equal(await suite.runFullSuite(directory,{focusedFiles:['test/audit.test.ts']}),1);
+  assert.equal(await suite.runFullSuite(directory,{focusedFiles:['test/audit.test.ts']}),retried?0:1);
   const logs=join(directory,'herdr-factory-tests','reports','focused-suite-latest');
-  assert.deepEqual(readdirSync(logs).sort(),['flakes.json','test_audit.test.ts.log']);
+  assert.deepEqual(readdirSync(logs).sort(),['flakes.json','test_audit.test.ts.log',...retried?['test_audit.test.ts.retry.log']:[]]);
+});
+
+test('a run starts one browser or watch file at a time, beside ordinary files (#1329)',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-apart-suite-')),previous=process.env;
+  t.after(()=>{process.env=previous;rmSync(directory,{recursive:true,force:true});});
+  mkdirSync(join(directory,'test','temporal','deploy'),{recursive:true});
+  const apart=['test/dashboard-browser-a.test.ts','test/dashboard-browser-b.test.ts','test/watch.test.ts'];
+  const files=[...apart,'test/x.test.ts','test/y.test.ts'];
+  for(const file of files)writeFileSync(join(directory,file),'');
+  writeFileSync(join(directory,'test','run-tests.ts'),`
+    import {appendFileSync} from 'node:fs';
+    const file=process.argv.at(-1),note=what=>appendFileSync('order',what+' '+file+'\\n');
+    note('start');
+    setTimeout(()=>{note('end');console.log('ok 1 - passes');},300);
+  `);
+  process.env={...previous,TEMP:directory,TMP:directory,TMPDIR:directory,HERDR_FACTORY_TEST_JOBS:'4'};
+  useTemporary(t,directory);
+  delete process.env.HERDR_FACTORY_TEST_FILES;
+  t.mock.method(console,'log',()=>{});
+  assert.equal(await suite.runFullSuite(directory,{focusedFiles:files}),0);
+  const order=readFileSync(join(directory,'order'),'utf8').trim().split('\n').map(line=>line.split(' '));
+  assert.deepEqual(order.filter(([what])=>what==='end').map(([,file])=>file).sort(),files.toSorted(),'every file ran');
+  const heavy=order.filter(([,file])=>apart.includes(file!));
+  assert.deepEqual(heavy.map(([what])=>what),['start','end','start','end','start','end'],JSON.stringify(order));
 });
 
 test('the suite audits scratch state before teardown without a fixture audit call',async t=>{
@@ -157,6 +192,12 @@ test('the suite audits scratch state before teardown without a fixture audit cal
     encoding:'utf8',stdio:'pipe',
   }),error=>typeof error==='object'&&error!==null&&'stdout' in error&&
     /ERR_FIXTURE_CONSISTENCY[\s\S]*fixture-warning|fixture-warning[\s\S]*ERR_FIXTURE_CONSISTENCY/.test(String(error.stdout)));
+  // An audit that ran out of time found nothing, so it must not count as a finding (#1329).
+  assert.throws(()=>execFileSync(process.execPath,['--import',preload,'--test',fixture],{
+    env:{...process.env,TEMP:directory,TMP:directory,TMPDIR:directory,NODE_TEST_CONTEXT:undefined,CRUCIBLE_TEST_AUDIT_MS:'1'},
+    encoding:'utf8',stdio:'pipe',
+  }),error=>typeof error==='object'&&error!==null&&'stdout' in error&&
+    /ERR_FIXTURE_AUDIT_UNFINISHED[\s\S]*ETIMEDOUT/.test(String(error.stdout))&&!/ERR_FIXTURE_CONSISTENCY/.test(String(error.stdout)));
 });
 
 for(const {fast,shard,stem,timings} of [

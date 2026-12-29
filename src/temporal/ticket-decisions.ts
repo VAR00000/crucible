@@ -746,10 +746,12 @@ export function underlyingFailureMessage(error:unknown):string{
 /** The recorded evidence an owner's acceptance stands on, named as the owner's acceptance of the Verifier's evidence of `key` (#61). */
 export const acceptedEvidence=(key:string,lines:string[])=>lines.map(line=>`Accepted by owner on Verifier evidence of ${key}: ${line}`);
 
+/** A planning turn does not wait for a lost connection, because a person can ask again. So the finding says what the CLI said. */
 export function planningFailure(observed: InvocationOutcome, finding: string) {
+  const said = observed.failure?.replace(/^Error: /, '').replace(/\s+/g, ' ').trim().slice(0, 500);
   return {
-    finding: observed.failureCode === PLANNING_ARCHITECTURE_CHANGED && observed.failure
-      ? observed.failure : finding + (observed.launchFailure ? `. It never started: ${observed.launchFailure}` : ''),
+    finding: observed.failureCode === PLANNING_ARCHITECTURE_CHANGED && observed.failure ? observed.failure
+      : finding + (observed.launchFailure ? `. It never started: ${observed.launchFailure}` : said ? `: ${said}` : ''),
     directory: observed.directory,
   };
 }

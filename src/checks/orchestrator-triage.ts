@@ -2,7 +2,7 @@
 // to check a proposed rule against the captured requirements; the owner decides every rule, split and narrowing (#970).
 
 import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
-import {changedRules} from './invariant-verdict.ts';
+import {changedRules,lineChangedRules} from './invariant-verdict.ts';
 export type {TriageSettings} from '../contracts/project-types.ts';
 import type {NarrowedTicket} from '../contracts/review.ts';
 export type {NarrowedTicket} from '../contracts/review.ts';
@@ -767,7 +767,8 @@ export const clearsNarrowing=(review:RulingReview|undefined):boolean=>review?.ve
 
 /** The amendment text of a ruling: who settled it, the rule, its impact, its one reading point, its proof and how the Verifier judges the class. */
 export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|'owner'='orchestrator'):string {
-  const changed=changedRules(ruling.rule).join(', ');
+  // The workflow builds this input, and a resume after an update compares it with the retained one: it reads what earlier releases read.
+  const changed=lineChangedRules(ruling.rule).join(', ');
   return [
     `${by==='orchestrator'?'Settled by Orchestrator (conservative)':'Settled by the owner'}, ruling ${number} for "${ruling.mechanism}": ${ruling.title}.`,
     `Rule: ${ruling.rule}`,

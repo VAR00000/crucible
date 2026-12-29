@@ -47,7 +47,7 @@ const LEDGER=`Build the ledger command-line tool, with the Python standard libra
 
 export function week(run){
   const {note,finding,cli,must,owner,intake,driveUntil,poll,progressing,unblock,onPoll,untilWorking,goalId,wait,capture,captureWhen,onChance,booted,startDashboard,
-    startChat,owned,stop,install,actors,projects,goals,file,env,root,input,register,saveRecord,data,readStore,setClaudeEnv,ended,night,nightMs}=run;
+    startChat,owned,stop,install,actors,projects,goals,file,env,root,input,register,saveRecord,data,readStore,setClaudeEnv,ended,night,nightMs,wakesAlone}=run;
   const folder=id=>dirname(projects.get(id));
   const git=(id,...args)=>execFileSync('git',args,{cwd:folder(id),env,encoding:'utf8'}).trim();
   /** Commits the settings that a command just wrote; somebody at the run's side may have done it already. */
@@ -110,6 +110,7 @@ export function week(run){
     // porter takes its project back: lookout may only wake six times an hour, which this day needs in ten minutes.
     await owner(['superagent','resume','porter'],'resume porter');
     await owner(['superagent','pause','lookout'],'pause lookout');
+    wakesAlone.delete('lookout');
     actors.set('side','porter');
     await startChat('day 4');
     await capture('morning (day 4)');
@@ -243,7 +244,8 @@ export function week(run){
     mkdirSync(dirname(lint),{recursive:true});writeFileSync(lint,'#!/bin/sh\necho "no problems"\n',{mode:0o755});
     note('the owner installed the missing program');
     await driveUntil(['go-doc','tool-today'],ended,40*60_000);
-    await truth('go-doc','service','/bin/cat',['doc.go'],/^package \w+/m);
+    // The program may live in cmd/shelf, and its comment with it.
+    await truth('go-doc','service','/bin/sh',['-c','cat $(git ls-files doc.go "*/doc.go")'],/^package \w+/m);
     await truth('tool-today','tool','/usr/bin/python3.11',['-c','from ledger.clock import current_month;import datetime;print(current_month()==datetime.date.today().strftime("%Y-%m"))'],/True/);
     commit('tool','Remove the check that sometimes fails',{'crucible.json':settings('tool',document=>{document.checks=document.checks.filter(check=>check.name!=='network');})});
 
@@ -369,8 +371,9 @@ export function week(run){
       await startChat('day 6, morning');
     }
     const plan=async label=>{
-      const goal=(await data.refresh()).drafts.find(item=>item.id===goalId(label));
-      if(!goal)finding(`${label} asked for a plan only, but is not a draft (${await stateOf(label)})`);
+      // A settled plan waits for the owner's go, and stands under Drafts once they said "Not now".
+      const view=await data.refresh(),goal=[...view.drafts,...view.needsYou].find(item=>item.id===goalId(label));
+      if(!goal)finding(`${label} asked for a plan only, but no plan waits (${await stateOf(label)})`);
       return goal;
     };
     const later=await plan('later');

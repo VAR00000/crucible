@@ -122,6 +122,22 @@ test('goal discovery queries only retained executions with an issued start and r
   assert.equal(closed,3);
 });
 
+test('goal discovery for several goals without a Temporal server ends in an error, not in a crash (#1346)',async t=>{
+  const {runningGoals} = await script();
+  const state=mkdtempSync(join(tmpdir(),'hf-activation-down-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const file=join(state,'factory.sqlite');
+  new FactoryStore(file).close();
+  const database=new DatabaseSync(file),insert=database.prepare('INSERT INTO intakes VALUES (?, ?)');
+  try{
+    for(const id of ['a','b','c','d'])insert.run(id,JSON.stringify({id,
+      temporalAdmission:{address:'127.0.0.1:1',namespace:'factory',workflowId:id,startIssued:true}}));
+  }finally{database.close();}
+  // The real client: a call that still waited for its retry when the connection closed threw from its timer.
+  await assert.rejects(runningGoals([state]),/Could not verify running goals in factory at 127\.0\.0\.1:1/);
+  await new Promise(resolve=>setTimeout(resolve,1_500));
+});
+
 test('activation smoke tests project config and exercises self-refusal against an isolated Factory-shaped repository',async t=>{
   const {smokeTest} = await script();
   const root=mkdtempSync(join(tmpdir(),'hf-activate-smoke-fixture-'));
@@ -548,28 +564,53 @@ for (const scenario of ['preloaded', 'not preloaded', 'state worker', 'incomplet
   });
 }
 
+/** Crucible as `npx` gets it: only the packed files. Its locked dependencies come from the harness checkout. */
+function unpackPublishedPackage(scratch: string) {
+  const source = fileURLToPath(sourceRoot), npm = process.env.npm_execpath ?? bundledNpmCli();
+  const pack = spawnSync(process.execPath, [npm, 'pack', '--offline', '--cache', join(scratch, 'npm-cache'),
+    '--ignore-scripts', '--json', '--pack-destination', scratch], {cwd: source, encoding: 'utf8', windowsHide: true});
+  assert.equal(pack.status, 0, pack.error?.message ?? pack.stderr);
+  const [{filename}] = JSON.parse(pack.stdout);
+  const packageDir = 'node_modules/crucible', packed = join(scratch, packageDir);
+  mkdirSync(packed, {recursive: true});
+  const unpack = spawnSync('tar', ['-xf', filename, '-C', packageDir, '--strip-components=1'],
+    {cwd: scratch, encoding: 'utf8', windowsHide: true});
+  assert.equal(unpack.status, 0, unpack.error?.message ?? unpack.stderr);
+  symlinkSync(join(source, 'node_modules'), join(packed, 'node_modules'), 'junction');
+  return packed;
+}
+
+test('the published package can offer Herdr Core and the Temporal CLI where neither is installed (#1342)', t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'hf-packed-offers-'));
+  t.after(() => rmSync(scratch, {recursive: true, force: true, maxRetries: 5}));
+  const packed = unpackPublishedPackage(scratch);
+  const script = [
+    "const {offerHerdrCore, offerTemporalCli} = await import(process.argv[1]);",
+    "const home = process.argv[2], printed = [];",
+    "const system = {platform: process.platform, env: {LOCALAPPDATA: home}, run: () => ({ok: false}), print: text => printed.push(text), ask: async () => ''};",
+    "await offerHerdrCore(system, {dry: true}, {path: home + '/herdr/hc'});",
+    "await offerTemporalCli(system, {address: '127.0.0.1:7233', namespace: 'default'}, home, {dry: true});",
+    "const {readUpstreamPins} = await import(process.argv[3]);",
+    "console.log(JSON.stringify({printed, pins: readUpstreamPins()}));",
+  ].join('\n');
+  const built = (file: string) => pathToFileURL(join(packed, 'dist', 'src', file)).href;
+  const offered = spawnSync(process.execPath, ['--input-type=module', '-e', script, built('install/windows-admin.js'),
+    join(scratch, 'home'), built('platform/upstream-pins.js')], {cwd: scratch, encoding: 'utf8', windowsHide: true});
+  assert.equal(offered.status, 0, offered.error?.message ?? offered.stderr);
+  const {printed, pins} = JSON.parse(offered.stdout);
+  assert.match(printed[0], new RegExp('^Would offer to install Herdr Core ' + pins.herdrCore.version.replaceAll('.', '\\.')));
+  assert.match(printed[1], /^Would offer to install Temporal CLI/);
+});
+
 for (const legacyActivator of [false, true]) test(
   'installed crucible update restarts a stopped worker through the selected checkout (' +
   (legacyActivator ? 'installer fallback' : 'activation callback') + ')', async t => {
   const cleanup = restartFixtureCleanup(t);
   const scratch = mkdtempSync(join(tmpdir(), 'hf-packed-restart-'));
   t.after(() => rmSync(scratch, {recursive: true, force: true, maxRetries: 5}));
-  const source = fileURLToPath(sourceRoot);
-  const npm = process.env.npm_execpath ?? bundledNpmCli();
-  const pack = spawnSync(process.execPath, [npm, 'pack', '--offline', '--cache', join(scratch, 'npm-cache'),
-    '--ignore-scripts', '--json', '--pack-destination', scratch], {cwd: source, encoding: 'utf8', windowsHide: true});
-  assert.equal(pack.status, 0, pack.error?.message ?? pack.stderr);
-  const [{filename}] = JSON.parse(pack.stdout);
-  const packageDir = 'node_modules/crucible';
-  const packed = join(scratch, packageDir);
-  mkdirSync(packed, {recursive: true});
-  const unpack = spawnSync('tar', ['-xf', filename, '-C', packageDir, '--strip-components=1'],
-    {cwd: scratch, encoding: 'utf8', windowsHide: true});
-  assert.equal(unpack.status, 0, unpack.error?.message ?? unpack.stderr);
+  const packed = unpackPublishedPackage(scratch);
   for (const file of ['scripts/crucible.mjs', 'dist/src/install/installer-system.js', 'dist/src/install/installation-processes.js', 'dist/src/store.js'])
     assert.ok(existsSync(join(packed, file)), file + ' is shipped in the updater');
-  // Load locked dependencies from the harness checkout. Crucible itself comes from the tarball.
-  symlinkSync(join(source, 'node_modules'), join(packed, 'node_modules'), 'junction');
   assert.equal(existsSync(join(packed, restartEntry)), false);
   assert.equal(existsSync(join(packed, 'dist', 'src', 'temporal')), false);
   const root = join(scratch, 'selected checkout'), state = join(scratch, 'state');

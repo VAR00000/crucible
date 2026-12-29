@@ -213,7 +213,8 @@ function contradiction(run:TicketRun,verification:Verification|undefined):Pick<O
   if(!verification?.conflicts?.length)return {};
   const {instructions}=run.amendments,asked=run.conflictAskedAt;
   run.conflictAskedAt=instructions.length;
-  return {conflicts:verification.conflicts,...(run.currentReview?.livePatches?.includes('go-on-after-contradiction')?{goOn:true}:{}),...(verification.conflictRules?{conflictRules:verification.conflictRules}:{}),...(asked!==undefined&&instructions.length>asked?{lastAnswer:instructions.at(-1)}:{})};
+  // One passage alone stands against a rule of Crucible: nothing outside the ticket can settle that, so it does not offer to go on as written.
+  return {conflicts:verification.conflicts,...(verification.conflicts.length>1&&run.currentReview?.livePatches?.includes('go-on-after-contradiction')?{goOn:true}:{}),...(verification.conflictRules?{conflictRules:verification.conflictRules}:{}),...(asked!==undefined&&instructions.length>asked?{lastAnswer:instructions.at(-1)}:{})};
 }
 
 export function waitOnSettledHold(run:TicketRun,options:OutcomeEscalation,hold:OwnerHold,outcome:InvocationOutcome,verification:Verification|undefined,checkStop:RejectedAttempt|undefined,settled:TriageSettlement|undefined,bindCheck:boolean){

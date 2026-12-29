@@ -142,6 +142,39 @@ test('the guard reconciles only onto the assigned base or the current project ta
  }
 });
 
+test('a repair reads the target it has to merge, and no commit outside it',t=>{
+ const {root,repo,base,branch,cwd,policy,git}=developerWorktree();
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ git(cwd,'commit','-m','candidate');
+ writeFileSync(join(repo,'README.md'),'delivered meanwhile\n');
+ git(repo,'commit','-a','-m','Target advance');
+ const head=git(repo,'rev-parse','HEAD');
+ const unrelated=git(repo,'commit-tree','HEAD^{tree}','-p','HEAD','-m','Undelivered work');
+ git(repo,'branch','other-ticket',unrelated);
+ const change=readMvpHookPolicy(policy),bound={...change,git:{...change.git!,branch,base,target:'main'}};
+ const evaluate=(command:string,[cli,,shape]:typeof nativeShells[number]=nativeShells[0])=>evaluateMvpHook(bound,cli,shape(cwd,command),policy);
+ const take=(target:string)=>`git show ${target}:README.md > README.md`;
+ for(const shell of nativeShells){
+  const result=evaluate(take(head),shell);
+  assert.equal(result.allowed,true,`${shell[1]}: ${result.reason??''}`);
+  assert.equal(evaluate(take(unrelated),shell).allowed,false,shell[1]);
+ }
+ for(const command of [take('main'),take('refs/heads/main'),`git restore --source=${head} -- README.md`]){
+  const result=evaluate(command);
+  assert.equal(result.allowed,true,`${command}: ${result.reason??''}`);
+ }
+ assert.match(evaluate(take('other-ticket')).reason??'',/current target branch/);
+ // The Runner merges a lead ticket's head into a contribution and leaves the conflict to the Developer.
+ writeFileSync(join(repo,'README.md'),'lead ticket\n');git(repo,'commit','-a','-m','Lead ticket');
+ const lead=git(repo,'rev-parse','HEAD');git(repo,'reset','--hard',head);
+ const read=(target:string)=>evaluate(take(target)).allowed;
+ assert.equal(read(lead),false,'the lead is no part of this ticket before the merge');
+ assert.throws(()=>git(cwd,'merge',lead),/conflict|failed/i);
+ assert.equal(read(lead),true,'the merge in conflict names it');
+ assert.equal(read('MERGE_HEAD'),true);
+ assert.equal(read(unrelated),false);
+});
+
 test('change-mode Git keeps write and read boundaries for every command in a chain',()=>{
  const {root,repo,cwd,policy,git}=developerWorktree(),change=readMvpHookPolicy(policy);
  for(const command of [

@@ -1,8 +1,10 @@
-import {closeSync,lstatSync,openSync,readdirSync,readFileSync,readSync,realpathSync} from 'node:fs';
+import {closeSync,lstatSync,openSync,readdirSync,readFileSync,readSync,realpathSync,writeSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {openReadOnlyDatabase} from '../src/platform/sqlite-read-only.ts';
 
 export const auditFailure='ERR_FIXTURE_CONSISTENCY';
+/** The audit ran out of time before it found anything, so unlike a finding it leaves the file its retry. */
+export const auditUnfinished='ERR_FIXTURE_AUDIT_UNFINISHED';
 
 const stores=[
   {path:/(?:^|[\\/])watcher[\\/]queue\.sqlite$/i,kind:'watcher'},
@@ -81,6 +83,12 @@ function isSqliteReadOnly(error:unknown){
 async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,string>){
   const address=process.env.HERDR_FACTORY_TEST_TEMPORAL_ADDRESS,namespace=process.env.HERDR_FACTORY_TEST_TEMPORAL_NAMESPACE;
   const problems=new Set<string>(),checkedWatchers=new Set<string>();
+  // Told at once: an audit that runs out of time later must not lose what it found.
+  const found=(problem:string)=>{
+    if(problems.has(problem))return;
+    writeSync(2,(problems.size?'':auditFailure+'\n')+problem+'\n');
+    problems.add(problem);
+  };
   const audit=async(state:string,database:string,kind:StateStore['kind'],copiedState:boolean)=>{
     if(kind==='watcher'&&checkedWatchers.has(state)||kind==='sqlite'&&!hasFactorySchema(database,copiedState))return;
     // The preload must leave execution modules available for tests to mock before their first import.
@@ -90,11 +98,11 @@ async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,
     try{
       const {findings,watcherReadError}=await auditStateConsistency(state,store,{offline:!address||!namespace,address,namespace});
       checkedWatchers.add(state);
-      for(const finding of findings)problems.add(finding.line);
+      for(const finding of findings)found(finding.line);
       if(watcherReadError){
         const {path,error}=watcherReadError;
         const reason=error instanceof Error?error.message:String(error);
-        problems.add(isSqliteLocked(error)?`audit skipped: ${path} locked`:`audit failed: ${path} unreadable: ${reason}`);
+        found(isSqliteLocked(error)?`audit skipped: ${path} locked`:`audit failed: ${path} unreadable: ${reason}`);
       }
     }finally{store?.close();}
   };
@@ -109,9 +117,9 @@ async function auditSuiteDirectories(paths:string[],excluded:ReadonlyMap<string,
         if(copiedState||!isSqliteReadOnly(error))throw error;
         await audit(state,database,kind,true);
       }
-    }catch(error){if(!isGone(error))problems.add(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
+    }catch(error){if(!isGone(error))found(isSqliteLocked(error)?`audit skipped: ${database} locked`:String(error));}
   }
-  if(problems.size)throw Error(auditFailure+'\n'+[...problems].join('\n'));
+  if(problems.size)process.exitCode=1;
 }
 
 if(import.meta.main){

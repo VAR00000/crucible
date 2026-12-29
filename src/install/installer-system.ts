@@ -860,7 +860,9 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
             if (!system.run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], checkout).ok)
               throw Error(`Could not install ${version}'s dependencies to replay the running goals. Check registry access.`);
           }
-          const histories = await Promise.all(workflows.map(async workflow => ({workflow, json: await reader.history(workflow)})));
+          // Every read ends before a failure closes the connection: a retry on a closed one would crash the update (#1346).
+          const read = await Promise.allSettled(workflows.map(async workflow => ({workflow, json: await reader.history(workflow)})));
+          const histories = read.map(result => { if (result.status === 'rejected') throw result.reason; return result.value; });
           const failed = replayOnRelease(checkout, histories).filter(result => result.error);
           if (failed.length) throw Error(`${describeOpen(failed.map(result => result.workflow))} cannot continue on ${version}: ` +
             `its workflow history does not replay on the new code (${failed[0]!.error}).`);

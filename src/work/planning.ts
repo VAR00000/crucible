@@ -1,7 +1,7 @@
 import {NAMED_INVARIANT_ID,namedInvariantIndex} from '../checks/architecture.ts';
 import {posix} from 'node:path';
 import {factoryObligation,factoryObligationFinding} from './factory-obligation.ts';
-import {validPrototype} from '../project/prototype-delivery.ts';
+import {prototypePlaceFinding,validPrototype} from '../project/prototype-delivery.ts';
 import {contractFile,parseProjectContract} from '../project/project-contract.ts';
 import {securityShape,validSecurity} from '../checks/review-obligations.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSize,TicketSpec } from '../store.ts';
@@ -125,6 +125,8 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if(ready||caseQuestion){
     const obligation=[...brief?.acceptance??[],...(keyed??[]).flatMap(item=>item.acceptance)].find(factoryObligation);
     if(obligation!==undefined)throw Error(factoryObligationFinding(obligation));
+    const place=[...brief?[brief]:[],...keyed??[]].map(prototypePlaceFinding).find(Boolean);
+    if(place)throw Error(place);
     // The notes reach the Developer as the ticket's context, so a change that only they name would be built and then refused (#1252).
     const items=[...brief?[brief]:[],...keyed??[]];
     const unrecorded=items.some(item=>item.changesDecision?.length)?undefined:statedRuleChange([notes,
