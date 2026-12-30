@@ -706,6 +706,12 @@ p.rules-evidence { margin: 0; }
 .rules-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .rules-checks th[scope="row"] > span { display: block; }
 .rules-proves { color: var(--done); font-size: 12px; }
+.rules-kinds { display: flex !important; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 3px 0; }
+.rules-kind { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--kind); background: color-mix(in srgb, var(--kind) 14%, transparent); border: 1px solid color-mix(in srgb, var(--kind) 45%, transparent); }
+.rules-kind i { display: inline-flex; }
+.rules-kind svg { width: 13px; height: 13px; }
+.rules-tried { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.rules-tried li[data-last="failed"] .rules-tried-result { color: var(--attention); font-weight: 600; }
 .rules-fail-bar { display: inline-block; height: 8px; margin-right: 6px; background: #d99a3d; border-radius: 0 4px 4px 0; vertical-align: middle; }
 .rules-rule-bars { list-style: none; margin: 0; padding: 0; }
 .rules-rule-bars button { display: flex; align-items: center; gap: 12px; width: 100%; background: none; border: 0; padding: 3px 0; min-height: 30px; color: inherit; font: inherit; text-align: left; cursor: pointer; }

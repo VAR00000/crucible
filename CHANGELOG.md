@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.1
+
+### What changed
+
+- **In short:** The knowledge map is tidier, and you can see at a glance which of your checks are property tests and Lean proofs.
+- On the **knowledge map**, every name now stays inside the box of its area, on a phone and on a PC. Long names keep a smaller size from afar instead of crossing the border.
+- The item you select on the map now gets a white ring and keeps the color of its kind. Before, it turned orange like an invariant.
+- With a phone on its side, the map uses the whole width, so its names are larger, and the headings of areas are no longer cut off.
+- The checks of a project show their kind as a colored label with an icon, so property tests and Lean proofs stand out. A property test has its own mark on the knowledge map too.
+- The box about property tests on a project's **Health** tab says in plain words which invariant each one tests and whether it failed in the last 30 days.
+- The README and the dashboard guide now show the knowledge map.
+
+### What to do after updating
+
+- Nothing.
+
 ## 1.7.0
 
 ### What changed

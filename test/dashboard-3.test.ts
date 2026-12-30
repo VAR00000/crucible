@@ -1926,6 +1926,27 @@ test('Rules Health never calls an untouched rule "never sent back" and leaves sc
   assert.deepEqual(empty.health.worth,[]);
 });
 
+test('a property test is called never broken only when no recorded run in the window failed (#1173)',()=>{
+  const now=Date.parse('2026-12-20T12:00:00Z'),name='LEDGER-001 append test',day=86_400_000;
+  /** Each ticket is a list of steps: how long ago in days, and the results on the same code in order. */
+  const stat=(...tickets:{steps:[number|undefined,('passed'|'failed')[]][];open?:true;flaky?:true}[])=>{
+    const facts=rulesFacts(now);
+    facts.view={...facts.view,history:tickets.map((ticket,index)=>({...facts.view.history[0]!,id:'goal-'+index,outcomes:[{...facts.view.history[0]!.outcomes[0]!,key:'t'+index,
+      ...(ticket.open?{state:'working',deliveredAt:undefined}:{}),checkTime:{over:[],flaky:ticket.flaky?[name]:[]},
+      pipeline:ticket.steps.map(([ago,results])=>({name:'Checks',state:'done',...(ago===undefined?{}:{end:new Date(now-ago*day).toISOString()}),
+        checkRuns:results.map(result=>({name,phase:'candidate',result}))}))}]})) as unknown as typeof facts.view.history};
+    const {tried,last}=rulesView(facts).health.checks.find(check=>check.name===name)!;
+    return [tried.times,tried.failed,tried.unsteady,last];
+  };
+  assert.deepEqual(stat({steps:[[1,['passed']]]}),[1,0,0,'passed']);
+  assert.deepEqual(stat({flaky:true,steps:[[3,['failed']],[1,['failed','passed']]]}),[2,1,1,'passed'],'A real failure counts beside one that did not repeat');
+  assert.deepEqual(stat({open:true,steps:[[1,['failed','passed']]]}),[1,0,1,'passed'],'Also on a ticket that is not delivered');
+  assert.deepEqual(stat({steps:[[1,['failed','failed']]]}),[1,1,0,'failed'],'One defect and its confirmation are one failure');
+  assert.deepEqual(stat({flaky:true,steps:[[1,['failed','passed','failed']]]}),[1,1,0,'failed'],'It failed again on a fresh checkout');
+  assert.deepEqual(stat({steps:[[60,['failed']]]}),[0,0,0,'failed'],'Before the window');
+  assert.deepEqual(stat({steps:[[1,['passed']]]},{open:true,steps:[[undefined,['failed']]]})[3],'passed','A run without a time is not the newest');
+});
+
 test('Rules Deliveries and Health list every configured check with its tool, results, coverage and mutation (#989)',()=>{
   const now=Date.parse('2026-12-20T12:00:00Z'),view=rulesFixture(now);
   const [refunds]=view.deliveries;
