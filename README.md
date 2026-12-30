@@ -49,6 +49,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
 - **Enforced quality checks.** Nothing that fails your [tests, lint, coverage, property tests or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
 - **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.
+- **A map of what your project knows.** See its areas, decisions, rules and checks as [one connected map](#project-knowledge), and find out why a rule exists and what guards it.
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
@@ -72,6 +73,25 @@ To add an invariant, ask your superagent: "Add an invariant: an order total is n
 For an app with a user interface, **journeys** describe what its users want to do. Your superagent can walk them like a user and report what no check expects.
 
 [How to choose between checks, invariants and journeys, with examples](docs/RULES-AND-CHECKS.md)
+
+## Project knowledge
+
+A project's rules, decisions and terms usually lie in many separate files. Crucible reads them as one **ontology**: every item has a type, such as decision, rule, component, check, proof, user journey or term, and every link says what it means, such as "this decision *motivates* this rule" or "this check *tests* it". You see the result as a map that you can zoom from the whole project to one item.
+
+<p><a href="docs/DASHBOARD.md#knowledge"><picture>
+  <source media="(max-width: 600px)" srcset="docs/images/dashboard-knowledge-phone.png">
+  <img src="docs/images/dashboard-knowledge.png" alt="The knowledge map of an example project: its areas as boxes, with rules, decisions, components, checks, a Lean proof and a user journey as circles, and a word on each line such as tests, motivates or constrains">
+</picture></a></p>
+
+It answers questions such as:
+
+- Why does this rule exist, and which decision led to it?
+- Which rules have a check or proof behind them, and which have none?
+- What else does a change to this component touch?
+
+The map comes straight from the files in your repository, so there is no second copy to maintain. `crucible architecture knowledge` also reports broken links and rules that were copied into other documents.
+
+To see it, open **Projects** on the dashboard and choose **Knowledge**, or [try it in the live demo](https://var00000.github.io/crucible/). [How to read the map](docs/DASHBOARD.md#knowledge)
 
 ## How it works
 
@@ -140,7 +160,7 @@ flowchart TB
 
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
-The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Knowledge](docs/DASHBOARD.md#knowledge) maps a project's decisions, rules and checks and how they are linked. [Open the live demo](https://var00000.github.io/crucible/) with example data, or take the [tour of the dashboard](docs/DASHBOARD.md).
+The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Open the live demo](https://var00000.github.io/crucible/) with example data, or take the [tour of the dashboard](docs/DASHBOARD.md).
 
 ## Test runs
 
