@@ -52,6 +52,7 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Dashboard](DASHBOARD.md#the-dashboard):** every goal and ticket as it happens, with its current step, its full story and what it cost.
 - **[Needs you](DASHBOARD.md#needs-you):** one list of everything that waits for your decision, with the possible answers. You answer in your superagent chat.
 - **[Project map](DASHBOARD.md#projects):** each project as one graph you move and zoom, on desktop and phone: what is done, what runs now, what comes next and what waits for you.
+- **[Knowledge map](DASHBOARD.md#knowledge):** a project's areas, decisions, rules, checks, proofs, journeys and terms as one linked map (an ontology), read from the files in your repository. It shows why a rule exists, what guards it and what a change touches.
 - **[Usage report](DASHBOARD.md#usage):** where the tokens went, by project, ticket, role and model, with trends, comparisons and the tickets worth a look.
 - **[Phone app and notifications](PHONE.md):** the same pages on your phone, with a push when something needs you.
 - **[Agents in Herdr](INTEGRATIONS.md#agent-terminals):** when your superagent chat runs in Herdr, the Developers and Verifiers at work are listed under it, and a click opens their terminal.
