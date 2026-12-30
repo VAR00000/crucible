@@ -1,4 +1,4 @@
-# Test a rule on hundreds of random inputs
+# Property tests
 
 [Back to docs](README.md)
 
