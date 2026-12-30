@@ -6,7 +6,7 @@ These are the settings people ask about most. The full list is under [Configurat
 
 ## Quality gates: tests, lint, coverage and mutation
 
-A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. [Set them up step by step](CHECKS.md). There is no hidden language-specific gate: if you want lint, coverage or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Invariant or check?](RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture invariant.
+A project's `checks` are its whole quality policy. Crucible runs them on a clean checkout of every candidate and delivers nothing that fails them. [Set them up step by step](CHECKS.md). There is no hidden language-specific gate: if you want lint, coverage, property tests or mutation testing to block delivery, you configure it, and a configured tool that is missing fails the check instead of quietly passing. [Invariant or check?](RULES-AND-CHECKS.md) explains, with examples, what to leave to a check and what to record as an architecture invariant.
 
 | Gate | How to turn it on | What blocks delivery |
 | --- | --- | --- |
@@ -14,21 +14,23 @@ A project's `checks` are its whole quality policy. Crucible runs them on a clean
 | Lint | `crucible setup checks add lint -- npm run lint`. Setup suggests a linter for your stack: Biome or ESLint for npm, Ruff or flake8 for Python, `dotnet format --verify-no-changes`, `go vet`, `cargo clippy -- -D warnings`. A suggestion marked "to install" becomes the first ticket's job. | Any lint error. |
 | Coverage | `crucible setup coverage --report coverage/lcov.info --min-lines 80 --min-branches 70 --baseline coverage-baseline.json -- npm run coverage`. Reads LCOV, Cobertura XML or a Go cover profile. | A failed run, a missing or stale report, a total under a minimum, or a total more than 0.5 points below the baseline committed on the target branch, so a change can never quietly lower coverage. |
 | Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. | More survivors than allowed. The Developer gets the list of survivors to kill. |
+| Property tests | `"kind": "property"` on a check, one per rule: `crucible setup checks add "REFUND-001 property test" --property -- node --test properties/refund.js`. Or ask for one, and the ticket writes the test and adds the check. [Step by step](PROPERTY-TESTS.md) | An input that breaks the rule. Its result is shown apart from the ordinary tests, linked to the invariant that its name starts with. |
 | Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](REFERENCE.md#running-app-check) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
 | Architecture invariants | Numbered invariants in `ARCHITECTURE.md`, or named invariants such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Developer starts with the titles of the scoped ones and gets the texts that its change falls under before the review. The Verifier must report on every invariant in scope. A violation, or a change to an invariant without authorization, sends the ticket back. |
 | Lean 4 proof | A check with `"kind": "lean"` ([guide](LEAN.md)) for a critical rule of your project, one check per model, such as "a payment is released once". | A changed or unfinished proof, a custom axiom, or production code that disagrees with the proven model. |
 | Evals | For behaviour a model produces: a check that runs a small fixed case set against a pinned model and exits non-zero below a pass rate, usually `full` and `exclusive`. | A pass rate under the threshold. |
 | Hosted CI | A check with `"kind": "ci"` ([guide](HOSTED-CI.md)) that waits for your hosted pipeline's result on the candidate. | A failed or missing pipeline result. |
 
-Each check has a `tier`: both tiers run on every candidate before review, and `full` checks run again at integration, before delivery. Mark a check `exclusive` when it needs a shared port, database or device, so runs take turns. Tickets show `coverage: not configured` or `mutation: not configured` when a gate is absent, so you always see what was not measured. The Verifier also reads `coverage.json` for the coverage of the files the candidate changed.
+Each check has a `tier`: both tiers run on every candidate before review, and `full` checks run again at integration, before delivery. Mark a check `exclusive` when it needs a shared port, database or device, so runs take turns. Tickets show **not set up for this project** when coverage, mutation testing or property tests are absent, so you always see what was not measured. The Verifier also reads `coverage.json` for the coverage of the files the candidate changed.
 
-Example with tests, lint, coverage and mutation:
+Example with tests, lint, a property test, coverage and mutation:
 
 ```json
 {
   "checks": [
     { "name": "tests", "executable": "npm", "args": ["test"], "tier": "fast" },
     { "name": "lint", "executable": "npm", "args": ["run", "lint"], "tier": "fast" },
+    { "name": "REFUND-001 property test", "kind": "property", "executable": "node", "args": ["--test", "properties/refund.js"] },
     { "name": "e2e", "executable": "npm", "args": ["run", "e2e"], "tier": "full", "exclusive": true }
   ],
   "coverage": {

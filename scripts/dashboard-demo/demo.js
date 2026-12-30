@@ -1,6 +1,6 @@
 // Stands in for Crucible's server on the static demo of the dashboard: it answers the page's requests from the example data in data.js and
 // keeps the page's addresses, which start at "/", below the folder that the demo is served from. build.ts puts it before the page's scripts.
-import {dashboard,logPages,projectDetails,settings,takenAt,teams,workRows,zone} from './data.js';
+import {dashboard,graphs,logPages,projectDetails,settings,takenAt,teams,workRows,zone} from './data.js';
 import {prepareUsage,ticketUsage,usageAnalysis,usageQuery,usageReport} from './dashboard-usage.js';
 import {findLogRow,pageLog,windowLog} from './superagent-log-page.js';
 import {usageState} from './usage-fixture.js';
@@ -123,6 +123,7 @@ const answers={
     return found?{...found,spend:spendOf(id)}:{problem:'Project is unavailable.'};
   },
   '/api/project-tracker':()=>({issues:[]}),
+  '/api/knowledge':params=>graphs[params.get('project')],
   '/api/superagent-log':params=>params.get('decision')?{row:findLogRow(log,params.get('decision'))??null}:
     pageLog(log,{filter:params.get('filter'),before:params.get('before'),limit:params.get('limit')}),
 };
@@ -134,6 +135,13 @@ globalThis.fetch=async(url,options)=>{
   return answer?new Response(clocks(JSON.stringify(answer(searchParams))),{headers:{'Content-Type':'application/json'}}):Response.json({problem:'Not part of the demo.'},{status:404});
 };
 
+// Knowledge is a page of its own, which the dashboard's own navigation leaves to the browser.
+addEventListener('click',event=>{
+  const link=event.target.closest?.('a[href^="/knowledge"]');
+  if(!link)return;
+  event.preventDefault();
+  location.href=below(link.getAttribute('href'));
+},true);
 // Tickets, commits and runs of the example data exist nowhere.
 addEventListener('click',event=>{
   const link=event.target.closest?.('a[target=_blank]');

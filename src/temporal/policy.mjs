@@ -4,6 +4,7 @@ import {DeliveryPolicyChanged,GitDelivery} from '../project/git.ts';
 import {changeImpact} from '../checks/change-impact.ts';
 import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckInvocations,projectFileName,requiredProjectChecks} from '../project/project.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
+import {projectFileAt,projectFileNames} from '../guard/project-file-gate.ts';
 import {affectedChecksForCandidate} from '../project/startup.ts';
 import {verificationPolicyHash} from '../checks/verification-policy.ts';
 import {LESSONS_FILE,lessonScopeChange,lessonsOverCap} from '../checks/lessons.ts';
@@ -29,7 +30,10 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
     const timeouts=invocationTimeouts(effective),policyHash=verificationPolicyHash(effective);
     const impact=await changeImpact(git,author.cwd,base,candidate);
     const scheduled=verificationSlot?{verificationSlot:true}:{};
-    const required=requiredProjectChecks(effective,admitChecks==='contribution');
+    const unapproved=project.bootstrap?[]:await newPropertyTests(git,author.cwd,base,candidate,project,effective.checks,timeouts.check);
+    if(typeof unapproved==='string')return {repairRequired:true,finding:unapproved};
+    const local=effective.checks.findIndex(check=>check.environment||check.appEvidence),place=local<0?effective.checks.length:local;
+    const required=requiredProjectChecks({checks:effective.checks.toSpliced(place,0,...unapproved)},admitChecks==='contribution');
     const ciChecks=admitChecks==='contribution'?[]:project.ciChecks??[];
     if(ciChecks.length&&!required.length)throw Error('A CI check requires at least one local check');
     scheduled.reuseOnIntegration=required.map(check=>check.tier!=='full'&&!check.runOnIntegration);
@@ -72,6 +76,34 @@ async function leftoverConflictMarkers(git,workspace,base,candidate){
     if(typeof error.stdout!=='string')throw error;
     return error.stdout.split(/\r?\n/).filter(line=>/leftover conflict marker/.test(line)).join('\n');
   }
+}
+
+/**
+ * The property tests that the project file declares and the captured checks lack run on this ticket too, each with its own result:
+ * otherwise the ticket that adds one would be delivered without it. One that an earlier ticket of the goal delivered runs as it stands at
+ * the base, so a later candidate can't drop or change it. Every receipt is bound to candidate and base, so the policy hash stays that of
+ * the captured checks. A captured check is never replaced. The owner has not approved these yet: they keep the project's time limit, and
+ * a passed run counts for nothing but its own candidate and base.
+ */
+async function newPropertyTests(git,workspace,base,candidate,project,captured,limit){
+  const names=projectFileNames(project),known=new Set(captured.map(check=>check.name)),added=[];
+  if(!names.length)return added;
+  for(const commit of [base,candidate]){
+    const file=await projectFileAt(git,workspace,commit,undefined,names);
+    if(!file||file.symlink)continue;
+    let declared;
+    // Capture sends a project file that does not load back to the Developer.
+    try{declared=loadProject(join(project.repo,file.name),file.text).checks;}catch{continue;}
+    const fresh=declared.filter(check=>check.property&&!known.has(check.name));
+    const twice=fresh.find((check,index)=>fresh.findIndex(other=>other.name===check.name)<index);
+    if(twice&&commit===candidate)return `${file.name} declares two property checks named "${twice.name}". Each needs its own name, because each shows its own result.`;
+    for(const {crossBaseInputs:_reuse,...check} of fresh){
+      if(known.has(check.name))continue;
+      known.add(check.name);
+      added.push(check.timeoutMs===undefined||!limit?check:{...check,timeoutMs:Math.min(check.timeoutMs||limit,limit)});
+    }
+  }
+  return added;
 }
 
 // A bootstrap repository has no checks yet: its first candidate declares them in its own crucible.json (herdr-factory.json

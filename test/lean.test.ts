@@ -153,3 +153,40 @@ theorem choose (p : Prop) : p ∨ ¬ p := Classical.em p
     }
   });
 }
+
+test('random inputs of a comparison repeat for one commit, change with the next and can be replayed',t=>{
+  if(spawnSync('lean',['--version']).status!==0){
+    if(process.env.CRUCIBLE_REQUIRE_LEAN==='1')assert.fail('CI requires Lean');
+    return t.skip('Lean CLI unavailable');
+  }
+  const cwd=mkdtempSync(join(tmpdir(),'lean-random-'));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  cpSync('docs/examples/lean',cwd,{recursive:true});
+  const checks=parseProjectChecks(JSON.parse(readFileSync(join(cwd,'crucible.json'),'utf8'))).checks;
+  const env={...process.env};delete env.CRUCIBLE_COMPARISON_SEED;
+  const run=(seed?:string)=>spawnSync(checks[1]!.executable,checks[1]!.args,{cwd,encoding:'utf8',env:seed===undefined?env:{...env,CRUCIBLE_COMPARISON_SEED:seed}});
+  const git=(...args:string[])=>execFileSync('git',args,{cwd,stdio:'ignore'});
+  const commit=()=>git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-m','Next');
+  const seed=(text:string)=>/seed (\d+)/.exec(text)?.[1];
+
+  git('init','-b','main');git('add','.');commit();
+  const first=run();
+  assert.equal(first.status,0,first.stderr);
+  assert.match(first.stdout,/Passed comparisons: 504/);
+  assert.ok(seed(first.stdout));
+  assert.equal(run().stdout,first.stdout);
+  commit();
+  assert.notEqual(seed(run().stdout),seed(first.stdout));
+
+  assert.equal(spawnSync(process.execPath,['refund-check.mjs'],{cwd,encoding:'utf8',env}).status,0,'The example also runs by hand');
+  // Wrong for every payment except the chosen ones, so only random inputs can find it.
+  writeFileSync(join(cwd,'refund.mjs'),'export function refund(paid,refunded,asked){return asked>paid?paid-refunded:paid===500?Math.min(asked,paid-refunded):asked;}');
+  const broken=run();
+  assert.equal(broken.status,1);
+  const found=seed(broken.stderr)!;
+  assert.match(broken.stderr,new RegExp('CRUCIBLE_COMPARISON_SEED='+found));
+  assert.match(broken.stderr,/input/);
+  commit();
+  assert.equal(run(found).stderr,broken.stderr,'The seed repeats the failure on another commit');
+  for(const wrong of ['','-1','1.5','4294967296','abc'])assert.match(run(wrong).stderr,/CRUCIBLE_COMPARISON_SEED needs a whole number/);
+});

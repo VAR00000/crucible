@@ -143,7 +143,7 @@ export interface Review {/** Patch ids the preparing Activity decided: a late ch
 
 export interface Delivery {unchanged?:true;status:'delivered'|'unavailable'|'busy'|'moved'|'recheck'|'refresh'|'dirty-target';commit?:string;base?:string;commits?:string[];policyHash?:string;finding?:string;reconciliation?:string;index?:number;retryPublication?:true;retainedPublication?:true;blocker?:{goal?:string;ticket?:string;candidate?:string}}
 
-export interface CheckObservation {mutation?:true;coverage?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
+export interface CheckObservation {mutation?:true;property?:true;coverage?:true;flakyRetryOf?:string;name?:string;tier?:Invocation['checkTier'];invocation:string;candidate:string;base:string;state:string;exitCode?:number;directory:string;cwd?:string;checkWorkspace?:Invocation['checkWorkspace'];execution?:Invocation;failure?:string;failureCode?:string;missingCheckLauncher?:true;policyHash?:string;reusedFrom?:string;verificationTiming?:VerificationTiming;carriedFrom?:CheckReceiptOrigin;contentionSuggestion?:string;contentionExhausted?:true;contentionRetried?:true}
 
 export interface CheckReceiptOrigin {spec:Invocation;receipt:Omit<CheckObservation,'carriedFrom'>}
 
@@ -153,7 +153,7 @@ export interface ReconciliationReviewOrigin extends PassedCheckReview {
 
 export interface ReconciledReview {previous:Verification;current:{base:string;candidate:string};targetChanges:string;candidateChanges:string}
 
-export type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'coverage'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
+export type RepairCheck = Pick<CheckObservation,'invocation'|'candidate'|'base'|'state'|'exitCode'|'directory'|'failure'|'verificationTiming'|'tier'|'name'|'mutation'|'property'|'coverage'|'checkWorkspace'|'contentionSuggestion'> & {stage:'candidate'|'integration'};
 
 export type ChangedFile = Pick<ChangeImpact['files'][number], 'status'|'path'|'previousPath'>;
 

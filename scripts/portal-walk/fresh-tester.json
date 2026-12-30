@@ -1,589 +1,621 @@
 {
-  "page": "9d34c29fdc86b3592749abbfd8a046abd06353f1090e20c622ce707f8421c4f4",
-  "at": "2026-12-29T18:33:04.745Z",
+  "page": "e98028e6eeacbb79aa5fa4b942f4e3cda0de0bc1c2ae42b86c360f6a78d3bf45",
+  "at": "2026-12-30T11:18:21.077Z",
   "model": "claude-sonnet-5-6",
   "effort": "medium",
   "tokens": {
-    "input": 933186,
-    "cached": 49088622,
-    "output": 128205
+    "input": 980387,
+    "cached": 51453643,
+    "output": 131174
   },
   "findings": [
     {
-      "title": "Running work is frozen for four hours with no warning",
-      "where": "Now > Work in progress; opened #8, #21 and the rates-file planning goal; bell // Now > Work in progress; opened #8, #21 and the planning goal; bell",
-      "saw": "#8 'Developer working 4 h 16 min', last output '18:14 Editing src/report.js'. Planning goal '4 h 11 min', last output '18:14 Reading src/rates.js'. #21 'Check 2 of 3 running 4 h 11 min'. Costs are unchanged and the bell says 'No warnings.' // #8 'Developer Running 4 h 14 min', last output 'editing src/report.js · 4 h 09 min ago'. The rates-file goal has 'Orchestrator planning 4 h 09 min', last output 4 h 09 min ago. #21 shows 'Check 2 of 3 running 4 h 10 min'. All rows and costs are as they were at 18:15, #22 is still 'Queued', and the bell says 'No warnings.' beside a green status dot.",
-      "why": "These are clearly hung, yet the page shows them as healthy and running, so I'd lose the whole evening before noticing.",
+      "title": "Work silent for four hours still shows as running",
+      "where": "Now, Work in progress; the planning goal, #8 and #17; bell; header // Now (Work in progress, Since you last looked), the bell, the planning goal 'Warn when a rates file is older…', #21, #47, Usage",
+      "saw": "'Orchestrator planning 4 h 12 min', '#8 Developer working 4 h 17 min', '#17 Repair 4 h 16 min'. Last worker output is '11:00 Editing src/report.js · 4 h 12 min ago', costs match 11:00 to the fourth decimal, the bell says 'No warnings.' and the header dot is green. // Same statuses and costs as at 11:11: 'Orchestrator planning $0.0932+', '#8 Developer working $0.2609+', '#17 Developer repairing (repair 1)', '#21 Check 2 of 3 running', '#47 Developer working'. Opened: 'Planning 4 h 15 min', last output 'reading src/rates.js · 4 h 14 min ago'; #21 'Checks Running 4 h 15 min'; #47 '4 h 25 min'. The bell says 'No warnings.', 'Since you last looked' only says '3 delivered', and the Usage token chart is at zero after about 14:00 although it says '6 running'.",
+      "why": "Everything looks busy while nothing has moved since I left, and the page never tells me something may be stuck.",
       "weight": "fix",
       "answer": "Example data only: the work in the demo does not move on. A real standstill is reported by Crucible itself."
     },
     {
-      "title": "Yesterday's history has moved to today",
-      "where": "Now (Since yesterday, Delivered), History (top and oldest), Superagent (decisions, events, action log), Usage (Agents invocations, activity by hour), rates-service > Invariants > Deliveries // Now, Needs you, History, the #18 ticket and its Usage tab, Superagent, Drafts, Usage (Today), rates-service invariant pages // Now (\"Since yesterday 22:24\" and Delivered in the last 24 hours), History (Today), Usage > Tickets (Today)",
-      "saw": "Yesterday's #16 at 16:40 is now \"12:51\" under \"Today\", #394 14:20 is now \"10:31\", and #9 still says \"Yesterday\". \"Since yesterday 22:26 · 7 delivered · 1 failed · 2 decided for you\" lists things I had already seen. The action log puts them under \"Wednesday, December 30\". The oldest, #300, went from 30 Oct 14:15 to \"31 Oct 10:26\". #249 and #247 both say 14:26, the time I opened the page. Dec 29 is now nearly empty by day in the activity grid. // #16 was 16:40 yesterday and is now 12:49 today; #15 15:05 is now 11:14; #394 14:20 is now 10:29; #20 reads \"25 min ago\" again. The decision on #21 moved from 17:49 to 13:58, #18's failure from 17:23 to 13:32 and its runs from Dec 29 to Dec 30. Older dates moved a day (#393 from 27 Dec to 28 Dec, #300 from 30 Oct to 31 Oct, invariant changes from 4 and 17 Dec to 5 and 18 Dec). A question waiting since yesterday says \"Detected 14:21\". Yet #500–#502 stayed at yesterday evening. // \"7 delivered · 1 failed · 2 decided for you\" and \"Today · 7\" include #16, #15, #394 and #14, the #18 failure and decisions that I saw yesterday.",
-      "why": "I cannot tell what really happened overnight, or trust any date on the page.",
-      "weight": "fix",
-      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
-    },
-    {
-      "title": "Today's deliveries counted differently on every view",
-      "where": "Now (tile, Since you last looked, Delivered list); History // Now (top number, 'Since you last looked'), History (today's group, search), expense-report Stats",
-      "saw": "Tile '7 Delivered in the last 24 hours' and seven rows below it; 'Since you last looked … the last 24 hours · 4 delivered'; History 'TODAY · 4'. #20 (25 min ago), #42 (16:45) and #40 (15:45) are missing from the timeline and from History. // Now says '7 Delivered in the last 24 hours' and lists #20, #42 and #40. 'Since you last looked' says 'the last 24 hours · 4 delivered'. History says 'Today · 4', and searching 'Feed rates' (#42) gives 'No tickets match your filters.'",
-      "why": "I can't tell how much was delivered, and three finished tickets are not in History.",
-      "weight": "fix",
-      "answer": "By design: Since you last looked and History count requests that ended, the counter counts tickets. That the two are easily mixed up is in #1325."
-    },
-    {
-      "title": "Provider limit resume time slipped by over three and a half hours",
-      "where": "Now > #19; opened #19 // Now and #19 > Pipeline and Event history",
-      "saw": "Earlier 'resumes ~19:27', now 'resumes ~23:03'; 'Waiting … 4 h 13 min', 'You've hit your 5-hour limit', 'Nothing to do: it resumes by itself.' // Earlier 'resumes ~19:27', now 'resumes ~23:03. Nothing to do: it resumes by itself.' after '4 h 12 min' of waiting. Event history stops at 'Developer 17:51' and records neither the limit nor the new time.",
-      "why": "The promised time passed without the work resuming and the page replaced it without saying so.",
-      "weight": "fix",
-      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
-    },
-    {
-      "title": "My old status filter makes Now say nothing needs me",
-      "where": "Now, first screen on coming back",
-      "saw": "Tiles '0 Needs you', '0 Work in progress', '0 Up next' and 'Delivered' still chosen in the filter, while the menu badge says 4.",
-      "why": "Four hours later the big numbers told me at a glance that all was clear, which was false.",
-      "weight": "fix",
-      "answer": "By design: the filter stays until it is cleared. The counters of 0 wait for #1325."
-    },
-    {
-      "title": "Two conflicting instructions for unblocking a ticket",
-      "where": "#43 and #18: Pipeline answers vs Evidence tab // Needs you > #18 and #43, Evidence tab",
-      "saw": "Evidence: 'Before it runs again: Amend the accepted requirement or repair the candidate, then resume.' Answers offered: 'Re-plan' or 'Ask about it' (#43), 'Run again', 'Ask the Orchestrator', 'Dismiss' (#18). // 'Before it runs again: Amend the ticket… or repair the candidate, then run it again.' (#43: 'Amend the accepted requirement or repair the candidate, then resume.'). Below it, the suggested answers are 'Run again / Ask the Orchestrator / Dismiss' (#43: 'Re-plan / Ask about it').",
-      "why": "There is no 'resume', and I don't know whether I'm meant to repair code myself or reply in the chat.",
-      "weight": "fix",
-      "answer": "Not a fault: the first sentence is what the review advised, the answers are what you can choose now. The two wordings are part of #1325."
-    },
-    {
-      "title": "#18 says no checks and no decisions, but shows both",
-      "where": "Needs you > #18 > Context; Now > Since you last looked; Superagent > Recent decisions // Needs you > #18, Context; also #43 and the exchange rates goal // #43 and the exchange rates goal > Context > Worker output",
-      "saw": "'No check runs recorded.' under a Verifier step 'Required check test did not pass … not ok 14'. 'No decisions recorded.' while Now shows 'Decided for you #18 … superagent as owner: intake'. // On #18, 'Required check test did not pass' stands beside 'Check results: No check runs recorded.' 'Decisions: No decisions recorded.', although Now and Superagent show 'Decided for you… #18, 16:40'. 'Worker output: No worker output recorded.' appears after the Developer and Verifier ran, and on #43 it is directly followed by a list of agents. // 'No worker output recorded.' followed by three lines naming orchestrator, developer and verifier models.",
-      "why": "The ticket I have to decide on denies its own history.",
-      "weight": "fix",
-      "answer": "Example data only: these tickets have no recorded check run, and the demo’s decision is not recorded on its ticket. In the product it is."
-    },
-    {
-      "title": "Waiting and running times went backwards",
-      "where": "Now (Needs you, Work in progress), Needs you, #18, #43, the draft // Now (Work in progress, Up next), Needs you, #18 ticket",
-      "saw": "#18 \"Waiting for you 53 min 24 s\" (5 h 01 min yesterday), #43 \"1 h 12 min\" (over 4 h), the draft \"5 h 00 min\" (about 9 h). #8 is \"6 min\" in stage (over 4 h) and the planning goal \"1 min\" (over 5 h), with the same spend as yesterday. // Work that had sat for over 4 hours yesterday now says #8 \"In stage 5 min\", planning \"42 s\", #17 and #19 \"3 min\", #21 \"1 min\". #18 says \"Waiting for you 53 min 22 s\" after about 5 hours yesterday, and Up next says \"1 min ago\" and \"12 min ago\" again.",
-      "why": "Requests and stuck work look fresh, so I would not know they have been sitting since yesterday.",
-      "weight": "fix",
-      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
-    },
-    {
-      "title": "Key rule shown as never reviewed",
-      "where": "expense-report > Project details > Invariants > Invariant 3 // Project details > expense-report > Health and Invariants, compared with #43, Stats and Usage > Optimization",
-      "saw": "\"The Verifier must report on it for every change it applies to\", \"Everywhere\", yet \"it applied to 0 deliveries and sent 0 back\" and all five say \"Not reviewed\". Stats counts 8 rejections for this rule, and #43 is blocked on it. // Health, 'Not tested lately': 'Invariant 3 · no change reached its paths'. Stats lists Invariant 3 with 8 rejections, and #43 says 'All 6 reviews found the same rule broken, Invariant 3'. Invariant 3 also has no 'Sent back' mark in the list.",
-      "why": "It looks as if the rule that is blocking my work has never been checked on anything delivered.",
-      "weight": "fix",
-      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
-    },
-    {
-      "title": "Two different sets of deliveries for one project",
-      "where": "rates-service details: Stats vs Compare, Health, Deliveries; History // Project details > Invariants, RATES-001 and Deliveries; expense-report Invariants",
-      "saw": "Stats 'Delivered 8' in 7 days lists #386–#394. Health says 'Last 30 days · 6 deliveries', and Compare and Deliveries show #251, #249, #247, #246, #244, #241, which are not in History. // 'passed on #251, 29 Dec 12:27', while Deliveries shows #251 at 13:27. History has no #251 today, and its oldest ticket is #300. expense-report says 'Check passed on #151' and lists #120–#151, though its tickets are #8–#47.",
-      "why": "I can't tell which tickets were really delivered or what the invariant figures are based on.",
-      "weight": "fix",
-      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
-    },
-    {
-      "title": "'No findings recorded' on tickets that were rejected",
-      "where": "Projects > 25 goals delivered > #306 > Context // #501 > Pipeline and Context",
-      "saw": "Findings: 'No findings recorded.' although Review 1 was rejected with 'The total loses a cent when a file has one row.' // Round 1 Verifier is rejected with 'The total loses a cent when a file has one row.', yet 'Findings: No findings recorded.'",
-      "why": "The findings section is where I look for exactly that.",
-      "weight": "fix",
-      "answer": "Example data only: this review has a verdict and no separate findings."
-    },
-    {
-      "title": "Configured checks don't match the checks that run",
-      "where": "rates-service details: Setup vs Health and Deliveries // Project details > Setup > Checks, compared with Invariants > Health and Deliveries",
-      "saw": "Setup lists only 'lint · fast' and 'test · full'. Health says 'From the project configuration' and lists lint, RATES-001 append test, coverage, mutation, integration and GitHub Actions, with no 'test'. // Setup lists only 'lint · fast' and 'test · full', each with just 'npm' as the command. Health and Deliveries list lint, an append test, coverage, mutation, integration and GitHub Actions, and no 'test'.",
-      "why": "I don't know what actually guards my code.",
-      "weight": "fix",
-      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets. The cut command waits for #1325."
-    },
-    {
-      "title": "'All checks passed' with coverage below the minimum",
-      "where": "rates-service details > Deliveries > #220 Ledger export // Project details > Invariants > Deliveries, oldest entry (#220 in rates-service, #120 in expense-report)",
-      "saw": "'All 5 checks passed · coverage 79% (min 80)'",
-      "why": "Either the coverage gate doesn't work or the line is false.",
-      "weight": "fix",
-      "answer": "Example data only: a delivery of 40 days ago, before the minimum."
-    },
-    {
-      "title": "Events shows one of four requests",
-      "where": "Superagent > Events",
-      "saw": "Only 'Needs you · Show entry count in --top section header'; the draft, #43 and #18 are neither open nor under 'Handled (3)', while the badge says 4.",
-      "why": "It looks as if my superagent never heard about the other three.",
-      "weight": "fix",
-      "answer": "Example data only: the demo runs no superagent, so its events are written by hand."
-    },
-    {
-      "title": "Repairing filter leaves out a ticket that is repairing inside a goal",
-      "where": "Now > status filter 'Repairing'",
-      "saw": "It shows only #17. '#41 Developer repairing (repair 2)' is hidden with its goal.",
-      "why": "I would think only one thing is being repaired.",
-      "weight": "small",
-      "answer": "Real, waits for #1325: the filter goes by the state of the goal, not of each ticket in it."
-    },
-    {
-      "title": "Three new deliveries left no trace with the superagent",
-      "where": "Superagent > Events, Recent decisions and Action log, after #500–#502",
-      "saw": "Nothing newer than 17:49; the only 'Goal ended' event is the 15:03 one for #394, which rates-bot had closed.",
-      "why": "rates-bot is shown as 'Wakes automatically', but I can't tell whether it ever saw or checked these three changes.",
-      "weight": "fix",
-      "answer": "Example data only: the demo runs no superagent, so its events are written by hand."
-    },
-    {
-      "title": "Invariants section is stuck at 18:15",
-      "where": "rates-service details > Invariants, opened at 22:24 // Project details > rates-service > Invariants and Deliveries",
-      "saw": "'As of 18:15 · read-only', while the Stats above already count the deliveries of 19:23, 20:23 and 21:23. // 'As of 18:15', and the newest delivery listed is '#251 Rates for a past date · 13:27', although #500, #501 and #502 were delivered at 19:22, 20:22 and 21:22.",
-      "why": "I can't tell whether those three changes were judged against my invariants.",
-      "weight": "fix",
-      "answer": "Example data only: the invariants of the demo keep the time at which it began."
-    },
-    {
-      "title": "One event stays 'Claimed' by the superagent for hours",
-      "where": "Superagent > Events // Superagent > Events, 'Show entry count…'",
-      "saw": "'Show entry count…', detected 18:12: 'Claimed by superagent since 22:23 · lease until 22:27'; earlier it read since 18:19, then 18:20. // 'Claimed by superagent since 22:20 · lease until 22:24'; at 18:21 it read 'since 18:19 · lease until 18:23'. 'Detected 18:12' and it is still unanswered.",
-      "why": "The claim keeps renewing with a new 'since' time, so it looks freshly picked up although nothing has happened in four hours.",
+      "title": "Question 'claimed' by superagent for hours, unanswered",
+      "where": "Superagent, Events // Superagent, the 'Show entry count' event",
+      "saw": "'Detected 10:57' … 'Claimed by superagent since 15:09 · lease until 15:13'; before it read 'since 11:01', then 'since 11:02'. The request still waits for me, '4 h 13 min'. // 'Claimed by superagent since 15:10 · lease until 15:14' on an event detected at 10:57; on my earlier visit it was already claimed (since 10:59, then 11:08). The goal meanwhile says 'Waiting for you 4 h 14 min'.",
+      "why": "It looks as if my superagent only just picked it up, or has been sitting on it for four hours, and I can't tell which.",
       "weight": "fix",
       "answer": "Example data only: the demo runs no superagent. That a renewed claim shows only its last time waits for #1325."
     },
     {
-      "title": "Same invariant ID shows two different rules",
-      "where": "rates-service details > Invariants > Scope typo > FEED-001 // rates-service > Invariants > RATES-001",
-      "saw": "The list says 'Tax is computed once, when the invoice is issued'; the opened page for FEED-001 says 'A feed is read once for each day.' with 'src/feed/reader.ts'. // The list says 'Never overwrite a posted entry'. The opened rule says 'Never overwrite a published rate. Corrections are new entries.'",
-      "why": "I don't know which rule the Verifier is enforcing on every change.",
+      "title": "Yesterday's finished work has moved to different times, much of it to today",
+      "where": "Now (Needs you, Delivered, \"Since you last looked\"), History, Projects > \"26 goals delivered\", Usage (Today), Superagent (Recent decisions, Action log) // Usage (Today and Yesterday, Tickets), History, Now ('Since you last looked', Delivered)",
+      "saw": "#16 was delivered at 09:25 yesterday and now shows 05:38 under \"Today · 6\". #15 went from 07:50 to 04:03, #14 from 07:00 to 03:13 and #394 from 07:05 to 03:18, all now today. The draft went from 06:01 to 02:14 and #43 from 09:53 to 06:06. \"Since you last looked: Since yesterday 15:13 · 7 delivered · 1 failed · 2 decided for you\" lists things I had already seen yesterday morning. // Yesterday at 15:14 Dec 30 showed '≥ 16.8M', '≥ $29.60' and 10 delivered; Usage 'Yesterday' for Dec 30 now says '6.71M', '$12.48', 5 delivered. #16, #15, #394 and #14, delivered before 11:00 yesterday, now stand under History 'Today' at 05:40, 04:05, 03:20 and 03:15, and Now lists them as new 'Since yesterday 15:15'.",
+      "why": "I cannot trust any time or date as a record of what happened, or tell what was really done overnight.",
       "weight": "fix",
-      "answer": "Example data only: the demo renames the text of these invariants and not their titles."
+      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
     },
     {
-      "title": "Goal listed as Running opens as Needs you",
-      "where": "Now > Work in progress > Deliver the exchange rates",
-      "saw": "The row says 'Running'; the opened goal says 'Needs you' and 'Waiting for you'.",
-      "why": "I can't tell whether the goal is moving or stopped on me.",
+      "title": "History leaves out tickets delivered today",
+      "where": "History, top; compare Now, Delivered in the last 24 hours // Now, the count cards and 'Since you last looked' // Now (Since you last looked, Delivered in the last 24 hours) and History",
+      "saw": "History says 'Today · 4' (#16, #15, #394, #14). Now lists seven, including #20 (34 min ago), #42 09:30 and #40 08:30. // '7 Delivered in the last 24 hours' but 'the last 24 hours · 4 delivered · 1 failed'; #20, #42 and #40 are missing from the timeline, and #43, blocked at 09:53, is not among the failed. // Now counts 7 delivered in 24 hours. 'Since you last looked' says '4 delivered' and History 'Today · 4'; #20, #42 and #40 are missing from both. Searching '#18' in History gives 'No tickets match your filters', and its status filter offers only 'Delivered'.",
+      "why": "I look for what shipped this morning, and three tickets, among them the newest, are not there.",
+      "weight": "fix",
+      "answer": "By design: Since you last looked and History count requests that ended, the counter counts tickets. That the two are easily mixed up is in #1325."
+    },
+    {
+      "title": "Provider-limit resume time slid by 3½ hours",
+      "where": "Now and #19, Pipeline and Event history // Now and #19 'Rates file accepts comments'",
+      "saw": "Before: 'resumes ~12:12'. Now: 'resumes ~15:46. Nothing to do: it resumes by itself.' Waiting '4 h 15 min' on a '5-hour limit'. Event history stops at '10:36 Developer', with no word of the limit or the new time. Meanwhile #500–#502 ran on the same project's developer model. // Earlier 'resumes ~12:12', now 'Waiting for provider limit, resumes ~15:46. Nothing to do: it resumes by itself.' and '4 h 17 min' waiting on a '5-hour limit'; nothing says that the 12:12 resume did not happen, while #500 ran on the same developer model in the meantime.",
+      "why": "I was told to do nothing, the promised time passed and was silently replaced, and other tickets evidently weren't limited.",
+      "weight": "fix",
+      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
+    },
+    {
+      "title": "Waiting and running clocks have started again after a whole night",
+      "where": "Now (Needs you, Work in progress, Up next), ticket #18, Superagent > Events // Now (Needs you, Work in progress), Needs you, the planning goal 'Warn when a rates file…', #21, #18, Superagent event",
+      "saw": "#18, blocked yesterday at 10:07, says \"Waiting for you 53 min 27 s\". The goal question from yesterday says \"3 min ago\" and \"Detected 07:10\". Work that showed over 4 hours yesterday now shows \"43 s\", \"5 min\" and \"3 min\". #19 was to resume at 15:46 yesterday and now says \"~08:24\". Up next #22 says \"1 min ago\". // Work that showed over 4 hours yesterday afternoon now shows 'In stage 42 s', '5 min', '3 min', '1 min'; the planning goal '1 min 47 s'; #21 '2 min 24 s'. 'Show entry count', open since 10:57 yesterday, says '3 min ago' and 'Detected 07:12'; #18 '53 min ago' and 'Waiting for you 55 min 02 s'. The draft's time went from 06:01 to 02:16.",
+      "why": "Things that have been stuck since yesterday look as if they have only just started, so nothing seems urgent.",
+      "weight": "fix",
+      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
+    },
+    {
+      "title": "Blocked ticket gives two sets of instructions",
+      "where": "#43 and #18, Evidence against the answer box // #43 and #18 > Evidence against the answer box",
+      "saw": "#43 Evidence: 'Amend the accepted requirement or repair the candidate, then resume.' The box below offers only 'Re-plan' and 'Ask about it'. // #43: 'Before it runs again: Amend the accepted requirement or repair the candidate, then resume.' The answers offered are only 'Re-plan' and 'Ask about it'. #18 says to amend the ticket first, while 'Run again' is offered without that.",
+      "why": "I don't know which of these I am meant to do, or how to 'resume'.",
+      "weight": "fix",
+      "answer": "Not a fault: the first sentence is what the review advised, the answers are what you can choose now. The two wordings are part of #1325."
+    },
+    {
+      "title": "Failed check, yet 'No check runs recorded'",
+      "where": "Needs you, #18 (Pipeline, Context, Evidence); Project details, Stats // #18 > Pipeline, Evidence, Context",
+      "saw": "'Required check test did not pass … not ok 14', but Context says 'No check runs recorded.', the Checks step is an empty circle, Usage says 'Tests 0m' and Stats say 'Check gate share of rejections 0%'. #43 also has no check runs after six reviews. // Round 1 red step 'Verifier: Required check test did not pass' and 'Review 1 rejected'; the Checks step is hollow, 'No check runs recorded', Usage says 'Tests 0m', and Stats says 'Check gate share of rejections 0%'.",
+      "why": "I don't know whether my tests ran at all.",
+      "weight": "fix",
+      "answer": "Example data only: these tickets have no recorded check run. In the product it is recorded."
+    },
+    {
+      "title": "Invariant pages deny today's rejections",
+      "where": "Project details (expense-report): Invariant 1, Invariant 3, Health // Project details (expense-report): Invariants, Deliveries, Compare, Recent deliveries, Health // Project details (expense-report) > Health; compare #43 and Stats // Project details > Invariants, Invariant 1, Compare, Health, Deliveries; compare Stats, Now and History",
+      "saw": "Invariant 3: 'it applied to 0 deliveries and sent 0 back' and 'no change reached its paths'. Stats above say 'Invariant 3 … 8' and #43 was rejected 6 times today. Invariant 1: 'sent 0 back', 'never sent anything back', while #18 is blocked for breaking it. // '#151 Refunds in the report · 06:12', '#149 Report as PDF · yesterday 11:00', 'All 8 checks passed', '6 deliveries'. Now, History and Projects have no such tickets, Stats say 'Delivered 7' in 7 days, and Setup lists only two checks, lint and test. // 'Not tested lately … Invariant 3 — no change reached its paths', while #43 says 'All 6 reviews found the same rule broken, Invariant 3', Stats counts 8 rejections, and Invariant 3 is listed as project-wide. // Deliveries lists #151 (today 06:12), #149 (yesterday), #147, #146, none of them in Delivered or History. 'Last 30 days · 6 deliveries' against 'Delivered 7' in 7 days. Invariant 1 'sent 0 back' although it rejected #18 today.",
+      "why": "The page that should tell me which rule is hurting says nothing is wrong.",
+      "weight": "fix",
+      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
+    },
+    {
+      "title": "Three delivered goals left no superagent event",
+      "where": "Superagent, Events, Recent decisions and Action log // Superagent (Recent decisions, Handled, Action log, Listeners), compared with Now and Projects",
+      "saw": "Still 'Handled (3)', the last 'Goal ended' at 07:48, and nothing from rates-bot since 07:52, although #500–#502 ended since 11:10 and rates-bot is said to get a message 'when a goal has ended'. // #500, #501 and #502 were delivered at 12:11, 13:11 and 14:11 and rates-service went from 73 to 76 delivered, but there is no 'Goal ended' event and no new rates-bot action (latest log entry 10:34), although rates-bot is to get a message 'when a ticket needs a decision or stands still, or when a goal has ended'.",
+      "why": "Either my bot missed three finished goals or the page doesn't record them.",
+      "weight": "fix",
+      "answer": "Example data only: the demo runs no superagent, so its events are written by hand."
+    },
+    {
+      "title": "Yesterday's superagent records are gone",
+      "where": "Superagent: Recent decisions, Handled, Action log",
+      "saw": "'Action log 3 entries · latest 06:49', all under 'Thursday, December 31, 2026'; yesterday's entries, such as the one at 10:34, are no longer there, and Recent decisions holds only today's three.",
+      "why": "I cannot look up what was decided in my name yesterday.",
+      "weight": "fix",
+      "answer": "Example data only: the demo starts over after half a day, with new times. Its note at the bottom says that it starts over."
+    },
+    {
+      "title": "Status filter on Now stays on after reload",
+      "where": "Now, status filter 'Running', then opening the page again // Now (status filter) and History (search), reopened after four hours",
+      "saw": "Cards read '0 Needs you' and '0 Delivered' while the bottom badge says 4. // Now: '0 Needs you', '0 Work in progress', 'Since 11:11 · 0 matching events. No events match your filters.' while the bottom badge shows 4; only the dropdown reading 'Failed' explains it. History: '#18' still in the search box and 'No tickets match your filters.'",
+      "why": "Next morning I could think nothing needs me.",
+      "weight": "fix",
+      "answer": "By design: the filter stays until it is cleared. The counters of 0 wait for #1325."
+    },
+    {
+      "title": "Same goal is 'Running' and 'Needs you'",
+      "where": "Now > Work in progress and the goal 'Deliver the exchange rates…'",
+      "saw": "The list row shows 'Running'; the page it opens shows 'Needs you' and 'Waiting for you'.",
+      "why": "I don't know whether the goal is moving or waiting on me.",
       "weight": "fix",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Same ticket is shown as Failed/Blocked and as Needs you",
-      "where": "Now > Since you last looked, #18",
-      "saw": "'Failed · 17:23 · #18 Add --format json to the report · Blocked', while the same ticket above is 'Needs you'.",
-      "why": "It looks like two separate problems, or like the ticket is dead.",
+      "title": "A goal's row says nobody is working while two of its tickets are",
+      "where": "Now, Work in progress, 'Deliver the exchange rates…'",
+      "saw": "Who: '#44 Nobody: it waits…', In stage: '20 min', beside '#41 Developer repairing (repair 2)' and '#47 Developer working'.",
+      "why": "At a glance the whole goal looks idle, and the time belongs to only one of its tickets.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Draft is labelled 'Goal' when opened",
-      "where": "Needs you > Fix the crash on a CSV… // Needs you and Drafts > 'Fix the crash on a CSV…'",
-      "saw": "The list says 'expense-report · Draft'; the detail header says 'expense-report · Goal'. // The list says 'Draft' and 'Draft question'. The opened page says 'expense-report · Goal' and 'Needs you'.",
-      "why": "I wonder whether I opened the right thing.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "#43 waiting time is wrong on the goal page",
-      "where": "#43 > Open the whole goal > Pipeline // #43 compared with 'Open the whole goal', Pipeline",
-      "saw": "Goal: 'Waiting for you 13 min 25 s'. The same step on #43 says '1 h 07 min', and Needs you dates it 17:08. // #43: 'Waiting for you 1 h 08 min'. Goal page a moment later: 'Waiting for you 13 min 57 s', with the same #43 finding.",
-      "why": "It makes a block of over an hour look fresh.",
+      "title": "One wait has two very different durations",
+      "where": "Goal 'Deliver the exchange rates' and ticket #43, Pipeline // Goal 'Deliver the exchange rates…' > Pipeline, against #43",
+      "saw": "Goal: 'Waiting for you 17 min 05 s'. Ticket #43: 'Waiting for you 1 h 11 min', with the same reason text. // The goal says 'Waiting for you 17 min 06 s'; #43, the ticket it waits on, showed 'Waiting for you 1 h 11 min' (blocked since 09:53).",
+      "why": "I can't tell how long this has been stuck on me.",
       "weight": "fix",
       "answer": "Not a fault: the goal waits since the last thing happened on it, the ticket since its own stop. It can be misread; part of #1325."
     },
     {
-      "title": "Who rejected the work: the figures disagree",
-      "where": "Project details > Stats on both projects; rates-service > Health; #18 Evidence",
-      "saw": "'Check gate share of rejections 0% / Verifier 100%'. rates-service Health says 'A check (test, lint) failed 1, The Verifier found it 2'. expense-report #18 Review 1 is 'Required check test did not pass'.",
-      "why": "The page says checks never reject anything while showing that they did.",
+      "title": "Decisions made for me missing on the ticket",
+      "where": "#21 and #18 > Context > Decisions",
+      "saw": "'No decisions recorded.' although Now and Superagent say superagent as owner answered #21 'Use the proposed ruling.' at 10:34 and acted on #18 at 09:25.",
+      "why": "An answer given in my name cannot be found where I would check it.",
       "weight": "fix",
-      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
+      "answer": "Example data only: the demo’s decision is not recorded on its ticket. In the product it is."
     },
     {
-      "title": "Review round statistics contradict the tickets",
-      "where": "rates-service details > Stats (7 days), opened #392; Deliveries > #251 // Project details > rates-service > Stats (7 days), then the '3' rejections and #392 // rates-service > Invariants > Deliveries, #251",
-      "saw": "'Maximum review rounds 1', yet 'Verifier share of rejections' lists #392, whose pipeline has 'Round 2 · repair 1'. #251 says '1 round' and also 'RATES-001 sent back, fixed' and 'append test failed in round 1'. // 'Maximum review rounds 1' and 'Median review rounds 1'. The 3 rejections listed include delivered #392 and #390, and #392 shows 'Round 2 · repair 1'. // '#251 Rates for a past date · 13:27 · 1 round', then 'RATES-001 sent back, fixed' and 'append test failed in round 1'.",
-      "why": "Work that was sent back cannot have taken one round, so I can't trust the numbers.",
-      "weight": "fix",
-      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
-    },
-    {
-      "title": "#16 check times contradict each other",
-      "where": "Now > #16 > Context > Check results // History > #300 and #16, Usage tab; #16 Context // #501 and #502 > Usage",
-      "saw": "'Total check time: 1 min 42 s' followed by '⚠ over budget: fast checks 3 min 10 s (budget 2 min)'; the checks are only 'Check 1' and 'Check 2', while the flaky warning names 'npm test'. // #300: 'Elapsed 54m' though its events run 13:15–14:15. 'Agent time ≥ 13m' though the Developer alone took 33 min, no Developer bar, and 'Unknown · Unknown' on runs. #16: 'Elapsed 8m' over a 0–11m timeline. 'Total check time 1 min 42 s', the Checks step 1 min 54 s, and 'fast checks 3 min 10 s'. // #501 'Elapsed 53m' above a chart running '0 – 58m'; #502 'Elapsed 52m' although its events run from 20:25 to 21:23.",
-      "why": "I can't tell whether the checks are over budget or which one is flaky.",
-      "weight": "fix",
-      "answer": "Example data only: the times and the use of these tickets were written separately from their checks."
-    },
-    {
-      "title": "Same ticket called 'Waiting' and 'Provider limit'",
-      "where": "Projects > rates-service vs Now // Now, Projects graph and counts, goal ticket list",
-      "saw": "The graph says #19 'Waiting'; Now and the ticket say 'Provider limit'. // #19 is 'Provider limit' on Now but 'Waiting' on Projects. #22 and #45 are 'Queued' on Now but counted 'Not started' in the graph. A planning goal is counted as 'Running' on Projects. The goal header says '1 not started · 1 queued', while its graph says '2 Not started'.",
-      "why": "The graph hides that the cause is my provider limit.",
-      "weight": "fix",
+      "title": "Superagent log doesn't say what was done",
+      "where": "Superagent, Action log and Handled; Now timeline // Superagent > Action log and Now feed",
+      "saw": "'superagent (as owner) · intake · 09:25' with no ticket named even when opened; Now shows 'superagent as owner: intake'; a handled event says only 'A ticket needs an owner decision.' // 'superagent (as owner) · answer · 10:34', 'superagent as owner: intake', 'rates-bot · complete', 'Result handled', 'Event k3f9'.",
+      "why": "Decisions made in my name should say what and on which ticket.",
+      "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Cost shown as $0.00 and time as Unknown",
-      "where": "Needs you > draft and goal > Usage tab // 'Fix the crash on a CSV…' > Usage and Spend",
-      "saw": "'Est. cost without shared work $0.00', 'Agent time Unknown'; the same page shows a 1m run costing $0.05, and Spend says $0.0474. // 'Its tickets' tokens 0', 'Est. cost without shared work $0.00', 'Agent time Unknown' beside a 1m Orchestrator run. Spend says '$0.0474' and the run says '$0.05'.",
-      "why": "It reads as free when it wasn't, and the time is plainly known.",
-      "weight": "small",
-      "answer": "Example data only: these hand-written tickets have no recorded start or size. The four decimals of Spend wait for #1325."
+      "title": "Blocked tickets counted as zero stopped",
+      "where": "Project details > Stats; Usage > Efficiency",
+      "saw": "'Stopped 0' and 'Spent on stopped tickets 0', while #18 and #43 are blocked and waiting for me.",
+      "why": "The numbers say nothing is stuck when two tickets are.",
+      "weight": "fix",
+      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
     },
     {
-      "title": "Second reviewer missing from the pipeline",
-      "where": "rates-service > #501 > Pipeline vs Usage",
-      "saw": "Usage lists 'Verification … Rejected' and 'Parallel review … 7m · Rejected', both at 19:51; the Pipeline shows one Verifier in round 1.",
-      "why": "A whole review that cost 237.5K tokens and rejected my change is not in the ticket's story.",
-      "weight": "small",
-      "answer": "Example data only: the use of the finished tickets is generated apart from their steps."
+      "title": "Invariant data is still from 11:00",
+      "where": "Project details, rates-service and expense-report, Invariants // Project details of expense-report and rates-service, Invariants section",
+      "saw": "'As of 11:00' at 15:12, although #500, #501 and #502 were delivered at 12:10, 13:10 and 14:10 and are not in Deliveries. // 'As of 11:00 · read-only: change invariants through your superagent.' at 15:14, after three more rates-service deliveries.",
+      "why": "What happened to my invariants since this morning is missing.",
+      "weight": "fix",
+      "answer": "Example data only: the invariants of the demo keep the time at which it began."
     },
     {
-      "title": "Review ran at a different effort from the one configured",
-      "where": "Usage > Agents > Invocations, #502; Project details > rates-service > Setup",
-      "saw": "The #502 Verifier run says 'Effort high', while Setup says 'Verifier · Claude · claude-opus-5-6 (medium)'.",
-      "why": "I don't know whether my setting is being used, or why it was raised.",
-      "weight": "small",
-      "answer": "Example data only: they copy older requests, with their effort."
+      "title": "Findings say none after a rejection",
+      "where": "Projects, 25 goals delivered, #306",
+      "saw": "Verifier rejected: 'The total loses a cent when a file has one row.' Context below: 'Findings — No findings recorded.'",
+      "why": "It reads as if the rejection never happened.",
+      "weight": "fix",
+      "answer": "Example data only: this review has a verdict and no separate findings."
     },
     {
-      "title": "Delivered ticket missing from the goal graph",
-      "where": "Exchange rates goal > Tickets in this goal > Graph; also Projects",
-      "saw": "Seven circles for eight tickets: #42 Feed rates adapter is absent and #45 has a line only from #41, though the list says 'after #41 and #42' and the legend counts 2 Delivered. The one done circle has no label.",
-      "why": "The graph gives the wrong dependencies.",
+      "title": "Checks passed with coverage below the minimum",
+      "where": "Project details > Deliveries > #120",
+      "saw": "'All 5 checks passed · coverage 79% (min 80)'",
+      "why": "Either the minimum is not enforced or the line is wrong.",
+      "weight": "fix",
+      "answer": "Example data only: a delivery of 40 days ago, before the minimum."
+    },
+    {
+      "title": "Dependency graph is missing ticket #42",
+      "where": "Goal 'Deliver the exchange rates', Graph; Projects, expense-report",
+      "saw": "The header counts 8 tickets and 'Delivered 2', and #45 runs 'after #41 and #42', but only one delivered node (no label) is drawn and there is no #42 node or line, even after Fit.",
+      "why": "The graph shows the wrong order of work.",
       "weight": "fix",
       "answer": "By design: delivered tickets of a goal at work are folded into the one mark with the tick, which opens them. That it has no name waits for #1325."
     },
     {
-      "title": "Internal words for actions and events",
-      "where": "Now timeline; Superagent > Action log // Drafts > Open questions; Superagent > Events; Needs you",
-      "saw": "'superagent as owner: intake', 'Action complete', 'Result handled', 'Event h7c2', 'lease until 18:24'. // 'Suggested route: diagnosing-bugs - crash report', 'Suggested route: architecture, then to-spec', 'Claimed by superagent since 18:19 · lease until 18:23', 'superagent as owner: intake'.",
-      "why": "I don't know what was decided in my name.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
+      "title": "Held sideways, the Now tables cut off what each row is",
+      "where": "Now, all four tables // Now (Work in progress, Needs you, Up next) and Usage > Tickets, landscape",
+      "saw": "\"Warn when a rate…\", \"Add --version op…\", \"Summary statistic…\", \"Monthly budgets …\", \"Deliver the excha…\", \"expense-re…\", \"Waiting for #21 Budgets fi…\", while the Delivered table leaves a wide empty gap between Status and Time. // 'Warn when a rate…', 'Add --version op…', 'Orchestrator · gpt-6.…', '#44 Nobody: it waits…', 'expense-…', 'Waiting for #21 Budgets file…'; the Tickets table ends after 'Est. cost', with Repairs, Elapsed and Status only reachable by sliding sideways, which then pushes the ticket names out of sight.",
+      "why": "The screen is wider than before, yet I cannot read which ticket a row is or what it is waiting for.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325: at this width the tables show the columns that fit, and the full title is on the ticket’s page."
     },
     {
-      "title": "Compare table is barely usable on a phone",
-      "where": "Project details > Compare // Project details > rates-service > Invariants > Compare",
-      "saw": "The first column wraps to 'docs/invari/ants/…', 'overwrit/e', 'adjustm/ent'; scrolling right pushes the invariant names off the screen. // Paths break mid-word ('docs/invari / ants/acces / s.md'), names are cut ('ACCESS-…'), titles stack one word per line. Scrolling sideways loses the invariant names and leaves bare '1 / 4' and '2 / 4'.",
-      "why": "I lose which row a tick belongs to.",
+      "title": "Wide Usage tables lose the ticket name when moved sideways",
+      "where": "Usage > Tickets, also the Efficiency and Agents tables",
+      "saw": "Columns end mid-word at the edge (\"C…\", \"Evidenc…\", \"Toke…\", \"med…\"). After moving right in Tickets, rows read only \"Unknown | 200K | $0.26 | 0 | 15m | Delivered\", with no ticket number or name.",
+      "why": "I cannot tell which ticket the repairs, time and status belong to.",
       "weight": "fix",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Goal graph labels collide or vanish",
-      "where": "Goal > Graph, Projects graph // Projects > expense-report graph, and the goal's Graph view",
-      "saw": "The legend is drawn over '#44 Capture of the rates dataset / Waiting'; after tapping 'Fit' every ticket label disappears. // The 'Waiting' label of #44 and part of 'rates dataset' sit under the 'done — now — next — needs you' legend and are cut off.",
-      "why": "I either can't read the labels or have none.",
+      "title": "Back from a usage drill-down leaves Usage",
+      "where": "Usage, Tickets, tap 'Shared work · d1', then Back // Usage > Tickets > 'Shared work · d1', then the phone's back",
+      "saw": "Back landed on the Now page, not the ticket list. // It landed on the Superagent page I had visited before, not on the Tickets list.",
+      "why": "I lose my place and have to find the list again.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325: choosing Shared work adds no step to go back to."
+    },
+    {
+      "title": "Goal row opens one ticket instead of the goal",
+      "where": "Now > Work in progress > 'Monthly budgets per category'",
+      "saw": "Tapping the row marked 'Goal' opens '#21 Budgets file parser'.",
+      "why": "I asked for the goal and have to find 'Open the whole goal' to get it.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Request questions are wordy and full of jargon",
+      "where": "Needs you, both goal requests; Drafts, Open questions; Superagent, Events // Draft and goal questions, Drafts, Superagent events",
+      "saw": "'reproduce it and find the cause first: Crash report, so reproduce it and find the root cause'; 'Suggested route: diagnosing-bugs - crash report'; 'architecture, then to-spec' repeated directly under the same sentence; 'Reply proceed, skip' against the answer named 'Skip route'. // 'Suggested route: architecture, then to-spec - …', 'diagnosing-bugs - crash report', 'Reply proceed, skip, or name another route.'",
+      "why": "I have to read the same thing twice and still decode it.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Project graphs are unreadable with the phone on its side",
-      "where": "Projects > expense-report",
-      "saw": "The graphs shrink to tiny thumbnails with unreadable ticket names and statuses, and goal titles are cut: \"#18 Add --format json to …\", \"Monthly budgets p…\". The rates-service graph reads fine.",
-      "why": "I can't see which ticket is stuck, which is what the graph is for.",
+      "title": "Question box repeats itself and follows every tab",
+      "where": "Needs-you tickets, all tabs",
+      "saw": "The reason appears in bold, again in an 'Orchestrator' quote or the findings, and again under 'Waiting for you'; the whole box also sits under Event history, Evidence and Usage. 'Answer — Give your own reply' repeats 'or just say what you want'.",
+      "why": "I scroll past the same text again and again.",
+      "weight": "small",
+      "answer": "By design: the question stays with every tab. Its repeated reason is part of #1325."
+    },
+    {
+      "title": "Status names differ between pages",
+      "where": "Now, status filter, Projects, goal page and graph // Goal 'Deliver the exchange rates…', header against Graph",
+      "saw": "#19 is 'Provider limit' on Now but 'Waiting' on Projects. The filter's 'Running' returns 'Developer working'. The goal header says '1 blocked · 1 not started · 1 queued · 2 running', while its graph says 'Needs you 1 · Not started 2 · Repairing 1 · Running 1'. // Header '1 not started · 1 queued'; graph '2 Not started'.",
+      "why": "I have to translate between pages to count the same tickets.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "'>999%' comparisons for Today",
+      "where": "Usage, period Today // Usage > Today",
+      "saw": "'≥ 11.26M >999%', '≥ $18.85 >999%', 'Tokens / delivery >999%'. // '>999%' under tokens and cost, 'Tokens / delivery >999%' in red, 'Delivered +600%'.",
+      "why": "A part day against a quiet day says nothing.",
       "weight": "fix",
+      "answer": "Example data only: the first hours of a demo day have almost no use to compare with. The missing previous period is in #1325."
+    },
+    {
+      "title": "Footer total disagrees with Today",
+      "where": "Usage footer // Usage with period Today, the line under every tab",
+      "saw": "'this machine today, every installation: ≥ 15.02M tokens' while Today shows ≥ 11.26M. // 'this machine today, every installation: ≥ 22.41M tokens', while the total for Today above it is '≥ 16.8M'.",
+      "why": "'Every installation' is never explained, so it looks like a wrong total.",
+      "weight": "small",
+      "answer": "By design: the footer says that it counts every installation on the machine. The words are part of #1325."
+    },
+    {
+      "title": "Ticket time figures contradict each other",
+      "where": "Usage, Tickets, #387, Usage tab // Needs you, CSV crash request, Usage tab // Ticket > Usage; Usage > Tickets",
+      "saw": "'Elapsed 1h 2m' above a timeline ending '1h 7m'; 'Agent time 57m', but the steps listed are 4m + 40m + 17m = 61m. // 'Agent time Unknown' above a timeline '0 – 1m' and '1m · Completed'. // #387 'Elapsed 1h 2m' over a timeline ending '1h 7m'; the CSV request 'Agent time Unknown' beside a completed '1m' run; #43 'Elapsed Unknown'.",
+      "why": "Three clocks for one ticket that don't agree.",
+      "weight": "fix",
+      "answer": "Example data only: the times and the use of these tickets were written separately from their steps."
+    },
+    {
+      "title": "Goal's repair count does not add up",
+      "where": "Usage, Tickets, 'Deliver the exchange rates'",
+      "saw": "Goal row 'Repairs 5'; the tickets under it show #41 2, #43 5, #40 1, which is 8.",
+      "why": "A total smaller than its parts makes the table untrustworthy.",
+      "weight": "fix",
+      "answer": "Example data only: the use of the finished tickets is generated apart from their steps."
+    },
+    {
+      "title": "Token parts don't match the stated rule",
+      "where": "Usage, #387 step detail; Agents, breakdown",
+      "saw": "'input 3.18M · cache read 1.73M · output 167.4K' with a total of 3.35M, although 'Tokens are input, cache reads, cache writes and output together' and only Codex and Copilot are said to include cache in input (this is claude-sonnet). Developer: Input 17.51M + Cache read 11.27M against Tokens 18.43M.",
+      "why": "I can't check any token figure by adding it up.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325: Input holds the cached part for some providers and not for others."
+    },
+    {
+      "title": "Check times on #16 contradict each other",
+      "where": "History, #16, Pipeline and Context",
+      "saw": "'over budget: fast checks 3 min 10 s (budget 2 min)', but 'Total check time: 1 min 42 s' and step 'Checks 1 min 54 s'; checks are called 'Check 1' and 'Check 2' instead of lint and test.",
+      "why": "I can't tell whether my checks are too slow or which one is flaky.",
+      "weight": "fix",
+      "answer": "Example data only: the times and the use of these tickets were written separately from their checks."
+    },
+    {
+      "title": "Review-round stats ignore today's repair",
+      "where": "Project details, rates-service, Stats",
+      "saw": "'Maximum review rounds 1', while #501, delivered at 13:10, was rejected and passed in round 2. #17 reads 'architecture invariant 1 violated', but the only rejection class is 'Unclassified (Verifier) 4'.",
+      "why": "The statistics say nothing needed a second try and hide which rule was broken.",
+      "weight": "fix",
+      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets."
+    },
+    {
+      "title": "Delivery list says '1 round' for a repaired change",
+      "where": "Project details > Deliveries > #151",
+      "saw": "'1 round' beside 'LEDGER-001 sent back, fixed' and 'append test failed in round 1'; the name is also doubled: 'LEDGER-001 LEDGER-001 append test'.",
+      "why": "A change sent back and fixed cannot have taken one round.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325: a round counts a review, and a failed check before it is no review. The doubled name is the invariant followed by the check that is named after it."
+    },
+    {
+      "title": "Setup lists different checks than Health",
+      "where": "Project details > Setup against Health",
+      "saw": "Setup: 'lint · fast npm' and 'test · full npm'. Health lists eight checks, including coverage, mutation, integration and GitHub Actions, and no 'test'.",
+      "why": "I don't know what really runs on my code, and 'npm' alone says nothing.",
+      "weight": "fix",
+      "answer": "Example data only: the setup, the statistics and the invariants of the demo come from different sources than its tickets. The cut command waits for #1325."
+    },
+    {
+      "title": "'From the cache' line is invisible",
+      "where": "Usage, Overview and Agents, Cached tokens chart // Usage > Overview and Agents > Cached tokens",
+      "saw": "Legend has teal 'From the cache 18.63M', the biggest part, but the chart shows only a grey and a yellow line; yellow is 'Written to the cache 332.7K'. // The legend has a teal 'From the cache 18.63M', but only the yellow and grey lines can be seen.",
+      "why": "It looks as if millions were written to the cache and nothing read from it.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325: the lines stand on each other, so the largest amount is the grey line on top, which the chart of cached tokens does not say."
+    },
+    {
+      "title": "'Since you last looked' never moves on",
+      "where": "Now, after many visits and reloads",
+      "saw": "Still 'First look from this browser: the last 24 hours'.",
+      "why": "The section never tells me what is new.",
+      "weight": "small",
+      "answer": "By design: a first visit shows the last 24 hours until the page was away for a while; the later visits of this trial show it."
+    },
+    {
+      "title": "Knowledge search does nothing visible",
+      "where": "Knowledge, Search knowledge",
+      "saw": "Typing 'integer', then 'integerzzzz', leaves the graph unchanged with no result list or 'nothing found'.",
+      "why": "I can't tell whether search works.",
+      "weight": "fix",
+      "answer": "Repaired: the search read the wrong field since commits can be compared. It shows what matches, or that nothing does."
+    },
+    {
+      "title": "Knowledge page drops the app's navigation",
+      "where": "Projects, Knowledge // Projects > Knowledge",
+      "saw": "The header and bottom menu are gone; only a small 'Projects / expense-report' line leads out. // No bottom menu, bell, status or ?; only a small 'Projects / expense-report' link.",
+      "why": "I feel thrown into a different app and can't jump to Needs you.",
+      "weight": "fix",
+      "answer": "By design: the map has a page of its own, so that it gets the whole screen. Projects at the top leads back. A shorter way to the other pages is noted in #1325."
+    },
+    {
+      "title": "Knowledge diagram opens cut off",
+      "where": "Projects > expense-report > Knowledge > Structure // Knowledge (Structure, Decisions), landscape",
+      "saw": "The diagram box shows only its top row. The lines and labels below are sliced off at the bottom (\"Check\", \"tests\"), and the Ledger group is cut off at the right (\"Ledg\"). // Header and tabs fill the top, and only the first row of symbols shows, with names cut through at the bottom edge ('Tests tagged AUTH-001', 'Invariant').",
+      "why": "I see a fragment of my project and have to drag around to find out what is there.",
+      "weight": "fix",
+      "answer": "Repaired: on a low screen the views and the search share one row, and the map opens with everything in view."
+    },
+    {
+      "title": "Project diagram is too small to read",
+      "where": "Projects > expense-report, held sideways",
+      "saw": "Each goal is a thumbnail of tiny unlabelled dots under a cut-off title: \"#18 Add --format json to …\", \"Show entry count in --top…\", \"Fix the crash on a CSV wit…\".",
+      "why": "I cannot tell which dot is which ticket or what step it is on.",
+      "weight": "small",
       "answer": "Real, waits for #1325: ticket names on a graph get too small on a phone’s side."
     },
     {
-      "title": "Work in progress cut off on sideways phone",
-      "where": "Now > Work in progress and Delivered // Now lists, Drafts, Usage > Tickets and Efficiency, phone on its side",
-      "saw": "\"Warn when a rate…\", \"Add --version op…\", \"Deliver the excha…\", \"rates-ser…\", \"Developer · gpt-6.2…\" // \"Warn when a rate…\", \"Add --version op…\", \"expense-…\", \"Orchestrator · gpt-6.…\", \"Fix the crash on a CSV with a header bu…\"; in Usage the last columns are sliced off (\"1.64…\"), while the rows have plenty of height.",
-      "why": "Even with the phone on its side I cannot read what is being worked on, in which project or by whom.",
-      "weight": "fix",
-      "answer": "By design: at this width the tables show the columns that fit, and the full title is on the ticket’s page. The empty Status column waits for #1325."
+      "title": "Delivered list is a tiny box showing about three of 26",
+      "where": "Projects > expense-report > \"26 goals delivered\"",
+      "saw": "A small box in the lower right corner, over the diagram, shows #16, #15 and #14, with the third line sliced in half.",
+      "why": "Looking through 26 deliveries in that slot takes many small swipes.",
+      "weight": "small",
+      "answer": "Real, waits for #1325: the list of delivered tickets is low on a phone’s side."
     },
     {
-      "title": "Usage ticket table loses names sideways",
-      "where": "Usage > Tickets, table swiped to the right",
-      "saw": "Rows read only \"rates-service · M · 3.8M · $6.25 · 159.8K · 1 · 1h 14m · Delivered\". The ticket names and column headings are off the screen.",
-      "why": "I cannot tell which ticket the time and status belong to.",
+      "title": "Usage flow chart is cut off",
+      "where": "Usage, Overview, Usage flow // Usage > Overview, bottom chart",
+      "saw": "Right column reads 'Deve', 'Verif', 'Orch' and the Activity column is off screen, with no hint to swipe. // The role labels are clipped to 'Deve', 'Verif', 'Orch', and the activity column is off screen with no hint that it scrolls.",
+      "why": "It looks broken.",
       "weight": "fix",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "The question box repeats on every tab of a waiting ticket",
-      "where": "Needs you > draft and #18: Event history, Evidence and Usage tabs",
-      "saw": "The full question, suggested answers and reply instructions follow the content of each tab. On Pipeline they push the steps a screen down.",
-      "why": "I scroll past the same long block again and again.",
+      "title": "Invariant back button jumps to the page top",
+      "where": "Project details > an invariant > 'Back to all invariants'",
+      "saw": "It lands at 'Setup' at the top of the page, not on the invariant list.",
+      "why": "I have to scroll several screens back down every time.",
       "weight": "small",
-      "answer": "By design: the question stays with every tab."
+      "answer": "Real, waits for #1325."
     },
     {
-      "title": "Stacked charts read as separate amounts",
-      "where": "Usage > Overview and Agents, Consumption and Cached tokens // Usage > Overview and Agents, Cached tokens",
-      "saw": "On Dec 30 the line in the \"New input\" colour reaches about 18M, while the legend says \"New input 13.36M\" for the whole week. The \"Written to the cache 506.2K\" line sits near 12M. Nothing says the lines are added on top of each other. // The yellow \"Written to the cache\" line reaches about 12M on Dec 30, while its legend says 506.2K for the whole week; the \"New input\" line reaches about 18M against a total of 13.36M. Nothing says the lines are stacked.",
-      "why": "I would read the day's figures as many times what they are.",
+      "title": "Verifier shown before Checks on some tickets",
+      "where": "#16 and #20 Pipeline, against #387, #306 and the ? help // #20, #14, #16, #21 against #387, #306; the ? help",
+      "saw": "'Developer, Verifier, Checks, Merged', while help says 'Developer → Checks → Verifier → Merged'. // Some show Developer → Verifier → Checks, others Developer → Checks → Verifier; the help says 'Developer → Checks → Verifier → Merged'.",
+      "why": "I wonder whether the review ran on unchecked code.",
       "weight": "fix",
-      "answer": "By design: the lines stand on each other, and the text above the consumption chart says that the top line is the total. That the chart of cached tokens does not say so waits for #1325."
+      "answer": "Example data only: these copied tickets come from a project that ran its checks after the review. Which order the help names is part of #1325."
     },
     {
-      "title": "Size and Elapsed mostly 'Unknown'",
-      "where": "Usage > Tickets, expense-report tickets and #19 // Usage > Tickets (Today)",
-      "saw": "#43: 'Size Unknown', 'Elapsed Unknown', although its own Usage chart spans 1h 38m. // The Size column says \"Unknown\" on #41, #44, #43, #47, #40, #42, #8, #16 and #14, while rates-service tickets show M, L and XL.",
-      "why": "Columns full of 'Unknown' are noise and hide times the page already has.",
+      "title": "Same request is a 'Draft' and a 'Goal'",
+      "where": "Needs you list and Drafts against its detail page // Now, Needs you and the draft itself",
+      "saw": "List: 'expense-report · Draft', chip 'Draft'. Opened: 'expense-report · Goal', chip 'Needs you'. // 'Draft' with a grey dot in Now, 'Draft question' in Needs you, and 'Goal' with 'Needs you' when opened.",
+      "why": "It looks like two different things.",
       "weight": "small",
-      "answer": "Example data only: these hand-written tickets have no recorded start or size."
+      "answer": "Real, waits for #1325."
     },
     {
-      "title": "Version comparison stops before the running version",
-      "where": "Usage > Efficiency > Versions",
-      "saw": "Newest row is 1.5.6, then 1.5.4; the footer says 'Crucible 1.6.0', and 'All recorded deliveries' are claimed. // '1.5.6 · Delivered 10', up from 7 after the three new deliveries, while every page footer says 'Crucible 1.6.0' and no 1.6.0 row is in view at the top of the list.",
-      "why": "I can't see how the version I'm on performs.",
+      "title": "Orange means both 'needs you' and 'repairing'",
+      "where": "Projects graph",
+      "saw": "The legend says orange is 'needs you', but '#17 … Repairing' and '#41 … Repairing' are orange too.",
+      "why": "A repair looks like something I must act on.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Daily chart's top line looks like Developer",
+      "where": "Usage, Overview and Agents, tokens chart",
+      "saw": "'top line is the total', but that line is orange, the Developer colour. On Dec 24 it sits near 7.1M, while the table says Developer 4.31M, and the table has no total.",
+      "why": "I would read Developer as using all the tokens.",
+      "weight": "fix",
+      "answer": "By design: the lines stand on each other, and the text above the chart says that the top line is the total. The likeness of the colours is noted in #1325."
+    },
+    {
+      "title": "Internal id 'd1' shown as a goal name",
+      "where": "Usage, Tickets (last row) and the Goal filter",
+      "saw": "'Shared work · d1', chip 'Goal: d1', option 'd1' among real goal names.",
+      "why": "I have no idea what d1 is.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Check commands shown only as 'npm'",
+      "where": "Project details, Setup, Checks",
+      "saw": "'lint · fast / npm' and 'test · full / npm'",
+      "why": "It doesn't tell me what is actually run.",
+      "weight": "fix",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Versions table stops at 1.5.6",
+      "where": "Usage, Efficiency, Versions",
+      "saw": "Newest row is 1.5.6, while the footer says 'Crucible 1.7.0' and tickets were delivered today.",
+      "why": "I can't see how the version I run is doing.",
       "weight": "small",
       "answer": "Example data only: the finished requests of the demo copy older ones, with their version."
     },
     {
-      "title": "Goal usage rows don't say which ticket",
-      "where": "Exchange rates goal > Usage tab",
-      "saw": "Dozens of rows 'Implementation / Repairs / Re-verification · Developer · gpt-6.2-sol' with no ticket number, across 8 tickets.",
-      "why": "I can't find which ticket is using the tokens.",
+      "title": "'Open questions' on Drafts names no draft",
+      "where": "Drafts",
+      "saw": "A separate card 'Open questions — Suggested route: …' below the list, with no title of the request it belongs to.",
+      "why": "With several drafts I wouldn't know which one is asking.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "rates-bot has 'no authority' yet may answer",
+      "where": "Superagent, Who answers for you and Listeners",
+      "saw": "'Owner authority: none' with permissions 'answer, … restart'; 'It may answer tickets that wait for you'.",
+      "why": "I can't tell whether this bot decides things for me.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Invocation count is off by one",
+      "where": "Usage, Agents",
+      "saw": "'91 invocations' and 'The latest 12 of 92 records'.",
+      "why": "Two totals for the same runs.",
+      "weight": "small",
+      "answer": "Not a fault: one run went past midnight and has a record on both days."
+    },
+    {
+      "title": "Costs written in different ways",
+      "where": "Now rows, ticket Spend, Usage",
+      "saw": "'$0.0932+', '$5.8053+', '$10.5264 (estimated)' against '≥ $5.81' and '$10.53'.",
+      "why": "Four decimals and an unexplained '+' are noise.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Project name truncated in lists",
+      "where": "History and Drafts rows",
+      "saw": "'expense-repor…' with free room in the row.",
+      "why": "Every row of my own project looks clipped.",
+      "weight": "small",
+      "answer": "Left as it is: the full name is on the ticket’s page, and a wider column cuts the title."
+    },
+    {
+      "title": "Dates and times switch format",
+      "where": "Event history and Evidence against Usage; Now lists",
+      "saw": "'24 Dec 21:00' against 'Dec 24, 21:00'; '10 min ago' and '09:25' mixed in one list.",
+      "why": "It slows reading and looks unfinished.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Not-started ticket explains itself three times",
+      "where": "Now, Up next, #46",
+      "saw": "'Not started: waits for #43 … Nothing is wrong with this ticket', repeated in the step below, plus 'look for the continuation on the delivered rerun'.",
+      "why": "Too much text, and the last sentence is unclear.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Hour labels on the charts skip 03:00",
+      "where": "Usage > Overview and Agents, Consumption and Cached tokens charts (Today)",
+      "saw": "\"00:00 01:00 02:00 04:00 05:00 06:00\", with a peak sitting in the unlabelled gap.",
+      "why": "It looks as if an hour is missing, and I cannot read when that peak happened.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Second project is half cut off in the side menu",
+      "where": "Side menu on every page, held sideways",
+      "saw": "Under \"Project list\", \"rates-service\" is sliced by the bottom edge of the screen.",
+      "why": "One of my two projects looks broken or hidden every time I open the page.",
+      "weight": "small",
+      "answer": "Real, waits for #1325: the side menu scrolls."
+    },
+    {
+      "title": "Internal ID 'd1' shown as a name",
+      "where": "Usage > Tickets, the Goal filter",
+      "saw": "'Shared work · d1', chip 'Goal: d1 ×', and 'd1' among the Goal options.",
+      "why": "I have no idea that this is my CSV crash request.",
       "weight": "fix",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "'Usage report' on a ticket opens usage for everything",
-      "where": "History > #300 (30 Oct) > Context > Usage report",
-      "saw": "Opens 'Usage, Last 7 days, Dec 23 to Dec 29' for all projects.",
-      "why": "The ticket I asked about isn't even in that period.",
-      "weight": "fix",
-      "answer": "Could not be repeated: on 1.5.8 and on this page the link opens the use of that goal over all time, on a phone and on a wide screen. Noted in #1325."
+      "title": "Compare table columns crushed",
+      "where": "Project details > Invariants > Compare",
+      "saw": "'docs/invari ants/auth. md · AUTH-…', rule titles stacked one or two words per line, and the delivery columns cut at the right.",
+      "why": "It is hard to read on a phone.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
     },
     {
-      "title": "Unlabelled, differing durations under a goal title",
-      "where": "Now > Monthly budgets goal; #8 header",
-      "saw": "'4 h 12 min' under '#21: check 2 of 3 running', then '· for 5 h 10 min' just below; #8 shows a bare '4 h 16 min'.",
-      "why": "I have to guess what each time measures.",
+      "title": "Delivered evidence says everything twice",
+      "where": "Delivered tickets > Evidence",
+      "saw": "'Delivered to main.' twice, 'Every criterion holds.' twice on #387, and both 'Open ticket #387' and 'Open #387'.",
+      "why": "It is more text than there is to know.",
+      "weight": "small",
+      "answer": "Real, waits for #1325."
+    },
+    {
+      "title": "Not-started ticket explanation is muddled",
+      "where": "Now > Up next > #46",
+      "saw": "'After #43 is delivered, look for the continuation on the delivered rerun.' plus 'Nothing is wrong with' it twice, and 'no repairs left'.",
+      "why": "I don't understand what I am supposed to look for.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
       "title": "Invocation totals disagree",
-      "where": "Usage > Agents // Usage > Overview footer and Agents > Invocations",
-      "saw": "\"114 invocations\" above and below, but \"The latest 50 of 115 records\" // Footer: '103 invocations'. The list: 'The latest 12 of 104 records.'",
-      "why": "Two counts of the same runs on one screen do not match.",
+      "where": "Usage > Agents",
+      "saw": "'91 invocations' in Agent breakdown and the footer, 'The latest 12 of 92 records' below.",
+      "why": "One of the counts is wrong.",
       "weight": "small",
       "answer": "Not a fault: one run went past midnight and has a record on both days."
     },
     {
-      "title": "'6 deliveries' but only 5 listed",
-      "where": "rates-service > FEED-001 > Recent deliveries",
-      "saw": "'it applied to 6 deliveries and sent 0 back' over five rows.",
-      "why": "One delivery is unaccounted for.",
+      "title": "Versions table stops before my version",
+      "where": "Usage > Efficiency > Versions",
+      "saw": "The newest row is 1.5.6, the footer says 'Crucible 1.7.0'. It uses 'Like for like', 'Slowest tenth', 'Acceptance 644 chars'.",
+      "why": "I can't see how the version I run is doing, or what these columns mean.",
       "weight": "small",
-      "answer": "Real, waits for #1325: the count covers 30 days and the list holds the newest deliveries, which it does not say."
+      "answer": "Example data only: the finished requests of the demo copy older ones, with their version. The terms wait for #1325."
     },
     {
-      "title": "Goal event history out of order",
-      "where": "Exchange rates goal > Event history",
-      "saw": "'Tickets 15:35 · 2 of 8 delivered' comes before 'Tickets filed 15:37'.",
-      "why": "Tickets can't be delivered before they exist, and today's count is stamped with an old time.",
-      "weight": "small",
-      "answer": "Example data only: the ticket step was written with the state of an earlier moment."
-    },
-    {
-      "title": "Invariant title is opened from a setup-length page",
-      "where": "rates-service details after opening an invariant and reloading its position",
-      "saw": "The address keeps '#rule=…' and the page opens at Setup, with the chosen invariant several screens down.",
-      "why": "It looks as if my choice was lost.",
-      "weight": "small",
-      "answer": "Could not be repeated: after a reload the page stands at the chosen invariant."
-    },
-    {
-      "title": "Help mentions a section I never found",
-      "where": "? > How to read this > Planning",
-      "saw": "'open “What was asked and agreed” to read them'; the Planning steps I opened show only '1 Orchestrator turn'. // 'open “What was asked and agreed” to read them.' None of the pipelines I opened (#18, #43, the goal, #16, #300, #340, #392) showed it.",
-      "why": "I can't read what was agreed.",
-      "weight": "small",
-      "answer": "Example data only: the demo has no recorded planning conversation. With one, the planning step has that button."
-    },
-    {
-      "title": "The question text reads doubled",
-      "where": "Now, Needs you and the draft's detail page",
-      "saw": "'The Orchestrator suggests to reproduce it and find the cause first: Crash report, so reproduce it and find the root cause before the ticket.'",
-      "why": "It says the same thing twice and reads like a glitch.",
-      "weight": "small",
-      "answer": "Example data in this case: the reason of the example repeats the route in other words."
-    },
-    {
-      "title": "Unexplained terms in ticket usage",
-      "where": "History > #504 > Usage; Usage > Efficiency",
-      "saw": "\"Shared by the goal\", \"Est. cost without shared work $8.17\", \"Its commands 32m\"",
-      "why": "I do not know what the ticket really cost or whose commands these are.",
+      "title": "Cost written differently and too precisely",
+      "where": "Now > Work in progress",
+      "saw": "'$0.0932+', '$5.8053+', while Usage writes '≥ $5.81'.",
+      "why": "Four decimals and a trailing plus look like raw data.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Project names cut off in lists",
-      "where": "History and Drafts rows // History and Drafts rows; Project details tab row",
-      "saw": "'expense-re…' / 'expense-repor…' // 'expense-repor…' on every expense-report row, and the 'Changes' tab shows as 'Chang' even when selected.",
-      "why": "My own project's name is unreadable although the row has room to lay it out.",
+      "title": "Project names truncated in lists",
+      "where": "History and Drafts",
+      "saw": "'expense-repor…'",
+      "why": "A short project name should fit.",
       "weight": "small",
       "answer": "Left as it is: the full name is on the ticket’s page, and a wider column cuts the title."
     },
     {
-      "title": "Side menu slides out of reach",
-      "where": "Any long page, phone sideways",
-      "saw": "At the top \"rates-service\" is cut in half at the bottom edge, and after scrolling \"Now\" has gone off the top of the menu.",
-      "why": "The menu never fits on the screen as a whole, so I have to scroll the page to reach parts of it.",
+      "title": "Goal name line breaks oddly",
+      "where": "#43 and #46 header",
+      "saw": "'In goal: Deliver the exchange rates with explicit' and then 'evidence' on a spaced-out line next to 'Open the whole goal'.",
+      "why": "'evidence' looks like a separate button or label.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Delivered list opens in a tiny box",
-      "where": "Projects > expense-report > \"26 goals delivered\", phone sideways",
-      "saw": "A small floating box over the graph shows about two and a half of the 26 entries at a time.",
-      "why": "Finding a delivery means a lot of fiddly scrolling inside a box.",
-      "weight": "small",
-      "answer": "Real, waits for #1325: the list of delivered tickets is low on a phone’s side."
-    },
-    {
-      "title": "Usage flow diagram is cut off on the right",
-      "where": "Usage > Overview, bottom: 'Usage flow'",
-      "saw": "The right-hand labels read 'Deve…', 'Verif…', 'Orch…' at the card's edge, and a sideways swipe near the top of the diagram did not move it.",
-      "why": "Half of the diagram's meaning is off the screen.",
+      "title": "Export offers 'This table' where there is none",
+      "where": "Usage > Overview > Export",
+      "saw": "'This table (CSV)'",
+      "why": "I don't know which table I would get.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Delivery rows look like unticked checkboxes",
-      "where": "Invariant detail > Recent deliveries",
-      "saw": "Empty square boxes and ticked boxes beside each ticket; tapping does nothing.",
-      "why": "'Not touched' looks like a to-do I'm supposed to tick.",
-      "weight": "small",
-      "answer": "By design: the marks are those of the Compare table, whose key names them, and the word stands beside each. That the empty one looks like a box to tick is noted in #1325."
-    },
-    {
-      "title": "Graph legend omits waiting and repairing",
-      "where": "Projects graph, both projects",
-      "saw": "The legend says only \"done, now, next, needs you\", while the graph has a purple pause mark and the counts above list \"Waiting\" and \"Repairing\".",
-      "why": "I have to guess what the other marks and colours mean.",
+      "title": "The column headed 'Goal' lists single tickets too",
+      "where": "Now, Work in progress table, landscape",
+      "saw": "Column header 'Goal' above rows '#8', '#17' and '#19'; the goal rows themselves also say 'Goal' in that column.",
+      "why": "I cannot tell whether #8 is a ticket or a goal.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Checks shown as just 'npm'",
-      "where": "Project details > Setup > Checks, both projects",
-      "saw": "'lint · fast / npm', 'test · full / npm'",
-      "why": "It doesn't tell me which command runs.",
+      "title": "The hour scale of the charts skips 03:00",
+      "where": "Usage Overview, Consumption and Cached tokens, landscape",
+      "saw": "The axis reads '00:00 01:00 02:00 04:00 05:00 06:00', with no label for 03:00 or for the last point at 07:00.",
+      "why": "I can easily read a peak at the wrong hour.",
       "weight": "small",
       "answer": "Real, waits for #1325."
     },
     {
-      "title": "Percent changes at the top of Usage don't say what they compare with",
-      "where": "Usage > Overview",
-      "saw": "'-59.5%' and '-60.1%' under Total tokens and Est. cost, with no label there.",
-      "why": "I can't tell what went down compared with what until I scroll to another box.",
+      "title": "The side menu's project list is cut off",
+      "where": "Side menu on every page, landscape",
+      "saw": "Under 'PROJECT LIST', 'rates-service' is sliced in half by the bottom edge of the screen.",
+      "why": "It looks broken, and a further project would be out of sight with no hint of it.",
       "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Charts without a key",
-      "where": "Usage > Efficiency (Delivery time against tokens); Activity by hour",
-      "saw": "Dots come in purple and yellow with no legend, and the hour squares have shades with no scale.",
-      "why": "I cannot tell what the colours mean or how much a bright square is.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Compare legend is jumbled",
-      "where": "Project details > Compare, legend",
-      "saw": "The explanations sit half a line above their labels, e.g. 'it failed once and the Developer repaired it' above and beside 'Sent back, then fixed'.",
-      "why": "I have to puzzle out which text belongs to which symbol.",
-      "weight": "small",
-      "answer": "Not seen on a wide screen, where each text stands beside its label. Noted in #1325 for a phone."
-    },
-    {
-      "title": "Usage tables wrap model names badly",
-      "where": "Ticket > Usage tab, run list",
-      "saw": "'claude-opus-5- / 6', 'gpt-6.2- / sol', with the token figure jumping between lines from row to row.",
-      "why": "The rows are hard to scan.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Internal ID 'd1' used as a name",
-      "where": "Usage > Tickets, last row, and its filter // Usage > Tickets (Today), last row",
-      "saw": "'Shared work · d1' and 'Goal: d1 ×' // \"Shared work · d1 · expense-report · 20K · $0.05\"",
-      "why": "I can't know this is my CSV crash draft.",
-      "weight": "fix",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Stray note about another page in Spend",
-      "where": "#18 and #306 > Context > Spend // #18 and #300 > Context > Spend",
-      "saw": "'The spend on the page Now is that of the whole goal, which also counts planning and the final review.' // 'The spend on the page Now is that of the whole goal…'. Now shows no spend for #18 (under Needs you) or for delivered #300.",
-      "why": "It is extra text, and Now shows no spend for these tickets.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Half the screen left blank",
-      "where": "Superagent, scrolled down, phone sideways",
-      "saw": "Events and Action log stay in a narrow left column while the right side is empty.",
-      "why": "Text is squeezed and the page gets longer for no reason.",
-      "weight": "small",
-      "answer": "Real, waits for #1325: on a phone’s side the two lists stay in the left column."
-    },
-    {
-      "title": "Odd wording in the work table",
-      "where": "Now > Work in progress",
-      "saw": "The column headed \"Goal\" also lists tickets such as #8, and \"Who\" says \"#21 Runner\".",
-      "why": "I do not know what a Runner is, or whether these rows are goals or tickets.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Footer token line makes no sense",
-      "where": "Usage, bottom of every tab",
-      "saw": "\"this machine today, every installation: ≥ 25.69M tokens\"",
-      "why": "I cannot tell whether it means this machine or every installation, or how it relates to the 43.38M above.",
-      "weight": "small",
-      "answer": "By design: the footer says that it counts every installation on the machine. The words are part of #1325."
-    },
-    {
-      "title": "Rule name printed twice",
-      "where": "rates-service > Invariants > Deliveries > #251",
-      "saw": "\"RATES-001 RATES-001 append test failed in round 1.\"",
-      "why": "It reads like a mistake and makes me stop to work out the sentence.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
-    },
-    {
-      "title": "Vague invariant label",
-      "where": "expense-report > Invariants",
-      "saw": "\"1 names a test or check\" and \"Names a test or check\"",
-      "why": "From the list I cannot tell whether that test runs or whether something is missing.",
-      "weight": "small",
-      "answer": "By design: it says that the invariant’s check line names a test or check that Crucible can’t link."
-    },
-    {
-      "title": "Weekly chart dates are uneven",
-      "where": "rates-service > Invariants > Health, Work sent back",
-      "saw": "Bars are labelled \"30 Nov, 2 Dec, 9 Dec, 16 Dec, 23 Dec\", evenly spaced and with no word on what each covers.",
-      "why": "A two-day step followed by weekly steps looks wrong.",
-      "weight": "small",
-      "answer": "Real, waits for #1325: the first bar covers less than a week, and nothing says what a bar covers."
-    },
-    {
-      "title": "Acceptance just repeats the title",
-      "where": "History > #504 > Evidence",
-      "saw": "\"Every criterion holds.\" and the only criterion is \"Read a rates file from a web address\"",
-      "why": "It does not tell me what was actually checked.",
-      "weight": "small",
-      "answer": "Example data only: a hand-written ticket with one criterion."
-    },
-    {
-      "title": "Dates written in different styles",
-      "where": "Ticket Usage, History, Superagent action log",
-      "saw": "\"Dec 30, 07:15\", \"28 Dec 13:02\", \"Wednesday, December 30, 2026\"",
-      "why": "The same page switches date style from screen to screen.",
-      "weight": "small",
-      "answer": "Real, waits for #1325."
+      "answer": "Real, waits for #1325: the side menu scrolls."
     }
   ]
 }

@@ -23,6 +23,8 @@ Four files protect it ([see them](examples/lean/README.md)):
 
 The comparison matters as much as the proof. Lean proves the model, not your code. The comparison shows that your code answers like the model on the inputs it tries.
 
+The escrow has only two inputs, so the comparison tries both. An amount has far too many. The second example, a refund that never pays back more than was paid, therefore compares a few chosen amounts and 500 random ones ([see it](examples/lean/README.md#compare-with-random-inputs)). Every new commit tries other amounts, and the same commit always tries the same ones, so a failure can be repeated.
+
 This way of writing the model is called a **shallow embedding**: the rule is an ordinary Lean function, and the proof is about that function. A **deep embedding** would describe a whole programming language, such as JavaScript, inside Lean. Protecting one rule doesn't need that.
 
 An entry with `"kind": "lean"` in `crucible.json` names the files and holds their fingerprint, `sha256`. If one of the protected files changes, the fingerprint no longer matches.
@@ -59,6 +61,6 @@ A ticket cannot change a rule that protects it, not even with a good reason. Rev
 
 ## What it does not show
 
-- **Only the inputs you compare.** The proof covers every case of the model. Your code is checked on the cases in `check.mjs`.
+- **Only the inputs you compare.** The proof covers every case of the model. Your code is checked on the chosen and random cases of the comparison. Random cases find much more than a few chosen ones, but they are still not all cases.
 - **Only what the model contains.** The escrow model knows nothing about two releases at the same moment, a database or a network. Test those separately.
 - **Not deliberate deception.** The comparison runs your real code, and code written to fake a pass can do so. The Verifier's review is there for that.

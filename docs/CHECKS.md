@@ -2,7 +2,7 @@
 
 [Back to docs](README.md)
 
-Checks are the commands that must pass before Crucible delivers anything: your tests, a linter, coverage. Crucible runs only the checks you configure. This guide adds them and shows that each one can stop a bad change. The examples use npm; any command works.
+Checks are the commands that must pass before Crucible delivers anything: your tests, a linter, coverage, property tests. Crucible runs only the checks you configure. This guide adds them and shows that each one can stop a bad change. The examples use npm; any command works.
 
 **In chat**, ask your superagent: "Look at the shop project, tell me which checks it has and which you would add, and set up the ones I approve." The rest of this page is the same by hand, from your own terminal in the project's folder.
 
@@ -12,7 +12,7 @@ Checks are the commands that must pass before Crucible delivers anything: your t
 crucible setup status
 ```
 
-The **Checks** part lists every configured check, and suggests lint and coverage for your stack. A line that starts with **Candidate** is only a command that Crucible found, such as npm's `test` script. It is not a check until you add it.
+The **Checks** part lists every configured check, and suggests lint, coverage and property tests for your stack. A line that starts with **Candidate** is only a command that Crucible found, such as npm's `test` script. It is not a check until you add it.
 
 ## 2. Add tests and lint
 
@@ -42,6 +42,16 @@ The baseline is the level a change may not fall below. Commit a file `coverage-b
 ```
 
 Leave out `branches` if your report has none, as with Go. A change that lowers a total by more than 0.5 points fails. For a fixed minimum as well, add `--min-lines 80` or `--min-branches 70`.
+
+### Property tests (optional)
+
+A property test tries one of your rules on hundreds of random inputs. Ask for it: "Back REFUND-001 with a property test." The ticket writes the test and adds the check. If the project already has such a test, add it yourself:
+
+```sh
+crucible setup checks add "REFUND-001 property test" --property -- node --test properties/refund.js
+```
+
+`--property` marks it as a property test, so you see its result apart from the ordinary tests. A name that starts with an invariant's ID links the two. [How to write one, and what its result means](PROPERTY-TESTS.md)
 
 ## 4. Commit, then run them once
 
@@ -73,7 +83,7 @@ crucible superagent permissions superagent --grant start --project shop
 
 A check that never fails protects nothing. Break something on purpose without committing it, such as a wrong value that a test compares. Run the check's own command and see that it ends with an error. Undo the change.
 
-On the next ticket, open its page on the dashboard. Each check is listed there with its result, and coverage or mutation testing says **not configured** when you have none.
+On the next ticket, open its page on the dashboard. Each check is listed there with its result, and coverage, mutation testing and property tests say **not set up for this project** when you have none.
 
 ## Beyond the basics
 

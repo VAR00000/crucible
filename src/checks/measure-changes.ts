@@ -3,7 +3,8 @@ import {fileAt,repositoryGit} from './affected-checks.ts';
 import {azurePipelineFiles} from './ci-check.ts';
 import type {MeasureChange} from './measure-verdict.ts';
 
-const testPath=/(?:^|\/)(?:[Tt]ests?|specs?|__tests__|__snapshots__|e2e|bench(?:es|marks?)?|[^/]+\.Tests?)\/|(?:^|\/)(?:tests?|spec|bench)\.[^/]+$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|(?:[._-](?:[Tt]ests?|spec|bench)|[a-z\d]Tests?)\.[^/]+$/;
+// Also the failing inputs that proptest and rapid save and try again first (#1173).
+const testPath=/(?:^|\/)(?:[Tt]ests?|specs?|__tests__|__snapshots__|e2e|bench(?:es|marks?)?|[^/]+\.Tests?)\/|(?:^|\/)(?:tests?|spec|bench)\.[^/]+$|(?:^|\/)(?:test_[^/]+|conftest)\.py$|(?:[._-](?:[Tt]ests?|spec|bench)|[a-z\d]Tests?)\.[^/]+$|(?:^|\/)(?:proptest-regressions|testdata\/rapid)\/|\.proptest-regressions$/;
 const documentPath=/\.(?:md|rst|adoc)$/i;
 const settingPath=new RegExp([
   String.raw`(?:^|/)[tj]sconfig[^/]*\.json$`,
@@ -42,6 +43,16 @@ function packageSettings(before:string|undefined,after:string|undefined):string|
   return keys.length?`changed: ${keys.join(', ')}`:undefined;
 }
 
+/** The files and folders with `propert` in their name that a property check at the base commit names, such as `properties/*.js` (#1173). */
+function propertyTestPlaces(cwd:string,base:string):(path:string)=>boolean{
+  const checks=projectSettings(cwd,base)?.checks;
+  if(!Array.isArray(checks)||!checks.some(check=>record(check).kind==='property'))return ()=>false;
+  const places=[...checkScripts(cwd,base)].flatMap(token=>/^\.\/(?!-).*?propert[^/]*/i.exec('./'+token)?.[0]??[]).map(place=>posix.normalize(place));
+  return path=>places.some(place=>{const glob=place.search(/[*?[{]/);return glob<0?path===place||path.startsWith(place+'/'):path.startsWith(place.slice(0,glob));});
+}
+
+const projectSettings=(cwd:string,base:string)=>json(fileAt(cwd,base,'crucible.json')??fileAt(cwd,base,'herdr-factory.json')??fileAt(cwd,base,'.factory/project.json'));
+
 /** The repository files that the checks at the base commit run by name, directly or through a package.json script. */
 function checkScripts(cwd:string,base:string):Set<string>{
   const commands:string[]=[],collect=(value:unknown):void=>{
@@ -52,7 +63,7 @@ function checkScripts(cwd:string,base:string):Set<string>{
       else collect(item);
     }
   };
-  const config=json(fileAt(cwd,base,'crucible.json')??fileAt(cwd,base,'herdr-factory.json')??fileAt(cwd,base,'.factory/project.json'));
+  const config=projectSettings(cwd,base);
   collect(config);
   const pipelines=azurePipelineFiles(config?.checks);
   const named=new Set(commands);
@@ -98,7 +109,8 @@ export function measureChanges(cwd:string,base:string,candidate:string):MeasureC
     files.push(status==='R'||status==='C'?{status,previous:first,path:tokens[index++]!}:{status,path:first});
   }
   const either=(file:typeof files[number],test:(path:string)=>boolean)=>test(file.path)||file.status==='R'&&test(file.previous!);
-  const isTest=(path:string)=>testPath.test(path)&&!documentPath.test(path);
+  const propertyTests=propertyTestPlaces(cwd,base);
+  const isTest=(path:string)=>(testPath.test(path)||propertyTests(path))&&!documentPath.test(path);
   const existing=files.filter(file=>file.status!=='A'&&file.status!=='C');
   let parts:string[]|undefined;
   if(existing.some(file=>file.status!=='D'&&either(file,isTest)))

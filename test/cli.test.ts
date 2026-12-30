@@ -116,6 +116,8 @@ test('intake accepts an owner reply when another reader saves the same planning 
 
 // The fullest valid positional form for each command that takes operands.
 const operands: Record<string, string[]> = {
+  'architecture template': ['Invariant','PAY-003','Payments'],
+  'architecture knowledge': ['project'],
   'architecture copies': ['project'],
   chat: ['project.json', 'goal'],
   init: ['project','--dry-run','--json'],

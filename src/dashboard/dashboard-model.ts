@@ -62,7 +62,7 @@ export interface TimedEvent {
   ci?:import('../work/temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('../checks/ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure};
+  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; droppedFollowUps?:number; details:string[];
@@ -94,13 +94,16 @@ export interface Repair {round:number; cause:'Verifier'|'Check'|'Merge'|'Submiss
 export interface RepairKinds {verifier:number; check:number; merge:number; submission?:number}
 export interface Tail {role:string; text:string; at?:string; /** The raw shell command `text` describes, shown behind a details toggle. */ command?:string}
 export interface WorkerOutput {role:string; text?:string; retained:boolean}
+interface KnowledgeScope {paths:string[];base?:string;revision?:string}
 export interface OutcomeFacts {
+  knowledge?:KnowledgeScope;
   plannedSize?:import('../store.ts').TicketSize;
   /** How much the planned ticket asks for. */
   demand?:import('../work/ticket-demand.ts').TicketDemand;
   /** The ticket workflow's own status of a running ticket (#972). */
   status?:import('../work/ticket-status.ts').TicketStatus;
   mutation?:'not configured';
+  property?:'not configured';
   coverage?:'not configured';
   checkSuggestions?:string[];
   caseList?:ClosedCase[]|null;
@@ -251,7 +254,7 @@ export type StepState = 'done'|'current'|'failed'|'stopped'|'waiting'|'todo';
 export interface CheckRunView {
   /** What a further run of the same check is, so that two lines with one name differ. */
   repeat?:'on the old version'|'in a fresh checkout'|'run again';
-  name:string; phase:'candidate'|'integration'; workspace?:'clean'|'developer';
+  name:string; /** A property test, a check of its own (#1173). */ property?:true; phase:'candidate'|'integration'; workspace?:'clean'|'developer';
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
   /** What a coverage or mutation check measured, read from its retained report (#989). */
   measured?:CheckMeasure;
@@ -314,12 +317,14 @@ export interface ReviewRound {review:number; pass:boolean; by:'Verifier'|'Checks
  */
 export interface Wait {on:'limit'|'sign-in'|'connection'|'place'|'tickets'|'merge';cli?:CliBackend;service?:string;since?:string;resumeAt?:string}
 export interface OutcomeView {
+  knowledge?:KnowledgeScope;
   /** What a person has to put right before the hosted build goes on, and since when: a run that ended without a result, or a refused push. */
   ciEnded?:string;
   plannedSize?:import('../store.ts').TicketSize;
   /** How much the planned ticket asks for. */
   demand?:import('../work/ticket-demand.ts').TicketDemand;
   mutation?:'not configured';
+  property?:'not configured';
   coverage?:'not configured';
   caseList?:ClosedCase[];
   followUps?:string[];
@@ -945,7 +950,7 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
     const place=check.phase+':'+name,again=seen.has(place);
     seen.add(place);
     const repeat=onOldVersion(last)?'on the old version':/-fresh-[\da-f-]+$/.test(last.directory)?'in a fresh checkout':again?'run again':undefined;
-    return {name,phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
+    return {name,...(check.property?{property:true as const}:{}),phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
       ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{}),
       ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{})};
   });
@@ -1309,7 +1314,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   const base = {key:facts.key,...(facts.plannedSize?{plannedSize:facts.plannedSize}:{}),...(facts.demand?{demand:facts.demand}:{}),title:facts.title,ticket:facts.ticket,rounds:repairCount,repairs:facts.repairs,
     ...(facts.dispatchedAt?{dispatchedAt:facts.dispatchedAt}:{}),
     ...(caseList?{caseList}:{}),
-    ...(facts.mutation?{mutation:facts.mutation}:{}),
+    ...(facts.mutation?{mutation:facts.mutation}:{}),...(facts.property?{property:facts.property}:{}),
     ...(facts.coverage?{coverage:facts.coverage}:{}),
     ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?
       {followUps:[...new Set([...facts.receipt?.followUps??[],...facts.checkSuggestions??[]])]}:{}),
@@ -1320,6 +1325,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(facts.workerOutput?.length?{workerOutput:facts.workerOutput}:{}),
     ...(facts.activity?.length?{activity:facts.activity}:{}),...(facts.decided?.length?{decisions:facts.decided}:{}),...(facts.decided?.some(item=>item.status==='active')?{decided:facts.decided.filter(item=>item.status==='active').at(-1)!}:{}),...(facts.team?.length?{team:facts.team}:{}),
     ...(facts.repairs.length?{repairKinds}:{}),
+    ...(facts.knowledge?{knowledge:facts.knowledge}:{}),
     commit:facts.commit,temporal:facts.temporal,...(facts.verdict?{verdict:facts.verdict}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(observedGuardDenials?{observedGuardDenials}:{})};

@@ -19,6 +19,8 @@ export interface CheckCommand {
   /** fast (default): unit tests, lints, architecture checks a Developer runs while working; full: slower integration tests. */
   tier?: CheckTier;
   mutation?: {maxSurvivors:number};
+  /** A property test, declared with kind "property": an ordinary command that is shown as a check of its own kind (#1173). */
+  property?: true;
   coverage?: CoverageSpec;
   /** The environment profile this check runs against, after the local checks pass (#615). */
   environment?: string;

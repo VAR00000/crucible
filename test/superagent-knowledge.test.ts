@@ -106,7 +106,7 @@ test('settings.md names every key inside a setting (invariant 13)',()=>{
     stall:{ciMinutes:1,resourceMinutes:1,activityMinutes:1} satisfies Record<keyof StallSettings,1>,
   };
   const check={name:1,executable:1,args:1,kind:1,timeoutMs:1,runOnIntegration:1,runOnContribution:1,crossBaseInputs:1,verificationClass:1,exclusive:1,tier:1,environment:1} satisfies
-    Record<Exclude<keyof CheckCommand,'mutation'|'coverage'|'appEvidence'>,1>;
+    Record<Exclude<keyof CheckCommand,'mutation'|'coverage'|'property'|'appEvidence'>,1>;
   const ci={kind:1,name:1,provider:1,branchPrefix:1,workflow:1,timeoutMs:1,remote:1,export:1} satisfies Record<keyof CiCheckFields|'remote'|'export',1>;
   const limits={stallSeconds:1,perGraphSeconds:1,ceilingMinutes:1,attempts:1,hookRefreshSeconds:1,minTrackedFiles:1} satisfies Record<keyof CodebaseMemoryLimits,1>;
   const project=section(settings,'Project'),global=section(settings,'Global'),checks=section(settings,'One check');

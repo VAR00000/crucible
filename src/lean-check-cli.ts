@@ -31,17 +31,47 @@ function auditTheorems(names:string[],report:string){
   });
 }
 
+/** One commit always tries the same random inputs, so a failure repeats, while each new commit tries others. */
+function comparisonSeed(){
+  const chosen=process.env.CRUCIBLE_COMPARISON_SEED;
+  if(chosen!==undefined){
+    if(!/^\d{1,10}$/.test(chosen)||Number(chosen)>0x7fffffff)throw Error('CRUCIBLE_COMPARISON_SEED needs a whole number from 0 to 2147483647');
+    return Number(chosen);
+  }
+  const head=spawnSync('git',['rev-parse','--verify','HEAD'],{encoding:'utf8',windowsHide:true});
+  return head.status===0?parseInt(head.stdout.slice(0,8),16)&0x7fffffff:1;
+}
+// Mulberry32: small, and the same numbers on every platform.
+function randomFrom(seed:number){
+  let state=seed;
+  return ()=>{
+    state=state+0x6d2b79f5|0;
+    let mixed=Math.imul(state^state>>>15,1|state);
+    mixed=mixed+Math.imul(mixed^mixed>>>7,61|mixed)^mixed;
+    return ((mixed^mixed>>>14)>>>0)/4294967296;
+  };
+}
+
 // Keep project code in a child. Only a completed comparison produces the receipt on fd 3.
 async function compare(path:string){
   const {verify}=await import(pathToFileURL(path).href);
   if(typeof verify!=='function')throw Error('Export verify(compare) from '+path);
+  const seed=comparisonSeed(),random=randomFrom(seed);
   let count=0;
   let failed=false;
-  await verify((actual:unknown,expected:unknown)=>{
-    try{deepStrictEqual(actual,expected);count++;}
-    catch(error){failed=true;throw error;}
-  });
-  if(failed||!count)throw Error('No successful comparison run in '+path);
+  let seeded=false;
+  try{
+    await verify((actual:unknown,expected:unknown)=>{
+      try{deepStrictEqual(actual,expected);count++;}
+      catch(error){failed=true;throw error;}
+    },{get seed(){seeded=true;return seed;},get random(){seeded=true;return random;}});
+    if(failed||!count)throw Error('No successful comparison run in '+path);
+  }catch(error){
+    if(seeded)console.error('This comparison used random inputs from seed '+seed+' and failed after '+count+
+      ' equal results. To repeat it on any commit, set CRUCIBLE_COMPARISON_SEED='+seed+' and run the check again.');
+    throw error;
+  }
+  if(seeded)console.log('Random inputs from seed '+seed);
   writeSync(3,String(count));
 }
 

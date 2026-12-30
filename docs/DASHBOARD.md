@@ -56,6 +56,24 @@ Tap any row to open its page. The menu stays where it is, and the link at the to
 
 When a superagent has claimed a hold, the ticket's page names it and when it claimed it. You can still answer the hold yourself (`crucible superagent answer` from your terminal), and your answer replaces the superagent's. A hold the superagent parked on purpose shows **Deferred: \<reason>**.
 
+## Knowledge
+
+On **Projects**, choose **Knowledge** beside **Project details**. The map reads the registered target branch at the commit shown. Reload to pick up a new commit. Select a circle to follow links, then expand the file path for source text or a result for delivery details. Search by ID, word or path. The map opens at reading size. Drag to move, and pinch, use the wheel with Ctrl or press **−** and **+** to zoom. **Fit** shows the whole project, and a tap on an area flies in. Each kind of item has its own mark: invariants are orange, decisions purple, components teal, checks green, Lean proofs blue with a ∀, journeys yellow and terms pink. Files, instructions and the project itself are grey. A green dot on a check or proof means that it passed last time. In **Structure**, **Impact** and **Health** you can drag a node onto another in its area, or press Shift and an arrow key, to swap them. The browser remembers each view. **Reset layout** clears that project’s positions. Each line names its relationship, such as `motivates` or `constrains`, where there is room. Select an item to see the names of all its lines. On a phone, the reader opens below the map.
+
+The selected item stays selected when you change the view:
+
+- **Structure** groups items by area. A plain link shows when you point at one of its ends.
+- **Decisions** puts the newest decision first, the ones it replaced below it, and the rules and components it led to beside it.
+- **Assurance** groups rules and journeys by what is known about them: a check failed, the checks passed, a check is linked but has no result here, the rule only names its check, the rule leaves it to the reviewer, or nothing is linked. Nothing linked does not mean untested.
+- **Impact** puts the selected item in the middle, what points to it on the left and what it points to on the right. Select a neighbor to follow the chain.
+- **Health** shows the items with findings: **To fix**, **To review** or **Gap**.
+
+Expand **Compare passages** to review suspected copies alongside the rule. In **Structure**, **Show files** adds the documents that all this is written in, as a box of their own below the areas.
+
+On a ticket’s **Evidence** tab, open **Knowledge impact** when available. Plan uses team files and agreed document paths. Diff uses the recorded base and attributable delivery. Both indicates overlap. Missing inputs stay unavailable. Scope matches are predictions, separate from verification.
+
+Use **Compare commits** to inspect one commit or compare two commits reachable from the registered branch. Leave **Show commit** empty for the target tip. Impact marks additions (+), removals (−), changes (Δ) and applicable base invariants (•). Comparisons omit current check results.
+
 ## Projects
 
 ![Projects: a project's open goals as small graphs of glowing tickets, with threads from what is done to what runs and what waits, and the finished goals as one line](images/dashboard-projects.png)

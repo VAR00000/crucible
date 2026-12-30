@@ -144,6 +144,7 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
       selectMetric(id);
     }},value)]));
   return [
+    h('a',{href:'/knowledge?'+new URLSearchParams({project:id})},'Knowledge'),
     h('section',{class:'project-section','aria-labelledby':'project-setup'},h('h2',{id:'project-setup'},'Setup'),
       !setup?h('p',{role:'status'},details?.problem??'Reading project setup…'):spec([
         ['Repository',h('code',null,setup.repo)],['Target branch',h('code',null,setup.target)],['Tracker',trackerLine],

@@ -60,6 +60,8 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
     }
     project.checks=loadProject(config).checks;
   }
+  // The candidate itself declares a property test that the captured checks do not have (#1173).
+  const property=kind.startsWith('property-');
   const projectChecks=kind.startsWith('project-checks');
   const contribution=kind==='project-checks-contribution';
   const receiptRace=kind==='project-checks-race';
@@ -80,6 +82,8 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
   const client=new Client({connection:server.connection, namespace: server.namespace}),id=randomUUID();
   const author={id,directory:join(root,'author'),cwd:workspace.path,executable:process.execPath,timeoutMs:15000,
     args:['-e',String.raw`const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('README.md','Complete usage example');
+      ${property?`fs.writeFileSync('crucible.json',${JSON.stringify(JSON.stringify({id:'delivery',repo:'.',target:'main',checks:[
+        {name:'DOC-001 property test',kind:'property',executable:process.execPath,args:['-e',`process.exit(${kind==='property-broken'?1:0})`]}]}))});`:''}
       ${lean?"fs.writeFileSync('escrow.mjs','export function release(pending){return {next:false,paid:pending}}');":''}
       ${kind==='lean-weakened'?"fs.writeFileSync('Escrow.lean','theorem releaseOnce : True := trivial');fs.writeFileSync('check.mjs','');":''}
       ${projectChecks?`fs.writeFileSync('increment.cjs',${JSON.stringify(kind==='project-checks-git-failure'?'module.exports=value=>value+1;\n<<<<<<< ours\n=======\n>>>>>>> theirs\n':'module.exports=value=>value+1;\n')});`:''}
@@ -340,6 +344,17 @@ export function deliveryCase(kind){test(`Temporal reconciles ${kind} verified lo
       assert.equal(await git.target(project),base);
       assert.match(readFileSync(join(author.directory,'check-0','stderr.log'),'utf8'),/Protected Lean inputs changed/);
       return;
+    }
+    if(property){
+      // Its own result, beside the captured check, on the ticket that adds it.
+      assert.deepEqual(result.checks.map(check=>[check.name,check.property,check.exitCode]),
+        [['documentation',undefined,0],['DOC-001 property test',true,kind==='property-broken'?1:0]]);
+      if(kind==='property-broken'){
+        assert.notEqual(result.delivery?.status,'delivered');
+        assert.equal(await git.target(project),base);
+        return;
+      }
+      assert.deepEqual(result.integrationChecks.map(check=>check.name),['documentation','DOC-001 property test']);
     }
     if(lean){
       const receipt=result.integrationChecks.at(-1);

@@ -187,7 +187,7 @@ export async function changedFailedCheckInputs(spec,receipt,next,checkout){
   const location=receipt.execution??spec;
   if(receipt.invocation!==spec.id||location.directory!==receipt.directory||!matchingCheckExecution(spec,receipt.execution))return false;
   const sameCommand=(a,b)=>a.cwd===b.cwd&&a.executable===b.executable&&isDeepStrictEqual(a.args,b.args)&&
-    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.mutation,b.mutation)&&isDeepStrictEqual(a.coverage,b.coverage)&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
+    a.timeoutMs===b.timeoutMs&&a.affectedCheck===b.affectedCheck&&isDeepStrictEqual(a.mutation,b.mutation)&&a.property===b.property&&isDeepStrictEqual(a.coverage,b.coverage)&&isDeepStrictEqual(a.checkAdmission,b.checkAdmission);
   if(!sameCommand(spec,next))return false;
   try{
     const retrySpec={...inCheckCheckout(next,checkout),id:location.id,directory:location.directory};

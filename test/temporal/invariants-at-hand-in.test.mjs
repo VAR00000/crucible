@@ -31,10 +31,18 @@ const reports='**Reports read one snapshot.** Two queries of one report never se
  * What each Developer turn does to the repository, given how many ran before it. Every turn keeps the input it got.
  * The Verifier rejects once when `rejects`, then passes. `during` replaces waiting for the end, for a turn that `hangs`.
  */
-async function run({turns,patches=livePatchIds,rejects=false,long=false,during}){
+async function run({turns,named=false,patches=livePatchIds,rejects=false,long=false,during}){
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-hand-in-')),repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
   await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');await git.command(repo,'config','user.email','proof@example.invalid');
-  writeFileSync(join(repo,'ARCHITECTURE.md'),`## Invariants\n1. Amounts are integer cents.\n2. ${ledger}\n   scope: ledger/\n3. ${reports}\n   scope: reports/\n`);
+  if(named){
+    mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+    const links=['MONEY-001','MONEY-002','MONEY-003'].map(id=>'['+id+'](docs/invariants/money.md#'+id.toLowerCase()+')');
+    writeFileSync(join(repo,'ARCHITECTURE.md'),['## Areas','### Money',...links].join('\n\n'));
+    writeFileSync(join(repo,'docs/invariants/money.md'),[
+      '# Money','## MONEY-001','**Amounts are integer cents.**','## MONEY-002',ledger,'scope: ledger/',
+      '## MONEY-003',reports,'scope: reports/','',
+    ].join('\n'));
+  }else writeFileSync(join(repo,'ARCHITECTURE.md'),`## Invariants\n1. Amounts are integer cents.\n2. ${ledger}\n   scope: ledger/\n3. ${reports}\n   scope: reports/\n`);
   for(const folder of ['ledger','reports']){mkdirSync(join(repo,folder));writeFileSync(join(repo,folder,'a.js'),'one\n');}
   writeFileSync(join(repo,'app.js'),'one\n');
   await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
@@ -80,6 +88,20 @@ test('a Developer whose commit falls under an invariant it had only the title of
   assert.ok(developer[1].startsWith(developer[0]),'without a session to continue, the turn starts with the assignment');
   assert.equal(file('ledger/a.js'),'one\ntwo\n');
   assert.match(result.directory,/-invariants-[0-9a-f]{8}$/);
+});
+
+test('links-only architecture retains global, post-commit and scoped review behavior',{skip:herdrCoreSkip},async()=>{
+  const {result,developer,verifier}=await run({named:true,turns:[{files:{'ledger/a.js':'changed\n'}}]});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification));
+  assert.equal(developer.length,2);
+  assert.match(developer[0],/Amounts are integer cents/);
+  assert.doesNotMatch(developer[0],/A correction is a new entry/);
+  assert.match(developer[1],/A correction is a new entry/);
+  assert.equal(verifier.length,1);
+  const review=JSON.parse(verifier[0].split(ROLE_ASSIGNMENT).at(-1).split(ROLE_EVIDENCE)[0]).architecture;
+  assert.deepEqual(review.invariants.map(rule=>rule.id),['MONEY-001','MONEY-002']);
+  assert.equal(review.outOfScope.count,1);
+  assert.doesNotMatch(verifier[0],/Two queries of one report/);
 });
 
 test('a correction that reaches another scope is told about that one too, and nothing twice',{skip:herdrCoreSkip},async()=>{
@@ -128,16 +150,20 @@ test('a pause stops the turn that got the invariants, also after a resume starte
   }});
 });
 
-test('the work of a hosted Developer gets no turn on this machine, unless the turn fell back to it',async()=>{
+for(const named of [false,true])test('a hosted Developer gets no local turn unless it fell back here, '+(named?'named':'numbered')+' rule',async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-hosted-hand-in-')),git=new GitDelivery();
   await git.command(root,'init','-b','main');await git.command(root,'config','user.name','Proof');await git.command(root,'config','user.email','proof@example.invalid');
-  writeFileSync(join(root,'ARCHITECTURE.md'),`## Invariants\n1. ${ledger}\n   scope: ledger/\n`);mkdirSync(join(root,'ledger'));
+  if(named){
+    mkdirSync(join(root,'docs/invariants'),{recursive:true});
+    writeFileSync(join(root,'ARCHITECTURE.md'),'[MONEY-002](docs/invariants/money.md#money-002)');
+    writeFileSync(join(root,'docs/invariants/money.md'),`## MONEY-002\n${ledger}\nscope: ledger/\n`);
+  }else writeFileSync(join(root,'ARCHITECTURE.md'),`## Invariants\n1. ${ledger}\n   scope: ledger/\n`);mkdirSync(join(root,'ledger'));
   await git.command(root,'add','.');await git.command(root,'commit','-m','baseline');
   const base=await git.command(root,'rev-parse','HEAD');
   writeFileSync(join(root,'ledger','a.js'),'one\n');await git.command(root,'add','ledger');await git.command(root,'commit','-m','work');
   const directory=mkdtempSync(join(tmpdir(),'hf-hosted-result-')),handIn=()=>activities.invariantsAtHandIn({cwd:root,stdin:''},directory,base);
   writeFileSync(join(directory,'stdout.log'),JSON.stringify({candidate:await git.command(root,'rev-parse','HEAD')})+'\n');
-  assert.deepEqual((await handIn()).missing.map(item=>item.index),[1]);
+  assert.deepEqual((await handIn()).missing.map(item=>item.id??item.index),[named?'MONEY-002':1]);
   writeFileSync(join(directory,'remote-writer-result.json'),'{}');
   assert.deepEqual(await handIn(),{applied:[],missing:[]});
 });

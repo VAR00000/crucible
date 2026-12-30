@@ -220,6 +220,7 @@ function healthTab(h,view,select) {
   const ruleList = (title,text,items,note) => h('section',{class:'rules-card','aria-label':title},h('h4',null,title),h('p',{class:'muted'},text),
     items.length?h('ul',{class:'rules-picks'},items.map(item=>h('li',null,h('button',{type:'button','data-desk-focus':'pick:'+title+'/'+item.id,onclick:pick(item.id)},h('code',null,item.name),h('span',{class:'muted'},note(item)))))):h('p',{class:'muted'},'None.'));
   const coverage = health.coverage, mutation = health.mutation;
+  const properties = health.checks.filter(check=>check.kind==='property test'), total = key => properties.reduce((sum,check)=>sum+check[key],0);
   const coverageCheck = health.checks.find(check=>check.kind==='coverage'), mutationCheck = health.checks.find(check=>check.kind==='mutation');
   return [
     h('p',{class:'muted'},'Last '+view.windowDays+' days · '+plural(health.deliveries,'delivery','deliveries')+'. Counted from the Verifier and check results Crucible keeps for every delivery.'),
@@ -256,7 +257,10 @@ function healthTab(h,view,select) {
         h('section',{class:'rules-trend','aria-label':'Mutation trend'},h('h5',null,'Mutation: surviving mutants'+(mutation[0]?.maxSurvivors!==undefined?' (maximum '+mutation[0].maxSurvivors+')':'')),
           mutation.length?bars(h,'Surviving mutants per day, from the first run in these 30 days',mutation,Math.max(1,...mutation.map(point=>point.survivors)),point=>point.survivors,point=>day(point.day))
             :h('p',{class:'muted'},mutationCheck?'No mutation run recorded in this window.':'mutation: not configured'),
-          h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')))),
+          h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')),
+        h('section',{class:'rules-trend','aria-label':'Property tests'},h('h5',null,'Property tests: invariants tried on random inputs'),
+          properties.length?h('p',null,plural(properties.length,'property test')+' · '+plural(total('runs'),'run')+' · sent work back '+plural(total('failures'),'time')):h('p',{class:'muted'},'property tests: not configured'),
+          h('p',{class:'muted'},properties.length?'Each one has its own row above, linked to the invariant that its name starts with.':'For an invariant with many possible inputs, ask for a property test. The ticket adds it as a check of its own.')))),
     h('section',{class:'rules-card','aria-label':'Each invariant'},h('h4',null,'Each invariant: how often it applied, and how often it sent work back'),
       health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button','data-desk-focus':'bar:'+bar.id,onclick:pick(bar.id),
         title:bar.name+': applied '+bar.applied+', sent back '+bar.sentBack},
@@ -281,7 +285,8 @@ function checkSummary(delivery) {
     :'coverage '+(delivery.coverage.lines??'–')+'%'+(delivery.coverage.minimum!==undefined?' (min '+delivery.coverage.minimum+')':'');
   const mutation = delivery.mutation==='not configured'?'mutation: not configured':delivery.mutation==='not recorded'?'mutation: not recorded'
     :'mutation: '+plural(delivery.mutation.survivors,'survivor')+' in changed files'+(delivery.mutation.maxSurvivors!==undefined?' (max '+delivery.mutation.maxSurvivors+')':'');
-  return {passed:failed.length?failed.length+' of '+ran.length+' checks failed':'All '+plural(ran.length,'check')+' passed',coverage,mutation};
+  const property = delivery.property==='not configured'?'property tests: not configured':'property tests: '+delivery.property;
+  return {passed:failed.length?failed.length+' of '+ran.length+' checks failed':'All '+plural(ran.length,'check')+' passed',coverage,mutation,property};
 }
 
 function deliveriesTab(h,view,state,select) {
@@ -296,7 +301,7 @@ function deliveriesTab(h,view,state,select) {
         :h('p',{class:'muted'},'No invariant applied to this delivery.'),
       sent.map(rule=>rule.evidence?h('p',{class:'rules-evidence'},h('code',null,rule.name),' '+rule.evidence):null),
       h('button',{type:'button',class:'rules-checks-toggle','data-desk-focus':'checks:'+delivery.key,'aria-expanded':String(open),onclick:()=>select({checks:open?'':delivery.key})},
-        h('span',{class:'rules-pass'},summary.passed),h('span',null,summary.coverage),h('span',null,summary.mutation),
+        h('span',{class:'rules-pass'},summary.passed),h('span',null,summary.coverage),h('span',null,summary.mutation),h('span',null,summary.property),
         h('span',{class:'rules-link'},open?'Hide checks':'Show checks and tools')),
       open?h('ul',{class:'rules-check-rows','aria-label':'Checks of '+delivery.label},delivery.checks.flatMap(check=>{
         const next = runGroup(check);

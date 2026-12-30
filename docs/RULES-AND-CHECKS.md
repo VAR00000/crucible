@@ -4,7 +4,7 @@
 
 This guide is for owners of a project that Crucible builds. It helps you decide what to leave to a check, what to write down as an invariant and what to describe as a journey.
 
-- **Checks** block. Use a static check for anything a tool can spot by reading the code, and a test for anything an example can prove.
+- **Checks** block. Use a static check for anything a tool can spot by reading the code, and a test for anything an example can prove. A [property test](PROPERTY-TESTS.md) tries a rule on hundreds of random inputs and shows its own result.
 - **Invariants** are the rules. Use one for a promise that must hold everywhere and would hurt to break. Back it with a test when you can.
 - **Journeys** describe what a person wants to do in your app, such as finding a product and paying for it. Use them for an app with a user interface. They are not rules: each gets a test, and your superagent can walk them as a user would.
 
@@ -34,9 +34,9 @@ A static check is a spell-checker, a test is a rehearsal, and an invariant is a 
 | Where it lives | `checks` in `crucible.json` | `checks` in `crucible.json` | `ARCHITECTURE.md` or `docs/invariants/*.md` |
 | When it runs | On each ticket's change, before the Verifier looks | On each ticket's change, before the Verifier looks | When the Verifier reviews the change |
 | If it breaks | The work goes back to the Developer. | The work goes back to the Developer. | The work goes back to the Developer. |
-| Blind spot | It knows patterns, not meaning. | It covers only the examples you wrote. | An AI judges it, so it can miss something. |
+| Blind spot | It knows patterns, not meaning. | It covers only the examples you wrote. A [property test](PROPERTY-TESTS.md) tries many more. | An AI judges it, so it can miss something. |
 
-Crucible treats static checks and tests the same way: both are commands that pass or fail. An invariant is different because someone has to understand the code to judge it.
+Crucible treats static checks and tests the same way: both are commands that pass or fail. In the pyramid, property tests belong to the tests. They are a check of their own, so you see apart from the ordinary tests whether a rule held on inputs that nobody picked. An invariant is different because someone has to understand the code to judge it.
 
 The Verifier must report on every invariant that applies to the change. A broken invariant or a missing report sends the work back, even if the Verifier passed everything else. A second way beside the one an invariant describes breaks it too, such as a second copy of the data, also when the text doesn't forbid it, unless you let that request change the invariant.
 
@@ -62,7 +62,7 @@ For a rule, ask these questions in order. What a user wants to do from start to 
 1. **Can a tool see the break just by reading the code?** Use a static check and stop here. It does not need to be an invariant as well.
 2. **Does it matter for one feature only?** Put it in that feature's request and stop here. It becomes one of the ticket's acceptance criteria: the Developer writes an ordinary test for it, and the Verifier checks it.
 3. **Would breaking it cost money, data or trust, and could a future feature break it by accident?** If so, make it an invariant. If not, an ordinary test is enough.
-4. **Can you name one example that breaks the invariant?** If you can, turn that example into a test. If no test could catch it, write down why only a review can. If you cannot name an example at all, the invariant is too vague, so rewrite it.
+4. **Can you name one example that breaks the invariant?** If you can, turn that example into a test. If the rule has many possible inputs, add a [property test](PROPERTY-TESTS.md), which tries hundreds of random ones. If no test could catch it, write down why only a review can. If you cannot name an example at all, the invariant is too vague, so rewrite it.
 5. **Is it small and exact, and would one missed case do real harm?** Then a [Lean 4 proof](LEAN.md) can be worth its price, on top of the invariant and the test. You read and approve what it proves.
 
 Taste that no tool can check, such as the tone of error messages, belongs in `AGENTS.md`. The agents read it as guidance.
@@ -129,6 +129,8 @@ crucible setup checks add lint -- npm run lint
 ```
 
 This saves the check to `crucible.json`. Commit that file on your target branch. From then on, the check runs on every ticket's change. [Set up your project's checks](CHECKS.md) has every step.
+
+For a property test, ask: "Back REFUND-001 with a property test." The ticket writes it and adds it as a check of its own. [Set it up step by step](PROPERTY-TESTS.md#set-it-up)
 
 ## How to add an invariant
 

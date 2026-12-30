@@ -37,6 +37,7 @@ function weakenedLimits(old:CheckCommand,check:CheckCommand):string[]{
       if(old.coverage.baseline!==undefined&&check.coverage.baseline===undefined)lines.push(`${old.name} coverage baseline removed`);
     }
   }
+  if(old.property&&!check.property)lines.push(`${old.name} no longer a property test`);
   if(old.appEvidence){
     const was=old.appEvidence,now=check.appEvidence;
     if(!now)lines.push(`${old.name} capture removed`);

@@ -32,7 +32,7 @@ test('a candidate whose project file no longer parses goes back to the Developer
    const result=await reviewCandidate({cwd:f.repo},f.base,undefined,{repo:f.repo}) as {finding?:string;repairable?:true;candidate?:string};
    assert.equal(result.repairable,true);assert.equal(result.candidate,undefined);
    assert.match(result.finding!,new RegExp(`^${file.replace('.','\\.')} no longer loads: Invalid project check command "syntax"`));
-   assert.match(result.finding!,/test, affected, ci/);
+   assert.match(result.finding!,/test, property, affected, ci/);
   }finally{f.close();}
  }
 });
@@ -49,7 +49,7 @@ test('a malformed project file is rejected too, and a valid change or an unrelat
 });
 
 test('the check error names the check and the valid kinds',()=>{
- assert.throws(()=>parseProjectChecks({checks:[bad]}),/Invalid project check command "syntax": kind "syntax" is not valid; use one of test, affected, ci/);
+ assert.throws(()=>parseProjectChecks({checks:[bad]}),/Invalid project check command "syntax": kind "syntax" is not valid; use one of test, property, affected, ci/);
  assert.throws(()=>parseProjectChecks({checks:[{name:'u',executable:'node',args:'x'}]}),/Invalid project check command "u": .*args/);
  assert.throws(()=>parseProjectChecks({checks:[{executable:'node',args:[]}]}),/Invalid project check command: .*name/);
 });

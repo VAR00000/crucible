@@ -34,7 +34,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.6.1" setup
+   npx "github:VAR00000/crucible#v1.7.0" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -47,7 +47,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 
 - **Requirements first.** Crucible clarifies open questions, records acceptance criteria and splits large requests into [coordinated tickets](docs/HOW-IT-WORKS.md#how-a-ticket-flows).
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
-- **Enforced quality checks.** Nothing that fails your [tests, lint, coverage or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
+- **Enforced quality checks.** Nothing that fails your [tests, lint, coverage, property tests or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
 - **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
@@ -140,7 +140,7 @@ flowchart TB
 
 ![The Now page: counters for Needs you, Work in progress, Up next and Delivered, then the tickets that need you with the chat to answer in, what happened since you last looked, and the work in progress](docs/images/dashboard-now.png)
 
-The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Open the live demo](https://var00000.github.io/crucible/) with example data, or take the [tour of the dashboard](docs/DASHBOARD.md).
+The dashboard shows work in progress, deliveries, costs and open questions, on your computer and [on your phone](docs/DASHBOARD.md#on-your-phone). You answer in your superagent chat. [Knowledge](docs/DASHBOARD.md#knowledge) maps a project's decisions, rules and checks and how they are linked. [Open the live demo](https://var00000.github.io/crucible/) with example data, or take the [tour of the dashboard](docs/DASHBOARD.md).
 
 ## Test runs
 

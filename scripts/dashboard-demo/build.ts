@@ -43,14 +43,20 @@ export function buildDemo(out:string,takenAt=Date.now()){
   html=changed(html,/(?=<footer id="state")/,note+'\n  ','footer');
   for(const name of ['index','usage','projects','project','superagent','whats-new'])write(name+'.html',html);
 
+  let knowledge=readFileSync(join(page,'knowledge.html'),'utf8').replace(/(href|src)="\/(?!\/)/g,'$1="./');
+  knowledge=changed(knowledge,/<title>Knowledge · Crucible<\/title>/,'<title>Knowledge · Crucible dashboard demo</title>','knowledge title');
+  knowledge=changed(knowledge,/(?=<script type="module")/,'<script type="module" src="./demo.js"></script>\n','knowledge script');
+  knowledge=changed(knowledge,/(?=<\/main>)/,note+'\n','knowledge page');
+  write('knowledge.html',knowledge);
+
   write('demo.js',readFileSync(join(root,'scripts','dashboard-demo','demo.js'),'utf8'));
   for(const file of shared)write(basename(file,'.ts')+'.js',stripTypeScriptTypes(readFileSync(join(root,file),'utf8'))
     .replace(/(from\s*')(?:\.{1,2}\/)+(?:[\w-]+\/)*([\w-]+)\.ts'/g,"$1./$2.js'"));
   // The rest of cost-budget.ts reads the ledger, so the browser gets only the function that the report needs.
   write('cost-budget.js','export const inputIncludesCache='+inputIncludesCache.toString()+';\n');
   const {version}=JSON.parse(readFileSync(join(root,'package.json'),'utf8')) as {version:string};
-  const {view,projectDetails,rows,teams}=demoState(takenAt),{log,...superagent}=view.superagent!;
-  write('data.js',Object.entries({takenAt,zone:new Date(takenAt).getTimezoneOffset(),settings:resolveUsageReport(''),dashboard:{...view,superagent,versionLabel:'Crucible '+version},logPages:log,projectDetails,workRows:rows,teams})
+  const {view,projectDetails,knowledge:graphs,rows,teams}=demoState(takenAt),{log,...superagent}=view.superagent!;
+  write('data.js',Object.entries({takenAt,zone:new Date(takenAt).getTimezoneOffset(),settings:resolveUsageReport(''),dashboard:{...view,superagent,versionLabel:'Crucible '+version},logPages:log,projectDetails,graphs,workRows:rows,teams})
     .map(([name,value])=>`export const ${name}=${JSON.stringify(value)};\n`).join(''));
 }
 

@@ -9,5 +9,12 @@
     "theorems": ["releaseOnce"],
     "conformance": "check.mjs",
     "sha256": "44fd8f1fcafc7df9dd5632a5501fd6523786bf14fc7cf5cf3991de51a6814e63"
+  }, {
+    "name": "Refund limit",
+    "kind": "lean",
+    "proof": "Refund.lean",
+    "theorems": ["neverMoreThanPaid"],
+    "conformance": "refund-check.mjs",
+    "sha256": "be731a41a613fea9fe677465d87275f54d297db413c579fc765c3300a2f2c404"
   }]
 }

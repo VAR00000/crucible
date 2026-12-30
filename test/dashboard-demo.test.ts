@@ -78,6 +78,13 @@ test('the demo shows every page from static files below a folder, with nothing m
       await page.locator('#toast.show',{hasText:'example data'}).waitFor();
       assert.equal(page.context().pages().length,1);
 
+      // A property test is a check of its own on the ticket that added it, and on the project (#1173).
+      await page.goto('about:blank');
+      await page.goto(base+'#detail=h2&ticket=outcome');
+      await page.locator('#sheet').getByText('Check results',{exact:true}).waitFor();
+      assert.match((await page.locator('#sheet').textContent())!,/random amounts, property test \([^)]*\) · passed.*on the old version \([^)]*\) · failed, as it should/s);
+      const kinds=await page.evaluate(async()=>((await (await fetch('/api/project?project=expense-report')).json()) as {rules:{health:{checks:{kind:string}[]}}}).rules.health.checks.map(check=>check.kind));
+      for(const kind of ['property test','Lean proof'])assert.ok(kinds.includes(kind),kind);
       // Its made-up tickets are tickets of their own, not runs of one (#1319).
       await page.goto('about:blank');
       await page.goto(base+'#detail=usage-94&ticket=outcome');
@@ -113,6 +120,42 @@ test('the demo shows every page from static files below a folder, with nothing m
           if(!/Pipeline/.test(await button.innerText()))assert.ok(top<80,`${path} ${await button.innerText()} begins ${top} px below its tab`);
           assert.deepEqual(await readerFaults(page),[],`${path} ${await button.innerText()}, ${mobile?'phone':'desktop'}`);
         }
+      }
+      // Knowledge is a page of its own: its link leads there from both project pages and back, and each view shows something (#1391).
+      for(const project of ['expense-report','rates-service']){
+        await page.goto('about:blank');
+        await page.goto(base+'project?project='+project);
+        await page.getByRole('link',{name:'Knowledge',exact:true}).click();
+        await page.locator('#map button.area').first().waitFor();
+        assert.equal(await page.locator('#project').innerText(),project);
+        for(const kind of ['Property test','Lean proof'])assert.equal(await page.locator('#map button small',{hasText:kind}).count(),1,kind);
+        // With everything on the screen, an identity stands on one line and no name runs into another.
+        await page.getByRole('button',{name:'Fit',exact:true}).click();
+        await page.waitForTimeout(700);
+        assert.deepEqual(await page.locator('#map button:not(.area) em').evaluateAll(all=>{
+          const names=all.map(node=>{const range=document.createRange();range.selectNodeContents(node);return {name:node.textContent!,rects:[...range.getClientRects()]};});
+          return names.flatMap((one,at)=>[...(/^[A-Z]+-\d+$/.test(one.name.replaceAll('\u2060',''))&&new Set(one.rects.map(rect=>Math.round(rect.top))).size>1?[one.name+' breaks']:[]),
+            ...names.slice(at+1).filter(two=>one.rects.some(a=>two.rects.some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>4))).map(two=>one.name+' runs into '+two.name)]);
+        }),[],project);
+        for(const view of ['Decisions','Assurance','Impact','Health','Structure']){
+          await page.getByRole('button',{name:view,exact:true}).click();
+          assert.ok(await page.locator('#map button:not(.area)').count()>0,`${project} ${view}`);
+          if(process.env.HF_DASHBOARD_SHOTS)await page.screenshot({path:join(process.env.HF_DASHBOARD_SHOTS,`demo-${project}-${view}-${mobile?'phone':'desktop'}.png`)});
+        }
+        if(mobile){
+          // On its side the phone still holds the whole map, below the views and the search.
+          await page.setViewportSize({width:844,height:390});
+          await page.reload();
+          await page.locator('#map button.area').first().waitFor();
+          assert.ok(await page.evaluate(()=>{
+            const stage=document.querySelector('#scroll')!.getBoundingClientRect();
+            return stage.bottom<=innerHeight&&[...document.querySelectorAll('#map button:not(.area) b')].every(node=>{const box=node.getBoundingClientRect();return box.top>=stage.top&&box.bottom<=stage.bottom&&box.left>=stage.left&&box.right<=stage.right;});
+          }),project+' on its side');
+          await page.setViewportSize({width:390,height:844});
+        }
+        await page.locator('#demo-note').waitFor();
+        await page.getByRole('link',{name:'Projects',exact:true}).click();
+        await page.locator('#boot').waitFor({state:'hidden'});
       }
       // A suggested route stands once on its question, and a spent ticket has its own spend.
       await page.goto('about:blank');
