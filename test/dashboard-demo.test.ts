@@ -137,6 +137,25 @@ test('the demo shows every page from static files below a folder, with nothing m
           return names.flatMap((one,at)=>[...(/^[A-Z]+-\d+$/.test(one.name.replaceAll('\u2060',''))&&new Set(one.rects.map(rect=>Math.round(rect.top))).size>1?[one.name+' breaks']:[]),
             ...names.slice(at+1).filter(two=>one.rects.some(a=>two.rects.some(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>4))).map(two=>one.name+' runs into '+two.name)]);
         }),[],project);
+        // And every name stays inside the box of its area, whose heading is whole, on the whole map of every view.
+        const outside=()=>page.locator('#map button:not(.area)').evaluateAll(all=>{
+          const boxes=[...document.querySelectorAll('#map svg rect.region')].map(node=>node.getBoundingClientRect());
+          const cut=[...document.querySelectorAll<HTMLElement>('#map .area,#map .area em')].filter(node=>node.scrollWidth>node.clientWidth+1&&getComputedStyle(node).display!=='inline').map(node=>node.textContent+' is cut off');
+          return [...cut,...all.flatMap(node=>{
+            const ring=node.getBoundingClientRect(),x=ring.left+ring.width/2,y=ring.top+ring.height/2;
+            const box=boxes.find(one=>x>one.left&&x<one.right&&y>one.top&&y<one.bottom),name=node.querySelector('em')!;
+            const range=document.createRange();range.selectNodeContents(name);
+            const text=range.getBoundingClientRect();
+            return !box?[name.textContent+' has no box']:text.left<box.left||text.right>box.right||text.bottom>box.bottom?[name.textContent+' leaves its box']:[];
+          })];
+        });
+        assert.deepEqual(await outside(),[],project);
+        for(const view of ['Decisions','Assurance','Health','Structure']){
+          await page.getByRole('button',{name:view,exact:true}).click();
+          await page.getByRole('button',{name:'Fit',exact:true}).click();
+          await page.waitForTimeout(700);
+          assert.deepEqual(await outside(),[],`${project} ${view}`);
+        }
         for(const view of ['Decisions','Assurance','Impact','Health','Structure']){
           await page.getByRole('button',{name:view,exact:true}).click();
           assert.ok(await page.locator('#map button:not(.area)').count()>0,`${project} ${view}`);
@@ -144,13 +163,23 @@ test('the demo shows every page from static files below a folder, with nothing m
         }
         if(mobile){
           // On its side the phone still holds the whole map, below the views and the search.
-          await page.setViewportSize({width:844,height:390});
+          await page.setViewportSize({width:734,height:343});
           await page.reload();
           await page.locator('#map button.area').first().waitFor();
           assert.ok(await page.evaluate(()=>{
             const stage=document.querySelector('#scroll')!.getBoundingClientRect();
             return stage.bottom<=innerHeight&&[...document.querySelectorAll('#map button:not(.area) b')].every(node=>{const box=node.getBoundingClientRect();return box.top>=stage.top&&box.bottom<=stage.bottom&&box.left>=stage.left&&box.right<=stage.right;});
           }),project+' on its side');
+          for(const view of ['Structure','Assurance']){
+            await page.getByRole('button',{name:view,exact:true}).click();
+            await page.waitForTimeout(700);
+            assert.deepEqual(await outside(),[],`${project} ${view} on its side`);
+          }
+          // Lines of most names are over 9 px high there. They were 8 while the areas stood as on an upright phone.
+          await page.getByRole('button',{name:'Structure',exact:true}).click();
+          await page.waitForTimeout(700);
+          const heights=await page.locator('#map button:not(.area) em').evaluateAll(all=>all.map(node=>node.getBoundingClientRect().height/Math.round(node.clientHeight/17)).sort((a,b)=>a-b));
+          assert.ok(heights[Math.floor(heights.length/2)]!>9,project+' can be read on its side: '+heights.map(Math.round).join(' '));
           await page.setViewportSize({width:390,height:844});
         }
         await page.locator('#demo-note').waitFor();

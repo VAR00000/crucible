@@ -62,6 +62,7 @@ const files = new Map<string,[string,string]>([
   ['/desktop.css',[join(assets,'desktop.css'),'text/css; charset=utf-8']],
   ['/desktop.js',[join(assets,'desktop.js'),'text/javascript; charset=utf-8']],
   ['/loading.js',[join(assets,'loading.js'),'text/javascript; charset=utf-8']],
+  ['/kinds.js',[join(assets,'kinds.js'),'text/javascript; charset=utf-8']],
   ['/loom.js',[join(assets,'loom.js'),'text/javascript; charset=utf-8']],
   ['/project-graph.js',[join(assets,'project-graph.js'),'text/javascript; charset=utf-8']],
   ['/project-view.js',[join(assets,'project-view.js'),'text/javascript; charset=utf-8']],

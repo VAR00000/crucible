@@ -1,42 +1,11 @@
+import {icon,ink,svg} from './kinds.js';
+
 // The same area map serves every lens. Repository text always enters the DOM as text.
 const $=s=>document.querySelector(s);
 const el=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node;};
 const button=(title,run)=>{const b=el('button',title);b.onclick=run;return b;};
-// A mark is an outline, a filled shape or both.
-const symbols={
-  Invariant:['','M12 2.5 21.5 12 12 21.5 2.5 12Z'],
-  Decision:['M12 3.5 20.5 12 12 20.5 3.5 12Z'],
-  Component:['M3.5 3.5H20.5V20.5H3.5Z','M7 7H17V17H7Z'],
-  Journey:['M2.5 14.5Q5 9 8 12T13.5 12H21 M17 8L21.5 12 17 16'],
-  Check:['M4.5 13L9.5 18 20 6.5'],
-  Proof:['M4 3L12 21 20 3M7 10H17'],
-  Term:['M4 6V4H20V6 M12 4V20 M9 20H15'],
-  Instruction:['M5 21V3H20L16 8 20 13H5'],
-  Procedure:['M4 5H6 M4 12H6 M4 19H6 M10 5H20 M10 12H20 M10 19H20'],
-  Area:['M3 5H10L12 8H21V20H3Z'],
-  Project:['M2.5 12 12 3.5 21.5 12 M5.5 10V20.5H18.5V10'],
-  Document:['M5 2H15L20 7V22H5Z M9 11H16 M9 16H16'],
-};
-// Every kind has a colour of its own. What only holds the others together stays grey.
-const inks={Invariant:'#edb68c',Decision:'#b9a6e1',Component:'#5bc4be',Check:'#8ccf7e',Proof:'#62a7ff',Journey:'#e6cf6a',Term:'#dd9aa8'};
-const ink=type=>inks[type]??'#aab1c0';
 const typeName=n=>n.type==='Proof'?'Lean proof':n.property?'Property test':n.type;
-function icon(type){
-  const box=el('i','');
-  box.style.color=ink(type);
-  if(type==='Proof')box.className='proof';
-  const [outline,fill]=symbols[type]??symbols.Document;
-  const mark=svg(box,'svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':type==='Check'?3.4:2,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true});
-  if(outline)svg(mark,'path',{d:outline});
-  if(fill)svg(mark,'path',{d:fill,fill:'currentColor',stroke:'none'});
-  return box;
-}
-function svg(parent,tag,attrs){
-  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
-  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
-  parent.append(node);
-  return node;
-}
+const markOf=n=>n.property?'Property test':n.type;
 function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPaths,evidence={}}){
   const index=new Map(nodes.map(n=>[n.id,n]));
   const map=$('#map'),scroll=$('#scroll'),reader=$('aside');
@@ -261,7 +230,8 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
   }
   // ---------- the map: a fixed picture that a camera moves over ----------
   let narrow=false,regions=[],coords=new Map(),size={w:1,h:1},far=false,settled,stage={width:844,height:474};
-  const STEP=136,gap=()=>narrow?28:16;
+  // From the middle of a circle to the border of its area there is room for half a name, also when names grow from afar.
+  const SIDE=88,STEP=136,gap=()=>narrow?28:16;
   const camera={x:0,y:0,s:1};
   let goal={...camera},moving=0,placedFor,resting=false;
   const clamp=(value,low,high)=>Math.max(low,Math.min(high,value));
@@ -277,7 +247,12 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
       if(line&&line+space+w>limit){lines++;line=0;}
       line+=(line?space:0)+w;widest=Math.max(widest,line);longest=Math.max(longest,w);
     }
-    return {w:Math.min(limit,widest+3),piece:Math.min(100,longest+3),lines:Math.min(2,lines)};
+    return {w:Math.min(limit,widest+3),piece:Math.min(100,longest+3),lines};
+  }
+  /** From afar the heading of an area grows too, but only as far as it stays whole. */
+  function fits(text,room){
+    pen.font='580 16px '+getComputedStyle(document.body).fontFamily;
+    return Math.max(1,room/(pen.measureText(text).width+4));
   }
   // The search for a readable arrangement stops here at the latest, on any computer at the same step.
   let effort=0;
@@ -341,7 +316,7 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     const hub=best&&degree(best)>1?best:undefined;
     const priority=n=>lens==='Health'?severity.indexOf(worst.get(n.id)):({Decision:0,Component:1,Check:2,Proof:3}[n.type]??4);
     const sorted=list.toSorted((a,b)=>priority(a)-priority(b)||(hub?0:a.type.localeCompare(b.type)||natural(a,b)));
-    let ordered=hub?[hub,...sorted.filter(n=>n!==hub)]:sorted,slots=[],across=narrow?130:161;
+    let ordered=hub?[hub,...sorted.filter(n=>n!==hub)]:sorted,slots=[],across=narrow?small?116:130:161;
     if(list.length===2)slots=[{col:0,row:0},{col:0,row:1}];
     else if(small&&list.length>1){
       const wide=narrow||list.length<6?2:list.length<9?3:4;
@@ -383,7 +358,7 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     const measured=block=>{
       const {cells,across=narrow?150:161}=block;
       const cols=Math.max(0,...cells.map(c=>c.col)),rows=Math.max(-1,...cells.map(c=>c.row));
-      return {...block,across,w:Math.max(cols*across+(narrow?144:177),177),h:56+(rows+1)*STEP};
+      return {...block,across,w:cols*across+2*SIDE,h:64+(rows+1)*STEP};
     };
     const blocks=plan.map(measured);
     /** Areas side by side as far as the width goes. */
@@ -420,7 +395,7 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
         if(name)names.set(id,name);
         // The project's own area needs no heading: the project stands in it.
         if(name||index.get(id)?.type==='Area')coords.set(id,{x:x+23,y:y+25,area:true,w});
-        for(const c of cells)c.at={x:x+(narrow?72:88)+across*c.col,y:y+84+STEP*c.row,room:small||loose?(narrow?1.65:2)*across:across};
+        for(const c of cells)c.at={x:x+SIDE+across*c.col,y:y+84+STEP*c.row,room:small||loose?2*across:across};
       }
       y+=line.h+16;
     }
@@ -458,7 +433,8 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     for(const tab of document.querySelectorAll('nav button'))tab.setAttribute('aria-pressed',String(tab.textContent===lens));
     const query=$('input[type=search]').value.trim();
     const shown=nodes.filter(n=>keeps(n.id)).sort((a,b)=>Number(a.type==='Project')-Number(b.type==='Project'));
-    narrow=stage.width<750;
+    // A phone on its side is low rather than narrow: there the areas spread out like on a desktop.
+    narrow=stage.width<750&&!(innerHeight<=500&&innerWidth>innerHeight);
     $('#reset').hidden=!order.size;
     $('#files').hidden=lens!=='Structure'||Boolean(query)||!nodes.some(n=>n.type==='Document');
     $('#files').textContent=showFiles?'Hide files':'Show files';
@@ -522,9 +498,18 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     const ranks=Map.groupBy(rings.map(([,p])=>p),p=>Math.round(p.y/32));
     for(const [rank,row] of ranks)for(const p of row)for(const q of [...row,...ranks.get(rank+1)??[]])
       if(q!==p&&Math.abs(q.y-p.y)<32){const gap=Math.abs(q.x-p.x);p.room=Math.min(p.room,gap);q.room=Math.min(q.room,gap);}
+    // And a name never leaves its area.
+    const boxes=new Map(regions.map(r=>[r.id,r]));
     for(const [id,p] of rings){
-      const {w,piece,lines:rows}=measure(said(index.get(id)),Math.min(narrow?130:142,p.room-10));
-      p.name=w;p.piece=piece;
+      const box=boxes.get(regionOf.get(id));
+      if(box)p.room=Math.min(p.room,2*(p.x-box.x),2*(box.x+box.w-p.x));
+    }
+    for(const [id,p] of rings){
+      const text=said(index.get(id)),limit=Math.min(narrow?130:142,p.room-10),{w,piece,lines}=measure(text,limit),rows=Math.min(2,lines);
+      // The narrowest place that holds the name on two lines. From afar the name grows only as far as that fits.
+      let least=piece;
+      while(least<limit&&measure(text,least).lines>2)least+=6;
+      p.name=w;p.piece=least;p.most=Math.max(1,(p.room-8)/(least+6));
       p.box=[p.x-(w/2+3)*grown,p.y+30,p.x+(w/2+3)*grown,p.y+31+(17+rows*17)*grown];
       taken.push(p.box);
     }
@@ -567,7 +552,7 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
       if(names.has(id)){
         const heading=el('strong',names.get(id));
         heading.className='area';
-        heading.style.left=p.x+'px';heading.style.top=p.y-11+'px';heading.style.setProperty('--room',p.w-34+'px');
+        heading.style.left=p.x+'px';heading.style.top=p.y-11+'px';heading.style.setProperty('--room',p.w-34+'px');heading.style.setProperty('--most',fits(names.get(id),p.w-34));
         map.append(heading);
         continue;
       }
@@ -576,15 +561,15 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
       b.dataset.id=id;b.setAttribute('aria-label',n.name);b.title=n.name+' · '+typeName(n)+(n.type==='Invariant'?' · '+title(n):'');
       b.setAttribute('aria-pressed',String(selected===id));
       b.style.left=p.x+'px';b.style.top=(p.area?p.y-11:p.y)+'px';
-      b.style.setProperty('--node',ink(n.type));
+      b.style.setProperty('--node',ink(markOf(n)));
       const label=el('span',''),name=el('em',p.area?n.name:'');
       if(!p.area)name.append(...said(n).split('\u200b').flatMap((part,at)=>at?[el('wbr',''),part]:[part]));
-      if(p.area){b.className='area';b.style.setProperty('--room',p.w-34+'px');}
+      if(p.area){b.className='area';b.style.setProperty('--room',p.w-34+'px');b.style.setProperty('--most',fits(n.name,p.w-34));}
       else {
-        const ring=el('b','');ring.append(icon(n.type));b.append(ring);
+        const ring=el('b','');ring.append(icon(markOf(n)));b.append(ring);
         if(runs.get(id)?.result==='passed')ring.className='passed';
         if(n.historical)b.classList.add('old');
-        label.style.setProperty('--name',p.name+'px');label.style.setProperty('--room',p.room+'px');label.style.setProperty('--piece',p.piece+'px');
+        label.style.setProperty('--name',p.name+'px');label.style.setProperty('--room',p.room+'px');label.style.setProperty('--piece',p.piece+'px');label.style.setProperty('--most',p.most);
       }
       label.append(name);
       if(!p.area)label.append(el('small',n.change||(lens==='Health'&&{block:'To fix',review:'To review',warn:'Gap'}[worst.get(id)])||(n.historical?'Superseded':lens==='Decisions'&&n.type==='Decision'?n.id:typeName(n))));

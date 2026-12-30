@@ -89,7 +89,7 @@ A payment of 1 cent and two requests of 1 cent each: the smallest case that brea
 | --- | --- |
 | The ticket, **Check results** | A line of its own, such as `REFUND-001 property test (clean checkout) · passed in 2 s`. |
 | The project page, **Invariants** | The invariant REFUND-001 with the check behind it and its last result. |
-| The project page, **Invariants**, **Health** | How often each property test ran and how often it sent work back, in the last 30 days. |
+| The project page, **Invariants**, **Health** | Each property test with its own label in the list of checks. The **Property tests** box says how often each one ran in the last 30 days and whether it failed. |
 | The project page, **Invariants**, **Deliveries** | The property tests' result for each delivery, beside coverage and mutation. |
 
 A project without one shows **Property tests: not set up for this project**.
