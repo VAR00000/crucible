@@ -6,6 +6,8 @@ A test tries some cases. A proof covers all of them. [Lean 4](https://lean-lang.
 
 It is off unless you ask for it. Use it for a rule that is small, can be stated exactly and would be costly to get wrong: money, permissions, a state that may be entered only once. For everything else, tests are cheaper.
 
+A project can have several proofs: add one `lean` check per model, and list all of its theorems. Keep them few: a proof is the [top of the pyramid](RULES-AND-CHECKS.md). You read and approve each one yourself, and every check runs on every ticket.
+
 ## An example
 
 An escrow holds money until it is released. The rule: **a release pays exactly when money is pending, and a second release never pays.**
@@ -20,6 +22,8 @@ Four files protect it ([see them](examples/lean/README.md)):
 | `lean-toolchain` | The exact Lean version. |
 
 The comparison matters as much as the proof. Lean proves the model, not your code. The comparison shows that your code answers like the model on the inputs it tries.
+
+The escrow has only two inputs, so the comparison tries both. An amount has far too many. The second example, a refund that never pays back more than was paid, therefore compares a few chosen amounts and 500 random ones ([see it](examples/lean/README.md#compare-with-random-inputs)). Every new commit tries other amounts, and the same commit always tries the same ones, so a failure can be repeated.
 
 This way of writing the model is called a **shallow embedding**: the rule is an ordinary Lean function, and the proof is about that function. A **deep embedding** would describe a whole programming language, such as JavaScript, inside Lean. Protecting one rule doesn't need that.
 
@@ -57,6 +61,6 @@ A ticket cannot change a rule that protects it, not even with a good reason. Rev
 
 ## What it does not show
 
-- **Only the inputs you compare.** The proof covers every case of the model. Your code is checked on the cases in `check.mjs`.
+- **Only the inputs you compare.** The proof covers every case of the model. Your code is checked on the chosen and random cases of the comparison. Random cases find much more than a few chosen ones, but they are still not all cases.
 - **Only what the model contains.** The escrow model knows nothing about two releases at the same moment, a database or a network. Test those separately.
 - **Not deliberate deception.** The comparison runs your real code, and code written to fake a pass can do so. The Verifier's review is there for that.

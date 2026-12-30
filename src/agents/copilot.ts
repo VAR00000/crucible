@@ -1,4 +1,5 @@
 import {leanGuidance,leanRoleGuidance} from '../checks/lean.ts';
+import {propertyTestGuidance} from '../checks/property-tests.ts';
 import {environmentMcpAllUnavailable,environmentMcpReasons,planEnvironmentMcp} from '../checks/environment-mcp.ts';
 import type {CliBackend} from './backend-config.ts';
 import {environmentsLine} from '../checks/environments.ts';
@@ -69,8 +70,9 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
       ? 'Do not run them yourself. A failed environment check returns as a finding with its log: fix the cause it shows. When the environment itself is unreachable, the Runner retries without a repair round.'
       : 'They usually run after your review and are recorded as delivery evidence. Do not require environment evidence yourself; the Runner produces it.')
     : '';
-  const lean=job.instructions?leanRoleGuidance(role,project.checks,[job.outcome,...job.acceptance],nativeSkillRoot(job.instructions)):'';
-  const proofGuidance=lean&&'\n\n'+lean;
+  const [leanGuidance='',propertyGuidance='']=job.instructions?[leanRoleGuidance,propertyTestGuidance].map(guidance=>
+    guidance(role,project.checks,[job.outcome,...job.acceptance,...job.ownerRequest??[]],nativeSkillRoot(job.instructions!))):[];
+  const proofGuidance=[leanGuidance,propertyGuidance].filter(Boolean).map(text=>'\n\n'+text).join('');
   const task = {
     job: job.id, ownershipGeneration: job.generation, briefRevision: job.briefRevision ?? 1,
     controls:{phase:job.phase,control:job.control,controlRevision:job.controlRevision,pausedBy:job.pausedBy},
@@ -79,7 +81,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
     ...(role==='developer'?{contributionInterface:contributionInterface(job.effect)}:{}),
     ...(role==='developer'?{projectConfiguration:project.bootstrap&&!job.assignment
       ?'This is the bootstrap ticket. Use the bootstrap acceptance criterion to configure checks in crucible.json.'
-      :'Preserve crucible.json and any legacy project configuration. Only the bootstrap ticket may edit project configuration.'}:{}),
+      :'Preserve crucible.json and any legacy project configuration. Only the bootstrap ticket may edit project configuration.'
+        +(propertyGuidance?' One exception: add a check with `"kind": "property"` where the property-testing skill says so, and change nothing else there.':'')}:{}),
     ...(role==='developer'&&job.verification&&job.rejectedCandidate?.checkInvocation?{postReviewCheckRecovery:{
       failedInvocation:job.rejectedCandidate.checkInvocation,directory:job.rejectedCandidate.evidence,
       submit:'Use this current Runner result contract with the retained role. For a diagnosed owned-process fixture blocker, return the external wait below. Describe and cite the observed blocker. A source defect requires a source repair.',
@@ -219,11 +222,13 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
   const planning=withPlanningCases(readFileSync(contract,'utf8').trimEnd(),snapshot);
   const projectGoals=store?projectGoalsContext(store as Pick<FactoryStore,'intakes'|'tickets'>,stateLocation(store.filename),intake):undefined;
   const invariants=planningInvariants(project.repo,project.target);
-  const leanPlanning=snapshot?leanRoleGuidance('planner',project.checks,[...intake.messages.map(message=>message.content),
-    ...(intake.sources??[]).flatMap(source=>source.status==='read'&&source.file&&existsSync(source.file)?[readFileSync(source.file,'utf8')]:[])],nativeSkillRoot(snapshot)):'';
+  const requested=snapshot?[...intake.messages.map(message=>message.content),
+    ...(intake.sources??[]).flatMap(source=>source.status==='read'&&source.file&&existsSync(source.file)?[readFileSync(source.file,'utf8')]:[])]:[];
+  const leanPlanning=snapshot?leanRoleGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot)):'';
+  const propertyPlanning=snapshot?propertyTestGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot),!!invariants?.startsWith('Recorded invariants of this project')):'';
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
-      + [routeSuggestion(intake, project).line, leanGuidance(project), leanPlanning, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
+      + [routeSuggestion(intake, project).line, leanGuidance(project), leanPlanning, propertyPlanning, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
         environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake, undefined, true) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions

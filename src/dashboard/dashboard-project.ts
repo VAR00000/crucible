@@ -80,6 +80,7 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   const configuredChecks=configured?.checks??[];
   const suggestions:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
     suggestion.kind==='coverage'?!configuredChecks.some(check=>check.coverage):
+    suggestion.kind==='property tests'?!configuredChecks.some(check=>check.property):
     suggestion.kind==='app evidence'?config?.appEvidence===undefined&&!configuredChecks.some(check=>check.appEvidence):
       !configuredChecks.some(check=>check.name==='lint'||check.executable===suggestion.check!.executable&&
         isDeepStrictEqual(check.args,suggestion.check!.args))):[];

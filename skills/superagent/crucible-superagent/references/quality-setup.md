@@ -11,6 +11,7 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Tests | Always. | Inferred at init or `crucible setup checks add tests -- <command>`. `fast` tier. |
 | Type check | Typed languages without a compiler step in the tests (TypeScript `tsc --noEmit`, Python `mypy` or `pyright`). | An ordinary `fast` check. |
 | Lint | Always; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
+| Property tests | A rule with many possible inputs or orders of events: amounts, permissions, states, retries. | Say "property test" and the rule in the request; the ticket adds it as a check of its own. Below. |
 | Lean 4 | An owner-selected critical invariant that can be stated precisely. | A `lean` check pins the proof and requires a comparison with production. See [check settings](settings.md#one-check). |
 | Coverage with a baseline | Projects past their first tickets. A total more than 0.5 points below the baseline committed on the target branch fails; add a minimum only when the owner wants a floor. | `crucible setup coverage --report <path> --baseline coverage-baseline.json -- <command>`. |
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
@@ -26,6 +27,8 @@ Recommend the first layers for every project with code. Recommend the later laye
 A tool that is not installed never becomes a saved check: send its install as a request through intake, whose ticket adds the tool and declares the check. Mutation testing, the running-app check and evals need a script in the repository, so they go through intake too. A check's `tier`, `exclusive` or `kind` has no setup command: apply it as an approved setup edit to `crucible.json`. A configured tool that is missing fails its check, never silently passes.
 
 ## Invariants
+
+For new projects, define rules in `docs/invariants/<area>.md` and link to their IDs from `ARCHITECTURE.md`. Never repeat the rule there.
 
 An invariant without a `scope:` is read and checked for every change. When a project has many, propose a scope for each that part of the code can't break. An invariant's text stands in one place: run `crucible architecture copies` in the project, and look yourself for one that is repeated in other words. Show the owner both places and propose which one stays.
 
@@ -66,8 +69,14 @@ An eval is an ordinary check, so no Crucible setting is needed:
 - A planned goal's final review files, as follow-up tickets, drift from the recorded invariants, vacuous checks, scaling risks and **uncovered** behaviour: something the stage added that no check, invariant in scope or eval would catch if it broke. Report those links to the owner and recommend running them.
 - When a new area needs an invariant, extend an invariant's `scope:` or propose a new invariant through the architecture route; changing a recorded invariant is the owner's decision.
 
+## Property tests
+
+A property test tries a rule on hundreds of generated inputs instead of a few chosen ones. Suggest it for an invariant that examples can't cover, and name it in the request: "back REFUND-001 with a property test: refunds never add up to more than the payment". Take the claim from the owner's words. The ticket adds the library when the project has none, fixes the seed so that a commit always gives the same result, and keeps every failing input as an ordinary test.
+
+It always is a check of its own, never only a part of the ordinary tests, so the owner sees its result separately: `{"name": "REFUND-001 property test", "kind": "property", "executable": "...", "args": [...]}`. The ticket declares it, and it already runs on that ticket. Afterwards the start grant is out of date because of the new check: name it to the owner and have it approved. For a property test that a project already has, save the check yourself once the owner agrees: `crucible setup checks add "REFUND-001 property test" --property -- <command>`. A suggestion of kind `property tests` has no command, because the test states the project's own rule: offer to send a request for one of the project's invariants. The owner's guide is [Property tests](https://github.com/VAR00000/crucible/blob/canary/docs/PROPERTY-TESTS.md).
+
 ## Protected Lean checks
 
-Agree on the claim and assumptions. Review the standalone proof and its `verify(compare)` module. Require calls to `compare(actual, expected)` on representative production inputs including rejection cases. Only `propext`, `Classical.choice` and `Quot.sound` may appear in the theorem dependencies. A missing or mismatched Lean toolchain needs setup on the check host and a re-check.
+Agree on the claim and assumptions. Review the standalone proof and its `verify(compare)` module. Require calls to `compare(actual, expected)` on representative production inputs including rejection cases, and on random ones when the rule has more inputs than one can list (`verify(compare, {random, seed})`). A failed comparison prints its seed: `CRUCIBLE_COMPARISON_SEED` repeats it. Only `propext`, `Classical.choice` and `Quot.sound` may appear in the theorem dependencies. A missing or mismatched Lean toolchain needs setup on the check host and a re-check.
 
 For a revision, have the owner review and commit the new baseline outside the ticket. Start a fresh goal to capture it. Never update a digest to clear a failing ticket.

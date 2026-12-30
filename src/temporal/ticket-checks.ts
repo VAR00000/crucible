@@ -55,7 +55,7 @@ export async function runChecks(loop:LoopController|undefined,owner:Invocation,c
           if(carried){checks.push(carried);continue;}
         }
         const checkProgress:TemporalLifecycleEvent['check']=observeStage?{position:position+1,total:selected.length,
-          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{})}:undefined;
+          name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',phase:integration?'integration':'candidate',checkWorkspace:check.checkWorkspace,...(check.mutation?{mutation:true as const}:{}),...(check.property?{property:true as const}:{}),...(check.coverage?{coverage:true as const}:{})}:undefined;
         const execute=(spec:Invocation):Promise<InvocationOutcome>=>{
           if(checkProgress)observeStage?.('Checking',spec,candidate,base,undefined,checkProgress);
           const observation=runAssignmentChild(`${workflowInfo().workflowId}/check/${spec.id}`,
@@ -179,7 +179,7 @@ export async function runChecks(loop:LoopController|undefined,owner:Invocation,c
           checked=await run();
         }
         checks.push({invocation:logical.id,name:requiredCheck.checkName,tier:requiredCheck.checkTier??'fast',candidate,base:base,state:checked.state,exitCode:checked.exitCode,directory:checked.directory,
-          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...(check.coverage?{coverage:true as const}:{}),...checkLocation(checked.execution??check),
+          failure:checked.failure,failureCode:checked.failureCode,...(check.mutation?{mutation:true as const}:{}),...(check.property?{property:true as const}:{}),...(check.coverage?{coverage:true as const}:{}),...checkLocation(checked.execution??check),
           ...(checked.missingCheckLauncher?{missingCheckLauncher:true as const}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{}),
           ...(contentionRetries?{contentionRetried:true as const}:{}),
@@ -301,6 +301,8 @@ export async function oldVersionResult(run:TicketRun,outcome:InvocationOutcome):
   const index=failed&&required?required.findIndex(spec=>failed.invocation===spec.id||failed.invocation===spec.id+'-integration'):-1;
   const spec=required?.[index];
   if(!failed||!spec||!project||!ordinaryFailure(failed)||spec.checkWorkspace!=='clean'||!prepares(spec))return;
+  // A property test that this goal added has no old version to compare with.
+  if(spec.property&&!project.checks.some(check=>check.name===spec.checkName))return;
   const name=spec.checkName??'the check',base=failed.base,key=JSON.stringify([base,run.attemptPolicy?.policyHash,name,spec.executable,spec.args]);
   if(run.oldVersion?.key!==key){
     observeStage(run,'Waiting',spec,failed.candidate,base,`Running ${name} on the old version, to see whether this change caused the failure.`);

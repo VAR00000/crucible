@@ -1,9 +1,11 @@
-import type {Approval,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink,Wait} from '../../src/dashboard/dashboard-model.ts';
+import type {Approval,CheckRunView,DashboardView,GoalView,Need,OutcomeView,StepView,Suggestion,TicketLink,Wait} from '../../src/dashboard/dashboard-model.ts';
 import type {ProjectTrackerQueue} from '../../src/dashboard/dashboard-tracker.ts';
 
 export function duration(ms:number):string;
 export function checkSeconds(value?:number):string;
-export function checkResults(item:Pick<OutcomeView,'pipeline'|'mutation'>):{lines:string[];total?:string};
+export function checkRunName(run:Pick<CheckRunView,'name'|'property'|'repeat'>):string;
+export function checkRunResult(run:Pick<CheckRunView,'name'|'property'|'repeat'|'result'>,step:Pick<StepView,'checkRuns'>):string;
+export function checkResults(item:Pick<OutcomeView,'pipeline'|'mutation'|'property'>):{lines:string[];total?:string};
 export function workerOutput(item:Pick<OutcomeView,'state'|'workerOutput'>):{role?:string;text:string}[];
 export function ticketFindings(item:Pick<OutcomeView,'pipeline'|'findings'|'reason'|'followUps'>):{lines:string[];empty?:string};
 export function since(value:string|undefined,now?:number,compact?:boolean):string;

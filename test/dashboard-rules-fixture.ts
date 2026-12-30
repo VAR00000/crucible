@@ -50,15 +50,15 @@ const deliveries:Delivery[]=[
     rounds:[{verdict:{'LEDGER-001':'held','LEDGER-002':'violated','BILLING-001':'held','1':'held'}},{verdict:{'LEDGER-001':'held','LEDGER-002':'held','BILLING-001':'held','1':'held'}}]},
 ];
 
-function outcome(delivery:Delivery,now:number):OutcomeView{
+function outcome(delivery:Delivery,now:number,more:RuleCheckFact[]):OutcomeView{
   const end=now-delivery.daysAgo*DAY;
   const pipeline:StepView[]=[];
   delivery.rounds.forEach((round,number)=>{
     const at=new Date(end-(delivery.rounds.length-number)*3_600_000).toISOString();
     pipeline.push({name:number?`Developer · repair ${number}`:'Developer',state:'done',at});
-    const runs:CheckRunView[]=checks.filter(check=>check.kind!=='hosted CI'&&(check.kind!=='mutation'||!delivery.noMutation)).map(check=>{
+    const runs:CheckRunView[]=[...checks,...delivery.daysAgo<10?more:[]].filter(check=>check.kind!=='hosted CI'&&(check.kind!=='mutation'||!delivery.noMutation)).map(check=>{
       const failed=round.fail?.includes(check.name);
-      return {name:check.name,phase:'candidate',result:failed?'failed':'passed',runMs:check.tier==='full'?400_000:20_000,
+      return {name:check.name,...(check.kind==='property test'?{property:true as const}:{}),phase:'candidate',result:failed?'failed':'passed',runMs:check.tier==='full'?400_000:20_000,
         ...(check.kind==='coverage'&&!failed?{measured:{coverage:{lines:delivery.coverage??null,minimum:80,format:'lcov'}}}:{}),
         ...(check.kind==='mutation'&&!failed?{measured:{mutation:{survivors:delivery.survivors??0}}}:{})};
     });
@@ -79,14 +79,15 @@ function outcome(delivery:Delivery,now:number):OutcomeView{
     checkTime:{over:[],flaky:delivery.flaky??[]},...(delivery.noMutation?{mutation:'not configured' as const}:{})} as OutcomeView;
 }
 
-export function rulesFixtureView(now:number,project='billing'):Pick<DashboardView,'running'|'needsYou'|'history'>{
+export function rulesFixtureView(now:number,project='billing',more:RuleCheckFact[]=[]):Pick<DashboardView,'running'|'needsYou'|'history'>{
   const history=deliveries.map(delivery=>({id:'goal-'+delivery.key,project,projectName:'billing-api',title:delivery.title,
-    tickets:[],state:'delivered',step:'Delivered',rounds:1,pipeline:[],outcomes:[outcome(delivery,now)],actions:[],active:false,needsYou:false}) as unknown as GoalView);
+    tickets:[],state:'delivered',step:'Delivered',rounds:1,pipeline:[],outcomes:[outcome(delivery,now,more)],actions:[],active:false,needsYou:false}) as unknown as GoalView);
   return {running:[],needsYou:[],history};
 }
 
-export function rulesFacts(now:number,project='billing'):RulesFacts{
-  return {project,now,rules,checks,view:rulesFixtureView(now,project),
+/** `more`: checks that the project added ten days ago. */
+export function rulesFacts(now:number,project='billing',more:RuleCheckFact[]=[]):RulesFacts{
+  return {project,now,rules,checks:[...checks.slice(0,2),...more,...checks.slice(2)],view:rulesFixtureView(now,project,more),
     areas:[{file:'docs/invariants/ledger.md',title:'Ledger',purpose:'Money records stay correct and auditable.'},
       {file:'docs/invariants/auth.md',title:'Access'}],
     warnings:[],scopeTypos:[index('BILLING-001')],

@@ -1,10 +1,27 @@
 # Changelog
 
+## 1.7.0
+
+### What changed
+
+- **In short:** See what your project knows as a map: its areas, decisions, rules and the checks and proofs behind them. Rules can also be tested on hundreds of random inputs instead of a few chosen ones.
+- **Knowledge map:** open **Knowledge** from Projects to see a project's areas, decisions, rules, checks, Lean proofs and user journeys as one map. Every line says what it means, such as `motivates` or `tests`. Drag, pinch and zoom from the whole project down to one item, and tap an item to read it. Five views answer different questions: how the project is built, why, how sure you can be, what a change touches, and what needs attention. [How to read it](docs/DASHBOARD.md#knowledge)
+- A ticket's **Evidence** tab links to the knowledge that its plan and its delivery touch, and you can compare two commits.
+- `crucible architecture knowledge` finds broken links, rules that are copied into other documents and rules without a check. `crucible architecture template` prints a short template for areas, decisions and journeys.
+- New projects keep their rules in `docs/invariants/` and link to them from the architecture overview. Existing projects stay as they are.
+- Rules about amounts, permissions, states or the order of events can get a **property test**: it tries hundreds of random inputs instead of a few chosen ones. The plan asks for one where examples would not be enough, the Developer writes it with the usual tool for the language, and the Verifier judges whether it says what the rule means. The same commit always gets the same inputs, and every failing input stays as an ordinary test.
+- A property test is a check of its own, never hidden in the ordinary tests. A new check kind, `"kind": "property"` (`crucible setup checks add <name> --property -- <command>`), gives it its own result on the ticket, in the project's checks and beside its invariant. It already runs on the ticket that adds it. Setup suggests property tests for your stack, and a Lean 4 proof now also has its own label. [The guide](docs/PROPERTY-TESTS.md)
+- The comparison between your code and a Lean 4 model can use random inputs too. A failure prints its seed, and `CRUCIBLE_COMPARISON_SEED` repeats it. A comparison that takes only `compare` works as before. [An example with refunds](docs/examples/lean/README.md#compare-with-random-inputs)
+
+### What to do after updating
+
+- Nothing. Open **Knowledge** beside **Project details** on the Projects page. To start with property tests, follow [the guide](docs/PROPERTY-TESTS.md).
+
 ## 1.6.1
 
 ### What changed
 
-- **In short:** You can prove one critical rule of a project with Lean 4, such as "a payment is released once". Crucible then refuses every later change that breaks it. It is off until a project asks for it. [The guide](docs/LEAN.md) explains when a proof is worth it, what happens on a ticket and what a proof cannot show.
+- **In short:** You can prove critical rules of a project with Lean 4, such as "a payment is released once". Crucible then refuses every later change that breaks one of them. It is off until a project asks for it. [The guide](docs/LEAN.md) explains when a proof is worth it, what happens on a ticket and what a proof cannot show.
 - A check with `"kind": "lean"` in `crucible.json` protects the proof, the comparison with your real code and the Lean version. A ticket cannot change them. The check runs on every candidate and again just before delivery.
 - The proof has to be finished and may use only Lean's three standard axioms. The comparison has to run to its end, compare at least one case and find no difference.
 - When Lean is missing on the machine or has another version, the ticket asks for setup and a re-check instead of a repair.

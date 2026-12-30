@@ -45,6 +45,9 @@ const files = new Map<string,[string,string]>([
   ['/usage',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/usage-charts.js',[join(assets,'usage-charts.js'),'text/javascript; charset=utf-8']],
   ['/usage.js',[join(assets,'usage.js'),'text/javascript; charset=utf-8']],
+  ['/knowledge',[join(assets,'knowledge.html'),'text/html; charset=utf-8']],
+  ['/knowledge.js',[join(assets,'knowledge.js'),'text/javascript; charset=utf-8']],
+  ['/knowledge.css',[join(assets,'knowledge.css'),'text/css; charset=utf-8']],
   ['/projects',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/project',[join(assets,'index.html'),'text/html; charset=utf-8']],
   ['/whats-new',[join(assets,'index.html'),'text/html; charset=utf-8']],
@@ -372,7 +375,7 @@ function peerOfSocket(socket:IncomingMessage['socket']){
 const recentLocalSignIns=()=>sessions.recentLocalSessions().map(item=>
   `A browser on this machine signed in from the page at ${new Date(item.created).toISOString()} (process ${item.pid??'unknown'}, no link). If that was not you, run crucible dashboard --revoke.`);
 
-const dashboardPages=['/','/usage','/superagent','/projects','/project','/whats-new'];
+const dashboardPages=['/','/usage','/superagent','/projects','/project','/knowledge','/whats-new'];
 async function handle(request:IncomingMessage,response:ServerResponse) {
   response.setHeader('Cache-Control','no-store');
   response.setHeader('X-Content-Type-Options','nosniff');
@@ -489,6 +492,22 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       log('usage-error',{stack:errorStack(error)});
       json(503,{problem:'Usage history is unavailable.'});
     }
+    return;
+  }
+  if(url.pathname==='/api/knowledge'){
+    if(request.method!=='GET'){response.writeHead(405,{Allow:'GET'}).end();return;}
+    response.setHeader('Cache-Control','no-store');
+    if(!owner){json(401,signedOutBody());return;}
+    const project=url.searchParams.get('project');
+    if(!project||!publishedProjects.some(item=>item.id===project)){json(404,{problem:'Project is unavailable.'});return;}
+    try{
+      const {dashboardKnowledge}=await import('./dashboard/dashboard-knowledge.ts');
+      const graph=fixture?JSON.parse(readFileSync(fixture,'utf8')).knowledge?.[project]:
+        await dashboardKnowledge(state,project,preview,latestView,{goal:url.searchParams.get('goal')||undefined,ticket:url.searchParams.get('ticket')||undefined,
+          revision:url.searchParams.get('revision')||undefined,base:url.searchParams.get('base')||undefined});
+      if(!graph)throw Error('Missing graph.');
+      json(200,fixture?graph:JSON.parse(reportOutput(state,{copiedState:preview,ownerTokens:nativeOwnerTokens(state,preview)}).json(graph)));
+    }catch{json(503,{problem:'Knowledge is unavailable.'});}
     return;
   }
   if (url.pathname==='/api/project') {

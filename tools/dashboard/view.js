@@ -492,18 +492,26 @@ export function checkSeconds(value) {
 }
 
 /** One entry per observed execution. Add the durations before rounding. */
+/** A run's name, which also says that it is a property test when the name does not. */
+export const checkRunName = run => run.name+(run.property&&!/\bproperty[- ]?(?:based[- ]?)?tests?\b/i.test(run.name)?', property test':'')+(run.repeat?', '+run.repeat:'');
+
+/** A new property test that passes on the change has to fail on the code before it: there a failure is the wanted result. */
+export const checkRunResult = (run,step) => run.property&&run.repeat==='on the old version'&&run.result==='failed'
+  &&step.checkRuns.some(other=>other.name===run.name&&!other.repeat&&other.result==='passed') ? 'failed, as it should' : run.result;
+
 export function checkResults(item) {
   const runs = list(item.pipeline).flatMap(step=>list(step.checkRuns));
   const completed = runs.filter(run=>['passed','failed','superseded'].includes(run.result));
   const total = completed.length && completed.every(run=>Number.isFinite(run.runMs))
     ? checkSeconds(completed.reduce((sum,run)=>sum+run.runMs,0)/1000) : undefined;
-  const lines = runs.map(run=>{
+  const lines = list(item.pipeline).flatMap(step=>list(step.checkRuns).map(run=>{
     const workspace = run.workspace==='clean'?'clean checkout':run.workspace==='developer'?'Developer worktree':'';
     const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
-    return `${run.name}${run.repeat?', '+run.repeat:''} (${where}) · ${run.result}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
-  });
+    return `${checkRunName(run)} (${where}) · ${checkRunResult(run,step)}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
+  }));
   if(item.mutation)lines.push(item.mutation==='not configured'?'Mutation tests: not set up for this project':'mutation: '+item.mutation);
   if(item.coverage)lines.push(item.coverage==='not configured'?'Coverage: not set up for this project':'coverage: '+item.coverage);
+  if(item.property)lines.push('Property tests: not set up for this project');
   return {lines,...(total?{total}:{})};
 }
 

@@ -226,7 +226,7 @@ test('the shared detail view reads the delivery and its retained evidence',async
   });
   await t.test('runs are labelled separately and their total uses unrounded times',()=>{
     assert.deepEqual(checkResults(ticket!),{
-      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','Mutation tests: not set up for this project','Coverage: not set up for this project'],total:'47 s',
+      lines:['npm run check (candidate) · passed in 30 s','npm test (clean checkout) · passed in 16 s','Mutation tests: not set up for this project','Coverage: not set up for this project','Property tests: not set up for this project'],total:'47 s',
     });
   });
   await t.test('a passed review can have a finding or follow-up',()=>{

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 424" role="img" aria-labelledby="t" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle">
+<title id="t">A pyramid with four layers. From the wide base to the narrow top: static checks, tests, invariants, proof.</title>
+<rect width="560" height="424" rx="12" fill="#ffffff"/>
+<text x="280" y="30" font-size="18" font-weight="700" fill="#16324f">Four ways to protect your code</text>
+<text x="280" y="53" font-size="14" fill="#4a5a68">Use many at the bottom, very few at the top</text>
+<path d="M195 70H365L408 150H152Z" fill="#16324f" stroke="#16324f" stroke-width="4" stroke-linejoin="round"/>
+<text x="280" y="106" font-size="18" font-weight="700" fill="#ffffff">Proof</text>
+<text x="280" y="128" font-size="14" fill="#ffffff">every case of a small rule</text>
+<path d="M149 156H411L453 236H107Z" fill="#23507c" stroke="#23507c" stroke-width="4" stroke-linejoin="round"/>
+<text x="280" y="192" font-size="18" font-weight="700" fill="#ffffff">Invariants</text>
+<text x="280" y="214" font-size="14" fill="#ffffff">promises that every change must keep</text>
+<path d="M103 242H457L499 322H61Z" fill="#33699d" stroke="#33699d" stroke-width="4" stroke-linejoin="round"/>
+<text x="280" y="278" font-size="18" font-weight="700" fill="#ffffff">Tests</text>
+<text x="280" y="300" font-size="14" fill="#ffffff">examples with one right answer</text>
+<path d="M58 328H502L545 408H15Z" fill="#47759b" stroke="#47759b" stroke-width="4" stroke-linejoin="round"/>
+<text x="280" y="364" font-size="18" font-weight="700" fill="#ffffff">Static checks</text>
+<text x="280" y="386" font-size="14" fill="#ffffff">what a tool sees by reading the code</text>
+</svg>

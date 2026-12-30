@@ -120,7 +120,7 @@ export function projectSetupFindings(project:SetupConfiguration,listing:SetupFil
     let hasRoot=false;
     try{lstatSync(join(repo,root));hasRoot=true;}catch(error){hasRoot=(error as NodeJS.ErrnoException).code!=='ENOENT';}
     const found=hasRoot?root:files.find(file=>/\/ARCHITECTURE\.md$/i.test(file)&&hasFile(join(repo,file)));
-    const format='Use a root ARCHITECTURE.md with a "## Invariants" heading and invariants numbered "1.", "2.", and so on.';
+    const format='Write each rule under a heading such as ## LEDGER-001 in docs/invariants/<area>.md. Use links only in ARCHITECTURE.md.';
     findings.push({kind:'architecture',line:found
       ?`${JSON.stringify(found)} found but not readable as invariants. The Verifier checks none. ${format}`
       :`No architecture invariants recorded: the Verifier checks none. ${format}`});

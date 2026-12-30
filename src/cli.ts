@@ -93,6 +93,8 @@ const commands: Record<string, CommandSyntax> = {
   'env list': {usage: ' [project] [--json]'+superagentUsage, operands: [0,1], options: ['json']},
   'env check': {usage: ' <name> [project] [--yes] [--json]'+superagentUsage, operands: [1,2], options: ['yes','json']},
   'architecture check': {usage: ' [directory] [--words <n>]', operands: [0,1], options: ['words']},
+  'architecture template': {usage:' <type> <name> [area]',operands:[2,3]},
+  'architecture knowledge': {usage:' [directory] [--id <id>] [--baseline <commit>] [--json]',operands:[0,1],options:['id','baseline','json']},
   'architecture copies': {usage: ' [directory]', operands: [0,1]},
   open: {usage: ' <intake-id>', operands: [1,1]},
   config: {usage: ' [project.json] [--json]'+permissionUsage, operands: [0,1], options: ['json',...permissions]},
@@ -160,7 +162,7 @@ const commands: Record<string, CommandSyntax> = {
   'schedule remove': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'schedule pause': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
   'schedule resume': {usage:' <schedule>'+superagentUsage+jsonUsage,operands:[1,1],options:['json']},
-  'setup checks add': {usage:' <name> [--project <project>] -- <command> [args...]',operands:[1,1],options:['project']},
+  'setup checks add': {usage:' <name> [--property] [--project <project>] -- <command> [args...]',operands:[1,1],options:['property','project']},
   'setup coverage': {usage:' --report <path> [--min-lines <percent>] [--min-branches <percent>] [--baseline <file>] [--project <project>] -- <command> [args...]',
     requires:'report',options:['report','min-lines','min-branches','baseline','project']},
   'setup budget': {usage:' [--goal <tokens|usd:amount>] [--day <tokens|usd:amount>] [--project <project>]',options:['goal','day','project']},
@@ -359,6 +361,42 @@ const input = process.argv.slice(2);
 const {args,options,spec,command:commandName,factoryWide,watcher,commandArgs,flags} = parseCommandLine(input);
 const startupCommand = args[0]!;
 // A project check: it reads only the repository, before any Factory state or startup work.
+if(commandName==='architecture template'||commandName==='architecture knowledge'){
+  try{
+    if(commandName==='architecture template'){
+      const {template}=await import('./checks/knowledge-ontology.ts');
+      console.log(JSON.stringify(template(args[2] as Parameters<typeof template>[0],args[3]!,args[4])));
+    }else{
+      const {knowledge,newFindings}=await import('./checks/knowledge.ts');
+      const repo=resolve(args[2]??'.'),graph=knowledge(repo);
+      const base=options.get('baseline');
+      if(base)graph.findings=newFindings(graph,knowledge(repo,base));
+      const id=options.get('id');
+      if(id){
+        const node=graph.nodes.find(n=>n.id===id);
+        if(!node)throw Error('Unknown knowledge ID '+id);
+        graph.nodes=[node];
+        graph.edges=graph.edges.filter(e=>e.from===id||e.to===id);
+        graph.findings=graph.findings.filter(f=>f.id===id);
+      }
+      if(options.has('json'))console.log(reportOutput().json(graph));
+      else {
+        if(id){
+          const node=graph.nodes[0]!;
+          console.log(redactCredentials([node.type+' '+id+' · '+node.path,node.text,
+            ...graph.edges.map(e=>e.from+' '+e.kind+' '+e.to)].filter(Boolean).join('\n')));
+        }
+        for(const f of graph.findings){
+          console.log(redactCredentials(f.level+' '+f.id+' '+f.message));
+          if(f.comparison)console.log(redactCredentials('  Rule    '+f.comparison.rule+'\n  Passage '+f.comparison.passage));
+        }
+      }
+      if(graph.findings.some(f=>f.level==='block'))process.exitCode=1;
+    }
+  }catch(error){console.error(redactCredentials((error as Error).message));process.exitCode=1;}
+  await new Promise<void>(done=>process.stdout.write('',()=>done()));
+  process.exit(process.exitCode??0);
+}
 if(commandName==='architecture copies'){
   const {invariantCopiesCheck}=await import('./checks/invariant-copies.ts');
   process.exit(invariantCopiesCheck(args[2]));

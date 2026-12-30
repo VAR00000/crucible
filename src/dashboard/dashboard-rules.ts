@@ -25,7 +25,7 @@ export type RuleEnforcement='check'|'pending'|'verifier';
  * reported the invariant (it is newer than the delivery, or the delivery had no review).
  */
 export type RuleMark='held'|'sent-back'|'changed'|'not-touched'|'not-recorded';
-export type CheckKind='check'|'affected check'|'coverage'|'mutation'|'environment check'|'app evidence'|'hosted CI';
+export type CheckKind='check'|'property test'|'Lean proof'|'affected check'|'coverage'|'mutation'|'environment check'|'app evidence'|'hosted CI';
 
 /** A configured check as the page shows it: its tool is the command as configured, never a guess. */
 export interface RuleCheckFact {name:string;kind:CheckKind;tier:'fast'|'full';tool:string;
@@ -85,6 +85,8 @@ export interface RuleDelivery {
   checks:DeliveryCheckRow[];
   coverage:{lines:number|null;minimum?:number;format?:string}|'not configured'|'not recorded';
   mutation:{survivors:number;maxSurvivors?:number}|'not configured'|'not recorded';
+  /** The worst result of the project's property tests, which are checks of their own (#1173). */
+  property:DeliveryCheckRow['result']|'not configured';
 }
 export interface RuleChange {at:string;rule:string;what:string;why:string;commit?:string;ticket?:string}
 export interface CheckStat {name:string;kind:CheckKind;tier:'fast'|'full';tool:string;script?:string;proves?:string;
@@ -303,9 +305,11 @@ export function rulesView(facts:RulesFacts):RulesView{
     const measured=(key:'coverage'|'mutation')=>runs.filter(({run})=>run.measured?.[key]!==undefined).at(-1)?.run.measured;
     const coverageCheck=facts.checks.find(check=>check.kind==='coverage'),mutationCheck=facts.checks.find(check=>check.kind==='mutation');
     const coverage=measured('coverage')?.coverage,mutation=measured('mutation')?.mutation;
+    const checks=facts.checks.map(check=>({name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,scripts),...checkResult(outcome,check)}));
+    const propertyResults=checks.filter(check=>check.kind==='property test').map(check=>check.result);
     return {key:deliveryKey(ticket),goal:goal.id,ticket:outcome.key,label:label(outcome),title:outcome.title,deliveredAt:outcome.deliveredAt!,
       rounds:Math.max(1,outcome.reviewRounds??reviewSteps(outcome).length),rules:ruleMarks,
-      checks:facts.checks.map(check=>({name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,scripts),...checkResult(outcome,check)})),
+      checks,property:(['failed','flaky','fixed','passed','not run'] as const).find(result=>propertyResults.includes(result))??'not configured',
       coverage:coverage?{lines:coverage.lines,...(coverage.minimum!==undefined?{minimum:coverage.minimum}:coverageCheck?.coverage?.minLines!==undefined?{minimum:coverageCheck.coverage.minLines}:{}),
         ...(coverage.format?{format:coverage.format}:{})}:outcome.coverage==='not configured'||!coverageCheck?'not configured':'not recorded',
       mutation:mutation?{survivors:mutation.survivors,...(mutationCheck?.mutation?{maxSurvivors:mutationCheck.mutation.maxSurvivors}:{})}

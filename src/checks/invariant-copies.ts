@@ -11,7 +11,7 @@ const SENTENCE_WORDS=7;
 /** The share of a sentence's three-word runs that a passage has to contain. */
 const NEARLY=0.75;
 
-export interface InvariantCopy {name:string;source:string;where:string;text:string}
+export interface InvariantCopy {name:string;source:string;where:string;text:string;passage?:string}
 
 const words=(text:string)=>text.replace(/\]\([^)]*\)/g,']').toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
 const runs=(text:string)=>{const list=words(text);return new Set(list.slice(2).map((_,at)=>list.slice(at,at+3).join(' ')));};
@@ -20,8 +20,8 @@ const nameOf=(item:Invariant)=>item.id??'Invariant '+item.index;
 /** The rule in its own words: without its ID and its `check:` and `review:` notes. */
 const ownText=(item:Invariant)=>item.rule.replace(item.id?`**${item.id}** `:'','').replace(/\s(?:check|review):\s[\s\S]*$/,'');
 /** The sentences long enough to compare; the first of all is the title. */
-const sentences=(text:string)=>text.split(/(?<=[.!?](?:\*\*)?)\s+/).map((sentence,at)=>({text:sentence,title:at===0,runs:runs(sentence)}))
-  .filter(sentence=>words(sentence.text).length>=SENTENCE_WORDS);
+const sentences=(text:string,includeShort:boolean)=>text.split(/(?<=[.!?](?:\*\*)?)\s+/).map((sentence,at)=>({text:sentence,title:at===0,runs:runs(sentence),words:words(sentence)}))
+  .filter(sentence=>sentence.words.length>=(includeShort?2:SENTENCE_WORDS)).map(({words:list,...sentence})=>({...sentence,long:list.length>=SENTENCE_WORDS,plain:list.join(' ')}));
 
 /** A document's paragraphs and list items with their first line; fenced code is left out. */
 function passages(text:string):{line:number;text:string}[]{
@@ -41,22 +41,26 @@ function passages(text:string):{line:number;text:string}[]{
  * The places that repeat a recorded invariant's text word for word or nearly so: another document, or a second invariant.
  * Naming an invariant with its title is a reference, not a copy. A copy in quite different words is not found.
  */
-export function invariantCopies(invariants:readonly Invariant[],documents:readonly {path:string;text:string}[]):InvariantCopy[]{
+export function invariantCopies(invariants:readonly Invariant[],documents:readonly {path:string;text:string}[],includeShort=false):InvariantCopy[]{
   const copies:InvariantCopy[]=[];
-  const known=invariants.map(item=>({item,runs:runs(ownText(item)),parts:sentences(ownText(item)),
+  const known=invariants.map(item=>({item,text:ownText(item),runs:runs(ownText(item)),parts:sentences(ownText(item),includeShort),
     named:new RegExp(item.id?`\\b${item.id}\\b`:`\\binvariant ${item.index}\\b`,'i')}));
   for(const {path,text} of documents)for(const passage of passages(text)){
-    const has=runs(passage.text);
+    const has=runs(passage.text),plain=includeShort?words(passage.text).join(' '):'';
     for(const {item,parts,named} of known){
-      const copied=parts.find(part=>contained(part.runs,has)>=NEARLY&&!(part.title&&named.test(passage.text)));
-      if(copied)copies.push({name:nameOf(item),source:item.source??'ARCHITECTURE.md',where:`${path}:${passage.line}`,text:copied.text});
+      const copied=parts.find(part=>{
+        if(part.long?contained(part.runs,has)<NEARLY:part.plain!==plain)return false;
+        return !(part.title&&named.test(passage.text)&&(!includeShort||path!=='ARCHITECTURE.md'));
+      });
+      if(copied)copies.push({name:nameOf(item),source:item.source??'ARCHITECTURE.md',where:`${path}:${passage.line}`,text:copied.text,...(includeShort?{passage:passage.text}:{})});
     }
   }
   known.forEach((first,at)=>{
     for(const second of known.slice(at+1)){
       const [short,long]=first.runs.size<=second.runs.size?[first,second]:[second,first];
-      if(short.runs.size>=SENTENCE_WORDS-2&&contained(short.runs,long.runs)>=NEARLY)
-        copies.push({name:nameOf(first.item),source:first.item.source??'ARCHITECTURE.md',where:`${second.item.source??'ARCHITECTURE.md'} ${nameOf(second.item)}`,text:ownText(second.item)});
+      const identical=includeShort&&first.parts.length>0&&first.text===second.text;
+      if(identical||(short.runs.size>=SENTENCE_WORDS-2&&contained(short.runs,long.runs)>=NEARLY))
+        copies.push({name:nameOf(first.item),source:first.item.source??'ARCHITECTURE.md',where:`${second.item.source??'ARCHITECTURE.md'} ${nameOf(second.item)}`,...(includeShort?{text:first.text,passage:second.text}:{text:second.text})});
     }
   });
   return copies;

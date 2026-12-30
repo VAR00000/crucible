@@ -3,6 +3,7 @@
 // they are kept; the whole view is kept for a few seconds like the dashboard's spend sums. Every Git read but the tip lookup
 // runs in the background, one call per turn of the event loop, so a first read never holds up the dashboard's requests.
 import {win32} from 'node:path';
+import {leanCli,type LeanSpec} from '../checks/lean.ts';
 import {committedRules,scopeInvariants} from '../checks/architecture.ts';
 import {pathTypesAt,repositoryGit} from '../checks/affected-checks.ts';
 import type {DashboardView} from './dashboard-model.ts';
@@ -48,11 +49,14 @@ export function packageScript(executable:string,args:readonly string[]):string|u
 /** Each configured check as the page names it, in run order: fast checks, full checks, environment checks, then hosted CI. */
 export function ruleChecks(project:Pick<Project,'checks'|'ciChecks'>):RuleCheckFact[]{
   const local=project.checks.map(check=>{
-    let kind:CheckKind=check.appEvidence?'app evidence':check.coverage?'coverage':check.mutation?'mutation':check.kind==='affected'?'affected check':check.environment?'environment check':'check';
+    let kind:CheckKind=check.appEvidence?'app evidence':check.coverage?'coverage':check.mutation?'mutation':check.property?'property test':check.args[0]===leanCli?'Lean proof':check.kind==='affected'?'affected check':check.environment?'environment check':'check';
     let tool=command(check.executable,check.args);
     try{
       // The Runner launches affected and environment checks through a wrapper; show the commands they declare.
-      if(check.kind==='affected'){
+      if(check.args[0]===leanCli){
+        const spec=JSON.parse(check.args[1]!) as LeanSpec;
+        tool=[spec.proof,spec.theorems.join(', '),spec.conformance].join(' · ');
+      }else if(check.kind==='affected'){
         const spec=JSON.parse(check.args[1]??'') as {components?:{paths:string[];executable:string;args:string[]}[]};
         tool=(spec.components??[]).map(item=>`${command(item.executable,item.args)} (${item.paths.join(', ')})`).join('; ');
       }else if(check.appEvidence){

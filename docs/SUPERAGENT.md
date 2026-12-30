@@ -39,7 +39,7 @@ flowchart TB
 
 | Job | How it does it |
 | --- | --- |
-| Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, screenshots of the running app, architecture invariants, tracker, models, budgets, chat connection), applying only what you approve. |
+| Set up a project | Walks you through setup in chat, one stage at a time (repository, checks, lint and coverage, property tests, screenshots of the running app, architecture invariants, tracker, models, budgets, chat connection), applying only what you approve. |
 | Start and steer work | Turns your request into a written brief and sends it to the Orchestrator with `crucible intake ... --as <name>` once you granted `start` for the project. Changes of direction, re-plans, questions to a goal's Orchestrator and new attempts go through it too. |
 | Answer holds | Claims a hold, reads its brief (ticket, reviews, findings, proposal, earlier owner decisions in the same project) and answers with one of the offered answers and a reason. The answers on the page are suggestions: say what you want in your own words, and the superagent picks the answer that fits, passes your words on as your decision, or asks you back. A few questions have only the listed answers, such as whether a ticket that is already done still runs. |
 | Run grilling with you | A grilling, grill-with-docs, to-questionnaire or wayfinder round is yours, even when it holds owner authority. Its event says `Audience: owner`; the superagent puts every question to you in full in the chat (context, options, recommendation), explains when you ask, and sends your decision for each question back to the Orchestrator in one answer. Crucible refuses an answer that lacks your decision for any question. |

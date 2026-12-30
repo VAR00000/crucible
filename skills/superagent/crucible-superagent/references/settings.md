@@ -54,7 +54,7 @@ An ordinary entry of `checks` is a command with a `name`, an `executable` and it
 
 | Key | What it does |
 | --- | --- |
-| `kind` | `test` (default) runs the command. `affected` picks commands by changed files. `lean` protects selected Lean 4 theorems and compares production behaviour with their model. `ci` waits for a pipeline on GitHub Actions or Azure Pipelines. |
+| `kind` | `test` (default) runs the command. `property` runs it too and shows it as a property test, with its own result ([when](quality-setup.md#property-tests)). `affected` picks commands by changed files. `lean` protects selected Lean 4 theorems and compares production behaviour with their model. `ci` waits for a pipeline on GitHub Actions or Azure Pipelines. |
 | `tier` | `fast` (default) or `full`. Both run on every candidate; `full` always runs again before delivery. |
 | `exclusive` | `true` when it needs a shared port, database or device, so that runs take turns. |
 | `timeoutMs` | This check's own limit instead of `timeouts.check`. |

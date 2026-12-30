@@ -163,28 +163,43 @@ test('setup suggests lint and coverage per stack and proposes tools the reposito
   const repo=scratch(t,'hf-quality-suggestions-');
   const write=(file:string,text:string)=>{mkdirSync(join(repo,file,'..'),{recursive:true});writeFileSync(join(repo,file),text);};
   const summary=(files:string[])=>suggestQualityChecks(repo,files).map(item=>[item.kind,item.tool,item.installed,
-    [...(item.check??item.coverage)!.args].join(' ')]);
+    [...(item.check??item.coverage)?.args??[]].join(' ')]);
   write('package.json',JSON.stringify({scripts:{test:'node --test'},devDependencies:{c8:'1'}}));
   write('biome.json','{}');
   assert.deepEqual(summary(['package.json','biome.json']),[
-    ['lint','Biome',true,'biome lint'],['coverage','c8',true,'c8 --reporter=lcovonly npm test']]);
+    ['lint','Biome',true,'biome lint'],['coverage','c8',true,'c8 --reporter=lcovonly npm test'],
+    ['property tests','fast-check',false,'']]);
   write('package.json',JSON.stringify({scripts:{test:'node --test',lint:'eslint .'}}));
   const bare=suggestQualityChecks(repo,['package.json']);
-  assert.deepEqual(bare.map(item=>[item.kind,item.tool,item.installed]),[['lint','npm run lint',true],['coverage','c8',false]]);
+  assert.deepEqual(bare.map(item=>[item.kind,item.tool,item.installed]),[['lint','npm run lint',true],['coverage','c8',false],['property tests','fast-check',false]]);
+  assert.match(bare[2]!.install!,/"back REFUND-001 with a property test"\. The ticket adds fast-check.*--property -- <command>/);
+  write('package.json',JSON.stringify({scripts:{test:'node --test'},devDependencies:{'fast-check':'4'}}));
+  const own=suggestQualityChecks(repo,['package.json']).at(-1)!;
+  assert.equal(own.installed,true);
+  assert.match(own.install!,/^The project already has fast-check\. Declare its property tests as checks of their own/);
+  write('package.json',JSON.stringify({scripts:{lint:'eslint .'}}));
+  assert.deepEqual(summary(['package.json']).map(item=>item[0]),['lint'],'Without tests');
   assert.match(bare[1]!.install!,/Add c8 as a dev dependency/);
   write('pyproject.toml','[project]\ndependencies=[]\n[tool.ruff]\nline-length=100\n[project.optional-dependencies]\ndev=["pytest-cov>=5"]\n');
   assert.deepEqual(summary(['pyproject.toml','tests/test_a.py']),[
-    ['lint','Ruff',true,'-m ruff check .'],['coverage','pytest-cov',true,'-m pytest --cov --cov-report=xml:coverage.xml']]);
+    ['lint','Ruff',true,'-m ruff check .'],['coverage','pytest-cov',true,'-m pytest --cov --cov-report=xml:coverage.xml'],['property tests','Hypothesis',false,'']]);
   write('setup.cfg','[flake8]\nmax-line-length=100\n');
-  assert.deepEqual(summary(['setup.cfg','tests/test_a.py']).map(item=>item.slice(0,3)),[['lint','flake8',true],['coverage','pytest-cov',false]]);
+  assert.deepEqual(summary(['setup.cfg','tests/test_a.py']).map(item=>item.slice(0,3)),[['lint','flake8',true],['coverage','pytest-cov',false],['property tests','Hypothesis',false]]);
   write('go.mod','module example.com/m\n');
-  assert.deepEqual(summary(['go.mod']),[['lint','go vet',true,'vet ./...'],['coverage','go test -cover',true,'test -coverprofile=coverage.out ./...']]);
-  assert.deepEqual(summary(['Cargo.toml']).map(item=>item.slice(0,2)),[['lint','cargo clippy']]);
+  assert.deepEqual(summary(['go.mod']),[['lint','go vet',true,'vet ./...'],['coverage','go test -cover',true,'test -coverprofile=coverage.out ./...'],['property tests','rapid',false,'']]);
+  write('go.mod','module example.com/m\nrequire pgregory.net/rapid v1.2.0\n');
+  assert.equal(suggestQualityChecks(repo,['go.mod']).at(-1)!.installed,true);
+  write('go.mod','module example.com/m\nrequire (\n\tpgregory.net/rapid v1.2.0\n)\n');
+  assert.equal(suggestQualityChecks(repo,['go.mod']).at(-1)!.installed,true);
+  write('go.mod','module example.com/m\nrequire example.com/pgregory.net/rapid v1.2.0\n');
+  assert.equal(suggestQualityChecks(repo,['go.mod']).at(-1)!.installed,false);
+  assert.deepEqual(summary(['Cargo.toml']).map(item=>item.slice(0,2)),[['lint','cargo clippy'],['property tests','proptest']]);
   write('App.Tests/App.Tests.csproj','<Project><ItemGroup><PackageReference Include="xunit" /><PackageReference Include="coverlet.collector" /></ItemGroup></Project>');
   write('App/App.csproj','<Project></Project>');
   assert.deepEqual(summary(['App.sln','App/App.csproj','App.Tests/App.Tests.csproj']),[
     ['lint','dotnet format',true,'format App.sln --verify-no-changes'],
-    ['coverage','coverlet',true,'test App.Tests/App.Tests.csproj --nologo --collect XPlat Code Coverage --results-directory TestResults/crucible-coverage']]);
+    ['coverage','coverlet',true,'test App.Tests/App.Tests.csproj --nologo --collect XPlat Code Coverage --results-directory TestResults/crucible-coverage'],
+    ['property tests','FsCheck',false,'']]);
   assert.deepEqual(suggestQualityChecks(repo,['README.md']),[]);
 });
 
@@ -195,7 +210,7 @@ test('setup offers the running-app check only where the repository has a user in
     assert.deepEqual(kinds(file),['app evidence'],file);
   // Generated documentation and plain code show users nothing.
   assert.deepEqual(kinds('docs/index.html','packages/a/docs/index.html','coverage/index.html','test/fixtures/index.html','site/about.html','src/server.ts'),[]);
-  assert.deepEqual(kinds('go.mod','web/index.html'),['lint','coverage','app evidence']);
+  assert.deepEqual(kinds('go.mod','web/index.html'),['lint','coverage','property tests','app evidence']);
   const [offer]=suggestQualityChecks(repo,['src/App.tsx']);
   assert.equal(offer!.installed,false);
   assert.match(offer!.install!,/top-level appEvidence/);
