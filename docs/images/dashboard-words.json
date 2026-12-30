@@ -245,5 +245,28 @@
   "By role",
   "By project",
   "By model"
+ ],
+ "dashboard-knowledge": [
+  "Projects",
+  "Compare commits",
+  "Knowledge",
+  "Structure",
+  "Decisions",
+  "Assurance",
+  "Impact",
+  "Health",
+  "Fit",
+  "Full screen"
+ ],
+ "dashboard-knowledge-phone": [
+  "Projects",
+  "Knowledge",
+  "Structure",
+  "Decisions",
+  "Assurance",
+  "Impact",
+  "Health",
+  "Fit",
+  "Compare"
  ]
 }

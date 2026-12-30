@@ -91,7 +91,7 @@ function spendOf(rows:Record<string,unknown>[]){
 
 /** The rules, checks and deliveries of the second project, under names of its own. */
 const ratesWords:[RegExp,string][]=[[/LEDGER/g,'RATES'],[/ledger/g,'rates'],[/BILLING/g,'FEED'],[/billing/g,'feed'],[/AUTH/g,'ACCESS'],[/\bauth\b/g,'access'],[/invoices\.ts/g,'reader.ts'],[/#1(\d\d)\b/g,'#2$1'],
-  [/Never overwrite a posted entry\. Corrections are new reversal entries\./g,'Never overwrite a published rate. Corrections are new entries.'],[/Tax is computed once, when the invoice is issued\./g,'A feed is read once for each day.'],
+  [/Never overwrite a posted entry/g,'Never overwrite a published rate'],[/Corrections are new reversal entries/g,'Corrections are new entries'],[/Tax is computed once, when the invoice is issued/g,'A feed is read once for each day'],
   [/customer-data endpoint checks the caller owns the account/g,'endpoint checks that the caller may read the rates'],[/Partial refunds for annual plans/g,'Rates for a past date'],[/Invoice PDF endpoint/g,'Rates as CSV endpoint'],
   [/Manual rates adjustments/g,'Manual rate corrections'],[/Store customer VAT number/g,'Store the source of each rate'],[/reversal entries for chargebacks/g,'corrections by the source'],[/webhook/g,'feed'],[/Refunds add a reversal entry/g,'Corrections add an entry']];
 const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesView(rulesFacts(now,id,added('LEDGER-001 LatestEntryWins','proofs/Rates.lean · LatestEntryWins · test/rates/conformance.test.ts','BILLING-001 random files','test/reader.property.test.js')))))) as ReturnType<typeof rulesView>;

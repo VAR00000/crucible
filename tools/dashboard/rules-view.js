@@ -1,5 +1,6 @@
 // The project's Invariants section (#989): Invariants, Compare, Health, Deliveries and Changes. Read-only: invariants change through the superagent.
 // The view model comes from /api/project (src/dashboard/dashboard-rules.ts); this file only lays it out.
+import {checkLabel} from './kinds.js';
 import {clock,duration} from './view.js';
 
 export const RULE_TABS = [['rules','Invariants'],['matrix','Compare'],['health','Health'],['deliveries','Deliveries'],['changes','Changes']];
@@ -210,6 +211,33 @@ function bars(h,label,points,max,valueOf,labelOf) {
     h('div',{class:'rules-bar-labels','aria-hidden':'true'},points.map(point=>h('span',null,labelOf(point)))));
 }
 
+/** What a property test has shown, in words. It was never broken only when no run failed at all. */
+function propertyResult({tried,last},days) {
+  if(!tried.times)return last?'has not run in the last '+days+' days.':'no run recorded yet.';
+  const times = count => count===1?'once':count+' times';
+  return 'ran '+times(tried.times)+(!tried.failed&&!tried.unsteady?', never broken.'
+    :(tried.failed?', failed '+times(tried.failed)+'. The last run '+last+'.':'.')
+      +(tried.unsteady?' It failed '+times(tried.unsteady)+' and then passed on the same code.':''));
+}
+
+/** This many property tests that were never broken are named; one that failed or did not run is always named. */
+const HELD_TESTS = 4;
+function propertyCard(h,tests,days) {
+  const quiet = ({tried}) => tried.times>0&&!tried.failed&&!tried.unsteady;
+  const rank = check => quiet(check)?3:check.last==='failed'?0:check.tried.times?1:2;
+  const sorted = tests.toSorted((a,b)=>rank(a)-rank(b)), held = sorted.filter(quiet);
+  const rest = held.length>HELD_TESTS+1?held.slice(HELD_TESTS):[], shown = sorted.filter(check=>!rest.includes(check));
+  return h('section',{class:'rules-trend','aria-label':'Property tests'},h('h5',null,'Property tests'),
+    h('p',{class:'muted'},'These try many random inputs to find one that breaks an invariant.'+(tests.length?' In the last '+days+' days:':'')),
+    tests.length?h('ul',{class:'rules-tried'},shown.map(check=>h('li',{'data-last':check.last},
+      check.proves?[h('strong',null,check.proves),' “'+check.invariant+'”']:h('strong',null,check.name),
+      // Two tests of one invariant need their own names; one test alone does not.
+      check.proves&&tests.filter(other=>other.proves===check.proves).length>1?h('span',{class:'muted'},' ('+check.name+')'):null,
+      ': ',h('span',{class:'rules-tried-result'},propertyResult(check,days)))),
+      rest.length?h('li',{class:'muted'},rest.length+' more ran and were never broken.'):null)
+      :h('p',null,'This project has none yet. Ask your superagent: “Back this invariant with a property test.”'));
+}
+
 function healthTab(h,view,select) {
   const {health} = view;
   const pick = id => () => select({rules:'rules',rule:id,delivery:''});
@@ -220,7 +248,6 @@ function healthTab(h,view,select) {
   const ruleList = (title,text,items,note) => h('section',{class:'rules-card','aria-label':title},h('h4',null,title),h('p',{class:'muted'},text),
     items.length?h('ul',{class:'rules-picks'},items.map(item=>h('li',null,h('button',{type:'button','data-desk-focus':'pick:'+title+'/'+item.id,onclick:pick(item.id)},h('code',null,item.name),h('span',{class:'muted'},note(item)))))):h('p',{class:'muted'},'None.'));
   const coverage = health.coverage, mutation = health.mutation;
-  const properties = health.checks.filter(check=>check.kind==='property test'), total = key => properties.reduce((sum,check)=>sum+check[key],0);
   const coverageCheck = health.checks.find(check=>check.kind==='coverage'), mutationCheck = health.checks.find(check=>check.kind==='mutation');
   return [
     h('p',{class:'muted'},'Last '+view.windowDays+' days · '+plural(health.deliveries,'delivery','deliveries')+'. Counted from the Verifier and check results Crucible keeps for every delivery.'),
@@ -243,8 +270,8 @@ function healthTab(h,view,select) {
         h('thead',null,h('tr',null,h('th',{scope:'col'},'Check and tool'),h('th',{scope:'col'},'When'),h('th',{scope:'col',class:'rules-count'},'Runs'),
           h('th',{scope:'col',class:'rules-count'},'Failed → sent back'),h('th',{scope:'col',class:'rules-count'},'Flaky'),h('th',{scope:'col',class:'rules-count'},'Typical time'))),
         h('tbody',null,health.checks.map(check=>h('tr',null,
-          h('th',{scope:'row'},h('span',null,check.name+' ',h('span',{class:'muted'},check.kind)),toolLine(h,check),
-            check.proves?h('span',{class:'rules-proves'},'Linked to '+check.proves):null),
+          h('th',{scope:'row'},h('span',null,check.name),
+            h('span',{class:'rules-kinds'},checkLabel(check.kind),check.proves?h('span',{class:'rules-proves'},'Linked to '+check.proves):null),toolLine(h,check)),
           h('td',null,RUNS[runGroup(check)]),
           h('td',{class:'rules-count'},String(check.runs)),
           h('td',{class:'rules-count'},sized(h('span',{class:'rules-fail-bar'}),'width',(check.failures/maxFailures*40)+'px'),h('span',{'data-sent':check.failures?'true':undefined},String(check.failures))),
@@ -258,9 +285,7 @@ function healthTab(h,view,select) {
           mutation.length?bars(h,'Surviving mutants per day, from the first run in these 30 days',mutation,Math.max(1,...mutation.map(point=>point.survivors)),point=>point.survivors,point=>day(point.day))
             :h('p',{class:'muted'},mutationCheck?'No mutation run recorded in this window.':'mutation: not configured'),
           h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')),
-        h('section',{class:'rules-trend','aria-label':'Property tests'},h('h5',null,'Property tests: invariants tried on random inputs'),
-          properties.length?h('p',null,plural(properties.length,'property test')+' · '+plural(total('runs'),'run')+' · sent work back '+plural(total('failures'),'time')):h('p',{class:'muted'},'property tests: not configured'),
-          h('p',{class:'muted'},properties.length?'Each one has its own row above, linked to the invariant that its name starts with.':'For an invariant with many possible inputs, ask for a property test. The ticket adds it as a check of its own.')))),
+        propertyCard(h,health.checks.filter(check=>check.kind==='property test'),view.windowDays))),
     h('section',{class:'rules-card','aria-label':'Each invariant'},h('h4',null,'Each invariant: how often it applied, and how often it sent work back'),
       health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button','data-desk-focus':'bar:'+bar.id,onclick:pick(bar.id),
         title:bar.name+': applied '+bar.applied+', sent back '+bar.sentBack},
@@ -307,7 +332,7 @@ function deliveriesTab(h,view,state,select) {
         const next = runGroup(check);
         const head = next!==group ? h('li',{class:'rules-tier'},RUNS[next]+' ('+next+')') : null;
         group = next;
-        return [head,h('li',{'data-result':check.result},h('span',null,check.name+' ',h('span',{class:'muted'},check.kind)),toolLine(h,check),
+        return [head,h('li',{'data-result':check.result},h('span',null,check.name+' ',checkLabel(check.kind)),toolLine(h,check),
           h('span',null,RESULTS[check.result]+(check.round?' (round '+check.round+')':'')+(check.runMs!==undefined?' · '+duration(check.runMs):'')))];
       })):null);
   }))];

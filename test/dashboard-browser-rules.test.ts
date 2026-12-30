@@ -192,6 +192,39 @@ const manyRules=()=>{
     Array.from({length:30},(_,number)=>`check: test/${area}.test.ts "promise ${number+1}"`)]))});
 };
 
+test('a property test and a Lean proof stand out among the checks, and the box says in words what each property test showed (#1173)',async t=>{
+  if(skip())return t.skip(skip() as string);
+  const facts=rulesFacts(now,project),property=(name:string)=>({name,kind:'property test' as const,tier:'fast' as const,tool:'node --test properties/a.js'});
+  facts.checks=[...facts.checks.map(check=>check.name==='LEDGER-001 append test'?{...check,kind:'property test' as const}:check),
+    property('LEDGER-001 random order'),property('random totals'),{name:'LEDGER-002 Author',kind:'Lean proof',tier:'fast',tool:'proofs/Ledger.lean'}];
+  const view=rulesView(facts),stat=(name:string)=>view.health.checks.find(check=>check.name===name)!;
+  assert.deepEqual([stat('LEDGER-001 append test').last,stat('LEDGER-001 random order').last],['passed',undefined]);
+  // Seven more that held: the box names the ones that need a look and only counts most of these.
+  for(let number=1;number<=7;number++)view.health.checks.push({...stat('random totals'),name:'held '+number,tried:{times:number,failed:0,unsteady:0},last:'passed'});
+  view.health.checks.push({...stat('random totals'),name:'broken now',tried:{times:3,failed:2,unsteady:0},last:'failed'},{...stat('random totals'),name:'long ago',last:'passed'});
+  for(const [width,height,mobile] of [[1440,1000,false],[844,390,true],[390,844,true]] as const){
+    const page=await open('phone-run',{width,height,mobile,path:'/project?project='+project,snapshot:withRules(view)});
+    try{
+      const rules=section(page);
+      await rules.getByRole('tab',{name:'Health'}).click();
+      const row=(name:string)=>rules.getByRole('table',{name:'This project’s checks'}).getByRole('row',{name:new RegExp('^'+name)}).locator('.rules-kind');
+      assert.equal(await row('LEDGER-001 append test').innerText(),'Property test');
+      assert.equal(await row('LEDGER-002 Author').innerText(),'Lean proof');
+      const colours=await Promise.all(['lint','LEDGER-001 append test','LEDGER-002 Author','coverage','mutation','GitHub Actions'].map(name=>row(name).evaluate(label=>getComputedStyle(label).color)));
+      assert.equal(new Set(colours).size,6,'Each kind has its own colour');
+      assert.equal(await row('LEDGER-001 append test').locator('svg').count(),1);
+      assert.deepEqual(await rules.getByRole('region',{name:'Property tests'}).getByRole('listitem').allInnerTexts(),[
+        'broken now: ran 3 times, failed 2 times. The last run failed.',
+        'LEDGER-001 “Never overwrite a posted entry” (LEDGER-001 append test): ran 9 times, failed once. The last run passed.',
+        'LEDGER-001 “Never overwrite a posted entry” (LEDGER-001 random order): no run recorded yet.',
+        'random totals: no run recorded yet.','long ago: has not run in the last 30 days.',
+        'held 1: ran once, never broken.','held 2: ran 2 times, never broken.','held 3: ran 3 times, never broken.','held 4: ran 4 times, never broken.',
+        '3 more ran and were never broken.']);
+      assert.equal(await overflow(page),0);
+    }finally{await page.close();}
+  }
+});
+
 test('the list shows invariants by area with who guards each and its result, and opens one in full (#1326)',async t=>{
   if(skip())return t.skip(skip() as string);
   const errors:string[]=[];

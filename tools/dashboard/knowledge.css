@@ -33,23 +33,22 @@
 #map.empty{position:static;padding:2em;border:0;background:none;font-size:1em}
 #map>svg{position:absolute;inset:0;pointer-events:none}
 #map button{position:absolute;transform:translate(-50%,-50%);padding:0;background:none;border:none;width:46px;height:46px;min-height:0;font-weight:var(--label);color:var(--text);line-height:17px}
-#map .area{color:var(--sub);font-size:16px;font-weight:var(--label);width:auto;height:auto;max-width:calc(var(--room)/var(--heading,1));white-space:nowrap;text-align:left;line-height:22px;transform:scale(var(--heading,1));transform-origin:0 50%}
+#map .area{color:var(--sub);font-size:16px;font-weight:var(--label);width:auto;height:auto;--size:min(var(--heading,1),var(--most,9));max-width:calc(var(--room)/var(--size));white-space:nowrap;text-align:left;line-height:22px;transform:scale(var(--size));transform-origin:0 50%}
 #map strong.area{position:absolute;overflow:hidden;text-overflow:ellipsis}
 .knowledge i{display:block;width:22px;height:22px}
 .knowledge i svg{display:block;width:100%;height:100%}
 #map b{display:grid;place-items:center;width:44px;height:44px;margin:auto;border-radius:50%;border:1px solid var(--node);background:#171922;transform:scale(var(--ring,1));box-shadow:0 0 0 4px color-mix(in srgb,var(--node) 13%,transparent),0 0 22px color-mix(in srgb,var(--node) 17%,transparent)}
 #map i{width:27px;height:27px}
-#map button[aria-pressed=true] b{--node:var(--warm);background:#372921}
-#map button[aria-pressed=true] b{box-shadow:0 0 0 4px #edb68c30,0 0 34px 6px #edb68c38}
-@media(hover:hover){#map button:hover b{--node:var(--warm);background:#372921}#map button:hover i:not(.proof){color:var(--warm)!important}}
-#map button[aria-pressed=true] i:not(.proof){color:var(--warm)!important}
-#map button:not(.area) span{display:block;position:absolute;top:calc(50% + 9px + 22px*var(--ring,1));left:50%;width:max-content;max-width:max(var(--piece) + 6px,min(var(--name) + 8px,(var(--room) - 8px)/var(--grow,1)));transform:translateX(-50%) scale(var(--grow,1));transform-origin:50% 0;text-align:center;background:#17181e;border-radius:5px;padding:0 3px}
+/* The selected item keeps the colour of its kind. White belongs to no kind, so a white ring marks it. */
+#map button[aria-pressed=true] b{opacity:1;box-shadow:0 0 0 3px #17181e,0 0 0 6px #fff,0 0 34px 8px #ffffff30}
+@media(hover:hover){#map button:hover b{background:#262934;border-color:#fff}}
+#map button:not(.area) span{--size:min(var(--grow,1),var(--most,2));display:block;position:absolute;top:calc(50% + 9px + 22px*var(--ring,1));left:50%;width:max-content;max-width:max(var(--piece) + 6px,min(var(--name) + 8px,(var(--room) - 8px)/var(--size)));transform:translateX(-50%) scale(var(--size));transform-origin:50% 0;text-align:center;background:#17181e;border-radius:5px;padding:0 3px}
 #map em{font-style:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 #map .area em{display:block;text-overflow:ellipsis}
 #map small{display:block;color:var(--sub);font-size:11px;font-weight:400;line-height:15px;white-space:nowrap;margin:0 -30px}
 #map .old b{opacity:.6}
 #map .old span{color:#a3a5ae}
-#map .area[aria-pressed=true],#map button[aria-pressed=true] span{color:var(--warm)}
+#map .area[aria-pressed=true],#map button[aria-pressed=true] span{color:#fff}
 #map b.passed:after{content:'';position:absolute;right:1px;top:2px;width:8px;height:8px;border-radius:50%;background:#8ccf7e;border:1px solid #14151a;box-shadow:0 0 8px #8ccf7e}
 /* From afar every circle keeps its mark and its name. What a line says waits until it can be read. */
 #map.distant small{display:none}

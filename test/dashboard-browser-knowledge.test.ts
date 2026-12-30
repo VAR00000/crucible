@@ -102,6 +102,13 @@ test('knowledge graph links a decision to an invariant, exposes every lens and s
   await page.locator('aside').waitFor();
   await page.locator('aside').getByText('Delayed capture',{exact:true}).click();
   assert.match(await page.locator('aside').innerText(),/Decision/);
+  // The selected item keeps the colour of its kind and gets a white ring, a colour that no kind has.
+  const chosen=page.locator('#map button[aria-pressed=true]:not(.area)');
+  assert.equal(await chosen.getAttribute('aria-label'),'Delayed capture');
+  assert.deepEqual(await chosen.evaluate(el=>{
+    const ring=getComputedStyle(el.querySelector('b')!);
+    return [ring.borderTopColor,getComputedStyle(el.querySelector('i')!).color,ring.boxShadow.includes('rgb(255, 255, 255) 0px 0px 0px 6px')];
+  }),['rgb(185, 166, 225)','rgb(185, 166, 225)',true]);
   await proof.click();
   assert.match(await page.locator('aside').innerText(),/^Close\s+Lean proof\s+PAY-003 RefundBound/);
   for(const name of ['Decisions','Assurance','Impact','Health','Structure'])
@@ -440,6 +447,9 @@ test('files show in a box of their own on request, and a Lean check never stands
   // A long name without spaces breaks between its words only.
   assert.equal(await page.locator('#map button[data-id="proof:PAY-003 RefundBound"] em').innerHTML(),'Refund<wbr>Bound');
   assert.match(await page.locator('#map button[data-id="check:PAY-003 Random refunds"]').innerText(),/Random refunds\s+Property test/);
+  const marks=await page.locator('#map button[data-id^="check:"]').evaluateAll(all=>all.map(item=>[(item as HTMLElement).dataset.id,(item as HTMLElement).style.getPropertyValue('--node'),item.querySelector('b path')?.getAttribute('d')]));
+  const random=marks.find(([id])=>id==='check:PAY-003 Random refunds')!,others=marks.filter(item=>item!==random);
+  assert.ok(others.length&&others.every(item=>item[1]!==random[1]&&item[2]!==random[2]),'A property test has its own mark: '+JSON.stringify(marks));
   for(const name of Object.keys(before))assert.equal(after[name],before[name]);
   assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Hide files');
   await page.getByRole('button',{name:'Hide files'}).click();

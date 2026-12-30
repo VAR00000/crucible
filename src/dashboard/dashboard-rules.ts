@@ -90,6 +90,12 @@ export interface RuleDelivery {
 }
 export interface RuleChange {at:string;rule:string;what:string;why:string;commit?:string;ticket?:string}
 export interface CheckStat {name:string;kind:CheckKind;tier:'fast'|'full';tool:string;script?:string;proves?:string;
+  /** The title of the invariant it is linked to. */
+  invariant?:string;
+  /** Its newest recorded result, also from before the window or on work still open. */
+  last?:'passed'|'failed';
+  /** Each time it ran in the window, a repeat on the same code included: how often it ended as failed, and how often a failure did not repeat. */
+  tried:{times:number;failed:number;unsteady:number};
   runs:number;failures:number;flaky:number;typicalMs?:number}
 export interface RulesView {
   project:string;asOf:string;windowDays:number;
@@ -331,11 +337,20 @@ export function rulesView(facts:RulesFacts):RulesView{
     const runs=tickets.flatMap(({outcome})=>runsOf(outcome).filter(({run,step})=>run.name===check.name&&
       (run.result==='passed'||run.result==='failed')&&inWindow(step.end??step.at??outcome.deliveredAt??outcome.since))
       .map(item=>({...item,flaky:outcome.checkTime?.flaky.includes(check.name)===true})));
+    // The repeats of one step on the same code are one try, which the last of them decides.
+    const tries=tickets.flatMap(({outcome})=>(outcome.pipeline??[]).flatMap(step=>[...new Set(step.checkRuns?.map(run=>run.phase))].flatMap(phase=>{
+      const results=(step.checkRuns??[]).filter(run=>run.name===check.name&&run.phase===phase&&run.repeat!=='on the old version'&&(run.result==='passed'||run.result==='failed')).map(run=>run.result as 'passed'|'failed');
+      const at=step.end??step.at??outcome.deliveredAt??outcome.since,result=results.at(-1);
+      return result?[{at,time:Date.parse(at??'')||0,result,failed:results.includes('failed')}]:[];
+    })));
+    const last=tries.reduce<(typeof tries)[number]|undefined>((newest,item)=>newest&&newest.time>item.time?newest:item,undefined);
+    const recentTries=tries.filter(({at})=>inWindow(at));
     const ci=check.kind==='hosted CI'?recent.filter(({outcome})=>checkResult(outcome,check).result!=='not run'):[];
     const proves=facts.rules.find(rule=>checkProves(check.name,rule));
     const times=runs.flatMap(({run})=>run.runMs!==undefined?[run.runMs]:[]);
     const typicalMs=median(times);
-    return {name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,undefined),...(proves?{proves:ruleDisplayName(proves)}:{}),
+    return {name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,undefined),...(proves?{proves:ruleDisplayName(proves),invariant:byRule.get(proves.index)!.title}:{}),...(last?{last:last.result}:{}),
+      tried:{times:recentTries.length,failed:recentTries.filter(({result})=>result==='failed').length,unsteady:recentTries.filter(({result,failed})=>failed&&result==='passed').length},
       runs:check.kind==='hosted CI'?ci.length:runs.length,
       failures:check.kind==='hosted CI'?ci.filter(({outcome})=>checkResult(outcome,check).result==='failed').length:runs.filter(({run,flaky})=>run.result==='failed'&&!flaky).length,
       flaky:recent.filter(({outcome})=>outcome.checkTime?.flaky.includes(check.name)).length,
