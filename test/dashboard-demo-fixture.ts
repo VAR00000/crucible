@@ -6,8 +6,9 @@ import type {SuperagentAction,SuperagentRegistration} from '../src/superagent/su
 import {superagentPermissions} from '../src/superagent/superagent-queue.ts';
 import {superagentReach} from '../src/superagent/superagent-reach.ts';
 import {fixtureStates} from './dashboard-fixtures.ts';
-import {rulesView} from '../src/dashboard/dashboard-rules.ts';
-import {rules,rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
+import {rulesView,type RulesFacts} from '../src/dashboard/dashboard-rules.ts';
+import {rules,rulesFacts} from './dashboard-rules-fixture.ts';
+import type {Graph} from '../src/checks/knowledge.ts';
 import {usageAmounts,type Team} from './usage-fixture.ts';
 
 const spent={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],
@@ -93,15 +94,67 @@ const ratesWords:[RegExp,string][]=[[/LEDGER/g,'RATES'],[/ledger/g,'rates'],[/BI
   [/Never overwrite a posted entry\. Corrections are new reversal entries\./g,'Never overwrite a published rate. Corrections are new entries.'],[/Tax is computed once, when the invoice is issued\./g,'A feed is read once for each day.'],
   [/customer-data endpoint checks the caller owns the account/g,'endpoint checks that the caller may read the rates'],[/Partial refunds for annual plans/g,'Rates for a past date'],[/Invoice PDF endpoint/g,'Rates as CSV endpoint'],
   [/Manual rates adjustments/g,'Manual rate corrections'],[/Store customer VAT number/g,'Store the source of each rate'],[/reversal entries for chargebacks/g,'corrections by the source'],[/webhook/g,'feed'],[/Refunds add a reversal entry/g,'Corrections add an entry']];
-const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesFixture(now,id)))) as ReturnType<typeof rulesFixture>;
+const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesView(rulesFacts(now,id,added('LEDGER-001 LatestEntryWins','proofs/Rates.lean · LatestEntryWins · test/rates/conformance.test.ts','BILLING-001 random files','test/reader.property.test.js')))))) as ReturnType<typeof rulesView>;
 
+/** A Lean proof and a property test, each a check of its own that is named after its invariant. */
+const added=(proof:string,lean:string,property:string,file:string):RulesFacts['checks']=>[
+  {name:proof,kind:'Lean proof',tier:'fast',tool:lean},{name:property,kind:'property test',tier:'fast',tool:'node --test '+file}];
 /** The first project's rules, with the one that #41 and #43 were sent back for. */
 const expenseRules=(now:number,id:string)=>expenseWords.reduce((view,[from,to])=>JSON.parse(JSON.stringify(view).replaceAll(from,to)),
-  rulesView({...rulesFacts(now,id),checkLines:{'ARCHITECTURE.md':['check: test/corrections.test.js "a late correction"']},
+  rulesView({...rulesFacts(now,id,added('LEDGER-001 ReversalBalance','proofs/Ledger.lean · ReversalBalance · test/ledger/conformance.test.ts','Invariant 1 random amounts','test/amounts.property.test.js')),checkLines:{'ARCHITECTURE.md':['check: test/corrections.test.js "a late correction"']},
     rules:[...rules,{index:3,rule:'**Availability controls every decision.** A correction counts only from the time it was observed. check: test/corrections.test.js "a late correction"'}]}));
 const expenseWords=[['Modules talk through their index file','Amounts are integer cents'],['No deep imports across modules.','They are rounded once, when they are printed.'],
   ['Every customer-data endpoint checks the caller owns the account','Every report checks that its reader may open the file'],['A session lasts at most 12 hours','A shared report closes after 12 hours'],
   ['when the invoice is issued','when the expense is entered'],['Partial refunds for annual plans','Refunds in the report'],['Invoice PDF endpoint','Report as PDF'],['Store customer VAT number','Store the VAT number of a shop'],['Back off webhook retries','Read a file again when it is locked']] as const;
+
+/** What each project's documents say, around the rules that its page shows. */
+function demoKnowledge(id:string,{areas}:ReturnType<typeof rulesView>):Graph&{target:string;evidence:Record<string,{name:string;result:'passed'|'failed';on:string}[]>}{
+  const rates=id==='rates-service',nodes:Graph['nodes']=[],edges:Graph['edges']=[],evidence:Record<string,{name:string;result:'passed'|'failed';on:string}[]>={};
+  const add=(id:string,type:Graph['nodes'][number]['type'],name:string,owner:string,path:string,text:string)=>{
+    nodes.push({id,type,name,owner,path,text});
+    if(owner)edges.push({from:owner,to:id,kind:type==='Area'?'contains':'owns'});
+  };
+  const link=(from:string,kind:string,to:string)=>edges.push({from,to,kind});
+  add('project','Project',id,'','README.md',rates?'Exchange rates for the reports.':'Monthly reports from a file of receipts.');
+  for(const {file,name,rules} of areas){
+    const key=/^docs\/invariants\/(.+)\.md$/.exec(file)?.[1],owner=key?'area:'+key:'project';
+    if(owner!=='project')add(owner,'Area',rates?key![0]!.toUpperCase()+key!.slice(1):name,'project',file,'');
+    for(const rule of rules){
+      add(rule.name,'Invariant',rule.name,owner,file,rule.text);
+      if(rule.scope)nodes.at(-1)!.scope=rule.scope;
+      for(const {name:check,kind,lastRun} of rule.bindings){
+        const key='check:'+check;
+        if(!nodes.some(node=>node.id===key)){
+          add(key,'Check',check,'project','crucible.json','');
+          if(kind==='property test')nodes.at(-1)!.property=true;
+        }
+        link(key,'tests',rule.name);
+        if(lastRun)(evidence[rule.name]??=[]).push({name:check,result:lastRun.result,on:lastRun.on});
+      }
+    }
+  }
+  const [first,second,third]=(rates?['area:rates','area:feed','area:access']:['area:ledger','area:billing','area:auth']).map(area=>nodes.find(node=>node.id===area)),rule=(area?:string)=>nodes.find(node=>node.type==='Invariant'&&node.owner===area)!.id;
+  const words=rates?['Rate store','Feed reader','Rates endpoint','Append corrected rates','Overwrite corrected rates','Ask for a past date','Correction']:
+    ['Entry book','Receipt reader','Shared report','Correct by reversal','Edit entries in place','Print the monthly report','Reversal'];
+  add('component:store','Component',words[0]!,first!.id,'ARCHITECTURE.md','Keeps every entry and how it came about.');
+  add('component:reader','Component',words[1]!,second!.id,'ARCHITECTURE.md','Reads one file at a time and names the line of a mistake.');
+  add('component:share','Component',words[2]!,third!.id,'ARCHITECTURE.md','Answers only a reader who may see the data.');
+  add('ADR-0002','Decision',words[3]!,first!.id,'docs/adr/0002-corrections.md','A correction is a new entry, so that a report of last month can be printed again.');
+  add('ADR-0001','Decision',words[4]!,first!.id,'docs/adr/0001-edit.md','A correction changed the entry itself.');
+  nodes.at(-1)!.historical=true;
+  add('journey:report','Journey',words[5]!,third!.id,'docs/journeys.md','The owner asks for one period and gets one page.');
+  add('term:correction','Term',words[6]!,'project','GLOSSARY.md','A new entry that takes back an earlier one.');
+  link('ADR-0002','supersedes','ADR-0001');link('ADR-0002','motivates',rule(first!.id));link('ADR-0002','shapes','component:store');
+  link(rule(first!.id),'constrains','component:store');link(rule(second!.id),'constrains','component:reader');link(rule(third!.id),'constrains','component:share');
+  link('component:reader','depends-on','component:store');link('component:share','depends-on','component:store');link('journey:report','exercises','component:share');
+  // A Lean check names its rule, and the file it proves is the proof beside it.
+  const proven=rule(first!.id)+(rates?' LatestEntryWins':' ReversalBalance');
+  add('proof:'+proven,'Proof',proven,'project',rates?'proofs/Rates.lean':'proofs/Ledger.lean',rates?'A correction adds an entry, and the earlier ones stay as they were.':'An entry and its reversal add up to zero, whatever was posted in between.');
+  link('proof:'+proven,'formalizes',rule(first!.id));
+  const findings=nodes.filter(node=>node.type==='Invariant'&&!edges.some(edge=>edge.to===node.id&&edge.kind==='tests'))
+    .map(node=>({id:node.id,level:'warn' as const,message:'No check linked.'}));
+  return {commit:(rates?'7c41e9b':'3fa90d2').padEnd(40,'0'),target:'main',nodes,edges,findings,evidence};
+}
 
 /** Which request each of the superagent's events and decisions is about, by the id of the event or the row. */
 const about:Record<string,{goal:string;outcome?:string}>={p5d1:{goal:'q1'},k3f9:{goal:'m1',outcome:'budgets'},h7c2:{goal:'usage-94'},1:{goal:'usage-94'},2:{goal:'b1'},3:{goal:'m1',outcome:'budgets'}};
@@ -114,6 +167,10 @@ export function demoState(now:number){
   const named=words.reduce((text,[from,to])=>text.replaceAll(from,to),JSON.stringify(
     withSuperagents({...busy,state:'~/crucible',running:[...graph.running,...busy.running],needsYou:[...graph.needsYou,...busy.needsYou]},now)));
   const view=JSON.parse(named) as DashboardView,{events,log}=view.superagent!,goals=[...view.running,...view.needsYou,...view.drafts,...view.history];
+  // This ticket added a property test: it passes on the change and fails on the version before it.
+  const median=goals.flatMap(goal=>goal.outcomes).find(outcome=>outcome.ticket?.label==='#15')!.pipeline.find(step=>step.checkRuns)!.checkRuns!;
+  median.push({name:'Invariant 1 random amounts',property:true,phase:'candidate',result:'passed',runMs:9_000},
+    {name:'Invariant 1 random amounts',property:true,repeat:'on the old version',phase:'candidate',result:'failed',runMs:4_000});
   // Hand-made tickets started with their first step, and were filed before it.
   for(const {outcomes} of goals)for(const outcome of outcomes)outcome.dispatchedAt??=outcome.pipeline.find(step=>step.at)?.at;
   for(const {event} of events)event.goal=about[event.id]!.goal;
@@ -134,5 +191,6 @@ export function demoState(now:number){
     roles:Object.entries(teams[id]!).filter(([role])=>role!=='triage').map(([role,[backend,model]])=>({role,backend,model,effort:'medium'})),
     checks:[{name:'lint',stage:'fast',executable:'npm'},{name:'test',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,triage:{narrowingRounds:2},
     budgets:{},caseListRequired:false},readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:id==='rates-service'?ratesRules(now,id):expenseRules(now,id)}]));
-  return {view,projectDetails,rows,teams};
+  const knowledge=Object.fromEntries(view.projects.map(({id})=>[id,demoKnowledge(id,projectDetails[id]!.rules)]));
+  return {view,projectDetails,knowledge,rows,teams};
 }

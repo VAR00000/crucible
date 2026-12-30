@@ -321,8 +321,8 @@ export function recordAttempt(run:TicketRun,outcome:InvocationOutcome,policy?:Po
     ['candidate',outcome.checks],['integration',outcome.integrationChecks],
   ] as const).flatMap(([stage,observations])=>{
     return (observations??[]).filter(check=>!check.reusedFrom&&!check.carriedFrom)
-      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,coverage,checkWorkspace,contentionSuggestion})=>
-        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(coverage?{coverage}:{}),...(verificationTiming?{verificationTiming}:{}),
+      .map(({invocation,candidate,base,state,exitCode,directory,failure,verificationTiming,tier,name,mutation,property,coverage,checkWorkspace,contentionSuggestion})=>
+        ({stage,invocation,candidate,base,state,exitCode,directory,tier,name,checkWorkspace,...(mutation?{mutation}:{}),...(property?{property}:{}),...(coverage?{coverage}:{}),...(verificationTiming?{verificationTiming}:{}),
           ...(verification?.reviewedDirectory&&directory===verification.directory&&failure?{failure}:{}),
           ...(contentionSuggestion?{contentionSuggestion}:{})}));
   }):[];

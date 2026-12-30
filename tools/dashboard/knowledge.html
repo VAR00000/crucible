@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge · Crucible</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/desktop.css">
+<link rel="stylesheet" href="/knowledge.css">
+<script type="module" src="/knowledge.js"></script></head>
+<body class="knowledge"><main>
+<header><div><a id="back" href="/projects">Projects</a> / <strong id="project"></strong></div><div><span id="revision"></span><button id="commits" popovertarget="compare">Compare commits</button></div></header>
+<form id="compare" popover><strong>Compare commits</strong><label>Show commit <input name="revision" pattern="[A-Fa-f0-9]{7,64}" title="A Git commit ID" placeholder="Target branch"></label><label>Compared with <input name="base" pattern="[A-Fa-f0-9]{7,64}" title="A Git commit ID" placeholder="Nothing"></label><button type="submit">Compare</button></form>
+<header><h1>Knowledge</h1><input type="search" aria-label="Search knowledge" placeholder="Search knowledge"></header>
+<nav aria-label="Knowledge views"></nav>
+<section id="workspace">
+<div id="panel"><div id="actions"><button id="less" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="more" aria-label="Zoom in">+</button><button id="files">Show files</button><button id="reset" hidden>Reset layout</button><button id="full">Full screen</button><button id="phone-commits" popovertarget="compare">Compare</button></div>
+<div id="scroll"><div id="map" aria-label="Project knowledge">Reading the project…</div></div></div>
+<aside hidden></aside></section>
+</main></body></html>

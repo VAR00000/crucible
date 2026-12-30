@@ -281,6 +281,8 @@ function qualitySuggestionLines(suggestions:QualitySuggestion[]):string[]{
   return [
     ...(commands.length?['Optional lint and coverage checks: '+commands.join('; ')+
       '. Add them with crucible setup checks add lint and crucible setup coverage, or ask Crucible to install a missing tool.']:[]),
+    ...suggestions.filter(suggestion=>suggestion.kind==='property tests').map(suggestion=>'Optional property tests: they try a rule on hundreds of '+
+      'random inputs, and each one is a check with its own result. '+suggestion.install),
     ...(suggestions.some(suggestion=>suggestion.kind==='app evidence')?['Optional running-app check: for each ticket that changes what users see, '+
       'Crucible starts the app and saves screenshots for the Verifier. A pull request you ask for can show them too. Ask Crucible to set it up.']:[]),
   ];

@@ -31,6 +31,7 @@ export interface Invocation {
   waitForExclusiveCheck?: true;
   checkName?:string;
   mutation?: {maxSurvivors:number;files:string[]};
+  property?: true;
   coverage?: CoverageSpec&{files:string[]};
   checkTier?: CheckTier;
   checkAdmission?: {candidate:string;base:string;target?:GitProject};

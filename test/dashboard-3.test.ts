@@ -818,6 +818,7 @@ test('the setup ticket comes first and dashboard details retain missing mutation
   assert.ok(feature);
   assert.ok(checkResults(feature).lines.includes('Mutation tests: not set up for this project'));
   assert.ok(checkResults(feature).lines.includes('Coverage: not set up for this project'));
+  assert.ok(checkResults(feature).lines.includes('Property tests: not set up for this project'));
   assert.ok(ticketFindings(feature).lines.includes('Note: '+suggestion));
   const events=terminalEvents({gateFirst:true,directory:'developer',verification:{status:'rejected',directory:'check',gateRejected:true},
     checks:[{invocation:'check',directory:'check',state:'completed',name:'mutation',exitCode:1}]});

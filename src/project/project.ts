@@ -23,7 +23,7 @@ export type {CheckCommand,Project,StallSettings,ParallelismCaps,Parallelism,Inta
 import {stallDefaults} from '../contracts/project-types.ts';
 export {stallDefaults} from '../contracts/project-types.ts';
 
-type CheckDeclaration=LeanSpec|Omit<CheckCommand,'kind'> & {kind:'test'} |
+type CheckDeclaration=LeanSpec|Omit<CheckCommand,'kind'|'property'> & {kind:'test'} | Omit<CheckCommand,'kind'|'property'> & {kind:'property'} |
   Omit<CheckCommand,'kind'|'executable'|'args'> & {kind:'affected'};
 const checkCommandKeys=new Set<keyof CheckCommand>(['name','kind','executable','args','timeoutMs','runOnIntegration',
   'runOnContribution','crossBaseInputs','verificationClass','exclusive','tier','environment']);
@@ -57,7 +57,7 @@ export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directo
   return checks.map((check, index) => ({ id: `${author.id}-check-${index}`, directory: join(author.directory, `check-${index}`),
     cwd: author.cwd, executable: check.executable, args: check.args, timeoutMs: checkBudget(check, timeoutMs),
     checkName:check.name,checkTier:check.tier??'fast',
-    ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),
+    ...(check.mutation?{mutation:{...check.mutation,files:changedFiles}}:{}),...(check.property?{property:true as const}:{}),
     ...(check.coverage?{coverage:{...check.coverage,files:changedFiles}}:{}),
     ...(verificationSlot ? { verificationSlot, ...shortCheckAdmission(check) } : {}),...(checkAdmission?{checkAdmission}:{}),
     ...(check.exclusive&&repo?{exclusiveCheck:exclusiveCheckKey(repo,checkResource(check))}:{}),
@@ -147,7 +147,7 @@ function appEvidenceCheck(setting:AppEvidenceSetting,environments:()=>Environmen
 }
 
 /** The `kind` values a check declaration may use; a declaration without one is a command (`test`). */
-export const checkKinds=['test','affected','ci','lean'] as const;
+export const checkKinds=['test','property','affected','ci','lean'] as const;
 
 function invalidCheck(check:unknown,problem:string){
   const name=check&&typeof check==='object'&&typeof (check as {name?:unknown}).name==='string'?` ${JSON.stringify((check as {name:string}).name)}`:'';
@@ -161,7 +161,7 @@ function checkProblem(check:unknown):string{
   if(typeof declared.name!=='string')return 'a check needs a string "name"';
   if(!(checkKinds as readonly unknown[]).includes(declared.kind))
     return `kind ${JSON.stringify(declared.kind)} is not valid; use one of ${checkKinds.join(', ')} (or omit kind for a command)`;
-  if(declared.kind==='test'&&(typeof declared.executable!=='string'||!Array.isArray(declared.args)||declared.args.some(arg=>typeof arg!=='string')))
+  if((declared.kind==='test'||declared.kind==='property')&&(typeof declared.executable!=='string'||!Array.isArray(declared.args)||declared.args.some(arg=>typeof arg!=='string')))
     return 'a command check needs a string "executable" and "args" as an array of strings';
   return 'check the "tier", "exclusive", "runOnIntegration", "runOnContribution", "verificationClass" and "crossBaseInputs" values of this check';
 }
@@ -201,11 +201,13 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
   const environments=()=>parsedEnvironments??=value.environments===undefined?[]:parseEnvironments(value.environments);
   const checks:CheckCommand[]=declaredChecks.flatMap((declared:CheckDeclaration|CiCheck):CheckCommand[]=>{
     // An ordinary command is the default kind.
-    const check=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
-    if(check&&typeof check==='object'&&'environment' in check&&check.kind!=='test')
+    const given=declared&&typeof declared==='object'&&!('kind' in declared)?{...(declared as object),kind:'test'} as CheckDeclaration:declared;
+    if(given&&typeof given==='object'&&'environment' in given&&given.kind!=='test')
       throw new ConfigurationRuleError('Only a command check can name an environment');
-    if(check?.kind==='ci'){ciChecks.push(parseCiCheck(check));return [];}
-    if(check?.kind==='lean')return [leanCommand(check)];
+    if(given?.kind==='ci'){ciChecks.push(parseCiCheck(given));return [];}
+    if(given?.kind==='lean')return [leanCommand(given)];
+    // A property test runs as any command does; its kind only makes its result stand apart.
+    const property=given?.kind==='property',check=given?.kind==='property'?{...given,kind:'test' as const}:given;
     if (!check || typeof check.name !== 'string'
       || (check.runOnIntegration !== undefined && typeof check.runOnIntegration !== 'boolean')
       || (check.runOnContribution !== undefined && typeof check.runOnContribution !== 'boolean')
@@ -224,7 +226,8 @@ export function parseProjectChecks(value:{checks?:unknown;bootstrap?:unknown;mut
     if(check.kind!=='test'||typeof check.executable!=='string'||!Array.isArray(check.args)||
       check.args.some((arg:unknown)=>typeof arg!=='string'))throw new ConfigurationRuleError(invalidCheck(check,checkProblem(check)));
     if(check.environment!==undefined)return [environmentCheck(check,environments())];
-    return [Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))) as unknown as CheckCommand];
+    return [{...Object.fromEntries(Object.entries(check).filter(([key])=>checkCommandKeys.has(key as keyof CheckCommand))),
+      ...(property?{property:true}:{})} as unknown as CheckCommand];
   });
   if(ciChecks.length&&!checks.length)throw new ConfigurationRuleError('A CI check requires at least one local check');
   const bootstrap=value.bootstrap===true;

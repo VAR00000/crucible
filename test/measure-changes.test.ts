@@ -64,6 +64,25 @@ test('a build that hides a missed limit is listed for the Verifier, and new test
   assert.deepEqual(listed({'test/run.js':'import "./b.js";\nassert.equal(size(),100);\n'}),[]);
 });
 
+test('a saved failing input of a property test is not removed unnoticed',t=>{
+  const {repo,commit}=repository(t),rust='proptest-regressions/refund.txt',go='refund/testdata/rapid/TestRefund/a.fail';
+  const base=commit({[rust]:'cc 1a2b\n',[go]:'0x1\n'});
+  assert.deepEqual(measureChanges(repo,base,commit({[rust]:'cc 1a2b\ncc 3c4d\n','refund/testdata/rapid/TestRefund/b.fail':'0x2\n'})),[],'New ones are ordinary work');
+  assert.deepEqual(measureChanges(repo,base,commit({[rust]:'cc 3c4d\n',[go]:null})).map(item=>item.path),[rust,go]);
+});
+
+test('a property test that a check runs by folder, pattern or project is not weakened unnoticed',t=>{
+  for(const [args,file] of [[['vitest','run','properties'],'properties/refund.js'],[['--test','properties/*.js'],'properties/refund.js'],
+    [['test','Shop.PropertyTests'],'Shop.PropertyTests/Refund.cs'],[['--test','checks/refund-property*.js'],'checks/refund-property-a.js']] as const){
+    const {repo,commit}=repository(t),rule='check(rule, {runs: 500});\n';
+    const config=(kind:string)=>JSON.stringify({id:'shop',repo:'.',target:'main',checks:[{name:'REFUND-001',kind,executable:'node',args}]});
+    const base=commit({'crucible.json':config('property'),[file]:rule,'src/properties/house.js':'a\nb\n','listings/house.js':'a\nb\n'});
+    assert.deepEqual(measureChanges(repo,base,commit({[file]:rule+'check(more);\n','src/properties/house.js':'a\n','listings/house.js':'a\n'})),[],'Added tests and product code');
+    assert.deepEqual(measureChanges(repo,base,commit({[file]:rule.replace('500','5')})),[{path:file,what:'existing test or benchmark lost lines'}]);
+    assert.deepEqual(measureChanges(repo,base,commit({[file]:null})),[{path:file,what:'test or benchmark removed'}]);
+  }
+});
+
 test('many changed tests in one folder are listed as the folder',t=>{
   const {repo,commit}=repository(t),files=(text:string)=>Object.fromEntries(Array.from({length:40},(_,i)=>[`test/snapshots/${i}.snap`,text+i+'\n']));
   const base=commit(files('old')),candidate=commit({...files('new'),'rollup.config.mjs':'export default 1;\n'});

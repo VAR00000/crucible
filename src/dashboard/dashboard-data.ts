@@ -1523,6 +1523,14 @@ export class DashboardData {
         return {name:contributionName(directory)??basename(directory),...(activity?.now?{tail:{role:activity.role,text:activity.now,at:activity.at,...(activity.command?{command:activity.command}:{})}}:{})};
       }) : [];
       const delivered = manualLanding?.commit??events.findLast(event=>event.stage==='Delivered')?.candidate??binding?.settlement?.commit;
+      const paths=[...new Set([
+        ...(item&&'team' in item?item.team?.flatMap(slice=>slice.files)??[]:[]),
+        ...(item&&'documents' in item?item.documents?.map(doc=>doc.path)??[]:[]),
+      ])];
+      // A shared delivery or an already satisfied ticket has no attributable per-ticket diff.
+      const comparison=delivered&&delivered===deliveredCandidate&&recordedBase&&match==='exact'&&
+        (!member||member===delivered)&&!receipt?.satisfaction&&!settlement?.alreadySatisfied&&!receipt?.unchanged&&!settlement?.unchanged
+        ?{revision:delivered,base:recordedBase}:undefined;
       const stop = child?.stop;
       const judged = [...events].reverse().find(event=>['Verified','Rejected'].includes(event.stage));
       const said = judged && !live && contained(native,judged.directory,'stdout.log') ? roleLog(judged.directory)?.final : undefined;
@@ -1567,6 +1575,8 @@ export class DashboardData {
         ...(binding?.checkSuggestions?.length?{checkSuggestions:binding.checkSuggestions}:{}),
         ...(project&&!project.checks.some(check=>check.mutation)&&!events.some(event=>event.check?.mutation)
           ?{mutation:'not configured' as const}:{}),
+        ...(project&&!project.checks.some(check=>check.property)&&!events.some(event=>event.check?.property)
+          ?{property:'not configured' as const}:{}),
         ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
           ?{coverage:'not configured' as const}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,...(binding.settlement.nextTry?{nextTry:binding.settlement.nextTry}:{})}}:{}),
@@ -1588,6 +1598,7 @@ export class DashboardData {
         repairs,...(verdict?{verdict}:{}),...(live?.now?{tail:{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})},activity:this.remember(intake.id+'/'+key,{role:live.role,text:live.now,at:live.at,...(live.command?{command:live.command}:{})})}:{}),
         ...(asking?{approval:asking}:{}),...(prompt?{prompt}:{}),
         ...(delivered&&project?{commit:await this.commitLink(project.repo,delivered,ticket),landing:await this.landing(project.repo,delivered,project.target,match==='exact')}:{}),
+        ...(paths.length||comparison?{knowledge:{paths,...comparison}}:{}),
         mergedCommit:verifiedMerge,...(receipt?.unchanged||settlement?.unchanged?{unchanged:true as const}:{}),deliveryMatch:match,deliveredAt:observedMerge?.at??settlement?.at,retainedCi,earlierCi,deliveryCi,
         ...(delivered&&project?(timing=>timing?{checkTime:timing}:{})(deliveryCheckTime(native,events,project,delivered)):{}),
         ...(child?{temporal:temporal(child.workflowId,child.runId)}:{})};

@@ -39,7 +39,8 @@ What Crucible does, one line each. Each name links to more detail.
 
 ## Check before delivery
 
-- **[Your own checks](CHECKS.md):** the tests, lint, coverage and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
+- **[Your own checks](CHECKS.md):** the tests, lint, coverage, property tests and mutation testing you configure run on a clean checkout, and nothing that fails them is delivered.
+- **[Property tests](PROPERTY-TESTS.md):** for a rule about amounts, permissions, states or order, the agents write a test that tries hundreds of random inputs. It is a check of its own, with its result beside the rule.
 - **[Lean 4 proofs](LEAN.md):** prove your few critical rules in small models and compare your real code with them on every ticket. Off until you ask for it.
 - **[Hosted CI](HOSTED-CI.md):** delivery can also wait for your pipeline on GitHub Actions or Azure Pipelines to pass.
 - **[Real environments](ENVIRONMENTS.md):** run checks against a test or staging system and investigate problems there, within the access you set.

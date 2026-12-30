@@ -52,7 +52,7 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
     case 'setup checks add': {
       const name=args[0]!,[executable,...checkArgs]=checkCommand;
       if(!name.trim()||!executable?.trim())throw Error('Provide a check name and executable.');
-      const check={name,executable,args:checkArgs};
+      const check={name,...(options.has('property')?{kind:'property'}:{}),executable,args:checkArgs};
       const existing=config.checks.find((entry:{name:string})=>entry.name===name);
       if(existing&&!isDeepStrictEqual(existing,check))throw Error('A different check already uses that name.');
       if(!existing)config.checks.push(check);

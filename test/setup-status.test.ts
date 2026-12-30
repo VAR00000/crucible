@@ -639,10 +639,11 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   };
   const offered=status().checks.suggestions;
   assert.deepEqual(offered.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
-    [['lint','Biome',false],['coverage','c8',false]]);
+    [['lint','Biome',false],['coverage','c8',false],['property tests','fast-check',false]]);
   assert.match(offered[0].install,/@biomejs\/biome/);
   const text=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
   assert.match(text.stdout,/Suggested coverage · c8 · npx c8 --reporter=lcovonly npm test · report coverage\/lcov\.info · not installed: Add c8/);
+  assert.match(text.stdout,/Suggested property tests · fast-check · not set up: Ask for one in a request/);
   const run=cliDouble(root,{},undefined);
   const save=(...args:string[])=>{
     const result=run(['setup','coverage',...args.slice(0,args.indexOf('--')),'--project',repo,...args.slice(args.indexOf('--'))]);
@@ -655,7 +656,15 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   assert.notEqual(run(['setup','coverage','--report','../x.info','--project',repo,'--','node']).status,0);
   assert.notEqual(run(['setup','coverage','--report','x.info','--min-lines','150','--project',repo,'--','node']).status,0);
   const configured=status();
-  assert.deepEqual(configured.checks.suggestions.map((item:{kind:string})=>item.kind),['lint']);
+  assert.deepEqual(configured.checks.suggestions.map((item:{kind:string})=>item.kind),['lint','property tests']);
+  // A property test is saved as a check of its own kind, and then no longer suggested.
+  const beforeProperty=readFileSync(file,'utf8');
+  const added=run(['setup','checks','add','REFUND-001 property test','--property','--project',repo,'--',process.execPath,'--version']);
+  assert.equal(added.status,0,added.stderr||added.stdout);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).checks.at(-1),{name:'REFUND-001 property test',kind:'property',executable:process.execPath,args:['--version']});
+  assert.deepEqual(status().checks.suggestions.map((item:{kind:string})=>item.kind),['lint']);
+  assert.notEqual(run(['setup','coverage','--report','x.info','--property','--project',repo,'--','node']).status,0,'Only checks add takes it');
+  writeFileSync(file,beforeProperty);
   const failing=status('--verify-checks').checks;
   assert.equal(failing.status,'failing');
   assert.match(failing.reason,/coverage failed: lines coverage 50% is below the minimum 80%/);
@@ -668,13 +677,13 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   writeFileSync(join(repo,'index.html'),'<h1>Sample</h1>');
   execFileSync('git',['add','index.html'],{cwd:repo,stdio:'pipe'});
   const kinds=()=>status().checks.suggestions.map((item:{kind:string})=>item.kind);
-  assert.deepEqual(kinds(),['lint','app evidence']);
+  assert.deepEqual(kinds(),['lint','property tests','app evidence']);
   const listed=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
   assert.match(listed.stdout,/Suggested app evidence · capture script · not set up: Write a script/);
   const saved=JSON.parse(readFileSync(file,'utf8'));
   for(const appEvidence of [{when:'off'},{executable:'node',args:['scripts/evidence.mjs'],paths:['index.html']}]){
     writeFileSync(file,JSON.stringify({...saved,appEvidence}));
-    assert.deepEqual(kinds(),['lint']);
+    assert.deepEqual(kinds(),['lint','property tests']);
   }
 });
 

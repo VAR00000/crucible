@@ -7,7 +7,7 @@ import {join} from 'node:path';
  * run yet.
  */
 export interface QualitySuggestion {
-  kind:'lint'|'coverage'|'app evidence';
+  kind:'lint'|'coverage'|'property tests'|'app evidence';
   tool:string;
   installed:boolean;
   /** lint: an entry for `checks`. */
@@ -25,13 +25,22 @@ const lint=(tool:string,executable:string,args:string[],installed=true,install?:
 const coverage=(tool:string,executable:string,args:string[],report:string,installed=true,install?:string):QualitySuggestion=>
   ({kind:'coverage',tool,installed,coverage:{executable,args,report},...(install?{install}:{})});
 
+/**
+ * A property test states one of the project's own rules, so there is no command to offer: a ticket writes the test and declares it as a
+ * check of its own (#1173).
+ */
+const propertyTests=(library:string,installed:boolean):QualitySuggestion=>({kind:'property tests',tool:library,installed,install:(installed?
+  `The project already has ${library}. Declare its property tests as checks of their own`:
+  `Ask for one in a request, such as "back REFUND-001 with a property test". The ticket adds ${library} and declares the test as a check of its own`)+
+  ': crucible setup checks add "<invariant> property test" --property -- <command>.'});
+
 // Files that show a user something, by type alone: a hint, not proof. Documentation, reports and test pages are not the app.
 const interfaceFile=/^(?!(?:.*\/)?(?:docs?|documentation|coverage|tests?|fixtures)\/).*(?:\.(?:[jt]sx|vue|svelte|astro|razor|cshtml|a?xaml)|(?:^|\/)index\.html)$/i;
 const appEvidence:QualitySuggestion={kind:'app evidence',tool:'capture script',installed:false,
   install:'Write a script that starts the app and saves screenshots of its main screens, and set it as the top-level appEvidence command.'};
 
 /**
- * Lint and coverage suggestions for the repository's stack, and the running-app check (#897) when it has a user interface.
+ * Lint, coverage and property-test suggestions for the repository's stack, and the running-app check (#897) when it has a user interface.
  * Commands are portable: no absolute paths, no shell.
  */
 export function suggestQualityChecks(repo:string,files:string[]):QualitySuggestion[]{
@@ -42,8 +51,10 @@ function stackChecks(repo:string,files:string[]):QualitySuggestion[]{
   const read:Read=file=>{try{return readFileSync(join(repo,file),'utf8');}catch{return '';}};
   const root=new Set(files.filter(file=>!file.includes('/')));
   if(root.has('package.json'))return node(read,root);
-  if(root.has('go.mod'))return [lint('go vet','go',['vet','./...']),coverage('go test -cover','go',['test','-coverprofile=coverage.out','./...'],'coverage.out')];
-  if(root.has('Cargo.toml'))return [lint('cargo clippy','cargo',['clippy','--all-targets','--','-D','warnings'])];
+  if(root.has('go.mod'))return [lint('go vet','go',['vet','./...']),coverage('go test -cover','go',['test','-coverprofile=coverage.out','./...'],'coverage.out'),
+    propertyTests('rapid',files.some(file=>/(?:^|\/)go\.mod$/.test(file)&&/^\s*(?:require\s+)?pgregory\.net\/rapid\s/m.test(read(file))))];
+  if(root.has('Cargo.toml'))return [lint('cargo clippy','cargo',['clippy','--all-targets','--','-D','warnings']),
+    propertyTests('proptest',files.some(file=>/(?:^|\/)Cargo\.toml$/.test(file)&&/^\s*(?:proptest\b|\[.*dependencies\.proptest\])/m.test(read(file))))];
   const projects=files.filter(file=>file.endsWith('.csproj'));
   if(projects.length)return dotnet(read,files,projects);
   if(files.some(file=>file.endsWith('.py')))return python(read,files,root);
@@ -70,6 +81,7 @@ function node(read:Read,root:Set<string>):QualitySuggestion[]{
   else if(has('coverage'))suggestions.push(coverage('npm run coverage','npm',['run','coverage'],'coverage/lcov.info'));
   else if(has('test')||has('test:delivery'))suggestions.push(coverage('c8','npx',['c8','--reporter=lcovonly','npm',...test],'coverage/lcov.info',false,
     'Add c8 as a dev dependency; it measures the existing tests without changing them.'));
+  if(has('test')||has('test:delivery'))suggestions.push(propertyTests('fast-check','fast-check' in dependencies));
   return suggestions;
 }
 
@@ -85,7 +97,7 @@ function python(read:Read,files:string[],root:Set<string>):QualitySuggestion[]{
   const command=['-m','pytest','--cov','--cov-report=xml:coverage.xml'];
   suggestions.push(mentions('pytest-cov')?coverage('pytest-cov','python',command,'coverage.xml'):
     coverage('pytest-cov','python',command,'coverage.xml',false,
-      'Add pytest and pytest-cov to the development dependencies; pytest also runs unittest tests.'));
+      'Add pytest and pytest-cov to the development dependencies; pytest also runs unittest tests.'),propertyTests('Hypothesis',mentions('hypothesis')));
   return suggestions;
 }
 
@@ -103,5 +115,6 @@ function dotnet(read:Read,files:string[],projects:string[]):QualitySuggestion[]{
       ?coverage('coverlet','dotnet',args,report)
       :coverage('coverlet','dotnet',args,report,false,`Add the coverlet.collector package to ${project}.`));
   }
+  if(tests.length)suggestions.push(propertyTests('FsCheck',tests.some(file=>/<PackageReference\b[^>]*\bInclude\s*=\s*["']FsCheck/i.test(read(file)))));
   return suggestions;
 }

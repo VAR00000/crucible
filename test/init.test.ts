@@ -418,7 +418,7 @@ test('init and offline doctor agree on missing inputs in existing Git repositori
       }}:{})});
     assert.deepEqual(result.findings.map(item=>item.kind),entry.expected,entry.id);
     if(['nested','unnumbered','unreadable'].includes(entry.id))
-      assert.match(result.findings[0]!.line,/found but not readable as invariants.*## Invariants.*1\./);
+      assert.match(result.findings[0]!.line,/found but not readable as invariants.*## LEDGER-001.*links only/);
     for(const {line} of result.findings)assert.equal(result.messages.filter(message=>message===line).length,1);
     const findings=await doctorSetupFindings(root,repo,env,git);
     assert.deepEqual(findings,result.findings.map(item=>item.line),entry.id);
@@ -487,7 +487,7 @@ test('init offers lint and coverage for an existing repository but saves neither
   const lines:string[]=[];
   await initCommand([repo,'--dry-run'],root,undefined,true,state,{print:line=>lines.push(line)});
   assert.deepEqual(JSON.parse(lines[0]!).suggestions.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
-    [['lint','go vet',true],['coverage','go test -cover',true],['app evidence','capture script',false]]);
+    [['lint','go vet',true],['coverage','go test -cover',true],['property tests','rapid',false],['app evidence','capture script',false]]);
   const result=await initRepository({directory:repo,env,yes:true});
   assert.ok(result.messages.some(message=>/^Optional lint and coverage checks: lint with go vet \(go vet \.\/\.\.\.\); coverage with go test -cover \(go test -coverprofile=coverage\.out \.\/\.\.\., report coverage\.out\)\..*crucible setup coverage/.test(message)),result.messages.join('\n'));
   assert.ok(result.messages.some(message=>/^Optional running-app check: .*saves screenshots.*Ask Crucible to set it up/.test(message)),result.messages.join('\n'));

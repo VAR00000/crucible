@@ -1,5 +1,5 @@
 import {ticketUsage,usagePage} from './usage.js';
-import {ago,answerPlaces,answerWhere,arrangement,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
+import {ago,answerPlaces,answerWhere,arrangement,checkRunName,checkRunResult,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
 import {decisionKey,stopCard,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
@@ -61,7 +61,10 @@ function readGrid() {
 }
 
 /** "2 checks passed", for a step whose every check run has passed. */
-const checksPassed = step => step.checkRuns?.length&&step.checkRuns.every(run=>/^pass/.test(run.result))?step.checkRuns.length+(step.checkRuns.length===1?' check':' checks')+' passed':'';
+const checksPassed = step => {
+  const runs = step.checkRuns?.filter(run=>run.repeat!=='on the old version')??[];
+  return runs.length&&runs.every(run=>/^pass/.test(run.result))?runs.length+(runs.length===1?' check':' checks')+' passed':'';
+};
 
 export function desktopDashboard(root, ui) {
   const {h,empty,external,ownerTarget,decidedLine,placeOf,accentOf,archivedLink,openSheet,hashParams,replaceKeepingScroll} = ui;
@@ -677,6 +680,7 @@ export function desktopDashboard(root, ui) {
   /** The page's head, over the graph. The graph itself stays in place while the page is open: a drag, its zoom and its focus outlive an update. */
   function projectsHead(block) {
     return [h('div',{class:'desk-heading'},h('div',null,h('h1',null,'Projects')),h('div',{class:'desk-heading-actions'},
+        h('a',{class:'desk-link',href:'/knowledge?'+new URLSearchParams({project:block.id})},'Knowledge'),
         h('a',{class:'desk-link',href:'/project?'+new URLSearchParams({project:block.id})},'Project details'))),
       h('nav',{class:'desk-project-tabs','aria-label':'Projects','data-scroll-key':'project-tabs'},blocks.map(item=>button(
         item.name,()=>navigate('projects',item.id),
@@ -1074,7 +1078,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
                 [['candidate','Candidate'],['integration','Integration']].map(([phase,label])=>{
                   const runs = step.checkRuns.filter(run=>run.phase===phase);
                   return runs.length ? h('div',null,h('strong',null,label),h('ul',{'aria-label':label},runs.map(run=>h('li',null,
-                    run.name+(run.repeat?', '+run.repeat:'')+' · '+run.result+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):''))))) : null;
+                    checkRunName(run)+' · '+checkRunResult(run,step)+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):''))))) : null;
                 })) : null));
           }))))) : null,
         tab==='events' ? eventHistory(ui,{...item,pipeline}) : null,
@@ -1082,6 +1086,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
         tab==='evidence' ? h('div',{class:'desk-evidence'},
           value.headlineText?h('p',{class:'desk-evidence-result '+value.tone},value.headlineText):null,
           item.next&&item.state!=='delivered'&&(!asks||item.state==='blocked')?h('p',null,h('strong',null,asks?'Before it runs again: ':'Next: '),item.next):null,
+          item.knowledge?h('a',{class:'desk-link',href:'/knowledge?'+new URLSearchParams({project:goal.project,goal:goal.id,ticket:item.key})},'Knowledge impact'):null,
           reviewList({...item,pipeline:evidenceSteps},owner,pipeline),
           item.reviews?.length?story(evidenceSteps.filter(step=>!reviewAnchors.has(step.id)),owner,pipeline):null,
           acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner,item.invariantsOutOfScope),
