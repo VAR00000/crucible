@@ -563,9 +563,26 @@ If the Orchestrator left planning questions open when delivery began, answer wit
 
 Closing a terminal leaves durable work in its existing state. Confirm a pause before touching an owned worktree. `release` frees a repository for another state. It refuses if unfinished work or another owner's binding prevents release.
 
-### Dashboard
+### Ontology and knowledge graph
 
-[Knowledge](DASHBOARD.md#knowledge) builds the knowledge graph from committed Markdown files at the repository root and under `docs/`. It skips symlinks. The reader limits input to 2,000 files and 10 MB including `crucible.json`. Use `## Areas` in the architecture overview with one `###` heading per area and optional `####` component headings. Use ordinary relative Markdown links. A label such as `Motivates: [PAY-003](../invariants/payments.md#pay-003)` in a decision records the purpose of that link. Use `Supersedes:` for an earlier decision. Other links work without labels. Ownership never changes which invariants reach an assignment.
+Crucible ships with a built-in **ontology**. It defines 11 kinds of items and the relationships they can have. Your **knowledge graph** contains the specific items and links Crucible finds at a given commit in your repository.
+
+The item types are project, area, component, term, journey, invariant (rule), decision, check, proof, instruction and procedure. Here are six relationships you can follow in the [Knowledge view](DASHBOARD.md#knowledge).
+
+| From | Relationship | To |
+| --- | --- | --- |
+| Decision | `motivates` | Invariant |
+| Invariant | `constrains` | Area or component |
+| Check | `tests` | Invariant or journey |
+| Proof | `formalizes` | Invariant |
+| Journey | `exercises` | Component |
+| Component | `depends-on` | Component |
+
+For example, a team decides that retrying a payment must never charge a customer twice. The decision motivates rule `PAY-003`. A check that submits the same payment twice and verifies a single charge tests that rule. Open `PAY-003` to follow both links, or run `crucible architecture knowledge --id PAY-003` in the repository.
+
+Crucible reads project documentation from committed Markdown files at the repository root and under `docs/`. It skips symlinks. The reader limits input to 2,000 files and 10 MB including `crucible.json`. Use `## Areas` in the architecture overview with one `###` heading per area and optional `####` component headings. Use ordinary relative Markdown links. A label such as `Motivates: [PAY-003](../invariants/payments.md#pay-003)` in a decision records the purpose of that link. Use `Supersedes:` for an earlier decision. Other links work without labels. Ownership never changes which invariants reach an assignment.
+
+### Dashboard
 
 The dashboard is read-only. Its header shows **as of \<time>**: when it last read every ticket's status from the ticket's workflow, the record the watcher and the superagent read too, so the page and the superagent agree. **Needs you** is the first section of **Now** and has its own page. Its rows on **Now**, its counter there, the number in the menu and the page all count one per need, the longest wait first. Each item says what is asked, also in its row on **Now**, its ways out, and where to answer: **Answer in your superagent chat: Claude chat “\<name>”** names the backend and chat name of each superagent chat that holds it, meaning a connected, reachable chat whose registration receives `needs-owner` events for that goal or its project. With none, the item says **No superagent chat connected for \<project>** and how to connect one: run `crucible superagent connect --as <superagent>` from the chat. **Now** says it once above the rows; when rows of several projects are answered in different chats, each row names its own. When the superagent state could not be read, it says only **Answer in your superagent chat.** A push opens the goal it is about (`/#detail=<goal>`) with its need, failure or delivery at the top of the detail, on desktop and on a phone; a goal the dashboard no longer holds opens **Goal not found**: ask the superagent chat about it. Nothing on the page acts: a need's ways out are text, and the only buttons change what the page shows.
 
