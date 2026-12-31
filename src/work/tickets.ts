@@ -23,7 +23,7 @@ import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
 import type {CiReceipt} from '../checks/ci-check.ts';
 import {ciEvidenceText} from '../checks/remote-ci.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
-import {boundTicketIdentity,requestedOutcome,type TicketOwner,type TicketSettlement,type TicketBinding} from '../contracts/ticket-binding.ts';
+import {boundTicketIdentity,requestedOutcome,type TicketOwner,type TicketSettlement,type TicketBinding,type TicketBoard,type TicketMarkKind} from '../contracts/ticket-binding.ts';
 import {assertContinuationScope} from './continuation-scope.ts';
 export type {TicketSettlement,TicketBinding} from '../contracts/ticket-binding.ts';
 
@@ -382,7 +382,8 @@ export const takenTicketsQuestion=(taken:TakenTicket[])=>'Plan settled, but it h
 /** What the human and the Orchestrator see of a binding. */
 export const ticketView=(item:TicketBinding)=>({outcome:item.outcome,title:item.title,...(item.ticket?{url:item.ticket.url,created:item.created}:{local:item.reason}),
   ...(item.settlement?{settled:item.settlement.outcome,closed:item.settlement.closed,...(item.settlement.descriptionChanged?{note:descriptionChanged}:{}),...(item.settlement.replacement?{replacement:item.settlement.replacement}:{}),
-    ...(item.settlement.error?{error:item.settlement.error}:{})}:{})});
+    ...(item.settlement.error?{error:item.settlement.error}:{})}:{}),
+  ...(item.board?.error?{boardError:item.board.error}:{})});
 
 const repeatedNote=(items:string[])=>`Crucible skipped repeated acceptance items (${items.join(', ')}).`;
 
@@ -549,6 +550,8 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       }
       return store.tickets(id).find(item=>item.outcome===key);
     }
+    // Ticking the acceptance fails on a ticket that changes in the same moment.
+    if(ref)await boardWrites.get(ref.url);
     using writer=ticketWriter(store,id,key,previous?.owner);
     // A new try keeps the last failure until it knows better, so the owner does not read "closed" for its duration.
     const lastFailure=retry&&previous?.error?{error:previous.error}:{};
@@ -766,6 +769,62 @@ export async function announceBlockedTicket(store:FactoryStore,id:string,key:str
     const posted=await tracker.comment(ref,`Crucible is blocked on this outcome${first?` (${first})`:''}. ${blockedWays[way]}`).catch(()=>undefined);
     if(!posted?.ok)store.releaseTicketNotice(id,key,notice);
   }catch{/* Tracker notification does not control the outcome's hold. */}
+}
+
+const boardWrites=new Map<string,Promise<boolean>>();
+
+/**
+ * Makes a ticket show whether its work has started and whether it is blocked, by setting or taking away only what differs from
+ * what it was made to show before. What a person changed since is left alone. False when the tracker did not take it; never throws.
+ */
+export function showOnBoard(store:FactoryStore,{intake:id,outcome:key,ticket}:TicketBinding,wanted:Record<TicketMarkKind,boolean>,options:Options={}):Promise<boolean>{
+  const write=async()=>{
+    let board:TicketBoard={};
+    try{
+      const binding=bindingOf(store,id,key);
+      if(!binding?.ticket)return true;
+      // Run again binds the ticket of a stopped goal, with the marks that goal left on it.
+      const earlier=binding.board||!wanted.started&&!wanted.blocked?undefined
+        :store.boardTickets().findLast(item=>item.ticket!.url===binding.ticket!.url&&item.settlement&&(item.intake!==id||item.outcome!==key));
+      board={...binding.board??earlier?.board};
+      delete board.error;
+      const kinds=(['started','blocked'] as const).filter(kind=>wanted[kind]!==kind in board||wanted[kind]&&board[kind]?.unsure);
+      if(!kinds.length&&!earlier&&!binding.board?.error)return true;
+      const tracker=kinds.length?trackerFor(store,store.intake(id),options):undefined;
+      const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
+      const record=()=>{
+        store.recordTicketBoard(id,key,Object.keys(board).length?board:undefined);
+        if(earlier)store.recordTicketBoard(earlier.intake,earlier.outcome);
+      };
+      if(earlier)record();
+      for(const kind of kinds){
+        if(!tracker||!ref)throw Error('The ticket binding no longer matches its tracker identity.');
+        const mark=board[kind];
+        if(wanted[kind]){
+          // Noted before the write: a mark whose answer was lost is found at the next look, and is still Crucible's to take away.
+          const marked=await tracker.mark(ref,kind,planned=>{board[kind]={...planned,unsure:true};record();});
+          if(!marked.ok)throw Error(marked.reason);
+          board[kind]=marked.value??(mark?{to:mark.to,...(mark.from?{from:mark.from}:{})}:null);
+        }else{
+          if(mark){
+            const unmarked=await tracker.unmark(ref,kind,mark);
+            if(!unmarked.ok)throw Error(unmarked.reason);
+          }
+          delete board[kind];
+        }
+        record();
+      }
+      record();
+      return true;
+    }catch(error){
+      try{store.recordTicketBoard(id,key,{...board,error:error instanceof Error?error.message:String(error)});}catch{/* The next look tries again. */}
+      return false;
+    }
+  };
+  const url=ticket?.url??'';
+  const writing=write().finally(()=>{if(boardWrites.get(url)===writing)boardWrites.delete(url);});
+  boardWrites.set(url,writing);
+  return writing;
 }
 
 const ciComments=new Map<string,Promise<boolean>>();

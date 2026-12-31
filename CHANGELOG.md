@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.2
+
+### What changed
+
+- **In short:** Your team can see on its own board which tickets Crucible has started and which ones are blocked.
+- When an agent begins to work on a ticket, its Azure DevOps work item moves to the first In Progress state of your process, such as Active, Doing or Committed. A GitHub issue gets the label `in progress`.
+- When a ticket waits for an answer or stops as blocked, the work item gets the tag `Blocked`, and the issue gets the label `blocked`. The comment with the reason comes as before.
+- These marks go away by themselves when you answer, cancel, or the work is delivered. Whatever a person set or moved stays as it is. [How it looks on each tracker](docs/REFERENCE.md#started-and-blocked-on-the-board)
+
+### What to do after updating
+
+- On GitHub, make sure your account may change labels in the repository (triage access, or write access the first time). If it may not, the work goes on, and `crucible status` says why the ticket does not show it.
+
 ## 1.7.1
 
 ### What changed

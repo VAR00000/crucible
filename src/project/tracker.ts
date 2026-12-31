@@ -15,7 +15,7 @@ import {acceptanceBodyHash,acceptanceHash,acceptanceSection,planAcceptanceUpdate
 export {acceptanceSection,type AcceptanceItem} from '../checks/acceptance-checklist.ts';
 import type {TrackerConfig} from '../contracts/invocation.ts';
 export type {TrackerConfig} from '../contracts/invocation.ts';
-import type {TicketRef,RequestedIssue} from '../contracts/ticket-binding.ts';
+import type {TicketRef,RequestedIssue,TicketMark,TicketMarkKind} from '../contracts/ticket-binding.ts';
 export type {TicketRef,RequestedIssue} from '../contracts/ticket-binding.ts';
 import {azureAcceptanceField,azureJsonOutput,azureWorkItemBody,parseAzureJson,replaceElements,workItemLines,workItemText} from './work-item-text.ts';
 import {workItemHtml,workItemInlineHtml,workItemTitle,type WorkItemLinks} from './work-item-html.ts';
@@ -102,6 +102,14 @@ export interface Tracker {
    * the ticket is then left to them. Only GitHub can tell: it keeps several assignees, a work item only the last one.
    */
   claim(ref:TicketRef,known?:readonly string[]):Promise<TrackerResult<{takenBy?:string[]}>>;
+  /**
+   * Shows on an open ticket that its work has started or is blocked: labels on GitHub; in Azure DevOps the first In Progress state of
+   * the item's type, and a tag. The value is what it changed, or null when the ticket is closed, showed it already or was moved further by a person.
+   * `planned` hears the change just before it is sent, so one whose answer is lost can still be taken back.
+   */
+  mark(ref:TicketRef,kind:TicketMarkKind,planned?:(mark:TicketMark)=>void):Promise<TrackerResult<TicketMark|null>>;
+  /** Takes back what `mark` changed. A state that somebody changed since stays. */
+  unmark(ref:TicketRef,kind:TicketMarkKind,mark:TicketMark):Promise<TrackerResult<void>>;
   /** Open tickets in the tracker's queue. `include` names work items Crucible filed or bound, which an Azure DevOps queue always lists. */
   listOpen(options?:{include?:string[]}):Promise<TrackerResult<OpenIssue[]>>;
   /** Shows matched results where the tracker keeps acceptance, or previews the checkboxes with apply=false. */
@@ -118,6 +126,13 @@ export function ticketAcceptanceRegistration(tracker:Tracker,body:string,accepta
   if(tracker.config.type==='azure-devops')return {acceptanceHash:azureAcceptanceHash(acceptance)};
   return body.startsWith(acceptanceSection(acceptance),acceptanceOffset)?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
 }
+/** The labels GitHub shows: an issue is only open or closed, so both marks are labels. */
+const githubMarks:Record<TicketMarkKind,{name:string;color:string;description:string}>={
+  started:{name:'in progress',color:'1d76db',description:'Work on this has started'},
+  blocked:{name:'blocked',color:'d93f0b',description:'Waits for an answer or a decision; the last comment says why'},
+};
+const azureBlockedTag='Blocked';
+const tagsOf=(item:any):string[]=>String(item?.fields?.['System.Tags']??'').split(';').map(tag=>tag.trim()).filter(Boolean);
 export const checklist=(items:AcceptanceItem[])=>items.map(item=>`- [${item.met?'x':' '}] ${item.text}`).join('\n');
 
 const repoPattern=/^[\w.-]+\/[\w.-]+$/;
@@ -515,6 +530,26 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       if(!takenBy.length)return {ok:true,value:{}};
       await assignees(ref,'DELETE',me.value);
       return {ok:true,value:{takenBy}};
+    },
+    async mark(ref,kind,planned){
+      const repo=githubIssueUrl.exec(ref.url)?.[1],{name,color,description}=githubMarks[kind];
+      const read=await gh(['api',`repos/${repo}/issues/${ref.id}`,'--hostname','github.com','--method','GET']);if(!read.ok)return read;
+      const has=(labels:unknown)=>Array.isArray(labels)&&labels.some(label=>sameName(String(label?.name??label),name));
+      try{
+        const issue=JSON.parse(read.value);
+        if(String(issue?.state).toLowerCase()==='closed'||has(issue?.labels))return {ok:true,value:null};
+      }catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+      // A repository that has the label keeps its color; one that refuses a new label says so at the next call.
+      await gh(['api',`repos/${repo}/labels`,'--hostname','github.com','--method','POST','-f','name='+name,'-f','color='+color,'-f','description='+description]);
+      planned?.({to:name});
+      const added=await gh(['api',`repos/${repo}/issues/${ref.id}/labels`,'--hostname','github.com','--method','POST','-f','labels[]='+name]);
+      if(!added.ok)return added;
+      try{if(has(JSON.parse(added.value)))return {ok:true,value:{to:name}};}catch{/* It names no labels. */}
+      return {ok:false,reason:`GitHub did not add the label '${name}'.`};
+    },
+    async unmark(ref,_kind,{to}){
+      const removed=await gh(['api',`repos/${githubIssueUrl.exec(ref.url)?.[1]}/issues/${ref.id}/labels/${encodeURIComponent(to)}`,'--hostname','github.com','--method','DELETE']);
+      return removed.ok||/HTTP 404/.test(removed.reason)?{ok:true,value:undefined}:removed;
     },
     async markAcceptance(ref,items,{writtenHash,writtenOffset}={}){
       const current=await readIssue(ref,true);if(!current.ok)return current;
@@ -962,6 +997,35 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       // The CLI resolves `me` to the signed-in account itself.
       const assigned=await boards(['work-item','update','--id',ref.id,'--assigned-to','me']);if(!assigned.ok)return assigned;
       return assignedTo(assigned.value)?{ok:true,value:{}}:{ok:false,reason:'Azure DevOps did not assign it to the signed-in account.'};
+    },
+    async mark(ref,kind,planned){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const {rev,fields}=current.value,from=String(fields['System.State']??'');
+      const states=await statesOf(String(fields['System.WorkItemType']??''));if(!states.ok)return states;
+      const inCategory=(name:string)=>states.value.find(state=>state.category.toLowerCase()===name)?.name;
+      const category=states.value.find(state=>sameName(state.name,from))?.category.toLowerCase();
+      if(category&&finishedCategories.has(category))return {ok:true,value:null};
+      if(kind==='blocked'){
+        if(tagsOf(current.value).some(tag=>sameName(tag,azureBlockedTag)))return {ok:true,value:null};
+        // Adding to the tags keeps the ones it has.
+        planned?.({to:azureBlockedTag});
+        const tagged=await update(ref,[{name:'System.Tags',value:azureBlockedTag}]);
+        return tagged.ok?{ok:true,value:{to:azureBlockedTag}}:tagged;
+      }
+      const to=inCategory('inprogress');
+      if(category!=='proposed'||!to)return {ok:true,value:null};
+      planned?.({from,to});
+      const moved=await patchWorkItem(invoke,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',path:'/fields/System.State',value:to}] satisfies PatchOperation[]);
+      return moved.ok?{ok:true,value:{from,to}}:moved;
+    },
+    async unmark(ref,kind,{from,to}){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const {rev,fields}=current.value,tags=tagsOf(current.value),left=tags.filter(tag=>!sameName(tag,to));
+      const field=kind==='blocked'?left.length<tags.length&&{path:'/fields/System.Tags',value:left.join('; ')}
+        :!!from&&fields['System.State']===to&&{path:'/fields/System.State',value:from};
+      if(!field)return {ok:true,value:undefined};
+      const undone=await patchWorkItem(invoke,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',...field}] satisfies PatchOperation[]);
+      return undone.ok?{ok:true,value:undefined}:undone;
     },
     /** Work items keep acceptance in the Acceptance Criteria field, or in the description when their type does not show that field. */
     async markAcceptance(ref,items,{writtenHash}={}){

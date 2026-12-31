@@ -5,6 +5,7 @@ import { waitForWorkerReady } from './worker-readiness.ts';
 import { temporalConnectTimeout, temporalRpc } from '../work/temporal-rpc.ts';
 import { watchWorkerCleanup } from '../work/worktree-cleanup.ts';
 import { watchTicketSettlements } from '../work/ticket-retries.ts';
+import { watchTicketProgress } from '../work/ticket-progress.ts';
 import { watchDashboard } from '../dashboard-launch.ts';
 import { waitingTaskQueue } from './waiting-queue.ts';
 import { createFactoryWorker } from './create-worker.mjs';
@@ -20,7 +21,7 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
   const connection = Connection.lazy({ ...directAddress(address), connectTimeout: temporalConnectTimeout });
   const backgroundStop = new AbortController();
   const backgroundSignal = AbortSignal.any([signal, backgroundStop.signal]);
-  let native, cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries;
+  let native, cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress;
   try {
     await temporalRpc(`Temporal worker connection/GetSystemInfo at ${address}`, () => connection.ensureConnected());
     native = await temporalRpc(`Temporal native worker connection at ${address}`, () => connectTemporalWorker(address));
@@ -60,13 +61,15 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
       if (store && state) planningRecovery = watchPlanningTurns(store,state,client,binding,backgroundSignal);
       if (store && state) ticketRetries = watchTicketSettlements(store, address, backgroundSignal)
         .catch(error => console.warn(`Ticket retries: ${String(error)}`));
+      if (store && state) ticketProgress = watchTicketProgress(store, address, backgroundSignal)
+        .catch(error => console.warn(`Ticket progress: ${String(error)}`));
       if (state && superviseDashboard) dashboard = watchDashboard(state, backgroundSignal)
         .catch(error => console.warn('Crucible dashboard supervision stopped', error));
       await untilStopped();
     });
   } finally {
     backgroundStop.abort();
-    await Promise.allSettled([cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries]);
+    await Promise.allSettled([cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress]);
     try { await native?.close(); }
     finally { await connection.close(); }
   }
