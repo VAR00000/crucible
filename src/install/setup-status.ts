@@ -65,7 +65,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   try{projects=registeredProjects(state);}catch{/* Repository inspection is available without the project registry. */}
   const selection=selectProject(state,projects??[],selector,registeredOnly);
   const {repo,file,registered,taken}=selection;
-  const details=await readProjectSetup(repo,file,registered,{localAppData});
+  const details=await readProjectSetup(repo,file,registered,{localAppData,state});
   const {config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,permissions,candidates,suggestions,readiness,configurationProblems,
     checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,budgetsAvailable,configurationUnavailable}=details;
   const [problem]=configurationProblems;
@@ -306,6 +306,9 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
       ...(reopens?{reopen:reopens}:{}),
       agents:agents??[]},
     remoteWriters:{available:remoteWriterStatus.status==='done',...remoteWriterStatus},
+    /** What the project does not use, by feature ID: the Recommendations page says what each one gives and how to ask for it. Null when the settings could not be read. */
+    recommendations:details.recommendations?{worth:details.recommendations.worth.map(({id,why})=>({id,why})),possible:details.recommendations.possible.map(({id})=>id),
+      declined:details.recommendations.declined.map(({id})=>id),...(details.recommendations.incomplete?{incomplete:true}:{})}:null,
     intakeWorkflow:details.intakeWorkflow,
     // Installed superagent skills read route methods from here instead of searching for the installation.
     skills:join(factoryRoot,'skills'),
@@ -353,6 +356,8 @@ export function formatSetupStatus(status:Awaited<ReturnType<typeof readSetupStat
       (agent.chatHere===false?' (another chat)':agent.chatHere?' (this chat)':'')+(agent.owner?' · owner for '+(agent.owner==='all'?'every project':'this project'):'')+(agent.paused?' · paused':'')+
       (agent.chatFailure?' · '+agent.chatFailure:'')+
       agent.grants.map(grant=>' · '+grant.permission+' for '+grant.project+('changes' in grant?' (stale: '+staleChangeText(grant.changes,'checkChanges' in grant?grant.checkChanges:undefined,'permissionChanges' in grant?grant.permissionChanges:undefined)+')':'unverified' in grant?' (not verified: '+grant.unverified+')':'')).join('')),
+    ...(status.recommendations?.worth.length?['Not used yet, worth a look · '+status.recommendations.worth.map(({id})=>id).join(', ')]:[]),
+    ...(status.recommendations?.possible.length?['Not used yet · '+status.recommendations.possible.join(', ')]:[]),
     line('Hosted Developers',remoteWriters),'Intake workflow '+status.intakeWorkflow,'Skills '+status.skills,
     ...(dashboard.url||dashboard.projectPath?['Project page '+(dashboard.url??dashboard.projectPath)]:[]),
   ].join('\n');

@@ -58,9 +58,11 @@ When a superagent has claimed a hold, the ticket's page names it and when it cla
 
 ## Knowledge
 
-![Knowledge: the areas of a project as boxes, with its rules, decisions, components, checks and proofs as circles and a word on each line](images/dashboard-knowledge.png)
+![Knowledge graph showing the areas of a project as boxes, with its rules, decisions, components, checks and proofs as circles and a word on each line](images/dashboard-knowledge.png)
 
-On **Projects**, choose **Knowledge** beside **Project details**. The map reads the registered target branch at the commit shown. Reload to pick up a new commit. Select a circle to follow links, then expand the file path for source text or a result for delivery details. Search by ID, word or path. The map opens at reading size. Drag to move, and pinch, use the wheel with Ctrl or press **−** and **+** to zoom. **Fit** shows the whole project, and a tap on an area flies in. Each kind of item has its own mark: invariants are orange, decisions purple, components teal, checks green, Lean proofs blue with a ∀, journeys yellow and terms pink. Files, instructions and the project itself are grey. A white ring marks the item you selected. A green dot on a check or proof means that it passed last time. In **Structure**, **Impact** and **Health** you can drag a node onto another in its area, or press Shift and an arrow key, to swap them. The browser remembers each view. **Reset layout** clears that project’s positions. Each line names its relationship, such as `motivates` or `constrains`, where there is room. Select an item to see the names of all its lines. On a phone, the reader opens below the map.
+On **Projects**, choose **Knowledge** beside **Project details**. Crucible builds the [knowledge graph](REFERENCE.md#ontology-and-knowledge-graph) from files on the registered target branch at the commit shown. Reload to pick up a new commit. Select a circle to follow links, then expand the file path for source text or a result for delivery details. Search by ID, word or path.
+
+Drag to move, and pinch, use the wheel with Ctrl or press **−** and **+** to zoom. **Fit** shows the whole project, and a tap on an area flies in. Each kind of item has its own mark: rules (invariants) are orange, decisions purple, components teal, checks green, Lean proofs blue with a ∀, journeys yellow and terms pink. Files, instructions and the project itself are grey. A white ring marks the item you selected. A green dot on a check or proof means that it passed last time. In **Structure**, **Impact** and **Health** you can drag a node onto another in its area, or press Shift and an arrow key, to swap them. The browser remembers each view. **Reset layout** clears that project’s positions. Each line names its relationship, such as `motivates` or `constrains`, where there is room. Select an item to see all its relationships. On a phone, the reader opens below the graph.
 
 The selected item stays selected when you change the view:
 
@@ -87,6 +89,21 @@ For a goal with several tickets, open the whole goal and choose **Graph** under 
 Drag to move, pinch or Ctrl+wheel to zoom, and use **Whole project** to go back to the overview. An upright phone opens at reading size, one goal under the other, and scrolls down. **Fit** shows the whole project there and **Width** goes back to reading size. On its side a phone shows the desktop page. Turn it as you like: the project, the filter, an open ticket and your own zoom stay. From afar you read the goals, and the small arrow says that a tap flies in to one: anywhere on it, until its tickets fill the screen. Tap a ticket for its card: the step it is in, its repairs, what it waits for and holds up, and how earlier attempts ended. A goal of one ticket opens that card at once, and closing a card takes you back. **Open full ticket** opens the same page as from the list, with every round, what the Verifier rejected and why, and the event history. Tap a green tick or a line at the bottom for the tickets behind it. **Full screen** gives the graph the whole window.
 
 The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and invariants. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no goal works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description, and **In progress elsewhere** when somebody else already works on it. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Invariants**: they are listed by area, with a search and filters for what needs a look, and each opens with its text, the paths it covers and its checks. **Compare** sets them against the latest deliveries. [Invariants section](REFERENCE.md#invariants-section)
+
+### Recommendations
+
+![Recommendations: cards for features that the project does not use yet, each with what it gives, what it takes and the sentence for the superagent](images/dashboard-recommendations.png)
+
+**Recommendations**, beside **Project details**, lists what Crucible can do that this project does not use yet, so you don't have to follow every release. Each card says what you get, what it takes and the sentence to send to your superagent, and links to the guide. Nothing on the page is required.
+
+- **Worth a look** holds what something in the project speaks for, and says why. For example, a project with a pipeline file for GitHub Actions or Azure Pipelines gets **Hosted CI**.
+- **Every kind of check** lists all of them, such as lint, coverage, mutation testing and property tests, with what each one does and whether this project uses it.
+- **Also possible** holds the rest. Only you can tell whether it is worth it.
+- **For all your projects** holds what you set up once for everything, such as phone notifications.
+- **You said no** names what you turned down. Tell your superagent "we don't want mutation testing here" to move a card there.
+- **Also in use** names what else is set up already, and what it gives you.
+
+Each time you open it, the page reads your settings, a few files in the repository and what your superagents have set up. No agent runs for it, so it costs no tokens. Crucible knows a tool such as a linter by the commands of your checks, so one that runs inside another script, or only in your hosted pipeline, can still be listed. A new setting appears after your superagent saved it.
 
 ## Usage
 

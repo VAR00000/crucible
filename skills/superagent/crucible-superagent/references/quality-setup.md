@@ -10,12 +10,12 @@ Recommend the first layers for every project with code. Recommend the later laye
 | --- | --- | --- |
 | Tests | Always. | Inferred at init or `crucible setup checks add tests -- <command>`. `fast` tier. |
 | Type check | Typed languages without a compiler step in the tests (TypeScript `tsc --noEmit`, Python `mypy` or `pyright`). | An ordinary `fast` check. |
-| Lint | Always; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
+| Lint | Always, unless the owner declined it; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
 | Property tests | A rule with many possible inputs or orders of events: amounts, permissions, states, retries. | Say "property test" and the rule in the request; the ticket adds it as a check of its own. Below. |
 | Lean 4 | An owner-selected critical invariant that can be stated precisely. | A `lean` check pins the proof and requires a comparison with production. See [check settings](settings.md#one-check). |
 | Coverage with a baseline | Projects past their first tickets. A total more than 0.5 points below the baseline committed on the target branch fails; add a minimum only when the owner wants a floor. | `crucible setup coverage --report <path> --baseline coverage-baseline.json -- <command>`. |
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
-| Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It runs on the changed files only. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
+| Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It is slow and counts only the lines a ticket changed. Ready scripts were tried for JavaScript, TypeScript, C#, Python and Rust. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
 | End-to-end tests | User-facing flows, APIs or anything needing a service. | A `full` check; `exclusive` when it needs a shared port, database or device. |
 | Running-app check | Users see the result (UI, command line output, service responses) and the owner wants to see it in the pull request, or a visible bug got past the Verifier. | The top-level `appEvidence` setting and a capture script, below. |
 | Journeys and exploring | An app with a user interface. The journeys' tests are checks; exploring finds what no check expects and blocks nothing. | `docs/journeys.md` through intake, then [explore](../../crucible-explore/SKILL.md) on request or by reminder. |
@@ -25,6 +25,8 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Evals | The project has behaviour a model produces: a prompt, classifier, extractor or generated text. | An ordinary check, below. |
 
 A tool that is not installed never becomes a saved check: send its install as a request through intake, whose ticket adds the tool and declares the check. Mutation testing, the running-app check and evals need a script in the repository, so they go through intake too. A check's `tier`, `exclusive` or `kind` has no setup command: apply it as an approved setup edit to `crucible.json`. A configured tool that is missing fails its check, never silently passes.
+
+`recommendations` in `crucible setup status --json` names the features this project doesn't use (`worth` with the reason, `possible`, `declined`), and the dashboard's **Recommendations** page shows them to the owner. Never offer a declined one again unless the owner asks.
 
 ## Invariants
 
@@ -74,6 +76,14 @@ An eval is an ordinary check, so no Crucible setting is needed:
 A property test tries a rule on hundreds of generated inputs instead of a few chosen ones. Suggest it for an invariant that examples can't cover, and name it in the request: "back REFUND-001 with a property test: refunds never add up to more than the payment". Take the claim from the owner's words. The ticket adds the library when the project has none, fixes the seed so that a commit always gives the same result, and keeps every failing input as an ordinary test.
 
 It always is a check of its own, never only a part of the ordinary tests, so the owner sees its result separately: `{"name": "REFUND-001 property test", "kind": "property", "executable": "...", "args": [...]}`. The ticket declares it, and it already runs on that ticket. Afterwards the start grant is out of date because of the new check: name it to the owner and have it approved. For a property test that a project already has, save the check yourself once the owner agrees: `crucible setup checks add "REFUND-001 property test" --property -- <command>`. A suggestion of kind `property tests` has no command, because the test states the project's own rule: offer to send a request for one of the project's invariants. The owner's guide is [Property tests](https://github.com/VAR00000/crucible/blob/canary/docs/PROPERTY-TESTS.md).
+
+## Mutation testing
+
+It plants small bugs in the lines a ticket changed and sends the ticket back when no test notices one. Suggest it for core logic only, and name the folders or files in the request: "set up mutation testing for src/billing". The Developer has ready scripts for JavaScript, TypeScript, C#, Python and Rust; for another language say that the ticket has to find and prove its own tool.
+
+1. The ticket adds the tool and a script. It can't change the project file, so its summary holds the `mutation` block.
+2. After delivery, show the owner that block. Once they agree, save it as an approved setup edit in `crucible.json`, run `crucible setup status <project> --verify-checks --json`, and have the start grant approved again. For Rust, first run `cargo mutants --version` on the machine that runs the checks, because the tool is installed per machine. The setup verification runs with no changed files, so it proves the command starts, not that it finds weak tests: that is in the ticket's evidence.
+3. Some planted bugs change nothing a caller can see. The Developer ignores one with a comment and a reason, and the Verifier checks the reason. Don't raise `maxSurvivors` for them.
 
 ## Protected Lean checks
 

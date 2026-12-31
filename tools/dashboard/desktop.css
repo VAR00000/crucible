@@ -103,7 +103,7 @@ html:not(.booting) #desktop { min-height: calc(100dvh - var(--chrome) - 38px); }
 :is(.desk-content,.desk-page,.sheet) { box-sizing: border-box; min-width: 0; padding: 26px clamp(16px,2.3vw,40px) 28px; }
 .desk-heading h1 { min-width: 0; overflow-wrap: anywhere; }
 .desk-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.desk-heading-actions { display: flex; gap: 6px; flex: none; }
+.desk-heading-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: none; max-width: 100%; }
 button.primary {
   background: var(--lilac); border-color: var(--lilac); color: var(--lilac-ink);
 }
@@ -284,6 +284,22 @@ time { font-variant-numeric: tabular-nums; }
 #desktop .project-section { max-width: 860px; padding: 18px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 #desktop .project-section h2, #desktop .project-section h3 { margin-bottom: 10px; }
 .project-section h3 { padding-top: 12px; }
+.project-links { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+#desktop .project-section.offers { max-width: 1320px; }
+.offer-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; margin: 14px 0 0; padding: 0; list-style: none; }
+#desktop .offer h3 { margin: 0; padding: 0; }
+.offer .project-spec { margin: 0; }
+.offer .project-spec > :nth-last-child(-n+2) { border-bottom: 0; }
+#desktop .project-section .check-group { margin: 36px 0 0; padding: 0; color: var(--lilac); font: var(--label) 12px/1.4 var(--ui); letter-spacing: 1.2px; text-transform: uppercase; -webkit-text-stroke: 0; }
+.check-kinds { margin: 8px 0 0; padding: 0; list-style: none; }
+.check-kinds li { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr) 150px; gap: 2px 20px; padding: 10px 0; border-top: 1px solid var(--line); }
+.check-state { color: var(--muted); }
+[data-state=used] .check-state { color: var(--done); }
+@media (max-width: 700px) {
+  .check-kinds li { grid-template-columns: minmax(0,1fr); }
+}
+.offer-ask { color: var(--text); font-weight: var(--label); }
+.offer > .desk-link { margin-top: auto; align-self: flex-start; padding-left: 0; }
 .project-spec { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); margin: 0 0 12px; }
 .project-spec > * { margin: 0; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line); }
 .project-spec dt { color: var(--muted); }
@@ -919,6 +935,8 @@ html.graph-full #graph-full { display: none; }
   .desk-projects-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 10px max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left)); }
   .desk-projects-head .desk-heading { flex: 1 1 100%; align-items: center; min-height: 0; margin: 0; }
   .desk-projects-head .desk-heading .desk-link { font-size: 13px; }
+  .desk-projects-head .desk-heading-actions { gap: clamp(0px,calc((100vw - 320px) / 6),6px); margin-left: -3px; } /* three links fit in one row at 320 px: a second row takes the room of an open ticket */
+  .desk-projects-head .desk-heading-actions .desk-link { padding-inline: 3px; }
   #desktop .desk-setup-notes { order: 2; flex-basis: 100%; margin: 2px 0 0; }
   #desktop .desk-project-tabs { flex: 1; min-width: 0; margin: 0; }
   #desktop .desk-project-summary { order: 2; flex-basis: 100%; min-width: 0; margin: 6px 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -952,6 +970,7 @@ html.graph-full #graph-full { display: none; }
   /* All five counts fit beside it. */
   html.graph-full #desktop #graph-exit { min-width: 52px; margin-left: 6px; padding-inline: 10px; }
   .map-card { left: 8px; right: 8px; bottom: 8px; width: auto; max-height: min(62%,430px); }
+  @media (orientation: portrait) { .map-card { max-height: clamp(min(194px,100% - 16px),62%,430px); } } /* 194px: the title does not cover the button on a small phone */
   .map-ticket .map-name { -webkit-line-clamp: 4; } /* its columns are narrower; `shapeBlock` keeps the room */
   .map-actions button { flex: 1 1 150px; } /* as wide as the card: it leads to the rounds, the findings and the rest */
 }

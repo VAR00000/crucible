@@ -205,6 +205,7 @@ export class OwnerNotifications{
   }
 
   settings(){return {publicKey:this.keys().publicKey,...status(this.db)};}
+  deviceCount(){return status(this.db).devices.length;}
 
   subscribe(input:unknown,label?:unknown):string{
     const subscription=parsePushSubscription(input);

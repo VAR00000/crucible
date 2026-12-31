@@ -21,6 +21,10 @@ Answer a question about a dashboard or `crucible status` word from this page, in
 - **Runner**: Crucible's own process that runs checks and records their results. **Verifier**: the independent reviewing agent that reads the candidate and passes or rejects it. **Developer**: the one agent that writes a ticket's change. **Orchestrator**: plans, triages repeated findings and prepares rulings.
 - **Candidate**: the Developer's commit under review. **Round**: one Developer attempt and its review.
 
+## Recommendations page
+
+**Recommendations** on a project lists the features it does not use, read-only: **Worth a look** (something in the project speaks for it), **Every kind of check** (what each one does and whether it is used), **Also possible**, **For all your projects** (set up once for the installation), **You said no** and **Also in use**. Each card gives the sentence that the owner sends you. Set the feature up through the skill or reference for it, usually [quality setup](quality-setup.md). It knows a check by its command, so look inside the project's scripts and pipeline before you add a linter or a scan that may already run there. When the owner asks what they are not using, read `recommendations` in `crucible setup status --json` and name at most three from `worth`, each with its reason.
+
 ## Invariants section
 
 The Project page ends with **Invariants**: the project's invariants (`docs/invariants/*.md` by file and ID prefix, the numbered `ARCHITECTURE.md` invariants as **Project-wide**), read-only. Invariants change through a delivered change to their files, which the superagent can start.

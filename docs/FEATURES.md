@@ -34,7 +34,7 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Security review](REFERENCE.md#security-review):** when planning calls for one, for example because the work touches secrets or untrusted input, the review must show evidence for each risk it named.
 - **[No gaming the checks](REFERENCE.md#changes-to-what-a-ticket-is-judged-by):** when a Developer changes existing tests, a benchmark, or a build or check setting, the Verifier must approve that change by name.
 - **[Your review guide](HOW-IT-WORKS.md#what-steers-the-agents):** a `REVIEW.md` in your project tells the Verifier where to look.
-- **[Code map](INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
+- **[Codebase Memory](INTEGRATIONS.md#codebase-memory-mcp):** an optional index helps agents find functions and their callers in larger repositories.
 - **[Hosted Developers](HOSTED-DEVELOPERS.md):** optionally build in Claude cloud, Codex cloud or Copilot. The result is still checked on your machine.
 
 ## Check before delivery
@@ -52,7 +52,8 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Dashboard](DASHBOARD.md#the-dashboard):** every goal and ticket as it happens, with its current step, its full story and what it cost.
 - **[Needs you](DASHBOARD.md#needs-you):** one list of everything that waits for your decision, with the possible answers. You answer in your superagent chat.
 - **[Project map](DASHBOARD.md#projects):** each project as one graph you move and zoom, on desktop and phone: what is done, what runs now, what comes next and what waits for you.
-- **[Knowledge map](DASHBOARD.md#knowledge):** a project's areas, decisions, rules, checks, proofs, journeys and terms as one linked map (an ontology), read from the files in your repository. It shows why a rule exists, what guards it and what a change touches.
+- **[Knowledge graph](DASHBOARD.md#knowledge):** Crucible connects your project's areas, decisions, rules, checks, proofs, user journeys and terms using the files in your repository. See why a rule exists, which checks and proofs guard it and what a change affects.
+- **[Recommendations](DASHBOARD.md#recommendations):** for each project, the features it does not use yet, what each one gives and what to tell your superagent.
 - **[Usage report](DASHBOARD.md#usage):** where the tokens went, by project, ticket, role and model, with trends, comparisons and the tickets worth a look.
 - **[Phone app and notifications](PHONE.md):** the same pages on your phone, with a push when something needs you.
 - **[Agents in Herdr](INTEGRATIONS.md#agent-terminals):** when your superagent chat runs in Herdr, the Developers and Verifiers at work are listed under it, and a click opens their terminal.

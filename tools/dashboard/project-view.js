@@ -112,7 +112,46 @@ export function contractCheckRecord(h,proof) {
     Number.isFinite(run.runMs)?h('p',null,'Duration '+(run.runMs/1000)+' s'):null);
 }
 
-export function projectPage(h,{details,snapshot,id,days,now,windowControl,selection,selectMetric,openTicket,rulesState,selectRules}) {
+// The public canary branch holds a guide as soon as any release links to it.
+const guides = 'https://github.com/VAR00000/crucible/blob/canary/docs/';
+
+/** What Crucible can do that the project does not use yet. Read-only: each entry says what to tell the superagent. */
+export function recommendationsPage(h,{details,name}) {
+  const {recommendations} = details??{};
+  if(!recommendations)return [h('p',{role:'status'},details?'There is no list, because the project’s settings could not be read'+(details.problem?': '+details.problem:'.'):'Reading the project…')];
+  const {worth,possible,declined,used,checks,incomplete} = recommendations;
+  const states = {used:'In use',worth:'Worth a look',possible:'Not used yet',declined:'You said no',other:'Doesn’t apply here',unknown:'Can’t tell from the settings'};
+  const others = used.filter(({id})=>!checks.some(check=>check.id===id));
+  const card = ({id,name,gives,needs,ask,guide,since,why}) => h('li',{class:'rules-card offer','data-offer':id},
+    h('h3',null,name,since?h('span',{class:'muted'},' · since '+since):null),
+    h('p',null,gives),
+    h('dl',{class:'project-spec'},why?[h('dt',null,'Why here'),h('dd',null,why)]:null,h('dt',null,'What it takes'),h('dd',null,needs),
+      h('dt',null,'Tell your superagent'),h('dd',{class:'offer-ask'},'“'+ask+'”')),
+    h('a',{href:guides+guide,target:'_blank',rel:'noreferrer',class:'desk-link','data-desk-focus':'offer:'+id,'aria-label':'Guide: '+name},'Read the guide'));
+  const section = (key,title,intro,offers) => offers.length?h('section',{class:'project-section offers','aria-labelledby':'offers-'+key},
+    h('h2',{id:'offers-'+key},title),h('p',{class:'muted'},intro),h('ul',{class:'offer-list'},offers.map(card))):null;
+  return [
+    h('p',null,'What Crucible can do that '+name+' does not use yet. Nothing here is required. To use something, send its sentence to your superagent.'),
+    section('worth','Worth a look','This project has a good reason to use these.',worth),
+    h('section',{class:'project-section offers','aria-labelledby':'offers-checks'},h('h2',{id:'offers-checks'},'Every kind of check'),
+      h('p',{class:'muted'},'What each one does, and whether this project uses it.'),
+      [['code','Your code and tests'],['app','The running app'],['ai','AI features in your app']].flatMap(([group,title])=>[h('h3',{class:'check-group'},title),
+        h('ul',{class:'check-kinds'},checks.filter(check=>check.group===group).map(({id,name,does,state})=>
+          h('li',{'data-check':id,'data-state':state},h('b',null,name),h('span',null,does),h('span',{class:'check-state'},states[state]))))])),
+    section('possible','Also possible','These help some projects. You know best whether yours is one of them.',possible.filter(offer=>!offer.everywhere)),
+    section('everywhere','For all your projects','You set these up once, and they work for every project on this computer.',possible.filter(offer=>offer.everywhere)),
+    !worth.length&&!possible.length&&!incomplete?h('p',null,'This project uses everything on the list, or you turned it down.'):null,
+    worth.length||possible.length?h('p',{class:'muted'},'Not interested in one? Tell your superagent, and it moves to “You said no”. Crucible knows a tool by the commands in your settings, so one that runs inside another script can still be listed.'):null,
+    declined.length?h('section',{class:'project-section offers','aria-labelledby':'offers-declined'},h('h2',{id:'offers-declined'},'You said no'),
+      h('p',null,declined.map(offer=>offer.name).join(', ')+'.'),h('p',{class:'muted'},'Ask your superagent if you change your mind.')):null,
+    others.length?h('section',{class:'project-section offers','aria-labelledby':'offers-used'},h('h2',{id:'offers-used'},'Also in use'),
+      h('ul',{class:'check-kinds'},others.map(({id,name,gives})=>h('li',{'data-used':id},h('b',null,name),h('span',null,gives))))):null,
+    incomplete?h('p',{class:'muted'},'Some settings of your installation could not be read, so something may be missing here.'):null,
+    h('p',null,h('a',{href:guides+'FEATURES.md',target:'_blank',rel:'noreferrer',class:'desk-link','data-desk-focus':'offer-features'},'Everything Crucible can do')),
+  ];
+}
+
+export function projectPage(h,{details,snapshot,id,days,now,windowControl,selection,selectMetric,openTicket,rulesState,selectRules,openRecommendations}) {
   const setup=details?.setup, coverage=details?.contractCoverage;
   const spec = entries => h('dl',{class:'project-spec'},entries.flatMap(([key,value])=>[
     h('dt',null,key),h('dd',null,value),
@@ -144,7 +183,12 @@ export function projectPage(h,{details,snapshot,id,days,now,windowControl,select
       selectMetric(id);
     }},value)]));
   return [
-    h('a',{href:'/knowledge?'+new URLSearchParams({project:id})},'Knowledge'),
+    h('p',{class:'project-links'},h('a',{href:'/knowledge?'+new URLSearchParams({project:id})},'Knowledge'),
+      h('a',{href:'#recommendations=1','data-desk-focus':'link:recommendations',onclick:event=>{
+        if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+        event.preventDefault();
+        openRecommendations?.();
+      }},'Recommendations'+(details?.recommendations?.worth.length?' ('+details.recommendations.worth.length+')':''))),
     h('section',{class:'project-section','aria-labelledby':'project-setup'},h('h2',{id:'project-setup'},'Setup'),
       !setup?h('p',{role:'status'},details?.problem??'Reading project setup…'):spec([
         ['Repository',h('code',null,setup.repo)],['Target branch',h('code',null,setup.target)],['Tracker',trackerLine],

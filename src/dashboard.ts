@@ -174,6 +174,7 @@ function watcherWarning() {
 }
 
 const notificationStore=()=>notifications??=new OwnerNotifications(keyDirectory!);
+const notifiedDevices=()=>notifications||lstatSync(dashboardNotificationsFile(keyDirectory!),{throwIfNoEntry:false})?notificationStore().deviceCount():0;
 /** The title the dashboard shows for a goal, so its phone push can name it (#955). */
 const goalTitle=(goal:string)=>{
   const view=latestView;
@@ -520,7 +521,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       json(200,JSON.parse(readFileSync(fixture,'utf8')).projectDetails?.[project]??{problem:'Project setup is unavailable.'});
       return;
     }
-    try{json(200,await readDashboardProject(state,project,{copiedState:preview,...(latestView?{view:latestView}:{})}));}
+    try{json(200,await readDashboardProject(state,project,{copiedState:preview,devices:notifiedDevices,...(latestView?{view:latestView}:{})}));}
     catch{json(200,{problem:'Project setup is unavailable.'});}
     return;
   }

@@ -1,7 +1,7 @@
 import {ticketUsage,usagePage} from './usage.js';
 import {ago,answerPlaces,answerWhere,arrangement,checkRunName,checkRunResult,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
 import {decisionKey,stopCard,superagentDecisionLink} from './superagent-view.js';
-import {contractCheckRecord,projectPage} from './project-view.js';
+import {contractCheckRecord,projectPage,recommendationsPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
 import {projectGraphPanel} from './project-graph.js';
 import {createLoom} from './loom.js';
@@ -681,6 +681,7 @@ export function desktopDashboard(root, ui) {
   function projectsHead(block) {
     return [h('div',{class:'desk-heading'},h('div',null,h('h1',null,'Projects')),h('div',{class:'desk-heading-actions'},
         h('a',{class:'desk-link',href:'/knowledge?'+new URLSearchParams({project:block.id})},'Knowledge'),
+        h('a',{class:'desk-link',href:'/project?'+new URLSearchParams({project:block.id})+'#recommendations=1'},'Recommendations'),
         h('a',{class:'desk-link',href:'/project?'+new URLSearchParams({project:block.id})},'Project details'))),
       h('nav',{class:'desk-project-tabs','aria-label':'Projects','data-scroll-key':'project-tabs'},blocks.map(item=>button(
         item.name,()=>navigate('projects',item.id),
@@ -729,11 +730,15 @@ export function desktopDashboard(root, ui) {
   }
   function projectDetailsPage(block,details,days,selection) {
     if(!block)return [title('Project',h('a',{href:'/projects',class:'desk-link'},'Projects')),empty('Project is unavailable.')];
+    if(hashParams().has('recommendations'))return [
+      title('Recommendations',button('Back to '+block.name,ui.closeRecommendations,{className:'desk-link',focus:'recommendations-back'})),
+      ...recommendationsPage(h,{details,name:block.name}),
+    ];
     return [
       title(block.name,h('a',{href:'/usage?'+new URLSearchParams({project:block.id}),class:'desk-link','data-desk-focus':'link:usage'},'Usage'),
         h('a',{href:'/projects?'+new URLSearchParams({project:block.id}),class:'desk-link','data-desk-focus':'link:graph'},'Project graph')),
       ...projectPage(h,{details,snapshot,id:block.id,days,now:Date.now(),selection,selectMetric:ui.selectMetric,openTicket:openSheet,
-        rulesState:rulesState(hashParams()),selectRules:ui.selectRules,
+        rulesState:rulesState(hashParams()),selectRules:ui.selectRules,openRecommendations:ui.openRecommendations,
         windowControl:select('Stats window',[['7','7 days'],['30','30 days']],String(days),ui.statsWindow)}),
     ];
   }
@@ -791,7 +796,7 @@ export function desktopDashboard(root, ui) {
     if (heldSince===undefined||Date.now()-heldSince>180_000) {drawnAt = Math.floor(Date.now()/60_000);drawnFrom = snapshot.at;}
     const key = JSON.stringify(page==='projects'
       ? [page,block,blocks.map(({id,name,line,tickets})=>[id,name,line,tickets]),queue,full]
-      : page==='project'?[page,projectId,block?.name,details,days,metric,rulesState(hashParams()),drawnFrom,drawnAt]
+      : page==='project'?[page,projectId,block?.name,details,days,metric,hashParams().has('recommendations'),rulesState(hashParams()),drawnFrom,drawnAt]
       : attention ? [page,options,snapshot.stop,
         attention.cases.map(({goal,outcome,block,...card})=>[card.key,card,goal.id,goal.title,goal.project,goal.revision,goal.reason,goal.recheck,
           goal.actions,outcome?.key]),

@@ -29,6 +29,8 @@ const commands={
   mutation:{executable:process.execPath,args:['-e',`
     const files=JSON.parse(process.env.HERDR_MUTATION_FILES);
     if(JSON.stringify(files)!=='["feature.txt"]')process.exit(9);
+    const {HERDR_CHECK_BASE:base,HERDR_CHECK_CANDIDATE:candidate}=process.env;
+    if(require('node:child_process').execFileSync('git',['diff','--name-only',base,candidate],{encoding:'utf8'}).trim()!=='feature.txt')process.exit(8);
     console.log(JSON.stringify(['feature.txt: replace equality','feature.txt: invert condition']));
   `]},
   passing:{executable:process.execPath,args:['-e','process.exit(0)']},

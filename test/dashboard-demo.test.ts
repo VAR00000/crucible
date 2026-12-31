@@ -102,7 +102,7 @@ test('the demo shows every page from static files below a folder, with nothing m
         return [...new Set([...snapshot.needsYou,...snapshot.running,...snapshot.drafts,...snapshot.history].map(goal=>goal.id))].filter(id=>!/^usage-\d*[1-9]$/.test(id));
       });
       assert.ok(ids.length>15,ids.join());
-      for(const path of ['','#needs','projects','project?project=expense-report','project?project=rates-service','#history','#drafts','usage','superagent',...ids.map(id=>'#detail='+id)]){
+      for(const path of ['','#needs','projects','project?project=expense-report','project?project=rates-service','project?project=expense-report#recommendations=1','#history','#drafts','usage','superagent',...ids.map(id=>'#detail='+id)]){
         const detail=path.startsWith('#detail');
         if(detail)await page.evaluate(hash=>{location.hash=hash;},path);
         else{await page.goto('about:blank');await page.goto(base+path);await page.locator('#boot').waitFor({state:'hidden'});}

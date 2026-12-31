@@ -7,13 +7,13 @@ Crucible coordinates work on a target project and verifies each delivery against
 ### Project knowledge
 
 **Crucible ontology**:
-The shared vocabulary of project concepts, their responsibilities and the relationships they can have.
+The types of items and relationships allowed in a project knowledge graph. For example, a decision can motivate a rule.
 
 **Area**:
 A coherent responsibility within a project, such as Payments. An area can span several components and files.
 
 **Project knowledge graph**:
-The concepts a project records and the relationships between them. Owners and agents use the same graph to understand the impact of a change.
+The items and links Crucible reads from a specific revision of a project. For example, a link from a decision to PAY-003 tells you why that rule exists. Owners and agents use the same graph to understand the impact of a change.
 
 **Knowledge node**:
 An individually addressable item in the project knowledge graph, such as one invariant, glossary term, decision or theorem. A document can contain several nodes.

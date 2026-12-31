@@ -183,3 +183,29 @@ test('the graph of a finished goal shows its tickets and what waited for what (#
     if (process.env.HF_DASHBOARD_SHOTS) await graph.screenshot({path:process.env.HF_DASHBOARD_SHOTS+'/finished-goal.png'});
   } finally {await page.close();}
 });
+
+test('back from a ticket the Usage list stands where the reader left it',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width:390,height:664,mobile:true,path:'/usage',snapshot:usageState(states.busy!,now)});
+  const report = page.locator('.usage-report[aria-busy=false]');
+  try {
+    await report.waitFor();
+    // A tap further down the page notes that place, and the next page of the report starts at its top.
+    await page.evaluate(()=>scrollTo(0,900));
+    await page.getByRole('tab',{name:'Tickets'}).or(page.getByRole('button',{name:'Tickets',exact:true})).or(page.getByRole('link',{name:'Tickets',exact:true})).first().click();
+    await report.waitFor();
+    const row = page.locator('.usage-report').getByRole('button',{name:/^#\d+/}).first();
+    // The reader looks through the whole list, then goes up and taps at once.
+    await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+    await page.waitForTimeout(500);
+    await row.evaluate(node=>node.scrollIntoView({block:'center'}));
+    const before = await page.evaluate(()=>scrollY);
+    await row.evaluate(node=>(node as HTMLElement).click());
+    await page.locator('#sheet').waitFor();
+    await page.goBack();
+    await page.locator('#sheet').waitFor({state:'hidden'});
+    await report.waitFor();
+    await page.waitForTimeout(500);
+    assert.ok(Math.abs(await page.evaluate(()=>scrollY)-before)<5,`${before} became ${await page.evaluate(()=>scrollY)}`);
+  } finally {await page.close();}
+});

@@ -34,7 +34,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.7.2" setup
+   npx "github:VAR00000/crucible#v1.7.3" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -49,11 +49,10 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
 - **Enforced quality checks.** Nothing that fails your [tests, lint, coverage, property tests or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
 - **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.
-- **A map of what your project knows.** See its areas, decisions, rules and checks as [one connected map](#project-knowledge), and find out why a rule exists and what guards it.
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
-Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
+Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md). Each project's [Recommendations](docs/DASHBOARD.md#recommendations) page on the dashboard names the features it does not use yet.
 
 ## Static checks and invariants
 
@@ -73,25 +72,6 @@ To add an invariant, ask your superagent: "Add an invariant: an order total is n
 For an app with a user interface, **journeys** describe what its users want to do. Your superagent can walk them like a user and report what no check expects.
 
 [How to choose between checks, invariants and journeys, with examples](docs/RULES-AND-CHECKS.md)
-
-## Project knowledge
-
-A project's rules, decisions and terms usually lie in many separate files. Crucible reads them as one **ontology**: every item has a type, such as decision, rule, component, check, proof, user journey or term, and every link says what it means, such as "this decision *motivates* this rule" or "this check *tests* it". You see the result as a map that you can zoom from the whole project to one item.
-
-<p><a href="docs/DASHBOARD.md#knowledge"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/dashboard-knowledge-phone.png">
-  <img src="docs/images/dashboard-knowledge.png" alt="The knowledge map of an example project: its areas as boxes, with rules, decisions, components, checks, a Lean proof and a user journey as circles, and a word on each line such as tests, motivates or constrains">
-</picture></a></p>
-
-It answers questions such as:
-
-- Why does this rule exist, and which decision led to it?
-- Which rules have a check or proof behind them, and which have none?
-- What else does a change to this component touch?
-
-The map comes straight from the files in your repository, so there is no second copy to maintain. `crucible architecture knowledge` also reports broken links and rules that were copied into other documents.
-
-To see it, open **Projects** on the dashboard and choose **Knowledge**, or [try it in the live demo](https://var00000.github.io/crucible/). [How to read the map](docs/DASHBOARD.md#knowledge)
 
 ## How it works
 

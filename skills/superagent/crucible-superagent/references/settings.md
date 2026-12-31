@@ -9,7 +9,7 @@ Read this when the owner wants Crucible to behave differently: slower or faster,
 3. After an edit of `crucible.json`, run `crucible setup sync`. It checks the file, updates the record that new requests use, and warns about a name Crucible does not know, also inside a check, `intake`, `holds` and `tracker`. The other settings refuse a misspelled key. Then commit it as [project setup](../../crucible-setup/SKILL.md#walkthrough) describes.
 4. A start grant covers the project as it was approved. Any project setting except `costBudgets` and `setup`, and the global `default`, `roles` and `permissions`, makes it stale: re-approve it as [start a request](commands.md#start-a-request) says.
 
-Requests already started keep the project settings they were approved with. Three count at once: spending limits, `cleanup`, and the `parallelism` caps on agents and checks, so lowering those helps a slow computer right away (`maxParallelTickets` only limits new requests). The global `triage` and `holds` also reach tickets of a running request that start later. A project setting wins over the same global one. `crucible config <project.json>` prints the models and permissions in force with where each comes from, and the budgets and code map limits; the other settings are in the file, or at the default below. `docs/REFERENCE.md`, in the folder that holds the `skills` directory setup status names, has the full detail.
+Requests already started keep the project settings they were approved with. Three count at once: spending limits, `cleanup`, and the `parallelism` caps on agents and checks, so lowering those helps a slow computer right away (`maxParallelTickets` only limits new requests). The global `triage` and `holds` also reach tickets of a running request that start later. A project setting wins over the same global one. `crucible config <project.json>` prints the models and permissions in force with where each comes from, and the budgets and Codebase Memory limits; the other settings are in the file, or at the default below. `docs/REFERENCE.md`, in the folder that holds the `skills` directory setup status names, has the full detail.
 
 ## Project settings: `crucible.json`
 
@@ -45,8 +45,8 @@ Requests already started keep the project settings they were approved with. Thre
 | `cleanChecks` | `true` | Checks run in a clean checkout. `false` runs them in the Developer's folder, for a project that cannot install itself. |
 | `cleanup` | 3 | `retainDays`: how long the worktree of a Blocked or Cancelled ticket stays. |
 | `stall` | 20, 30 and 45 | Minutes without progress before a stall warning: `ciMinutes`, `resourceMinutes`, `activityMinutes`. Raise one that warns too early. |
-| `codebaseMemory` | on | The code map for agents. `false` turns it off. |
-| `setup` | written by Crucible | `declined` remembers the setup steps the owner said no to. Use `crucible setup decline`. |
+| `codebaseMemory` | on | Codebase Memory indexes symbols and calls for agents. `false` turns it off. |
+| `setup` | written by Crucible | `declined` remembers the setup steps and recommended features the owner said no to. Use `crucible setup decline`. |
 
 ## One check
 
@@ -82,7 +82,7 @@ These apply to every project of this installation. An unknown name is refused.
 | `triage` | 2 | As in the project. |
 | `holds` | 168 | As in the project. |
 | `dashboard` | this computer only | `origins` lists outside addresses for the dashboard, such as its Tailscale one. `tailscaleUsers` lists the logins that count as the owner. |
-| `codebaseMemoryLimits` | works for most | The code map's limits: `stallSeconds` (60), `perGraphSeconds` (1), `ceilingMinutes` (30), `attempts` (3), `hookRefreshSeconds` (60), and `minTrackedFiles` (100), below which there is no map. |
+| `codebaseMemoryLimits` | works for most | Codebase Memory limits: `stallSeconds` (60), `perGraphSeconds` (1), `ceilingMinutes` (30), `attempts` (3), `hookRefreshSeconds` (60), and `minTrackedFiles` (100), below which indexing is skipped. |
 | `usageReport` | works for most | The dashboard's Usage report: `historyDays` (0, all recorded usage; it hides older days and deletes nothing), `comparisonDays` (60) and `minimumSamples` (8) for the earlier deliveries a ticket is compared with (`minimumSamples` also for the tickets of each Crucible version under Efficiency, **Versions**), `outlierMultiple` (2, times the median) and `verificationShare` (0.55) above which a ticket is flagged. |
 | `projectDefaults` | from installation | What a newly registered project starts with: `parallelism`, `review`, `codebaseMemory`, `tracker`. |
 | `superagentChatCommand` | Claude Code itself | `executable` and `args` of another program that delivers messages to a Claude Code chat. |

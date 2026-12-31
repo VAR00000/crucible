@@ -16,7 +16,7 @@ import {recordSetupCheckResults} from '../src/checks/setup-checks.ts';
 import {invocationTimeouts} from '../src/platform/timeouts.ts';
 import {grantProjectStart,type ProjectStartGrant} from '../src/superagent/superagent-start.ts';
 import {superagentDefaults} from '../src/superagent/superagent-queue.ts';
-import {WatchQueue} from '../src/superagent/watch-queue.ts';
+import {readSuperagentUse,WatchQueue} from '../src/superagent/watch-queue.ts';
 import {readDashboardProject} from '../src/dashboard/dashboard-project.ts';
 import {testModel} from '../src/install/test-model.ts';
 import {cliDouble,fixtureGit} from './superagent-fixture.ts';
@@ -188,6 +188,13 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   assert.equal(ready.remoteWriters.status,'declined');
   assert.equal(ready.remoteWriters.available,false);
   assert.equal(ready.intakeWorkflow,'auto');
+  // What the project does not use, by the same rules as its Recommendations page: a no stays a no, and what is set up is left out.
+  assert.deepEqual(ready.recommendations?.declined,['tracker','hosted-developers']);
+  assert.ok(ready.recommendations?.possible.includes('mutation'));
+  assert.ok(![...ready.recommendations.worth.map(({id})=>id),...ready.recommendations.possible].some(id=>['checks','invariants','budgets'].includes(id)));
+  assert.match(formatSetupStatus(ready),/Not used yet · .*mutation/);
+  assert.ok(ready.recommendations.possible.includes('council')&&ready.recommendations.possible.includes('phone'));
+  assert.ok(![...ready.recommendations.worth.map(({id})=>id),...ready.recommendations.possible].some(id=>['superagent','own-superagent','owner-authority'].includes(id)),'what the queue records counts as used');
   assert.equal(ready.dashboard.projectPath,'/project?project=sample');
   const withDashboard=cliDouble(state,{'./dashboard-launch.ts':`
     export async function ensureDashboard(){return {started:true,url:'http://127.0.0.1:23456/'};}
@@ -200,9 +207,13 @@ test('setup status distinguishes empty, existing code without checks, ready and 
   const dashboard=await readDashboardProject(state,'sample',{localAppData});
   assert.deepEqual(ready.checks.configured,dashboard.setup?.checks);
   assert.deepEqual(ready.models.roles.slice(0,3),dashboard.setup?.roles);
+  assert.deepEqual(ready.recommendations.possible,dashboard.recommendations?.possible.map(({id})=>id),'the page and setup status agree');
   assert.deepEqual(ready.models.roles.slice(3).map(role=>role.role),['triage','rulingReview']);
   assert.deepEqual(ready.readiness.map(({kind,reason})=>({kind,line:reason})),dashboard.readiness);
   const projectConfig=JSON.parse(readFileSync(file,'utf8'));
+  // Without checks the project can't run, and tests are the first thing to recommend.
+  writeFileSync(file,JSON.stringify({...projectConfig,checks:[]}));
+  for(const list of [(await read('sample')).recommendations?.worth,(await readDashboardProject(state,'sample',{localAppData})).recommendations?.worth])assert.equal(list?.[0]?.id,'checks');
   writeFileSync(file,JSON.stringify({...projectConfig,remoteWriters:{enabled:true,maxConcurrent:2},setup:{}}));
   const enabled=await read('sample');
   assert.equal(enabled.remoteWriters.available,false);
@@ -605,9 +616,11 @@ test('setup commands validate and write portable project settings',t=>{
   assert.equal(apply('checks','add','Smoke','--','npm','test').bootstrap,undefined);
   assert.deepEqual(apply('budget','--goal','1000','--day','usd:2.5').costBudgets,{goal:{tokens:1000},projectDay:{usd:2.5}});
   assert.deepEqual(apply('decline','decisions').setup.declined,['tracker','decisions']);
+  // A feature on the Recommendations page can be turned down too.
+  assert.deepEqual(apply('decline','mutation').setup.declined,['tracker','decisions','mutation']);
   const local=apply('tracker','none');
   assert.deepEqual(local.tracker,{type:'none'});
-  assert.deepEqual(local.setup.declined,['decisions']);
+  assert.deepEqual(local.setup.declined,['decisions','mutation']);
   // #864: intake.workflow has its own command, and every setup command says it left the edit uncommitted.
   assert.deepEqual(apply('intake','auto').intake,{workflow:'auto'});
   const saved=run(['setup','intake','skip','--project',repo]);
@@ -769,4 +782,28 @@ test('setup status --verify-checks runs the mutation check with HERDR_MUTATION_F
   const surviving=verify();
   assert.equal(surviving.status,'failing');
   assert.match(surviving.reason,/mutation failed: Mutation check found 1 surviving mutants \(maximum 0\)/);
+});
+
+test('what a superagent does counts only for the projects it listens to',t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-superagent-use-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  assert.equal(readSuperagentUse(state,'shop').superagent,false,'nothing was set up yet');
+  assert.deepEqual(readSuperagentUse(state,'shop',{copiedState:true}),{unread:true},'a copy may just lack the queue');
+  const queue=new WatchQueue(state,{autoOwnerWake:false});
+  try{
+    const install=(name:string,project:string|undefined,extra:object={})=>queue.installSuperagent({...superagentDefaults,name,project,tool:'claude',credential:randomUUID(),tokenHash:'fixture-'+name,...extra});
+    install('lookout','shop',{events:['scheduled']});
+    queue.superagents.addSchedule({name:'once',registration:'lookout',at:'2099-01-01T00:00:00Z'});
+    assert.deepEqual(readSuperagentUse(state,'shop'),{superagent:false,ownSuperagent:false,owner:false,waking:false,schedules:false,council:false,reopen:undefined},
+      'a listener for reminders alone answers no questions, and one reminder is no regular work');
+    queue.superagents.addSchedule({name:'weekly',registration:'lookout',cron:'0 9 * * 1'});
+    assert.equal(readSuperagentUse(state,'shop').schedules,true);
+    assert.equal(readSuperagentUse(state,'other').schedules,false);
+    install('shopkeeper','shop');
+    assert.deepEqual([readSuperagentUse(state,'shop').ownSuperagent,readSuperagentUse(state,'other').superagent],[true,false]);
+    install('everything',undefined);
+    queue.setCouncil('on');
+    const other=readSuperagentUse(state,'other');
+    assert.deepEqual([other.superagent,other.ownSuperagent,other.council],[true,false,true]);
+  }finally{queue.close();}
 });

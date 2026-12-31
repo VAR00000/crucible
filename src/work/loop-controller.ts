@@ -180,6 +180,11 @@ export class LoopController {
   /** Why the last repair of this brief brought nothing. keepFailure adds the round once it counts. */
   noProgress(mark:RepairMark):string|undefined{return noProgress(this.failedRounds,mark);}
   keepFailure(mark:RepairMark):void{this.failedRounds.push(mark);}
+  /** Two repairs of this brief already came back at the check or review that fails now. */
+  get twoRepairsFailed():boolean{
+    const now=this.failedRounds.at(-1);
+    return !!now&&now.kind!=='merge'&&this.failedRounds.filter(mark=>mark.kind===now.kind&&mark.key===now.key).length>2;
+  }
 
   /** The Orchestrator may send the Developer on with a different approach once per brief; after that the owner is asked. */
   get canChangeApproach():boolean{return !this.approachGiven;}

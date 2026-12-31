@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.3
+
+### What changed
+
+- **In short:** Each project has a **Recommendations** page that lists the Crucible features it does not use yet, so you don't have to follow every release. Mutation testing is easier to set up.
+- Open **Recommendations** beside **Project details** on the Projects page. Each card says what the feature gives, what it takes and the sentence to send to your superagent. What fits the project comes first, with the reason. **Every kind of check** shows all checks side by side, with what each one does. Features for the whole installation, such as phone notifications, scheduled work and automatic waking, are there too. [How to read it](docs/DASHBOARD.md#recommendations)
+- You can turn a feature down: tell your superagent, and it moves to **You said no**. `crucible setup decline` now also takes a feature, such as `mutation`.
+- `crucible setup status` names the unused features too, so your superagent can answer "What are we not using?"
+- Mutation testing is easier to set up. It plants small bugs and checks that your tests notice. Ask your superagent for it, for example for your billing code: the Developer now has ready scripts for JavaScript, TypeScript, C#, Python and Rust, tried on Windows and Linux, and only bugs in the lines a ticket changed count, so old code never blocks a ticket.
+- When two repairs of a ticket did not solve it, the Developer now first names what both took for granted and builds the next one on something else.
+- The guides now distinguish the **knowledge graph** of project decisions, rules and checks from **Codebase Memory**, the optional index of symbols and calls.
+
+### What to do after updating
+
+- Nothing.
+
 ## 1.7.2
 
 ### What changed
@@ -17,13 +33,13 @@
 
 ### What changed
 
-- **In short:** The knowledge map is tidier, and you can see at a glance which of your checks are property tests and Lean proofs.
-- On the **knowledge map**, every name now stays inside the box of its area, on a phone and on a PC. Long names keep a smaller size from afar instead of crossing the border.
-- The item you select on the map now gets a white ring and keeps the color of its kind. Before, it turned orange like an invariant.
-- With a phone on its side, the map uses the whole width, so its names are larger, and the headings of areas are no longer cut off.
-- The checks of a project show their kind as a colored label with an icon, so property tests and Lean proofs stand out. A property test has its own mark on the knowledge map too.
+- **In short:** The knowledge graph is tidier, and you can see at a glance which of your checks are property tests and Lean proofs.
+- On the **knowledge graph**, every name now stays inside the box of its area, on a phone and on a PC. Long names keep a smaller size from afar instead of crossing the border.
+- The item you select on the graph now gets a white ring and keeps the color of its kind. Before, it turned orange like an invariant.
+- With a phone on its side, the graph uses the whole width, so its names are larger, and the headings of areas are no longer cut off.
+- The checks of a project show their kind as a colored label with an icon, so property tests and Lean proofs stand out. A property test has its own mark on the knowledge graph too.
 - The box about property tests on a project's **Health** tab says in plain words which invariant each one tests and whether it failed in the last 30 days.
-- The README and the dashboard guide now show the knowledge map.
+- The README and the dashboard guide now show the knowledge graph.
 
 ### What to do after updating
 
@@ -33,8 +49,8 @@
 
 ### What changed
 
-- **In short:** See what your project knows as a map: its areas, decisions, rules and the checks and proofs behind them. Rules can also be tested on hundreds of random inputs instead of a few chosen ones.
-- **Knowledge map:** open **Knowledge** from Projects to see a project's areas, decisions, rules, checks, Lean proofs and user journeys as one map. Every line says what it means, such as `motivates` or `tests`. Drag, pinch and zoom from the whole project down to one item, and tap an item to read it. Five views answer different questions: how the project is built, why, how sure you can be, what a change touches, and what needs attention. [How to read it](docs/DASHBOARD.md#knowledge)
+- **In short:** Explore the knowledge graph to see how areas, decisions, rules, checks and proofs connect. Rules can also be tested on hundreds of random inputs instead of a few chosen ones.
+- **Knowledge graph:** open **Knowledge** from Projects to see a project's areas, decisions, rules, checks, Lean proofs and user journeys as one graph. Every line says what it means, such as `motivates` or `tests`. Drag, pinch and zoom from the whole project down to one item, and tap an item to read it. Five views answer different questions: how the project is built, why, how sure you can be, what a change touches, and what needs attention. [How to read it](docs/DASHBOARD.md#knowledge)
 - A ticket's **Evidence** tab links to the knowledge that its plan and its delivery touch, and you can compare two commits.
 - `crucible architecture knowledge` finds broken links, rules that are copied into other documents and rules without a check. `crucible architecture template` prints a short template for areas, decisions and journeys.
 - New projects keep their rules in `docs/invariants/` and link to them from the architecture overview. Existing projects stay as they are.
@@ -394,7 +410,7 @@
 - Two failed checks that name different files in the temporary folder no longer count as the same failure, so repairs that move on are not stopped (#1217).
 - `watcher.log` is written again after a crash, also when another process got the old process number (#1218).
 - The result of a remote CI check is commented once on its ticket, also when Crucible was interrupted right after posting (#1219).
-- A background refresh of the code map is stopped only when Crucible can confirm that the process is its own (#1220).
+- A background refresh of the Codebase Memory index is stopped only when Crucible can confirm that the process is its own (#1220).
 
 ### What to do after updating
 
