@@ -4,7 +4,8 @@ Start with the [README](../README.md): what Crucible does and how to install it.
 
 | Document | Purpose |
 | --- | --- |
-| [Install, update and uninstall](INSTALL.md) | A runbook you can hand to an agent. |
+| [Install with an agent](INSTALL-WITH-AGENT.md) | The instructions that your coding agent follows to install Crucible. |
+| [Install, update and uninstall](INSTALL.md) | Setup in a terminal, requirements, updates and removal. |
 | [Tested on three hard projects](test-runs/HARD-PROJECTS.md) | What Crucible delivered, graded with checks it never saw. |
 | [Ten days of real use](test-runs/TEN-DAYS.md) | Everyday work on Azure DevOps and GitHub, with everything that can go wrong. |
 | [Ten days again, on 1.5.4](test-runs/TEN-DAYS-AGAIN.md) | The same days on a new version: what was delivered and right, and a hard task built for the fifth time. |
