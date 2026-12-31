@@ -84,6 +84,10 @@ const author=process.env.FAKE_TRACKER_AUTHOR??filingAccount;
 const assignedFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.assigned';
 const assigned=()=>JSON.parse(existsSync(assignedFile)?readFileSync(assignedFile,'utf8'):process.env.FAKE_TRACKER_ASSIGNED??'{}');
 const assign=(id,names)=>writeFileSync(assignedFile,JSON.stringify({...assigned(),[id]:names}));
+// What a ticket shows about its work: labels on GitHub, state, tags and revision in Azure DevOps. FAKE_TRACKER_SHOWN is the state before Crucible's first change.
+const shownFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.shown';
+const shown=()=>JSON.parse(existsSync(shownFile)?readFileSync(shownFile,'utf8'):process.env.FAKE_TRACKER_SHOWN??'{}');
+const show=(id,change)=>writeFileSync(shownFile,JSON.stringify({...shown(),[id]:{...shown()[id],...change}}));
 function retainCreated(item){
   writeFileSync(createdFile,JSON.stringify([...createdItems(),item]));
   if(process.env.FAKE_TRACKER_LOSE_CREATE_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
@@ -118,13 +122,24 @@ if(tool==='gh'){
   }
   else if(action==='list')process.stdout.write(JSON.stringify(createdItems().reverse()));
   else if(args[0]==='api'&&args.includes('user'))process.stdout.write(JSON.stringify({id:1,login:filingAccount}));
+  else if(args[0]==='api'&&args[1]==='repos/acme/widgets/labels'){process.stderr.write('HTTP 422: Validation Failed: already_exists');process.exit(1);}
+  else if(args[0]==='api'&&/\\/issues\\/\\d+\\/labels/.test(args[1])){
+    const [,,,,id,,name]=args[1].split('/'),labels=shown()[id]?.labels??[];
+    if(process.env.FAKE_GH_LABELS_REFUSED){process.stderr.write('HTTP 403: Must have triage rights');process.exit(1);}
+    const added=args.find(arg=>arg.startsWith('labels[]='))?.slice('labels[]='.length),removed=name&&decodeURIComponent(name);
+    if(removed&&!labels.includes(removed)){process.stderr.write('HTTP 404: Label does not exist');process.exit(1);}
+    show(id,{labels:added?[...labels,added]:labels.filter(label=>label!==removed)});
+    if(process.env.FAKE_TRACKER_LOSE_MARK_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
+    process.stdout.write(JSON.stringify(shown()[id].labels.map(name=>({name}))));
+  }
   else if(args[0]==='api'&&/^repos\\/acme\\/widgets\\/issues\\/\\d+(\\/assignees)?$/.test(args[1])){
     const id=args[1].split('/')[4],name=args.find(arg=>arg.startsWith('assignees[]='))?.slice('assignees[]='.length);
     // GitHub ignores an account that may not be assigned; FAKE_GH_ASSIGN_RACE is a teammate assigned in the same moment.
     if(option('--method')==='POST'&&!process.env.FAKE_GH_ASSIGN_IGNORED)
       assign(id,[...new Set([...(assigned()[id]??[]),name,...(process.env.FAKE_GH_ASSIGN_RACE?[process.env.FAKE_GH_ASSIGN_RACE]:[])])]);
     if(option('--method')==='DELETE')assign(id,(assigned()[id]??[]).filter(other=>other!==name));
-    process.stdout.write(JSON.stringify({id:1000+Number(id),number:Number(id),assignees:(assigned()[id]??[]).map(login=>({login}))}));
+    process.stdout.write(JSON.stringify({id:1000+Number(id),number:Number(id),assignees:(assigned()[id]??[]).map(login=>({login})),
+      state:shown()[id]?.state??'open',labels:(shown()[id]?.labels??[]).map(name=>({name}))}));
   }
   // FAKE_GH_SUB_ISSUES_FAIL: the repository or the account takes no sub-issues.
   else if(args[0]==='api'&&args[1].endsWith('/sub_issues')){
@@ -315,6 +330,17 @@ if(tool==='gh'){
     if(sent['System.State']&&process.env.FAKE_AZ_STATE_FAIL)refuse(400,"The field 'State' contains the value 'Done' that is not in the list of supported values");
     if(sent['System.History']!==undefined)retainComment(invoked==='POST'?7+createdItems().length:routes.id,sent['System.History']);
   }
+  if(invoked==='PATCH'){
+    const now=shown()[routes.id]??{},{'System.State':state,'System.Tags':tags}=sent,rev=now.rev??1;
+    if(patch[0]?.op==='test'&&(state!==undefined||tags!==undefined)&&patch[0].value!==rev)
+      refuse(412,'VS403351: Test Operation for path /rev failed, value '+rev+' was not equal to test value '+patch[0].value+'.');
+    // As the real organization does: "add" keeps the tags an item has, "replace" sets them all.
+    if((state!==undefined||tags!==undefined)&&!process.env.FAKE_AZ_STATE_FAIL)show(routes.id,{rev:rev+1,...(state!==undefined?{state}:{}),
+      ...(tags!==undefined?{tags:patch.find(op=>op.path==='/fields/System.Tags').op==='add'?[now.tags,tags].filter(Boolean).join('; '):tags}:{})});
+    if(process.env.FAKE_TRACKER_LOSE_MARK_ACK){process.stderr.write('Tracker acknowledgement was lost');process.exit(1);}
+    if(patch[0]?.op==='test'&&(state!==undefined||tags!==undefined)){
+      process.stdout.write(JSON.stringify({count:1,value:[{code:200,headers:{},body:JSON.stringify({id:Number(routes.id)})}]}));process.exit(0);}
+  }
   const id=invoked==='POST'?7+createdItems().length:invoked==='PATCH'?Number(routes.id):(args[2]==='create'?7+createdItems().length:(Number(option('--id'))||7));
   if(process.env.FAKE_AZ_STATE_FAIL&&args.includes('--state')){process.stderr.write("ERROR: The field 'State' contains the value 'Done' that is not in the list of supported values");process.exit(1);}
   if(args.includes('--discussion'))retainComment(id,option('--discussion'));
@@ -350,10 +376,11 @@ if(tool==='gh'){
       .filter(line=>{const call=JSON.parse(line);return call.tool==='az'&&call.args[2]==='show';}).length;
     if(shows>=Number(process.env.FAKE_AZ_MOVE_ON_SHOW))project='Other Project';
   }
-  const item={id,rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
+  const seen=shown()[id]??{};
+  const item={id,rev:seen.rev??rev,url:organization+'/_apis/wit/workItems/'+id,fields:{'System.Title':'Fake',
     'System.Description':invoked==='POST'?stored(sent['System.Description']):args[2]==='create'?option('--description'):
       createdItems().find(item=>item.id===id)?.fields?.['System.Description']??'<div>Body</div>',
-    'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':process.env.FAKE_AZ_STATE??'To Do',[field]:acceptance,...assignee(id)}};
+    'System.TeamProject':project,'System.CreatedBy':{uniqueName:author},'System.State':seen.state??process.env.FAKE_AZ_STATE??'To Do','System.WorkItemType':seen.type??typeNames.find(name=>['Issue','User Story','Product Backlog Item','Requirement'].includes(name))??'Issue',...(seen.tags?{'System.Tags':seen.tags}:{}),[field]:acceptance,...assignee(id)}};
   if(args[2]==='create'||invoked==='POST')retainCreated(item);
   if(args[1]==='query'){
     const wiql=option('--wiql');
@@ -376,6 +403,16 @@ if(tool==='gh'){
   const env={...process.env,GH_EXECUTABLE:shim('gh'),AZ_EXECUTABLE:shim('az'),FAKE_TRACKER_LOG:log};
   const calls=()=>existsSync(log)?readFileSync(log,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as
     {tool:string;args:string[];stdin:string;patch?:{op:string;path:string;value:unknown}[];action?:string;fields?:Record<string,string>;id?:string}):[];
-  return {env,calls};
+  /** What a ticket shows about its work, as the tracker has it now. */
+  const shown=(tool:'gh'|'az',id:string)=>{
+    const file=`${log}.${tool}.shown`;
+    return (existsSync(file)?JSON.parse(readFileSync(file,'utf8'))[id]??{}:{}) as {state?:string;tags?:string;labels?:string[];rev?:number};
+  };
+  /** A person changes the ticket by hand. */
+  const change=(tool:'gh'|'az',id:string,value:Record<string,unknown>)=>{
+    const file=`${log}.${tool}.shown`,all=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{};
+    writeFileSync(file,JSON.stringify({...all,[id]:{...all[id],...value}}));
+  };
+  return {env,calls,shown,change};
 }
 

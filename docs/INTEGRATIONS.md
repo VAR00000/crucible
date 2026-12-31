@@ -22,9 +22,11 @@ Everything Crucible does with GitHub, it also does with Azure DevOps: tickets, p
 
 | Tracker | CLI | What Crucible does |
 | --- | --- | --- |
-| GitHub | `gh` | Reads linked issues during intake. Binds existing issues or creates them under the project tracker, and assigns them to you when the work starts, unless a teammate has them. Comments on or closes bound issues as outcomes settle. |
-| Azure DevOps | `az boards`, `az devops invoke` | Reads linked work items during intake. Binds existing work items or creates them (the type follows the project's process, or `tracker.workItemType`), assigns them to you when the work starts, unless a teammate has them, and posts outcome updates as formatted text; new work items join the tag, area or parent you chose as the queue's scope and link to the work items they depend on; text travels in a file, not on the command line. |
+| GitHub | `gh` | Reads linked issues during intake. Binds existing issues or creates them under the project tracker, and assigns them to you when the work starts, unless a teammate has them. Shows a started ticket with the label `in progress` and one that waits for you with the label `blocked`. Comments on or closes bound issues as outcomes settle. |
+| Azure DevOps | `az boards`, `az devops invoke` | Reads linked work items during intake. Binds existing work items or creates them (the type follows the project's process, or `tracker.workItemType`), assigns them to you when the work starts, unless a teammate has them, moves a started one to the first In Progress state of its process (Doing, Active or Committed), tags one that waits for you `Blocked`, and posts outcome updates as formatted text; new work items join the tag, area or parent you chose as the queue's scope and link to the work items they depend on; text travels in a file, not on the command line. |
 | Local | None | Keeps ticket records with the goal in Crucible. |
+
+A team can follow the work on its own board: [started and blocked tickets](REFERENCE.md#started-and-blocked-on-the-board).
 
 On delivery, Crucible ticks only acceptance checklists that it wrote itself. Checkboxes in your own issues and work items stay as they are, and the delivery comment records the review results instead.
 

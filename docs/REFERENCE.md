@@ -433,6 +433,20 @@ If scope needs clarification, the Orchestrator asks one question for the ticket 
 
 A ticket also cannot dispatch while the project contract has an open ambiguity naming it, whether or not case lists are required. The Orchestrator settles the input format or state model of each ticket that reads `inputs` or keeps state in the contract, or records it there as an open ambiguity. The contract is the `.factory/contract.yaml` the plan agrees in `documents`, otherwise the repository's own. The Orchestrator settles the ambiguity in the contract with a decision, confidence and alternatives, or asks the owner one question for that ticket under **Needs you**. If it is still open after the answer, the ticket waits for a dispatch or discard decision. **Build it as the ticket says** releases it like a missing case list.
 
+### Started and blocked on the board
+
+The issue or work item shows where its ticket is, within about 30 seconds:
+
+| The ticket | GitHub issue | Azure DevOps work item |
+| --- | --- | --- |
+| An agent began to work on it | Label `in progress` | First state of the In Progress category that its type has: Doing (Basic), Active (Agile, CMMI), Committed or In Progress (Scrum) |
+| It waits for an answer, or it stopped as **Blocked** | Label `blocked` as well | Tag `Blocked` as well |
+| You answered and it goes on | `blocked` is removed | Tag `Blocked` is removed |
+| It was cancelled | Both labels are removed | The tag is removed and the earlier state comes back |
+| It was delivered | Both labels are removed and the issue closes | The tag is removed and the work item closes |
+
+A ticket that waits only for another ticket is not started and not blocked. The `--issue` item of a plan with several tickets starts with the first of them, and shows `Blocked` only when the whole request waits. Crucible removes only what it added: a label or tag that a person set stays, a work item that a person moved on is not moved back, and a closed item is left alone. It creates the two GitHub labels when the repository has none; your own colors stay. On GitHub your account needs triage access, and write access to create the labels. When the tracker refuses, the work goes on, `boardError` in `crucible status` says why, and Crucible tries again at growing gaps of up to an hour.
+
 ### Security review
 
 Each settled brief can carry the planning security pass as `brief.security`:
@@ -458,7 +472,7 @@ Each probe turn has a hard 60-second deadline. The Runner enforces the 32,000-to
 
 The Orchestrator judges a project's state from the commit of the target branch. Files with uncommitted changes are your private work: it may name them as being in the way, but a plan that quotes their uncommitted text goes back to it, and a Developer never copies that text.
 
-On delivery, Crucible comments and tries to close the bound issue or work item. It only ticks criteria verified by the final passing review for that delivery. The comment says when that review lacks per-criterion results or when criteria were changed, dropped, or repeated. Crucible edits only a GitHub body or Azure DevOps acceptance list it wrote at planning and can still match to its original content, ignoring checkbox states. That list is in the Acceptance Criteria field, or in the description when the work item type does not show that field (Basic's Issue). For an owner-written or edited checklist, the delivery comment records the review results. A GitHub binding must match the configured repository. Work for which the target already had everything closes its ticket as **Already satisfied** with the words that nothing had to change; a Developer that took its own change back delivers nothing, and the ticket asks you. Blocked and Cancelled outcomes are commented and left open, a work item that Crucible itself filed too (the page of a cancelled ticket says so, with who cancelled it, when, and the last commit of the unfinished change), and so is a ticket that never started because the one it waited for stopped or was cancelled. See [intake methods](SKILL-WORKFLOW.md#choose-how-intake-starts).
+On delivery, Crucible comments and tries to close the bound issue or work item. It only ticks criteria verified by the final passing review for that delivery. The comment says when that review lacks per-criterion results or when criteria were changed, dropped, or repeated. Crucible edits only a GitHub body or Azure DevOps acceptance list it wrote at planning and can still match to its original content, ignoring checkbox states. That list is in the Acceptance Criteria field, or in the description when the work item type does not show that field (Basic's Issue). For an owner-written or edited checklist, the delivery comment records the review results. A GitHub binding must match the configured repository. Work for which the target already had everything closes its ticket as **Already satisfied** with the words that nothing had to change; a Developer that took its own change back delivers nothing, and the ticket asks you. Blocked and Cancelled outcomes are commented and left open (a blocked one [keeps showing it](#started-and-blocked-on-the-board)), a work item that Crucible itself filed too (the page of a cancelled ticket says so, with who cancelled it, when, and the last commit of the unfinished change), and so is a ticket that never started because the one it waited for stopped or was cancelled. See [intake methods](SKILL-WORKFLOW.md#choose-how-intake-starts).
 
 GitHub has a known race between Crucible's final read and write. Crucible compares the issue body and update timestamp immediately before editing, but a change made after that read can still be overwritten. Azure DevOps tests the work item revision in the same JSON Patch as the acceptance update. [Azure DevOps work item update API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-items/update?view=azure-devops-rest-7.1)
 
