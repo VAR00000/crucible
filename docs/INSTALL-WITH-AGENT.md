@@ -10,11 +10,11 @@ Crucible is a software factory that runs on the owner's computer: it plans, buil
 - Ask before you install software or change a system setting. Name the program, its source and the command, and put everything that is missing in one message.
 - Leave sign-ins, passwords and `sudo` prompts to the owner: give them the command to run in their own terminal. Never ask for a password or token in the chat.
 - Never delete or overwrite an existing installation, its state or its containers.
-- Run the setup command outside your sandbox if you have one: it needs network access, Docker and folders outside the current project.
+- If you have a sandbox, run the checks, installs, setup and `doctor` outside it. They need network access, Docker and folders outside the current project.
 
 ## 1. Look for an existing installation
 
-Run `crucible version`. If it answers, Crucible is installed: report the version, offer `crucible update`, and stop here unless the owner wants a [second, separate installation](INSTALL.md#run-setup).
+Run `crucible version`. The command can be missing from `PATH`, so also look for the program folder: `%LOCALAPPDATA%\Programs\Crucible` on Windows, `${XDG_DATA_HOME:-$HOME/.local/share}/Programs/Crucible` on Linux. If an earlier attempt at these instructions stopped partway, continue with step 3. Otherwise, if either exists, Crucible is installed: report it, offer `crucible update`, and stop here unless the owner wants a [second, separate installation](INSTALL.md#run-setup).
 
 ## 2. Check what Crucible needs
 
@@ -22,10 +22,13 @@ Run `crucible version`. If it answers, Crucible is installed: report the version
 | --- | --- | --- |
 | Node.js 24.12 or newer | `node --version` | Install [Node.js](https://nodejs.org/en/download) 24. |
 | Git, on Linux 2.44 or newer | `git --version` | Windows: [Git for Windows](https://git-scm.com/download/win). Ubuntu 24.04 ships 2.43: `sudo add-apt-repository ppa:git-core/ppa && sudo apt update && sudo apt install git`. |
-| Docker with Compose, running | `docker info` and `docker compose version` | Windows: [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). Linux: [Docker Engine](https://docs.docker.com/engine/install/). |
-| Claude Code, Codex or Copilot CLI, signed in | `claude auth status`, `codex login status`, or open `copilot` | The owner signs in with `claude auth login`, `codex login`, or `/login` in `copilot`. |
+| Docker with Compose, running | `docker info` and `docker compose version` | Windows: [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). Linux: [Docker Engine](https://docs.docker.com/engine/install/), and `sudo usermod -aG docker "$USER"` if access is denied. That group gives root-equivalent access to the computer, so say so when you ask. |
+| Long paths, on Windows only | `(Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem).LongPathsEnabled` is `1` | The owner runs in an administrator PowerShell: `Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 1 -Type DWord`. |
+| Claude Code, Codex or Copilot CLI, signed in | `claude auth status`, `codex login status`. For Copilot, ask the owner. | The owner signs in with `claude auth login`, `codex login`, or `/login` in `copilot`. |
 
-After an install, use a new shell, so that `PATH` is current. When something here does not fit, such as no Docker or no administrator rights, read the [installation guide](INSTALL.md) for the alternatives.
+If a program that was just installed is not found, your session still has the old `PATH`: ask the owner to restart you and give you the same prompt again. After a change to a Docker group, they must sign out of the computer and in again first.
+
+If the owner cannot use Docker, stop here. They can run setup in their own terminal and choose an existing Temporal server, as the [installation guide](INSTALL.md) describes.
 
 ## 3. Preview the installation
 
@@ -35,7 +38,9 @@ The setup command is the same in PowerShell and in a Linux shell. It downloads a
 npx --yes "github:VAR00000/crucible#v1.7.3" setup
 ```
 
-You have no interactive terminal, so always add options to it. First add `--yes --dry-run`, which changes nothing. It prints every question (Q1 to Q16) with its default, and what setup would do.
+You have no interactive terminal, so always add options to it. First add `--yes --dry-run`, which changes nothing. It prints the questions (Q1 to Q16) with their defaults, and what setup would do.
+
+If setup stops with a `FAIL` row or an error, in this step or later, apply the fix that it prints, under the rules above, and run the same command again. If it says that an installation, linked command or port already exists, ask the owner. Never stop another program to free a port; a [second, separate installation](INSTALL.md#run-setup) uses other ports.
 
 If the preview says `Would offer to install Herdr Core <version>`, install that version once the owner agrees. Herdr Core runs the agents' terminals, and it installs for the current user only.
 
@@ -54,14 +59,14 @@ curl -fsSL https://releases.herdr.dev/core/install.sh | HC_VERSION=<version> sh
 
 ## 4. Ask the owner
 
-Ask these questions in one message, each with your recommendation, and wait for the answers. List the other defaults from the preview below them in plain words, so that the owner can change any.
+Ask these four questions in one message, each with your recommendation, and wait for the answers. Q6, and `all` for Q16, need an explicit yes. List the other defaults from the preview below them in plain words, so that the owner can change any.
 
 | ID | Question | Recommend |
 | --- | --- | --- |
 | Q4 | Which signed-in agent tool should do the work: `claude`, `codex` or `copilot`? | The tool you run in. |
-| Q6 | May Crucible's agents run commands without asking for approval each time? They then have full access to this computer. | `true`. Claude and Copilot need it; with Codex alone, `false` works too. |
+| Q6 | May Crucible's agents run commands without asking for approval each time? They then have full access to this computer. | `true`. Claude and Copilot work only with `true`. If the owner says no, `false` works with Codex as the tool; otherwise stop. |
 | Q15 | Should the dashboard start automatically? | `true` |
-| Q16 | Should the owner's agent chat, their superagent, act as the owner in every project (`all`), or should each project's setup ask (`ask`)? | `ask` |
+| Q16 | Should the owner's agent chat, their superagent, act as the owner in every project (`all`: it can then cancel, pause, resume and re-plan work), or should each project's setup ask (`ask`)? | `ask` |
 
 Write the answers to a new YAML file in the temporary folder, for example:
 
@@ -76,10 +81,9 @@ Add a line for every default that the owner changed. The [question list](install
 
 ## 5. Install
 
-Run the setup command again with `--answers <file>` in place of `--yes --dry-run`. It can take ten minutes.
+Run the setup command with `--answers <file> --dry-run`. Tell the owner which tool and models it names for the work (Q4) and for each role (Q5).
 
-- If it exits with an error, or the table has a `FAIL` row, apply the fix that it prints, under the rules above, and run the same command again. It continues where it stopped.
-- If it says that an installation, linked command or port already exists, ask the owner. Do not stop another program to free a port.
+Then run it with `--answers <file>` alone. It can take ten minutes. If it stops partway, the next run continues from there.
 
 Setup ends with the folders, the full path of the `crucible` command, the dashboard address and **Setup decisions**. Keep the program folder and the command path for the next step.
 
