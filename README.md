@@ -31,17 +31,17 @@ Crucible is a software factory that runs on your own machine. You describe the w
 
 ## Get started
 
-1. Run this in a terminal with Node.js and Git:
+To install Crucible, give this prompt to your coding agent (Claude Code, Codex or Copilot):
 
-   ```powershell
-   npx "github:VAR00000/crucible#v1.7.3" setup
-   ```
+```text
+Install Crucible on this computer. Read https://raw.githubusercontent.com/VAR00000/crucible/main/docs/INSTALL-WITH-AGENT.md and follow the instructions.
+```
 
-2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
-3. Open that chat and ask it to set up a project. It guides you through checks, rules, models, budgets and permissions.
-4. Request work in that chat and follow it on the dashboard.
+1. The agent checks your computer, asks you a few questions and installs Crucible. It asks before it installs anything else that is missing.
+2. Open a new chat in your project's folder and write "Set up this project in Crucible." That chat becomes your **superagent**. It guides you through checks, rules, models, budgets and permissions.
+3. Request work in that chat and follow it on the dashboard.
 
-You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, Herdr, and at least one signed-in agent CLI. macOS is not supported. The command runs the selected release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). The [installation guide](docs/INSTALL.md) has every step, and you can hand it to an agent.
+You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Node.js, Git, Docker, Herdr, and at least one signed-in agent CLI. macOS is not supported. The installation runs the release's build code with your permissions before setup asks any questions; to read the code first, install it [by hand](docs/OPERATING.md#manual-setup). To run setup yourself in a terminal, follow the [installation guide](docs/INSTALL.md).
 
 ## What it does
 
@@ -170,7 +170,7 @@ When Crucible reports a ticket as delivered, is the result right? Two large test
 
 | Read | To |
 | --- | --- |
-| [Install, update and remove](docs/INSTALL.md) | Set up Crucible, manually or with an agent. |
+| [Install, update and remove](docs/INSTALL.md) | Set up Crucible in a terminal, keep it current or remove it. |
 | [Checks, invariants and journeys](docs/RULES-AND-CHECKS.md) | Define and enforce the rules of your project. |
 | [Superagents](docs/SUPERAGENT.md) | Configure your superagent's tasks and permissions. |
 | [Schedule work](docs/SCHEDULING.md) | Set a recurring or one-time reminder and check what the agent did. |
