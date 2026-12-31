@@ -23,7 +23,7 @@ for(const fault of ['none','resumed','no-record','legacy','missing','disabled','
  }
  const root=join(instructions.directory,fault==='legacy'?'vendor/matt-pocock/.github/skills':'skills');
  const bundle=JSON.parse(readFileSync(join(instructions.directory,'vendor/matt-pocock/bundle.json'),'utf8'));
- const skills=[...Object.keys(bundle.skills),...(fault==='legacy'?[]:['architecture','codebase-memory','lean-proof','property-testing'])].map(name=>({name,path:join(root,name,'SKILL.md'),enabled:true}));
+ const skills=[...Object.keys(bundle.skills),...(fault==='legacy'?[]:['architecture','codebase-memory','lean-proof','mutation-testing','property-testing'])].map(name=>({name,path:join(root,name,'SKILL.md'),enabled:true}));
  const expected=skills.length,calls:{method:string;params:Record<string,any>}[]=[],records:{name:string;value:any}[]=[];
  if(fault==='missing')skills.splice(0,1);
  if(fault==='disabled')skills[0]!.enabled=false;

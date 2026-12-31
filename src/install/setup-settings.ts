@@ -7,6 +7,7 @@ import {unpricedRoles} from '../checks/cost-budget.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
 import {loadProject,parseCoverageSetting,PROJECT_FILE,unknownSettingWarnings,type Project} from '../project/project.ts';
 import {GitDelivery} from '../project/git.ts';
+import {declineAliases,features} from '../project/recommendations.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
@@ -21,6 +22,8 @@ import {describeTrackerScope} from '../project/tracker-scope.ts';
 import {inferAzureScope,trackerScopeFromSpec} from '../project/tracker-scope-inference.ts';
 
 const declineStages=['remote','checks','architecture','decisions','tracker','models','budgets','registration','owner','chat','remoteWriters'];
+/** Also every feature on the Recommendations page. */
+const declinable=[...new Set([...declineStages,...features.map(({id})=>id)])];
 
 function budgetLimit(value:string){
   if(/^usd:\d+(?:\.\d+)?$/.test(value))return {usd:Number(value.slice(4))};
@@ -81,9 +84,9 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
       break;
     }
     case 'setup decline': {
-      const stage=args[0]!;
-      if(!declineStages.includes(stage))throw Error('Choose a setup stage from '+declineStages.join(', ')+'.');
-      decline.add(stage);
+      if(!declinable.includes(args[0]!))throw Error('Choose a setup stage or feature from '+declinable.join(', ')+'.');
+      // A feature with an older setup stage is stored under that one name.
+      decline.add(declineAliases[args[0]!]??args[0]!);
       break;
     }
     case 'setup intake': {

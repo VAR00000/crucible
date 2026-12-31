@@ -9,6 +9,9 @@ import {fixtureStates} from './dashboard-fixtures.ts';
 import {rulesView,type RulesFacts} from '../src/dashboard/dashboard-rules.ts';
 import {rules,rulesFacts} from './dashboard-rules-fixture.ts';
 import type {Graph} from '../src/checks/knowledge.ts';
+import {leanCli} from '../src/checks/lean.ts';
+import {projectRecommendations} from '../src/project/recommendations.ts';
+import type {Project} from '../src/project/project.ts';
 import {usageAmounts,type Team} from './usage-fixture.ts';
 
 const spent={tokens:0,input:0,output:0,cached:0,cacheCreation:0,unknown:0,unreported:0,inFlight:0,usd:0,unknownCost:0,unpriced:0,unpricedModels:[],
@@ -107,6 +110,16 @@ const expenseWords=[['Modules talk through their index file','Amounts are intege
   ['Every customer-data endpoint checks the caller owns the account','Every report checks that its reader may open the file'],['A session lasts at most 12 hours','A shared report closes after 12 hours'],
   ['when the invoice is issued','when the expense is entered'],['Partial refunds for annual plans','Refunds in the report'],['Invoice PDF endpoint','Report as PDF'],['Store customer VAT number','Store the VAT number of a shop'],['Back off webhook retries','Read a file again when it is locked']] as const;
 
+/** What each project does not use yet, from the settings its other pages show. */
+function demoRecommendations(id:string,team:Team){
+  const check=(name:string,extra:object={})=>({name,kind:'test' as const,executable:'npm',args:['run',name],...extra});
+  return projectRecommendations({config:{},checks:[check('test'),check('lint'),check('coverage',{coverage:{report:'coverage/lcov.info'}}),check('mutation',{mutation:{maxSurvivors:0}}),
+    check('Invariant 1 random amounts',{property:true}),{...check('Balance proof'),args:[leanCli]}] as Project['checks'],
+  ciChecks:[{}] as unknown as NonNullable<Project['ciChecks']>,suggestions:id==='expense-report'?[{kind:'app evidence',tool:'capture script',installed:false}]:[],files:['.github/workflows/ci.yml'],tracker:id==='rates-service'?'azure-devops':'github',
+  budgets:{},hostedDevelopers:false,invariants:true,indexed:true,decisions:true,models:Object.fromEntries(Object.entries(team).map(([role,[backend,model]])=>[role,{backend,model}])),
+  installation:{superagent:true,ownSuperagent:false,owner:true,waking:false,schedules:true,council:false,reopen:'on',phone:true}});
+}
+
 /** What each project's documents say, around the rules that its page shows. */
 function demoKnowledge(id:string,{areas}:ReturnType<typeof rulesView>):Graph&{target:string;evidence:Record<string,{name:string;result:'passed'|'failed';on:string}[]>}{
   const rates=id==='rates-service',nodes:Graph['nodes']=[],edges:Graph['edges']=[],evidence:Record<string,{name:string;result:'passed'|'failed';on:string}[]>={};
@@ -190,7 +203,7 @@ export function demoState(now:number){
     tracker:id==='rates-service'?{type:'azure-devops',organization:'example',project:id}:{type:'github',repo:'example/'+id},
     roles:Object.entries(teams[id]!).filter(([role])=>role!=='triage').map(([role,[backend,model]])=>({role,backend,model,effort:'medium'})),
     checks:[{name:'lint',stage:'fast',executable:'npm'},{name:'test',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,triage:{narrowingRounds:2},
-    budgets:{},caseListRequired:false},readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:id==='rates-service'?ratesRules(now,id):expenseRules(now,id)}]));
+    budgets:{},caseListRequired:false},recommendations:demoRecommendations(id,teams[id]!),readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:id==='rates-service'?ratesRules(now,id):expenseRules(now,id)}]));
   const knowledge=Object.fromEntries(view.projects.map(({id})=>[id,demoKnowledge(id,projectDetails[id]!.rules)]));
   return {view,projectDetails,knowledge,rows,teams};
 }

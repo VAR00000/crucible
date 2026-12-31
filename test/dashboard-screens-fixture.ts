@@ -6,7 +6,7 @@ import {PILL} from '../tools/dashboard/view.js';
 import {base,held,open,overflow,shot,skip,states} from './dashboard-browser-fixture.ts';
 
 /** Every page of the dashboard. A new page belongs in this list. */
-const pages = {Now:'/','Needs you':'/#needs',Projects:'/projects',Project:'/project?project=ledger-lab',History:'/#history',Drafts:'/#drafts',Usage:'/usage',
+const pages = {Now:'/','Needs you':'/#needs',Projects:'/projects',Project:'/project?project=ledger-lab',Recommendations:'/project?project=ledger-lab#recommendations=1',History:'/#history',Drafts:'/#drafts',Usage:'/usage',
   Superagent:'/superagent','What\u2019s new':'/whats-new',Ticket:'',Goal:''};
 /** Phones as wide and as high as they are upright. */
 const phones = [[320,568],[390,844],[440,860]] as const;

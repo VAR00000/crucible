@@ -13,7 +13,7 @@ A project's `checks` are its whole quality policy. Crucible runs them on a clean
 | Tests | `crucible setup checks add tests -- npm test`, or inferred at `init` (npm `test` script, `cargo test`, `go test ./...`, `dotnet test`, pytest, `make test`). | A non-zero exit. |
 | Lint | `crucible setup checks add lint -- npm run lint`. Setup suggests a linter for your stack: Biome or ESLint for npm, Ruff or flake8 for Python, `dotnet format --verify-no-changes`, `go vet`, `cargo clippy -- -D warnings`. A suggestion marked "to install" becomes the first ticket's job. | Any lint error. |
 | Coverage | `crucible setup coverage --report coverage/lcov.info --min-lines 80 --min-branches 70 --baseline coverage-baseline.json -- npm run coverage`. Reads LCOV, Cobertura XML or a Go cover profile. | A failed run, a missing or stale report, a total under a minimum, or a total more than 0.5 points below the baseline committed on the target branch, so a change can never quietly lower coverage. |
-| Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. | More survivors than allowed. The Developer gets the list of survivors to kill. |
+| Mutation | A top-level `mutation` object with your mutation tool's command and `maxSurvivors` (default 0). Crucible passes the changed files in `HERDR_MUTATION_FILES` and expects a JSON list of surviving mutants. [Ask your superagent to set it up](CHECKS.md#beyond-the-basics); its script counts only the lines a ticket changed. | More survivors than allowed. The Developer gets the list of survivors to kill. |
 | Property tests | `"kind": "property"` on a check, one per rule: `crucible setup checks add "REFUND-001 property test" --property -- node --test properties/refund.js`. Or ask for one, and the ticket writes the test and adds the check. [Step by step](PROPERTY-TESTS.md) | An input that breaks the rule. Its result is shown apart from the ordinary tests, linked to the invariant that its name starts with. |
 | Running app | Ask your superagent. A ticket writes a script that starts your app and saves screenshots, and sets it as the top-level `appEvidence` object. It runs on tickets that change what users see. The Verifier gets the screenshots, and a pull request you ask for can show them. [Details and limits](REFERENCE.md#running-app-check) | The script fails or saves nothing, or the Verifier sends the work back for what it sees. |
 | Architecture invariants | Numbered invariants in `ARCHITECTURE.md`, or named invariants such as `## LEDGER-001` in `docs/invariants/*.md`, each with an optional `scope:` of paths. | The Developer starts with the titles of the scoped ones and gets the texts that its change falls under before the review. The Verifier must report on every invariant in scope. A violation, or a change to an invariant without authorization, sends the ticket back. |
@@ -37,7 +37,7 @@ Example with tests, lint, a property test, coverage and mutation:
     "executable": "npm", "args": ["run", "coverage"],
     "report": "coverage/lcov.info", "minLines": 80, "baseline": "coverage-baseline.json"
   },
-  "mutation": { "executable": "node", "args": ["scripts/mutate-changed.mjs"], "maxSurvivors": 0 }
+  "mutation": { "executable": "node", "args": ["scripts/mutate-stryker.mjs"], "maxSurvivors": 0 }
 }
 ```
 
@@ -166,7 +166,7 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | Project | `architecture` | `rules` selects the project's architecture guidance file. `words` is the length that `crucible architecture check` allows `ARCHITECTURE.md` (default 500). |
 | Project | `stall` | Minutes without progress before a stall warning: `ciMinutes` (20), `resourceMinutes` (30) and `activityMinutes` (45). |
 | Project | `codebaseMemory` | Set false to turn off worktree indexing. |
-| Project | `setup` | Written by Crucible: the setup steps you declined. |
+| Project | `setup` | Written by Crucible: the setup steps and [recommendations](DASHBOARD.md#recommendations) you declined. |
 | Global | `version` | Configuration format version. Use `1`. |
 | Global | `default` | Default CLI, model and reasoning effort. |
 | Global | `roles` | Role overrides, including `triage`. |

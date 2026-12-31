@@ -189,6 +189,33 @@ export function readSuperagentSetup(state:string,project:string|undefined,goals:
     chatSessions:new Map<string,{session:string;sessionId?:string;process?:string}>(),reopens:undefined};
 }
 
+/**
+ * Which parts of the superagent serve a project, for the Recommendations page. Without a queue nothing was set up yet, but a copy may
+ * just lack it. A part that can't be read is left out and `unread` says so.
+ */
+export function readSuperagentUse(state:string,project:string,{copiedState=false}={}){
+  type Use={superagent:boolean;ownSuperagent:boolean;owner:boolean;waking:boolean;schedules:boolean;council:boolean;reopen:'on'|'off'|undefined;unread:true};
+  const nothing:Partial<Use>={superagent:false,ownSuperagent:false,owner:false,waking:false,schedules:false,council:false,reopen:undefined};
+  const use=readSuperagentQueue(state,copiedState,(queue,legacy,db):Partial<Use>=>{
+    if(legacy)return nothing;
+    const found:Partial<Use>={};
+    const part=<K extends keyof Use>(key:K,read:()=>Use[K])=>{try{found[key]=read();}catch{found.unread=true;}};
+    const listens=(where:string,own=false)=>!!db.prepare(`SELECT 1 FROM (SELECT r.name,r.document,${registrationScopes} FROM watch_superagents s JOIN watch_registrations r USING(name)) r
+      WHERE goal_scope IS NULL AND (project_scope=$project${own?'':' OR project_scope IS NULL'}) AND ${where}`).get({$project:project});
+    // One that only hears reminders brings the owner no questions.
+    const questions="EXISTS (SELECT 1 FROM json_each(r.document,'$.events') WHERE value='needs-owner')";
+    part('superagent',()=>listens(questions));
+    part('ownSuperagent',()=>listens(questions,true));
+    part('owner',()=>db.prepare('SELECT name FROM watch_superagents').all().some(row=>(queue.get(String(row.name)).ownerProjects??[]).some(owned=>owned===allProjects||owned===project)));
+    part('waking',()=>listens('r.name IN (SELECT name FROM watch_superagent_waking)'));
+    part('schedules',()=>listens('r.name IN (SELECT registration FROM watch_schedules WHERE paused=0 AND cron IS NOT NULL)'));
+    part('council',()=>!!db.prepare("SELECT 1 FROM watch_meta WHERE key='council' AND value='on'").get());
+    part('reopen',()=>reopensChats(db));
+    return found;
+  });
+  return use??(copiedState?{unread:true} satisfies Partial<Use>:nothing);
+}
+
 /** Whether Crucible opens lost superagent chats again when the owner opens Herdr (#1063). Undefined while the owner was not asked. */
 const reopensChats=(db:DatabaseSync)=>db.prepare("SELECT value FROM watch_meta WHERE key='reopen-chats'").get()?.value as 'on'|'off'|undefined;
 

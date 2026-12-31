@@ -73,8 +73,8 @@ try {
 `;
 const command = Buffer.from(script, 'utf16le').toString('base64');
 
-const trayExecutable = (host: TaskHost, state: string) => join(dashboardCredentials(state, host.env.LOCALAPPDATA), 'crucible-tray.exe');
-export const trayInstalled = (host: TaskHost, state: string) => existsSync(trayExecutable(host, state));
+const trayExecutable = (host: Pick<TaskHost, 'env'>, state: string) => join(dashboardCredentials(state, host.env.LOCALAPPDATA), 'crucible-tray.exe');
+export const trayInstalled = (host: Pick<TaskHost, 'env'>, state: string) => existsSync(trayExecutable(host, state));
 // Double trailing backslashes, which would otherwise escape the closing quote.
 const quoted = (path: string) => `"${path.replace(/\\+$/, slashes => slashes + slashes)}"`;
 

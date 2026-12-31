@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.3
+
+### What changed
+
+- **In short:** Each project has a **Recommendations** page that lists the Crucible features it does not use yet, so you don't have to follow every release. Mutation testing is easier to set up.
+- Open **Recommendations** beside **Project details** on the Projects page. Each card says what the feature gives, what it takes and the sentence to send to your superagent. What fits the project comes first, with the reason. **Every kind of check** shows all checks side by side, with what each one does. Features for the whole installation, such as phone notifications, scheduled work and automatic waking, are there too. [How to read it](docs/DASHBOARD.md#recommendations)
+- You can turn a feature down: tell your superagent, and it moves to **You said no**. `crucible setup decline` now also takes a feature, such as `mutation`.
+- `crucible setup status` names the unused features too, so your superagent can answer "What are we not using?"
+- Mutation testing is easier to set up. It plants small bugs and checks that your tests notice. Ask your superagent for it, for example for your billing code: the Developer now has ready scripts for JavaScript, TypeScript, C#, Python and Rust, tried on Windows and Linux, and only bugs in the lines a ticket changed count, so old code never blocks a ticket.
+- When two repairs of a ticket did not solve it, the Developer now first names what both took for granted and builds the next one on something else.
+- The guides now distinguish the **knowledge graph** of project decisions, rules and checks from **Codebase Memory**, the optional index of symbols and calls.
+
+### What to do after updating
+
+- Nothing.
+
 ## 1.7.2
 
 ### What changed

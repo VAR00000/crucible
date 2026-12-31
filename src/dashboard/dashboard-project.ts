@@ -8,6 +8,9 @@ import {contractPurpose,latestContractCoverage,noContract,optionalProjectContrac
   type InvariantCoverage} from '../checks/contract-coverage.ts';
 import type {DashboardView} from './dashboard-model.ts';
 import {readProjectRules} from './dashboard-rules-data.ts';
+import {trayInstalled} from './dashboard-tray.ts';
+import {resolveCodebaseMemoryLimits,smallRepositoryReason} from '../memory/codebase-memory-limits.ts';
+import {dashboardConfig,dashboardCredentials} from '../platform/dashboard-auth.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {modelSelection} from '../agents/copilot-session.ts';
 import {normalizedCostState,readCostLedger} from '../checks/cost-budget.ts';
@@ -16,6 +19,9 @@ import {DEFAULT_MAX_REPAIR_ROUNDS} from '../work/loop-controller.ts';
 import {checkBudget,loadProject,missingChecks,parseProjectChecks,parseProjectOptions,type Project} from '../project/project.ts';
 import {hasProjectCode,localProjectGit,projectSetupFiles,projectSetupFindings} from '../project/project-setup-findings.ts';
 import {suggestQualityChecks,type QualitySuggestion} from '../checks/quality-suggestions.ts';
+import {declinedFeature,projectRecommendations,type Installation,type Recommendations} from '../project/recommendations.ts';
+import {inspectOwnerNotifications} from '../superagent/owner-notifications.ts';
+import {readSuperagentUse} from '../superagent/watch-queue.ts';
 import {inferChecks} from '../project/startup.ts';
 import {FactoryStore} from '../store.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
@@ -30,6 +36,8 @@ function displayTracker(tracker:ReturnType<typeof projectTracker>){
 }
 
 type SetupOptions={copiedState?:boolean;at?:string;localAppData?:string;
+  /** How many devices get notifications, from the store that the dashboard has open: a new look at it starts slow checks on Windows. */
+  devices?:()=>number;
   /** The dashboard snapshot the Rules section reads verdicts and check runs from (#989). */
   view?:Pick<DashboardView,'running'|'needsYou'|'history'>};
 type SetupConfiguration=NonNullable<Parameters<typeof inspectSetupBackend>[1]>&Parameters<typeof parseProjectChecks>[0]&
@@ -37,8 +45,19 @@ type SetupConfiguration=NonNullable<Parameters<typeof inspectSetupBackend>[1]>&P
   {tracker?:unknown;id?:unknown;repo?:unknown;target?:unknown;checkBudget?:unknown;setup?:{declined?:unknown}};
 type SetupRole={role:typeof BACKEND_ROLES[number];backend:BackendBinding['cli'];model:string;effort?:string};
 
+/** What the installation uses for a project. A part that can't be read is left out, never called unused. */
+function readInstallation(state:string,project:string,localAppData:string,copiedState:boolean,devices?:()=>number):Partial<Installation>{
+  const found:Partial<Installation>={};
+  try{Object.assign(found,readSuperagentUse(state,project,{copiedState}));}catch{found.unread=true;}
+  // A preview shows another installation's data, whose private credential directory is not here.
+  if(copiedState)return {...found,unread:true};
+  try{found.phone=dashboardConfig(localAppData).origins.length>0&&(devices?.()??inspectOwnerNotifications(dashboardCredentials(state,localAppData)).devices.length)>0;}catch{found.unread=true;}
+  if(process.platform==='win32')try{found.tray=trayInstalled({env:{LOCALAPPDATA:localAppData}},state);}catch{found.unread=true;}
+  return found;
+}
+
 export async function readProjectSetup(repo:string,file:string|undefined,registered:Project|undefined,
-  {localAppData=process.env.LOCALAPPDATA??'.'}={}){
+  {localAppData=process.env.LOCALAPPDATA??'.',state,copiedState=false,devices}:{localAppData?:string;state?:string;copiedState?:boolean;devices?:()=>number}={}){
   let config:SetupConfiguration|undefined;
   let text:string|undefined;
   let configurationProblem:string|undefined;
@@ -78,12 +97,13 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   }catch{/* An uncertain inference needs an explicit command. */}
   // These checks are opt-in: offered until configured (the running-app check also until turned off), never added on their own.
   const configuredChecks=configured?.checks??[];
-  const suggestions:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
+  const unused:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
     suggestion.kind==='coverage'?!configuredChecks.some(check=>check.coverage):
     suggestion.kind==='property tests'?!configuredChecks.some(check=>check.property):
     suggestion.kind==='app evidence'?config?.appEvidence===undefined&&!configuredChecks.some(check=>check.appEvidence):
       !configuredChecks.some(check=>check.name==='lint'||check.executable===suggestion.check!.executable&&
         isDeepStrictEqual(check.args,suggestion.check!.args))):[];
+  const suggestions=unused.filter(({kind})=>!declinedFeature(config?.setup?.declined,kind.replace(' ','-')));
 
   let trackerConfig:Project['tracker'];
   let trackerProblem:string|undefined;
@@ -126,10 +146,19 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   }catch(error){optionsProblem=configurationFileProblem(error,file);}
   const emptyChecksProblem=file&&config&&!checksProblem&&!checks.length&&!config.bootstrap?
     configurationFileProblem(new ConfigurationRuleError(missingChecks),file):undefined;
+  const settingsProblem=configurationProblem??optionsProblem??backend.problem??backend.triage?.problem??checksProblem??trackerProblem??budgetsProblem??modelsProblem??roleProblems[0]?.reason;
   const configurationProblems=[configurationProblem,optionsProblem??emptyChecksProblem,backend.problem,backend.triage?.problem]
     .filter((problem):problem is string=>problem!==undefined);
   const intakeWorkflow=config?.intake?.workflow??(!file?registered?.intake?.workflow:undefined);
-  return {readiness,candidates,suggestions,repository,identity,config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,prices,permissions,
+  // A setting that could not be read would look unused, so then there is no list. A project without checks still gets one: that is the first advice.
+  const ready=(kind:string)=>readiness.some(finding=>finding.kind===kind&&finding.ready),project=registered?.id??identity?.id;
+  const indexed=!!state&&await Promise.resolve().then(()=>smallRepositoryReason(repo,resolveCodebaseMemoryLimits(localAppData).minTrackedFiles)).then(small=>!small,()=>false);
+  const recommendations:Recommendations|undefined=settingsProblem||!listing.files||!configured?undefined:
+    projectRecommendations({config:config??registered,checks:configured.checks,ciChecks:configured.ciChecks??[],suggestions:unused,files:listing.files,tracker:tracker.type,budgets,
+      hostedDevelopers:remoteWriters?.enabled===true,invariants:ready('architecture'),indexed,decisions:ready('decisions'),
+      models:Object.fromEntries(roles.map(({role,backend,model})=>[role,{backend,model}])),
+      ...(state&&project?{installation:readInstallation(state,project,localAppData,copiedState,devices)}:{})});
+  return {readiness,candidates,suggestions,recommendations,repository,identity,config,tracker,trackerDeclined,checks,roles,roleProblems,budgets,prices,permissions,
     configurationProblems,text,triage:backend.triage?.value,checksProblem,trackerProblem,modelsProblem,budgetsProblem,permissionsProblem,
     configurationUnavailable:!!configurationProblem,budgetsAvailable:!!availableBudgets,remoteWriters,
     intakeWorkflow:intakeWorkflow==='auto'||intakeWorkflow==='skip'?intakeWorkflow:'suggest'};
@@ -178,10 +207,10 @@ function readCoverage(store: FactoryStore, state: string, project: ReturnType<Fa
   }
 }
 
-export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData=process.env.LOCALAPPDATA??'.',view}:SetupOptions={}){
+export async function readDashboardProject(state:string,id:string,{copiedState=false,at=new Date().toISOString(),localAppData=process.env.LOCALAPPDATA??'.',view,devices}:SetupOptions={}){
   const store=new FactoryStore(join(state,'factory.sqlite'),{readOnly:true,copiedState});
   try {
-    const details=await dashboardProject(store,state,id,at,localAppData,copiedState);
+    const details=await dashboardProject(store,state,id,at,localAppData,copiedState,devices);
     return view?{...details,rules:projectRules(store.project(id),details.contractCoverage,view,Date.parse(at))}:details;
   } finally {store.close();}
 }
@@ -195,16 +224,16 @@ function projectRules(project:Project,coverage:DashboardContractCoverage,view:No
   }catch{return {problem:'The invariants could not be read.'};}
 }
 
-async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean) {
+async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean,devices?:()=>number) {
   const registered=store.project(id);
   const file=projectFile(state,registered);
-  const details=await readProjectSetup(registered.repo,file,registered,{localAppData});
-  const {text,configurationProblems:[problem],prices,triage,roles,tracker,checks,budgets}=details;
+  const details=await readProjectSetup(registered.repo,file,registered,{localAppData,state,copiedState,devices});
+  const {text,configurationProblems:[problem],prices,triage,roles,tracker,checks,budgets,recommendations}=details;
   const readiness=details.readiness.map(({kind,line})=>({kind,line}));
   // The full dashboard setup and spending view requires a runnable project.
   const sectionProblem=details.checksProblem??details.trackerProblem??details.modelsProblem??details.roleProblems[0]?.reason??
     details.budgetsProblem??details.permissionsProblem;
-  if(problem||sectionProblem||!triage)return {problem:problem??sectionProblem,readiness,
+  if(problem||sectionProblem||!triage)return {problem:problem??sectionProblem,readiness,recommendations,
     contractCoverage:readCoverage(store,state,registered,registered)};
   let project:Project;
   try{
@@ -220,5 +249,5 @@ async function dashboardProject(store:FactoryStore,state:string,id:string,at:str
   if(!copiedState)try{
     spend=readCostLedger(state,ledger=>ledger.projectSpend(normalizedCostState(state),id,at,{prices,...setup.budgets}));
   }catch{/* Usage is unavailable; the setup stays readable. */}
-  return {setup,readiness,spend,contractCoverage:readCoverage(store,state,project,registered)};
+  return {setup,readiness,recommendations,spend,contractCoverage:readCoverage(store,state,project,registered)};
 }

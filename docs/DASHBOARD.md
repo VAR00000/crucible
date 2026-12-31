@@ -90,6 +90,21 @@ Drag to move, pinch or Ctrl+wheel to zoom, and use **Whole project** to go back 
 
 The tabs above the graph switch between projects, and **Project details** opens the project's setup, readiness, spend and invariants. What the project's setup still lacks is one line above the graph, such as **3 setup notes**, that opens the same page. For a project bound to GitHub or Azure DevOps, one more line lists the tracker's open work items that no goal works on yet, in priority order. An Azure DevOps project is often shared, so its queue lists only the repository's scope (a parent work item, area path, tag or saved query that init infers and `crucible setup tracker scope` changes) plus the work items Crucible filed or bound, never the whole project; see [Azure DevOps queue scope](REFERENCE.md#azure-devops-queue-scope). A queued item shows the first line of its description, and **In progress elsewhere** when somebody else already works on it. **Show archived** lists archived projects. To archive or remove a project, ask the superagent (`crucible project archive|remove`; removal shows a preview first). Project details ends with **Invariants**: they are listed by area, with a search and filters for what needs a look, and each opens with its text, the paths it covers and its checks. **Compare** sets them against the latest deliveries. [Invariants section](REFERENCE.md#invariants-section)
 
+### Recommendations
+
+![Recommendations: cards for features that the project does not use yet, each with what it gives, what it takes and the sentence for the superagent](images/dashboard-recommendations.png)
+
+**Recommendations**, beside **Project details**, lists what Crucible can do that this project does not use yet, so you don't have to follow every release. Each card says what you get, what it takes and the sentence to send to your superagent, and links to the guide. Nothing on the page is required.
+
+- **Worth a look** holds what something in the project speaks for, and says why. For example, a project with a pipeline file for GitHub Actions or Azure Pipelines gets **Hosted CI**.
+- **Every kind of check** lists all of them, such as lint, coverage, mutation testing and property tests, with what each one does and whether this project uses it.
+- **Also possible** holds the rest. Only you can tell whether it is worth it.
+- **For all your projects** holds what you set up once for everything, such as phone notifications.
+- **You said no** names what you turned down. Tell your superagent "we don't want mutation testing here" to move a card there.
+- **Also in use** names what else is set up already, and what it gives you.
+
+Each time you open it, the page reads your settings, a few files in the repository and what your superagents have set up. No agent runs for it, so it costs no tokens. Crucible knows a tool such as a linter by the commands of your checks, so one that runs inside another script, or only in your hosted pipeline, can still be listed. A new setting appears after your superagent saved it.
+
 ## Usage
 
 ![Usage: total tokens, estimated cost and deliveries, the use of each day by role, the split between roles, and the tokens read from the cache](images/dashboard-usage.png)
