@@ -23,7 +23,10 @@ jobs:
       github.repository == 'VAR00000/crucible' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
+    env:
+      # Which run the site shows.
+      STAMP: ${{ github.run_id }}-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -49,7 +52,9 @@ jobs:
       - if: steps.pages.outputs.on
         run: npm ci --ignore-scripts
       - if: steps.pages.outputs.on
-        run: node scripts/dashboard-demo/build.ts "$RUNNER_TEMP/demo"
+        run: |
+          node scripts/dashboard-demo/build.ts "$RUNNER_TEMP/demo"
+          echo "$STAMP" > "$RUNNER_TEMP/demo/deployed.txt"
       - uses: actions/upload-pages-artifact@v5
         id: artifact
         if: steps.pages.outputs.on
