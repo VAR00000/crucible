@@ -18,8 +18,10 @@ import * as activities from '../../src/temporal/activities.mjs';
 import {executeFixtureCommand,factoryWorkflows,sharedTemporalService} from './service.mjs';
 import {connectTemporalWorker} from '../../src/temporal/worker-connection.mjs';
 import {assignmentFingerprint} from '../../src/temporal/assignment-client.ts';
-import {requestTemporalRecheck} from '../../src/work/temporal-assignment-status.ts';
+import {inspectTemporalGoalReports,requestTemporalRecheck} from '../../src/work/temporal-assignment-status.ts';
 import {fakeTrackerTools} from '../fake-tracker.ts';
+import {settleTicket} from '../../src/work/tickets.ts';
+import {showTicketProgress} from '../../src/work/ticket-progress.ts';
 import {runningGoals} from '../../scripts/activate.mjs';
 import {openTickets} from '../../src/work/tickets.ts';
 import {readFindingsLedger} from '../../src/temporal/ledger-store.mjs';
@@ -167,6 +169,7 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     const handle=await client.workflow.start('goalWorkflow',{workflowId:retained.workflowId,taskQueue:id,args:inputs,memo:{assignmentFingerprint:fingerprint}});
     store.recordTemporalAdmission(intake.id,admission,handle.firstExecutionRunId);
     held=client.workflow.getHandle(retained.workflowId+'/outcome/first');
+    const look=()=>showTicketProgress(store,({id})=>inspectTemporalGoalReports(store,id,server.address,'dashboard'));
     const waitForHold=async(previous,allowFinished=false)=>{
       const deadline=Date.now()+60_000;
       let last,status;
@@ -222,6 +225,8 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
       assert.match(comments[0].stdin,/blocked[\s\S]*Re-check it once the cause is gone\. Otherwise a decision is needed/i);
       assert.deepEqual((await runningGoals([state]))[0].blockedTickets,[{key:'first',url:ticket.url}]);
       assert.equal(store.tickets(intake.id)[0].settlement,undefined);
+      await look();
+      assert.deepEqual(trackerTools.shown('gh',ticket.id).labels,['in progress','blocked'],'the ticket shows that its work started and waits');
     }
     if(amend||conflict)await assert.rejects(cli('recheck','--intake',intake.id,'first'),/crucible amend/);
     if(linkedRetry){
@@ -339,7 +344,12 @@ test(`a ticket at a ${mode} can continue and release its dependent`,{skip:herdrC
     }
     const result=await handle.result();
     assert.deepEqual(result.outcomes.map(item=>item.status),['Delivered','Delivered'],JSON.stringify(result));
-    if(ticket)assert.equal(trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin)).length,1);
+    if(ticket){
+      assert.equal(trackerTools.calls().filter(call=>/Crucible is blocked/i.test(call.stdin)).length,1);
+      await settleTicket(store,intake.id,'first',{outcome:'Delivered'});
+      await look();
+      assert.deepEqual(trackerTools.shown('gh',ticket.id).labels,[],'a delivered ticket keeps no mark');
+    }
     const roles=readFileSync(runs,'utf8').trim().split(/\r?\n/);
     if(amend||conflict||race)assert.equal(roles.filter(role=>role==='first-developer').length,amend?2:conflict?4:3,'an amendment runs the Developer again');
     if(rulingCap){

@@ -479,6 +479,7 @@
   "test/test_preserved_tests.py": 1,
   "test/ticket-decisions.test.ts": 9,
   "test/ticket-need-evidence.test.ts": 408,
+  "test/ticket-progress.test.ts": 30,
   "test/ticket-retries.test.ts": 49,
   "test/ticket-state.test.ts": 13,
   "test/ticket-status.test.ts": 15,

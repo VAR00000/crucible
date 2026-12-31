@@ -38,6 +38,12 @@ export function boundTicketIdentity(ref:TicketRef):string|undefined{
 /** Who called work off, in words for the owner. Work is only called off on the owner's word, so an identity passed it on (portal fault 305). */
 export const calledOffBy=(by?:string)=>!by?'':by==='owner'?' by you':` by you, passed on by ${by}`;
 export interface TicketOwner {pid:number;identity:string}
+/** What a mark changed on the ticket: the label, tag or state it has now and, for a state, the one before. `unsure` until the tracker confirmed it. */
+export interface TicketMark {to:string;from?:string;unsure?:true}
+/** That work on a ticket has started, and that it waits for somebody. */
+export type TicketMarkKind='started'|'blocked';
+/** What the ticket shows its team about the work. Null when it showed that already, so it is not Crucible's to take away. */
+export interface TicketBoard {started?:TicketMark|null;blocked?:TicketMark|null;/** Why the last mark could not be set or taken away. */error?:string}
 export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
   /** Who cancelled it: `owner`, or the name of the superagent that did it. */
@@ -68,6 +74,7 @@ export interface TicketBinding {
   needChecks?:TicketNeedCheck[];
   checkSuggestions?:string[];
   settlement?:TicketSettlement;
+  board?:TicketBoard;
   /** A later goal works for the item that this goal was asked for (#1238). Its own binding has no ticket and only records how it ended. */
   requestedBy?:string;
 }

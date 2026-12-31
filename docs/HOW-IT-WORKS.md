@@ -91,7 +91,7 @@ flowchart TB
 | Develop | One Developer owns the ticket, tests changed behavior and assembles any scoped contributions into one candidate. |
 | Verify | Independent Verifiers review the candidate. The first review can use several passes. The runtime runs the project's checks before the review. The full tier runs again at integration, with fresh fast runs where existing evidence no longer applies. |
 | Repair | A failed check is confirmed with a second run, then the Developer gets the actionable review or check failures. When a repair makes no progress, or on other eligible holds, the Orchestrator triages the stop: it gives the Developer a different approach under the same acceptance, or proposes a ruling, split or narrowing for you to decide. |
-| Deliver | The runtime confirms the checks and the local branch update. A bound tracker ticket gets a delivery comment and is closed if the tracker call succeeds. |
+| Deliver | The runtime confirms the checks and the local branch update. A bound tracker ticket shows on its own board when it is started or blocked. On delivery it gets a comment and is closed if the tracker call succeeds. |
 
 When triage cannot settle a ticket, **Needs you** shows the question and the available answers. Answer in the superagent chat: pick a suggested answer, or give your own when the hold offers that option. Intake questions and permission requests can also appear there.
 

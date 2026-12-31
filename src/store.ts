@@ -801,11 +801,25 @@ export class FactoryStore {
   /** Replaces a binding; with `unsettled` only while it has no settlement, returning whether it changed. */
   saveTicket(binding: import('./contracts/ticket-binding.ts').TicketBinding, { unsettled = false } = {}): boolean {
     const document=JSON.stringify(binding);
-    // An asynchronous settlement can hold a snapshot from before the CI comment posted.
-    return Number(this.database.prepare(`UPDATE tickets SET document=CASE WHEN json_type(document,'$.ciEvidence')='object'
-      THEN json_set(json(?),'$.ciEvidence',json_extract(document,'$.ciEvidence')) ELSE ? END
-      WHERE intake = ? AND outcome = ?${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
-      .run(document,document,binding.intake,binding.outcome).changes) === 1;
+    // An asynchronous settlement can hold a snapshot from before the CI comment posted, or from before the board changed.
+    const kept="CASE WHEN json_type(document,'$.ciEvidence')='object' THEN json_set(json(?1),'$.ciEvidence',json_extract(document,'$.ciEvidence')) ELSE json(?1) END";
+    return Number(this.database.prepare(`UPDATE tickets SET document=CASE WHEN json_type(document,'$.board')='object'
+      THEN json_set(${kept},'$.board',json_extract(document,'$.board')) ELSE json_remove(${kept},'$.board') END
+      WHERE intake = ?2 AND outcome = ?3${unsettled ? " AND json_extract(document, '$.settlement') IS NULL" : ''}`)
+      .run(document,binding.intake,binding.outcome).changes) === 1;
+  }
+
+  /** Tickets on a tracker that are at work, or whose board still shows a mark. */
+  boardTickets():import('./contracts/ticket-binding.ts').TicketBinding[]{
+    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL AND json_extract(document,'$.pending') IS NULL
+      AND (json_extract(document,'$.settlement') IS NULL OR json_extract(document,'$.board') IS NOT NULL) ORDER BY rowid`)
+      .all().map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** Records what a ticket's board shows; without `board` nothing is left to take away. */
+  recordTicketBoard(intake:string,outcome:string,board?:import('./contracts/ticket-binding.ts').TicketBoard):void{
+    this.database.prepare(`UPDATE tickets SET document=${board?"json_set(document,'$.board',json(?))":"json_remove(document,'$.board')"} WHERE intake=? AND outcome=?`)
+      .run(...(board?[JSON.stringify(board)]:[]),intake,outcome);
   }
 
   intake(id: string): Intake {

@@ -21,7 +21,7 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Tickets that fit together](HOW-IT-WORKS.md#how-a-ticket-flows):** a big request becomes several tickets with their dependencies, and independent ones run in parallel.
 - **[New projects](REFERENCE.md#new-repositories-and-bootstrap):** start from an empty folder. The first ticket sets up the project's checks before feature work begins.
 - **[Architecture invariants](HOW-IT-WORKS.md#what-steers-the-agents):** your written invariants and decisions guide every agent, and the Verifier reports on each invariant that applies.
-- **[Issue trackers](INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue or an Azure DevOps work item, which Crucible reads. Crucible assigns them to you when the work starts, asks first if a teammate already has one, and comments on them and closes them when the work lands.
+- **[Issue trackers](INTEGRATIONS.md#ticket-trackers):** start from a GitHub issue or an Azure DevOps work item, which Crucible reads. Crucible assigns them to you when the work starts, asks first if a teammate already has one, shows on the issue or work item when it is started or blocked, and comments on them and closes them when the work lands.
 
 ## Build and review
 
