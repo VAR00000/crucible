@@ -23,6 +23,7 @@ jobs:
       github.repository == 'VAR00000/crucible' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
@@ -50,9 +51,13 @@ jobs:
       - if: steps.pages.outputs.on
         run: node scripts/dashboard-demo/build.ts "$RUNNER_TEMP/demo"
       - uses: actions/upload-pages-artifact@v5
+        id: artifact
         if: steps.pages.outputs.on
         with:
           path: ${{ runner.temp }}/demo
-      - uses: actions/deploy-pages@v5
-        id: deploy
+      - id: deploy
         if: steps.pages.outputs.on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: node .github/scripts/deploy-demo.mjs
