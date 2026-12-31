@@ -12,7 +12,8 @@
  * A ticket without 'conflict-names-its-change' asks about a merge conflict in the words it started with.
  * A ticket without 'go-on-after-contradiction' refuses a Re-check of a hold for two passages that contradict each other, as its history may record.
  * A ticket without 'invariants-at-hand-in' (#1209) goes from its Developer to the review: its Developer started with every invariant's text.
+ * A ticket without 'shared-assumption' (#1399) keeps the repair instructions it started with, because a role compares its input.
  */
 export const livePatchIds=['retry-vanished-verifier','retry-incomplete-model-turn','hold-vanished-verifier','resume-vanished-developer','vanished-verifier-resume-bound','rerun-vanished-check','escaped-defect-suggestion',
-  'final-review-working-time','keep-review-notes','late-goal-prerequisites','contribution-asks-its-ticket','repair-earns-next','contribution-rule-changes','review-after-cancellations','hosted-ci-outcomes','go-on-after-external-wait','nothing-to-deliver','conflict-names-its-change','same-failure-before','go-on-after-contradiction','invariants-at-hand-in'] as const;
+  'final-review-working-time','keep-review-notes','late-goal-prerequisites','contribution-asks-its-ticket','repair-earns-next','contribution-rule-changes','review-after-cancellations','hosted-ci-outcomes','go-on-after-external-wait','nothing-to-deliver','conflict-names-its-change','same-failure-before','go-on-after-contradiction','invariants-at-hand-in','shared-assumption'] as const;
 export type LivePatch=typeof livePatchIds[number];

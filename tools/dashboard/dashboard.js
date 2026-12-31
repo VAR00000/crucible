@@ -508,7 +508,7 @@ let focusAfter = '', opener, scrolledTo = 0, openedOn = '', openedWide = 0;
 const pageUnder = () => JSON.stringify([PAGE,PAGE==='home'?section:'',query().get('project')]);
 /** Opens the sheet on retained work or a queued tracker ticket. */
 function openSheet(target) {
-  if ($('sheet').hidden) opener = document.activeElement;
+  if ($('sheet').hidden) {opener = document.activeElement;keepPlace();}
   const params = hashParams();
   for (const name of sheetParams) params.delete(name);
   if (target.tracker) params.set('tracker',target.tracker);
@@ -523,8 +523,9 @@ function openSheet(target) {
 }
 const closeSheet = () => leave(sheetParams);
 addEventListener('popstate',()=>{
-  const left = document.querySelector('.rules-back')?.dataset.rule;
+  const left = document.querySelector('.rules-back')?.dataset.rule, offers = document.querySelector('.offer-list');
   route();
+  if (offers && PAGE==='project' && !hashParams().has('recommendations')) returnTo(history.state?.place);
   // Back from an invariant: the list is where the reader left it.
   if (left && !document.querySelector('.rules-back')) {returnTo(history.state?.place);focusRule(left);}
   // The report is read again, so the page has no height yet when the browser puts the reader back.
@@ -1287,6 +1288,13 @@ const desktop = desktopDashboard($('desktop'),{
     history.replaceState(history.state,'',location.pathname+'?'+next+(params.size?'#'+params:''));
     render();
   },
+  /** The recommendations take the place of the project's page, so the browser's Back returns to where the reader was. */
+  openRecommendations() {
+    keepPlace();
+    setHash(new URLSearchParams({recommendations:'1'}),true);
+    scrollTo(0,0);
+  },
+  closeRecommendations:()=>leave(['recommendations']),
   selectMetric(id) {
     const params=hashParams();
     params.set('metric',id);

@@ -1,5 +1,6 @@
 import {leanGuidance,leanRoleGuidance} from '../checks/lean.ts';
 import {propertyTestGuidance} from '../checks/property-tests.ts';
+import {mutationTestGuidance} from '../checks/mutation-guidance.ts';
 import {environmentMcpAllUnavailable,environmentMcpReasons,planEnvironmentMcp} from '../checks/environment-mcp.ts';
 import type {CliBackend} from './backend-config.ts';
 import {environmentsLine} from '../checks/environments.ts';
@@ -70,9 +71,9 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
       ? 'Do not run them yourself. A failed environment check returns as a finding with its log: fix the cause it shows. When the environment itself is unreachable, the Runner retries without a repair round.'
       : 'They usually run after your review and are recorded as delivery evidence. Do not require environment evidence yourself; the Runner produces it.')
     : '';
-  const [leanGuidance='',propertyGuidance='']=job.instructions?[leanRoleGuidance,propertyTestGuidance].map(guidance=>
+  const [leanGuidance='',propertyGuidance='',mutationGuidance='']=job.instructions?[leanRoleGuidance,propertyTestGuidance,mutationTestGuidance].map(guidance=>
     guidance(role,project.checks,[job.outcome,...job.acceptance,...job.ownerRequest??[]],nativeSkillRoot(job.instructions!))):[];
-  const proofGuidance=[leanGuidance,propertyGuidance].filter(Boolean).map(text=>'\n\n'+text).join('');
+  const proofGuidance=[leanGuidance,propertyGuidance,mutationGuidance].filter(Boolean).map(text=>'\n\n'+text).join('');
   const task = {
     job: job.id, ownershipGeneration: job.generation, briefRevision: job.briefRevision ?? 1,
     controls:{phase:job.phase,control:job.control,controlRevision:job.controlRevision,pausedBy:job.pausedBy},
@@ -226,9 +227,10 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
     ...(intake.sources??[]).flatMap(source=>source.status==='read'&&source.file&&existsSync(source.file)?[readFileSync(source.file,'utf8')]:[])]:[];
   const leanPlanning=snapshot?leanRoleGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot)):'';
   const propertyPlanning=snapshot?propertyTestGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot),!!invariants?.startsWith('Recorded invariants of this project')):'';
+  const mutationPlanning=snapshot?mutationTestGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot)):'';
   return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
-      + [routeSuggestion(intake, project).line, leanGuidance(project), leanPlanning, propertyPlanning, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
+      + [routeSuggestion(intake, project).line, leanGuidance(project), leanPlanning, propertyPlanning, mutationPlanning, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
         environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake, undefined, true) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions

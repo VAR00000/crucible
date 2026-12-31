@@ -128,6 +128,16 @@ test('only a check that answers the same way every time is believed at once',()=
   for(const unsure of [check('unit','test'),check('build and test','run','all'),check('speed','run','bench'),check('ci','run','build','&&','pytest'),check('gate','run','gate'),check('gate','build/run.js'),check('size','check-size.js','--format','json')])assert.equal(unsure,false);
 });
 
+test('two failed repairs count only at the same check, in the same brief',()=>{
+  const loop=new LoopController(5),keep=(...rounds:RepairMark[])=>{for(const round of rounds)loop.keepFailure(round);return loop.twoRepairsFailed;};
+  assert.equal(loop.twoRepairsFailed,false);
+  assert.equal(keep(mark('a','one'),mark('b','two'),mark('c','lint',{key:'check:lint'})),false);
+  assert.equal(keep(mark('d','three')),true);
+  assert.equal(keep(mark('e','moved',{kind:'merge',key:'review'})),false,'a moved target is new work');
+  loop.resetExecutionRepairs();
+  assert.equal(keep(mark('f','one')),false);
+});
+
 test('without progress triage comes at once, then the owner, and an amendment starts afresh',()=>{
   const loop=new LoopController(5);
   assert.equal(loop.reject({}),'repair');

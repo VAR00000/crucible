@@ -34,7 +34,7 @@ Crucible is a software factory that runs on your own machine. You describe the w
 1. Run this in a terminal with Node.js and Git:
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.7.2" setup
+   npx "github:VAR00000/crucible#v1.7.3" setup
    ```
 
 2. Answer setup's questions. Its defaults install the skill that turns your agent chat into your **superagent**.
@@ -52,7 +52,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
-Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md).
+Crucible also supports phone notifications, issue trackers and checks against real environments. See the [full feature list](docs/FEATURES.md). Each project's [Recommendations](docs/DASHBOARD.md#recommendations) page on the dashboard names the features it does not use yet.
 
 ## Static checks and invariants
 

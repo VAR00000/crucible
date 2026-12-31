@@ -15,13 +15,19 @@ import {browser,detail,now,open,root,skip,states,tab} from './dashboard-browser-
 const take=process.env.HF_README_PICTURES==='1',images=join(root,'docs','images'),wordsFile=join(images,'dashboard-words.json');
 type Picture={state:string;mobile?:true;width?:number;height?:number;show(page:Page):Promise<unknown>};
 /** The demo's projects with their maps. */
-const mapped=()=>{const {view,knowledge}=demoState(now);return {...view,knowledge};};
+const mapped=()=>{const {view,knowledge,projectDetails}=demoState(now);return {...view,knowledge,projectDetails};};
 /** The whole map of one of them. */
 async function knowledge(page:Page):Promise<void>{
   await page.goto(new URL('/knowledge?project=expense-report',page.url()).href);
   await page.locator('#map button.area').first().waitFor();
   await page.getByRole('button',{name:'Fit',exact:true}).click();
   await page.waitForTimeout(700);
+}
+/** What one of them does not use yet. */
+async function recommendations(page:Page):Promise<void>{
+  await page.goto(new URL('/project?project=expense-report#recommendations=1',page.url()).href);
+  await page.locator('.offer').first().waitFor();
+  await page.locator('#boot').waitFor({state:'hidden'});
 }
 const pictures:Record<string,Picture>={
   'dashboard-now':{state:'busy',height:1_330,show:page=>tab(page,'Now')},
@@ -32,6 +38,7 @@ const pictures:Record<string,Picture>={
   'dashboard-superagent':{state:'busy',show:async page=>{await page.goto(new URL('/superagent',page.url()).href);await page.locator('#superagent-panel-title').waitFor();await page.locator('#boot').waitFor({state:'hidden'});}},
   'dashboard-knowledge':{state:'busy',width:1_200,height:900,show:knowledge},
   'dashboard-knowledge-phone':{state:'busy',mobile:true,height:700,show:knowledge},
+  'dashboard-recommendations':{state:'busy',show:recommendations},
   'dashboard-phone':{state:'busy',mobile:true,show:page=>tab(page,'Now')},
 };
 
@@ -49,7 +56,7 @@ const recorded:Record<string,string[]>=JSON.parse(readFileSync(wordsFile,'utf8')
 for(const [name,{state,mobile,width,height,show}] of Object.entries(pictures))test(`README picture ${name}.png shows today's dashboard`,async t=>{
   if(skip())return t.skip(skip() as string);
   const page=await open(state,{...(mobile?{width:390,height:height??844,mobile,deviceScaleFactor:2}:{width:width??1440,height:height??900}),dark:true,
-    snapshot:name==='dashboard-usage'?usageState(states[state]!,now):show===knowledge?mapped():withSuperagents(states[state]!,now)});
+    snapshot:name==='dashboard-usage'?usageState(states[state]!,now):show===knowledge||show===recommendations?mapped():withSuperagents(states[state]!,now)});
   try{
     await show(page);
     const seen=await words(page);

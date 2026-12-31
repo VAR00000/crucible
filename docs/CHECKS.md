@@ -90,7 +90,7 @@ On the next ticket, open its page on the dashboard. Each check is listed there w
 | You want | How |
 | --- | --- |
 | Slow or end-to-end tests | Edit `crucible.json` and give the check `"tier": "full"`, so it also runs again just before delivery. Add `"exclusive": true` when it needs a port, database or device that only one run can use. Then commit, run `crucible setup sync` and approve the checks again as in [step 4](#4-commit-then-run-them-once). |
-| Proof that the tests notice mistakes | Mutation testing on the changed files. It needs a small script, so ask your superagent for a ticket that adds it. [How it works](REFERENCE.md#project-checks) |
+| Proof that the tests notice mistakes | Mutation testing plants small bugs in the lines a ticket changed and sends the ticket back when no test notices one. It is slow, so use it for core logic such as money, data and permissions. Ask your superagent for a ticket that sets it up, then approve the setting. Ready scripts were tried for JavaScript, TypeScript, C#, Python and Rust; other languages need their own tool. [How it works](REFERENCE.md#project-checks) |
 | Mathematical proof of critical rules | [Protect it with a Lean 4 proof](LEAN.md) |
 | Screenshots of the running app | Ask your superagent to set up the running-app check. [What it does and its limits](REFERENCE.md#running-app-check) |
 | Your pipeline on GitHub Actions or Azure Pipelines | [Wait for hosted CI](HOSTED-CI.md) |

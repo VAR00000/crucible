@@ -143,6 +143,17 @@ test('a later failure of the same check for another reason does not take over wh
   assert.equal(result.verification.pass,true);
 });
 
+test('after two failed repairs the Developer names the assumption they shared',{timeout},async t=>{
+  const checkScript=()=>`if(${corners}<4){console.error('corner '+${corners}+' of 4 is broken');process.exit(1);}`;
+  const {result,developer}=await triageScenario(t,{...live,decision:approach,checkScript});
+  assert.equal(result.verification.pass,true);
+  assert.deepEqual(developer.map(input=>/`Shared assumption: …`/.test(input)),[false,false,false,true]);
+  assert.match(developer[3],/Stop tuning the loop/,'beside the approach that the Orchestrator chose');
+  const older=await triageScenario(t,{...live,reviewOptions:{livePatches:livePatchIds.filter(id=>id!=='shared-assumption')},decision:approach,checkScript});
+  assert.equal(older.developer.length,4);
+  assert.doesNotMatch(older.developer.join(''),/Shared assumption/,'a ticket from before the update keeps its input');
+});
+
 test('a failure that only the change has stops when a repair leaves it as it was',{timeout},async t=>{
   const {developer,triages}=await triageScenario(t,{...live,decision:{decision:'ask-owner',question:'Drop the corner?',suggestions:[
     {label:'Drop',consequence:'No corner',recommended:true,why:'Simple',amendment:'drop it'},{label:'Keep',consequence:'Corner',amendment:'keep it'}]},
