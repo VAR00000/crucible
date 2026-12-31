@@ -49,7 +49,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Docker, H
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
 - **Enforced quality checks.** Nothing that fails your [tests, lint, coverage, property tests or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
 - **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.
-- **A map of what your project knows.** See its areas, decisions, rules and checks as [one connected map](#project-knowledge), and find out why a rule exists and what guards it.
+- **[Knowledge graph](#project-knowledge).** Trace a rule back to the decision behind it and see which checks and proofs cover it.
 - **Delegated operation.** Your superagent starts work, monitors it and answers questions [within the permissions you grant](docs/SUPERAGENT.md#what-it-is-allowed-to-do). Its actions are logged.
 - **Durable execution.** Work resumes after restarts, crashes and power cuts, and pauses at the [budget](docs/SETTINGS.md#budgets-capacity-and-time) you set.
 
@@ -76,22 +76,22 @@ For an app with a user interface, **journeys** describe what its users want to d
 
 ## Project knowledge
 
-A project's rules, decisions and terms usually lie in many separate files. Crucible reads them as one **ontology**: every item has a type, such as decision, rule, component, check, proof, user journey or term, and every link says what it means, such as "this decision *motivates* this rule" or "this check *tests* it". You see the result as a map that you can zoom from the whole project to one item.
+Crucible builds a **knowledge graph** from the files in your repository. It connects your project's areas, decisions, rules, components, checks, proofs, user journeys and terms. Each link tells you how two items relate. For example, a decision *motivates* a rule and a check *tests* it.
 
 <p><a href="docs/DASHBOARD.md#knowledge"><picture>
   <source media="(max-width: 600px)" srcset="docs/images/dashboard-knowledge-phone.png">
-  <img src="docs/images/dashboard-knowledge.png" alt="The knowledge map of an example project: its areas as boxes, with rules, decisions, components, checks, a Lean proof and a user journey as circles, and a word on each line such as tests, motivates or constrains">
+  <img src="docs/images/dashboard-knowledge.png" alt="An example project's knowledge graph: its areas as boxes, with rules, decisions, components, checks, a Lean proof and a user journey as circles, and a word on each line such as tests, motivates or constrains">
 </picture></a></p>
 
 It answers questions such as:
 
 - Why does this rule exist, and which decision led to it?
-- Which rules have a check or proof behind them, and which have none?
+- Which rules have a check or proof behind them, and which have no links to either?
 - What else does a change to this component touch?
 
-The map comes straight from the files in your repository, so there is no second copy to maintain. `crucible architecture knowledge` also reports broken links and rules that were copied into other documents.
+Because Crucible reads the graph from your files, there is no second copy to maintain. `crucible architecture knowledge` also reports broken links and rules that were copied into other documents.
 
-To see it, open **Projects** on the dashboard and choose **Knowledge**, or [try it in the live demo](https://var00000.github.io/crucible/). [How to read the map](docs/DASHBOARD.md#knowledge)
+To see it, open **Projects** on the dashboard and choose **Knowledge**, or [try it in the live demo](https://var00000.github.io/crucible/). [How to read the graph](docs/DASHBOARD.md#knowledge)
 
 ## How it works
 
