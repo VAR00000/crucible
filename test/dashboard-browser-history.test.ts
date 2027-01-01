@@ -1,6 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import type {GoalView} from '../src/dashboard/dashboard-model.ts';
 import {base,browser,detail,now,offersInChat,open,openNeed,overflow,shot,signIn,skip,states,tab,use} from './dashboard-browser-fixture.ts';
 
 test('accessibility smoke: landmarks, one h1, labelled controls, keyboard reach and status colour contrast',async t=>{
@@ -76,11 +77,11 @@ test('what is active glows in its own colour, what is queued, a draft or empty d
             return {name:'count '+node.textContent,active:node.querySelector('strong')!.textContent!=='0',lit:a!>=200,own:a!<200||[r,g,b].every((part,index)=>Math.abs(part!-tone[index]!)<=16)};}),
           marks:shown('.now-board h2').map(node=>{const mark = getComputedStyle(node,'::before'), section = node.closest('section')!;
             return {name:'mark '+node.textContent,active:section.id!=='now-queued'&&!!section.querySelector('tbody tr,.now-since-item'),...light(mark,mark.backgroundColor)};}),
-          // The brightest spot the light can give: the first colour of the gradient over what is below it.
+          // On a phone the open page has a plain grey box in place of a light. The brightest spot the light can give: the first colour of the gradient over what is below it.
           menu:shown('.desk-rail nav .desk-nav').map(node=>{
             const style = getComputedStyle(node), glow = first(style.backgroundImage);
             const below = luminance(paint(getComputedStyle(node.closest('.desk-rail')!).backgroundColor,style.backgroundColor,glow??'transparent'));
-            return {name:'menu '+node.textContent,active:node.getAttribute('aria-current')==='page',lit:!!glow,own:true,ratio:(luminance(paint(style.color))+.05)/(below+.05)};
+            return {name:'menu '+node.textContent,active:node.getAttribute('aria-current')==='page',lit:!!glow||paint(style.backgroundColor)[3]!>0,own:true,ratio:(luminance(paint(style.color))+.05)/(below+.05)};
           }),
         };
       },tones);
@@ -154,6 +155,7 @@ test('a split request says what it is, runs its tickets in order with their own 
   assert.deepEqual(await tickets.locator('.order').allInnerTexts(),['runs first','after #20','after #21']);
   await tickets.first().getByRole('button').click();
   assert.equal(await chosen.count(),0);
+  assert.equal(await card.locator('.chosen-none').innerText(),'Chosen for you: no choices were recorded for this ticket. The whole goal lists some.');
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.story-item').innerText(),/Passed: the module and the agreed documents are in place/);
   assert.equal(await card.locator('.acceptance li.met').count(),2);
@@ -167,6 +169,28 @@ test('a split request says what it is, runs its tickets in order with their own 
   assert.match(await talk.innerText(),/Agreed\. Go: build it\./);
   await shot(page,'multi-done-wide');
   await page.close();
+});
+
+test('a delivered request without choices made for the owner says so',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const said = async (change:(goal:GoalView)=>void)=>{
+    const snapshot = structuredClone(states['multi-done']!), goal = snapshot.history.find(({id})=>id==='m2')!;
+    delete goal.choices;
+    for(const outcome of goal.outcomes)delete outcome.choices;
+    change(goal);
+    const page = await open('multi-done',{snapshot,path:'#detail=m2',width:390,mobile:true});
+    try {
+      await page.locator('#desk-detail .desk-lanes').waitFor();
+      assert.equal(await page.locator('.chosen').count(),0);
+      assert.equal(await overflow(page),0);
+      return await page.locator('.chosen-none').allInnerTexts();
+    } finally {await page.close();}
+  };
+  assert.deepEqual(await said(()=>{}),['Chosen for you: no choices were recorded.']);
+  assert.deepEqual(await said(goal=>{goal.outcomes[0]!.pipeline[0]!.hosted={runner:'Claude cloud'};}),
+    ['Chosen for you: no choices were recorded. A Developer that works in the cloud can’t report any yet.']);
+  // While the work runs, its Developers have not reported yet.
+  assert.deepEqual(await said(goal=>{goal.state='running';}),[]);
 });
 
 test('every pipeline step and the repair badge explain themselves, and the page has a legend',async t=>{

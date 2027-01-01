@@ -837,13 +837,53 @@ test('a click beside the tickets of a request that is near keeps the zoom (#1095
     await first.waitFor();
     const before = await rested(graph);
     assert.equal(await zoomed(graph),true,'a small project opens at reading size');
-    await first.click({position:{x:40,y:12}});
+    const beside = {x:12,y:(await first.boundingBox())!.height-12}; // under the name, which opens the goal
+    await first.click({position:beside});
     assert.deepEqual(await rested(graph),before);
     await dot(graph,'#41').click();
     await graph.locator('.map-card').waitFor();
     await page.waitForTimeout(450); // sooner, it would be the second click of a double click
-    await first.click({position:{x:40,y:12}});
+    await first.click({position:beside});
     await graph.locator('.map-card').waitFor({state:'hidden'});
+  } finally {await page.close();}
+});
+
+test('the name of a goal that is near opens the whole goal; from afar it flies in, and one ticket keeps its card',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const [width,height,mobile] of [[1280,800,false],[390,844,true],[320,844,true]] as const) {
+    const errors:string[] = [], page = await open('split-graph',{snapshot:crowded(10),width,height,mobile,path:'/projects',errors});
+    try {
+      const graph = graphIn(page), goal = graph.locator('.map-request').first(), name = graph.locator('.map-goal').first(), sheet = page.locator('#sheet:not([hidden]),#desk-detail:not([hidden])').first();
+      const press = async (x:number,y:number) => mobile ? page.touchscreen.tap(x,y) : page.mouse.click(x,y);
+      await goal.waitFor();
+      if (mobile) await phoneView(graph,'fit'); else if (await zoomed(graph)) for (let step = 0; step<6 && await zoomed(graph); step++) {await graph.getByRole('button',{name:'Zoom out'}).click();await rested(graph);}
+      const title = (await goal.locator('b').textContent())!;
+      if (!await zoomed(graph)) {
+        const far = (await goal.locator('b').boundingBox())!;
+        await press(far.x+10,far.y+far.height/2);
+        await graph.locator('.map-stage.near').waitFor();
+        await rested(graph);
+        assert.equal(await sheet.isVisible(),false,'from afar the name flies in');
+        await page.waitForTimeout(450); // sooner, it would be the second tap of a double tap
+      }
+      const bar = (await name.boundingBox())!, text = (await goal.locator('b').boundingBox())!, frame = (await goal.boundingBox())!;
+      assert.ok(bar.height>=43.9,'a finger hits it: '+bar.height);
+      assert.ok(text.y>=bar.y&&text.y+text.height<=bar.y+bar.height&&Math.abs(bar.width-frame.width)<1,'the button lies over the name: '+JSON.stringify([bar,text,frame]));
+      await shot(page,'goal-name-'+width);
+      await press(text.x+10,text.y+text.height/2);
+      await sheet.waitFor();
+      assert.match(await sheet.textContent()??'',new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+      assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('ticket'),null,'the goal itself, not one of its tickets');
+      assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  }
+  const page = await open('split-graph',{snapshot:singles(3),width:390,height:844,mobile:true,path:'/projects'});
+  try {
+    const graph = graphIn(page);
+    await graph.locator('.map-request').first().waitFor();
+    assert.equal(await graph.locator('.map-goal').count(),0);
+    await graph.locator('.map-request b').first().tap();
+    await graph.locator('.map-card').waitFor();
   } finally {await page.close();}
 });
 

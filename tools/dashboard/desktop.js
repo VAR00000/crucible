@@ -1039,7 +1039,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
           'aria-selected':String(tab===key),'aria-controls':'desk-ticket-panel',tabIndex:tab===key?0:-1}))),
     h('div',{class:beside?'desk-duo':undefined},h('div',{class:'desk-detail-main'},
       tab==='pipeline'?question:null,
-      tab==='pipeline'?chosenBlock(outcome&&goal.outcomes.length>1?outcome.choices:goal.choices):null,
+      tab==='pipeline'?chosenBlock(goal,outcome):null,
       h('div',{id:'desk-ticket-panel',class:tab==='usage'?null:'desk-card',role:'tabpanel','aria-labelledby':'desk-tab-'+tab,tabIndex:0},
         tab==='pipeline' ? h('div',{class:'desk-lanes','aria-label':'Pipeline'},flow.map(group=>h('section',{class:'desk-lane'},
           group.label?h('h3',{class:'desk-cap'},group.label):null,h('ol',null,group.steps.map(step=>{

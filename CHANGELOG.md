@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.2
+
+### What changed
+
+- **In short:** The dashboard's menu is easier to read, a goal opens from its name on Projects, and a request says when no choices were recorded.
+- **The menu icons have clearly different colours.** Now is orange, Needs you yellow, Projects violet, History blue, Drafts green and Usage pink. The icon of the open page keeps its own colour; before, it turned orange and looked like its neighbours. On a phone the open page now stands in a quiet grey box instead of under a short orange bar.
+- **Projects opens a whole goal from its name.** In the graph, tap or click the name above a goal's tickets to open the goal's page; a small arrow beside it shows that it opens. Seen from afar, a tap still flies in to the goal first, and a goal of one ticket still opens its card.
+- When no choices were recorded for a delivered request, its page now says so, instead of showing nothing where **Chosen for you** would stand.
+
+### What to do after updating
+
+- Nothing. Reload a dashboard page that was open during the update.
+
 ## 1.8.1
 
 ### What changed

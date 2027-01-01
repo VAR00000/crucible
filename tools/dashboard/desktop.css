@@ -80,13 +80,12 @@ html:not(.booting) #desktop { min-height: calc(100dvh - var(--chrome) - 38px); }
   padding: 6px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--soft);
   font-weight: var(--label); font-size: 14px;
 }
-/* Every page has a colour of its own; the one that is open takes the accent. */
+/* Every page has a colour of its own and keeps it while it is open; only the open page's name takes the accent. */
 .desk-nav > svg, .nav-link > svg { flex: none; color: var(--sign); filter: drop-shadow(0 0 4px color-mix(in srgb,currentColor 31%,transparent)); }
 .desk-nav > svg { width: 21px; height: 21px; stroke-width: 1.85; }
-.now-nav { --sign: #eab591; } .needs-nav { --sign: #dab37e; } .projects-nav { --sign: #b3a3db; } .history-nav { --sign: #94b7dc; } .drafts-nav { --sign: #8ac7b9; } .usage-nav { --sign: #e6a27d; }
-#usage-link { --sign: #ffb076; } #superagent-link { --sign: #bca5ff; }
-.top-nav .nav-link[aria-current] > svg { color: inherit; }
-.desk-nav[aria-current=page] > svg { color: #eaba93; filter: drop-shadow(0 0 5px #e09f7085); transform: scale(1.09); }
+.now-nav { --sign: #f2946b; } .needs-nav { --sign: #ecd464; } .projects-nav { --sign: #b79cf0; } .history-nav { --sign: #7cb6ee; } .drafts-nav { --sign: #7fd3a6; } .usage-nav, #usage-link { --sign: #ee8fb8; }
+#superagent-link { --sign: #bca5ff; }
+.desk-nav[aria-current=page] > svg { filter: drop-shadow(0 0 5px color-mix(in srgb,currentColor 52%,transparent)); transform: scale(1.09); }
 .desk-nav span:not(.desk-count,.desk-mark) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desk-rail .desk-nav:hover { background: var(--surface-2); color: var(--text); }
 .desk-count {
@@ -431,7 +430,7 @@ time { font-variant-numeric: tabular-nums; }
   }
   .desk-rail nav { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 2px; }
   .desk-rail .desk-nav {
-    position: relative; border-radius: 0; flex-direction: column; justify-content: center; gap: 5px; padding: 3px 1px;
+    position: relative; border-radius: 12px; flex-direction: column; justify-content: center; gap: 5px; padding: 3px 1px;
     min-height: 50px; color: #c0c4d0; font-size: 11px; line-height: 1.2; text-align: center;
   }
   .desk-rail .desk-count {
@@ -620,8 +619,8 @@ button.primary:not(:disabled) { box-shadow:inset 0 1px 0 #ffffff35,0 0 14px colo
   .desk-content { max-width:1920px; width:100%; margin-inline:auto; }
 }
 @media (max-width:1023px) {
-  .desk-rail .desk-nav[aria-current=page] { background:radial-gradient(ellipse at 50% 0%,#e7a46d29,transparent 78%); border-color:transparent; color:#edb98f; }
-  .desk-rail .desk-nav[aria-current=page]::before { content:""; position:absolute; top:-5px; left:calc(50% - 19px); width:38px; height:2px; background:#e7b081; box-shadow:0 0 10px #e49469; }
+  .desk-rail .desk-nav[aria-current=page] { color:#edb98f; background:#ffffff0d; }
+  .desk-rail .desk-nav[aria-current=page] .desk-count { background:#7d4a33; color:#ffe0cc; }
   .desk-rail .desk-nav > svg { width:22px; height:22px; }
   .desk-metric strong { font-size:27px; }
   .desk-metric > svg { display:none; }
@@ -849,6 +848,11 @@ p.rules-evidence { margin: 0; }
 .map-stage small.done { color: var(--done); }
 .two-lines b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; line-height: 17px; }
 .two-lines small { display: none; }
+/* Up close a goal's name opens the goal: the arrow says so, and the button lies over the name. */
+.near .map-request:has(+ .map-goal) b { flex: 1 1 auto; }
+.near .map-request:has(+ .map-goal) > span::after { content: "›"; flex: none; align-self: center; font-size: 19px; line-height: 17px; color: var(--muted); }
+.near .map-request:has(+ .map-goal:hover) b { text-decoration: underline; text-underline-offset: 3px; }
+.map-stage:not(.near) .map-goal { pointer-events: none; }
 .map-start { width: 44px; height: 44px; }
 .map-stage .map-start { border-radius: 50%; }
 .map-stage:not(.near) .map-start { pointer-events: none; } /* from afar a tap anywhere on a request flies in to it */
