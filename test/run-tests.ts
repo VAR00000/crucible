@@ -21,6 +21,8 @@ if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scra
 // Tests keep job records and locks out of the per-user data root. One directory for all runs, so that a later run
 // finds the jobs of a stopped one; a harness inside a harness inherits it.
 if(process.platform==='linux')process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??=join('/tmp',`crucible-test-jobs-${process.getuid!()}`);
+// An agent that runs the tests is a worker of another state than the ones the tests make.
+delete process.env.CRUCIBLE_WORKER_INVOCATION;
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
 const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));

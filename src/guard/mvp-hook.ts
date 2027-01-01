@@ -7,6 +7,7 @@ import {isEvidenceReadCommand,type RecoveryReaderBinding} from '../checks/recove
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from '../memory/codebase-memory.ts';
 import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
 import {checkShellRead,EarlierPackageWriteError,enforcedShellScope,isShellTool,ProjectCheckExecutionError,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
+import {outwardCommand} from './outward-commands.ts';
 import {checkScopedPowerShell} from './mvp-write-powershell.ts';
 import {configuredCheckCommand,isSerializedCheckCommand} from '../checks/serialized-check.ts';
 import {deniedNpmBuildStep} from '../checks/npm-check-steps.ts';
@@ -206,6 +207,9 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
  const shell=name.toLowerCase(),shellNumber=(program:string)=>process.platform==='win32'&&shell==='bash'&&program==='kill';
  if(typeof command==='string'&&isShellTool(shell)&&stopsOtherProcesses(command,(pid,program)=>shellNumber(program)||ownProcess(policy,pid)))
   return denied('Stopping processes by name, through a search or by an ID that is not your own also ends the work of other tickets on this machine. Stop a command you started with your tool\'s own stop control, or type its process ID');
+ const outward=typeof command==='string'&&isShellTool(shell)?outwardCommand(command):undefined;
+ if(outward==='publish')return denied('A worker never pushes, publishes, moves a branch other than through its own commits, or changes the repository host. Commit in the assigned worktree and report the result; Crucible delivers it');
+ if(outward==='owner')return denied('A worker never runs Crucible as the owner. Report what the owner has to decide in your result');
  if(name==='apply_patch'){
   const patch=(args as Record<string,unknown>).patch;
   if(typeof patch!=='string'||!/^\*\*\* Begin Patch\r?\n/.test(patch)

@@ -18,8 +18,8 @@ const fixtureVersions={'Herdr Core':/^hc\s+\d+\.\d+\.\d+\S*(?:\s|$)/, Python:/^P
 // probe. Checks that exercise terminal presentation require a fresh run.
 // PWD is the launch directory Herdr sets: a clean check runs in a fresh checkout generation each
 // attempt, and its logical location is compared separately, so the path itself is not environment.
-// Herdr Core gives each terminal its own OSC7577_TOKEN.
-const terminalVariables=new Set(['COLORTERM','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','OSC7577_TOKEN','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
+// Herdr Core gives each terminal its own OSC7577_TOKEN, and every agent has its own worker marker.
+const terminalVariables=new Set(['COLORTERM','CRUCIBLE_WORKER_INVOCATION','HC_SCOPE','HC_TERMINAL_ID','HC_TERMINAL_SOCKET','OSC7577_TOKEN','PWD','TERM','TERM_PROGRAM','TERM_PROGRAM_VERSION']);
 
 const cmdBuiltins=new Set([
   'assoc','break','call','cd','chdir','cls','color','copy','date','del','dir','dpath',

@@ -61,7 +61,7 @@ review: whether every reader of a receipt still compares the check, candidate, b
 
 ## GLOBAL-009
 
-**The Runner alone integrates and delivers to the target branch.** Assignment agents work in their assigned worktrees, and the invocation hook denies direct `git push` commands. Temporal activities drive local fast-forward delivery and push configured hosted CI branches, including export branches.
+**The Runner alone integrates and delivers to the target branch.** Assignment agents work in their assigned worktrees, and the invocation hook denies every command that it can tell pushes, publishes, moves a shared branch or changes the repository host, also behind common wrappers such as `time` and `env`, in brackets or inside `bash -c`. Temporal activities drive local fast-forward delivery and push configured hosted CI branches, including export branches.
 scope: src/temporal/, src/work/, src/guard/, src/agents/, src/checks/, src/project/, prompts/roles/, src/init.ts
 check: test/module-invariants.test.ts "only hosted CI, the hosted Developer and init push to a remote (PROJECT-004)"
 check: test/mvp-hook-cli-2.test.ts "a worker cannot push, in any role or spelling (GLOBAL-009)"

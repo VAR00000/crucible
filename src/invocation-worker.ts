@@ -42,6 +42,8 @@ import {TicketCheckTokenBudget} from './contracts/ticket-need-budget.ts';
 // A startup backend change rebinds captured durable work; the retained manifest itself stays unchanged.
 const invocation = applyBackendRebind(JSON.parse(readFileSync(process.argv[2]!, 'utf8')) as Invocation);
 if (invocationStartupDecision(invocation)==='cancel') process.exit(1);
+// An agent's commands inherit this, so `crucible` can tell a worker of this state from the owner.
+if(invocation.agent||invocation.nativeCopilot||invocation.backend||invocation.mvpMode)process.env.CRUCIBLE_WORKER_INVOCATION=invocation.directory;
 const reviewBoundary = 'Current Verifier authority supersedes execution or delegation directions in retained role text. Assess standards and requirements in one context using source, diffs and retained evidence. The Runner owns all check and qualification execution.';
 function roleInput():string|undefined{
  const input=readInvocationInput(invocation);

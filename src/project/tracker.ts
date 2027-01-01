@@ -1,5 +1,6 @@
 import type {Intake,TicketSpec} from '../store.ts';
 import {maskedLog} from '../checks/ci-log.ts';
+import {redactCredentials} from '../platform/report-output.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {execFileSync,spawn} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
@@ -122,7 +123,17 @@ export interface Tracker {
 const hasBodyMarker=(lines:string[],marker:string)=>lines.includes(marker);
 /** What a binding records of a work item's acceptance list: its text at planning, whatever HTML shows it (#933 changed that and kept this). */
 const azureAcceptanceHash=(items:string[])=>acceptanceHash('<ul>'+items.map(text=>`<li>&#9744; ${azureHtml(text)}</li>`).join('')+'</ul>');
-export function ticketAcceptanceRegistration(tracker:Tracker,body:string,acceptance:string[],acceptanceOffset:number){
+/** A ticket's text as it is sent. The acceptance list starts at an offset in the text, which a shorter text before it moves. */
+function sentText(body:string,acceptance:string[],offset:number){
+  const before=redactCredentials(body.slice(0,offset));
+  return {body:before+redactCredentials(body.slice(offset)),acceptance:acceptance.map(redactCredentials),acceptanceOffset:before.length};
+}
+/** What a binding records of a ticket that was filed before and is found again, from the text it was filed with. */
+export function ticketAcceptanceRegistration(tracker:Tracker,written:string,criteria:string[],offset:number){
+  const {body,acceptance,acceptanceOffset}=sentText(written,criteria,offset);
+  return acceptanceRegistration(tracker,body,acceptance,acceptanceOffset);
+}
+function acceptanceRegistration(tracker:Tracker,body:string,acceptance:string[],acceptanceOffset:number){
   if(!acceptance.length)return {};
   if(tracker.config.type==='azure-devops')return {acceptanceHash:azureAcceptanceHash(acceptance)};
   return body.startsWith(acceptanceSection(acceptance),acceptanceOffset)?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
@@ -447,7 +458,7 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const created=await gh(['issue','create',...(config.repo?['--repo',config.repo]:[]),'--title',title,'--body-file','-'],body);
       if(!created.ok)return created;
       const ref=parseRef(/https:\/\/github\.com\/\S+\/issues\/\d+/.exec(created.value)?.[0]??'');
-      const written=acceptance&&acceptanceOffset!==undefined?ticketAcceptanceRegistration(this,body,acceptance,acceptanceOffset):{};
+      const written=acceptance&&acceptanceOffset!==undefined?acceptanceRegistration(this,body,acceptance,acceptanceOffset):{};
       if(ref&&parent)await this.adopt(parent,ref);
       return ref?{ok:true,value:{...ref,...written,body}}
         :{ok:false,reason:'gh issue create did not return an issue URL.'};
@@ -1064,8 +1075,36 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
 }
 
 export function openTracker(config:TrackerConfig,cwd:string,env:NodeJS.ProcessEnv=process.env,options:TrackerOptions={}):Tracker|undefined{
-  if(config.type==='github')return githubTracker(config,cwd,env,options);
-  if(config.type==='azure-devops')return azureTracker(config,cwd,env,options);
+  if(config.type==='github')return withoutCredentials(githubTracker(config,cwd,env,options));
+  if(config.type==='azure-devops')return withoutCredentials(azureTracker(config,cwd,env,options));
+}
+
+/** Everything Crucible writes on a ticket can quote what an agent saw, and a ticket can be public: no credential leaves in it. */
+function withoutCredentials(tracker:Tracker):Tracker{
+  const {create,comment,close,findByBodyMarker,findCommentByBodyMarker,markAcceptance}=tracker;
+  tracker.create=ticket=>{
+    const {acceptance,acceptanceOffset}=ticket,sent=sentText(ticket.body,acceptance??[],acceptanceOffset??0);
+    return create.call(tracker,{...ticket,title:redactCredentials(ticket.title),body:sent.body,
+      ...(acceptance?{acceptance:sent.acceptance}:{}),...(acceptanceOffset===undefined?{}:{acceptanceOffset:sent.acceptanceOffset})});
+  };
+  tracker.findByBodyMarker=(marker,recordedAt)=>findByBodyMarker.call(tracker,redactCredentials(marker),recordedAt);
+  tracker.markAcceptance=async(ref,items,options)=>{
+    const sent=items.map(item=>({...item,text:redactCredentials(item.text)})),changed=sent.some(({text},index)=>text!==items[index]!.text);
+    let done=await markAcceptance.call(tracker,ref,sent,options);
+    // A ticket from before 1.8.1 holds the criteria as they were planned.
+    if(changed&&done.ok&&done.value.conflict)done=await markAcceptance.call(tracker,ref,items,options);
+    if(!done.ok)return done;
+    // The caller knows each criterion by its own text.
+    const own=(labels:string[])=>[...new Set(labels.flatMap(label=>items.filter(({text})=>text.trim()===label.trim()||redactCredentials(text).trim()===label.trim())
+      .map(({text})=>label===label.trim()?text.trim():text)))];
+    return {ok:true,value:{...done.value,ticked:own(done.value.ticked),...(done.value.repeated?{repeated:own(done.value.repeated)}:{})}};
+  };
+  tracker.comment=(ref,text,writeBlocker)=>comment.call(tracker,ref,redactCredentials(text),writeBlocker);
+  tracker.close=(ref,text,writeBlocker)=>close.call(tracker,ref,text===undefined?undefined:redactCredentials(text),writeBlocker);
+  // A comment without a marker is found by its text, which is the text that was sent.
+  tracker.findCommentByBodyMarker=(ref,marker,legacyText)=>
+    findCommentByBodyMarker.call(tracker,ref,marker,legacyText===undefined?undefined:redactCredentials(legacyText));
+  return tracker;
 }
 
 /** GitHub says whether the repository is private, wherever the project keeps its tickets. */
