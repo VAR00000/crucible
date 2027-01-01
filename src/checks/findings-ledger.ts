@@ -129,7 +129,9 @@ export function applyFileScope(result:Record<string,unknown>,lessonScopeExempt:b
   });
   const blockers=structured?.filter(item=>(item as {classification?:unknown}|null)?.classification==='BLOCKER')??[];
   const remaining=verdictFindings(findings);
-  const pass=removed&&!remaining.length&&!blockers.length&&
+  // A finding that cannot be read as text is still one, so it keeps the rejection.
+  const settled=(result.findings===undefined||Array.isArray(result.findings))&&findings.every(item=>typeof item==='string'&&!item.trim());
+  const pass=removed&&settled&&!blockers.length&&
     !(Array.isArray(result.criteria)&&result.criteria.some(item=>item?.met===false));
   return {...result,findings,ledger,...(structured?{mvpReview:{...review,findings:structured}}:{}),
     ...(pass?{pass:true,summary:'Passed independent verification.'}:

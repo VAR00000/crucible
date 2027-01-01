@@ -86,3 +86,18 @@ test('exclusive and local work stay bounded, and an idle machine always admits o
   assert.equal(parallelismLine(schedulerLimits('auto', machine({ cpu: 0.88 }), { tickets: 2, agents: 3, local: 1 }, { mode: 'hold', changedAt: 0 }),
     { tickets: 2, agents: 3, local: 1 }, 2, machine({ cpu: 0.88 })), 'Parallelism auto: 2 tickets running · 2 queued (CPU 88%, holding)');
 });
+
+test('the owner reads why the machine admits or holds work', () => {
+  const held: SchedulerState = { mode: 'hold', changedAt: 0 };
+  const why = (sample: MachineSample, state?: SchedulerState, parallelism?: Parameters<typeof schedulerLimits>[0]) => schedulerLimits(parallelism, sample, idle, state).reason;
+  const calm = machine({ cores: 4, totalMemory: 16 * GB, freeMemory: 10.5 * GB, cpu: 0.2 });
+  assert.equal(why(calm), 'auto; 4 cores, 10.5 of 16 GB free');
+  assert.equal(why(calm, undefined, 'auto'), 'auto; 4 cores, 10.5 of 16 GB free');
+  assert.equal(why(calm, undefined, { maxLocalJobs: 1 }), 'explicit caps; 4 cores, 10.5 of 16 GB free');
+  assert.equal(why({ ...calm, cpu: 0.95 }, held), 'auto; holding: CPU 95%');
+  assert.equal(why({ ...calm, freeMemory: 1.5 * GB }, held), 'auto; holding: 1.5 GB free');
+  assert.equal(why(calm, held), 'auto; holding: pressure eased, waiting for sustained headroom');
+  const limits = schedulerLimits(undefined, calm, idle, undefined);
+  assert.equal(parallelismLine(limits, { ...idle, tickets: 1 }, 0, calm), 'Parallelism auto: 1 ticket running (CPU 20%)');
+  assert.equal(parallelismLine({ ...limits, mode: 'hold' }, { ...idle, tickets: 2 }, 3, calm), 'Parallelism auto: 2 tickets running · 3 queued (CPU 20%, holding)');
+});

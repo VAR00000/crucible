@@ -70,6 +70,20 @@ test('period totals count each use on its day, and a delivered ticket keeps its 
   assert.equal(usageSelection(prepare(rows),span).effective,null,'no delivery, no ratio');
 });
 
+test('deliveries follow the filters, also one without recorded use, and every average counts only what is known',()=>{
+  const rejected={review:1,summary:'',by:'Verifier',pass:false,at:at(10,'01:10'),end:at(10,'01:20')};
+  const other={...goal({rounds:2,reviews:[rejected]},'h'),project:'q'} as GoalView,silent=goal({rounds:4,reviews:[]},'i');
+  const prepared=prepare([row(),row({goal:'i',invocation:'i',tokens:50,usd:4})],[goal(),other,silent]);
+  const goals=(filters={})=>usageSelection(prepared,span,filters).delivered.map(ticket=>ticket.goal);
+  assert.deepEqual(goals(),['g','h','i']);
+  assert.deepEqual(goals({project:'q'}),['h']);
+  assert.deepEqual(goals({project:'p'}),['g','i']);
+  assert.deepEqual([goals({project:'q',size:'M'}),goals({project:'q',size:'S'}),goals({project:'q',role:'developer'})],[['h'],[],[]]);
+  const all=usageSelection(prepared,span),known=[row().tokens!,50],cost=[row().usd!,4];
+  assert.deepEqual([all.firstKnown,all.first,all.verified,all.repairs],[2,.5,.5,2]);
+  assert.deepEqual([all.measured,all.direct,all.directCost],[2,(known[0]!+known[1]!)/2,(cost[0]!+cost[1]!)/2]);
+});
+
 test('a delivered ticket stays delivered when its issue is run again, and a repeated goal counts once',()=>{
   const issue={ticket:{label:'#7',url:'https://example.invalid/issues/7',title:'Ticket'}};
   const first=goal(issue),again=goal({...issue,state:'stopped',step:'Stopped',deliveredAt:undefined},'later');

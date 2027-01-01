@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {measureChanges} from '../src/checks/measure-changes.ts';
+import {approvedMeasures,measureFindings,measureReminder} from '../src/checks/measure-verdict.ts';
 import {roleReminder} from '../src/checks/role-result.ts';
 import {readInvocationInput} from '../src/contracts/invocation-input.ts';
 import {verdictView} from '../src/dashboard/dashboard-model.ts';
@@ -155,6 +156,28 @@ test('a weakened measure rejects a pass, and a pass that skips a listed change g
   // Nothing listed: the input and the verdict stay as they were.
   const plain=await review('plain',candidate);
   assert.doesNotMatch(plain.input,/judged by|measureChanges/);
+});
+
+test('only a whole answer that names the changed path counts for it, and only an approval is shown as one',()=>{
+  const input=(...paths:string[])=>'Verify.\n\nVerification candidate:\n'+JSON.stringify({measureChanges:[...paths.map(path=>({path,what:'changed'})),{what:'no path'},null]});
+  const verdict=(...measureChanges:unknown[])=>({pass:true,measureChanges}),needed={paths:['test/a.js'],status:'needed',why:'The ticket removes it.'};
+  const one=input('test/a.js'),missing=(value:Record<string,unknown>,of=one)=>/Missing in "measureChanges": (.*?)\. Reply/.exec(measureReminder(value,of)??'')?.[1];
+  for(const [answer,left] of [
+    [needed,undefined],[{...needed,paths:[' ./test\\a.js ']},undefined],[{...needed,paths:['test/']},undefined],
+    [{...needed,status:'weakens'},undefined],
+    [{...needed,status:'fine'},'test/a.js'],[{...needed,status:undefined},'test/a.js'],[{...needed,why:' '},'test/a.js'],[{...needed,why:undefined},'test/a.js'],
+    [{...needed,paths:'test/a.js'},'test/a.js'],[{...needed,paths:[7,' ']},'test/a.js'],[null,'test/a.js'],
+    // A folder needs its slash, and a name inside another one is not that file.
+    [{...needed,paths:['test']},'test/a.js'],[{...needed,paths:['te']},'test/a.js'],[{...needed,paths:['src/']},'test/a.js'],[{...needed,paths:['a.js']},'test/a.js'],
+  ] as const)assert.equal(missing(verdict(answer)),left,JSON.stringify(answer));
+  assert.equal(measureReminder(undefined,one),undefined);
+  assert.equal(measureReminder({pass:false},one),undefined,'a rejection owes no answer');
+  const names=(count:number)=>Array.from({length:count},(_,index)=>`t${index}.js`);
+  assert.equal(missing(verdict(),input(...names(20))),names(20).join(', '));
+  assert.equal(missing(verdict(),input(...names(23))),names(20).join(', ')+' and 3 more');
+  const mixed=verdict({...needed,why:' The ticket removes it. '},{paths:['lint.json'],status:'weakens',why:' It hides the error. '});
+  assert.deepEqual(approvedMeasures(mixed),['Approved change to what the ticket is judged by (test/a.js): The ticket removes it.']);
+  assert.deepEqual(measureFindings(mixed).map(text=>text.split(' Undo')[0]),['The change to lint.json weakens what this ticket is judged by: It hides the error.']);
 });
 
 test('the dashboard names a weakened measure as the reason and shows the approved ones',()=>{

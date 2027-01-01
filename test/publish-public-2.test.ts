@@ -104,11 +104,11 @@ test('canary notes include changelog fragments and stable refuses them until fol
 
 test('stable refuses a setup command that names another release', t => {
   const f = fixture(t);
-  f.put('README.md','```powershell\nnpx "github:VAR00000/crucible#v1.0.0" setup\n```\n');
+  f.put('docs/INSTALL.md','```powershell\nnpx "github:VAR00000/crucible#v1.0.0" setup\n```\n');
   const before = git(f.bare,'show-ref');
   const stable = f.publish(f.commit('Keep an old setup command'),'--channel','stable');
   assert.equal(stable.status,1,stable.stderr);
-  assert.match(stable.stderr,/README\.md names another release in its setup command.*changelog:fold/);
+  assert.match(stable.stderr,/docs\/INSTALL\.md names another release in its setup command.*changelog:fold/);
   assert.equal(git(f.bare,'show-ref'),before);
 });
 

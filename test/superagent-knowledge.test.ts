@@ -43,7 +43,7 @@ function offered(){
   return commands;
 }
 
-test('the superagent skills name every command and every option (invariant 13)',()=>{
+test('the superagent skills name every command and every option (GLOBAL-013)',()=>{
   const shared=['as','state','json','yolo','no-yolo'];
   const everywhere=/^These work on many commands:.*$/m.exec(readFileSync(join(references,'less-common-commands.md'),'utf8'))?.[0]??'';
   assert.deepEqual(shared.filter(option=>!has(everywhere,option)),[],'less-common-commands.md explains the options many commands share');
@@ -62,7 +62,7 @@ test('the superagent skills name every command and every option (invariant 13)',
 const row=(text:string,key:string,level?:string)=>text.split(/\r?\n/).find(line=>line.startsWith(`| ${level?level+' | ':''}\`${key}\` |`))??'';
 const section=(text:string,heading:string)=>text.split(/^## /m).find(part=>part.startsWith(heading))??'';
 
-test('the setting lists match what the configuration readers accept (invariant 13)',()=>{
+test('the setting lists match what the configuration readers accept (GLOBAL-013)',()=>{
   const source=read('src','project','project.ts');
   const reader=source.slice(source.indexOf('export function parseProjectChecks'),source.indexOf('export function parseTriageSettings'));
   // `backend` and `setup` have their own readers; `quality` and `autonomy` are retired and only refused or ignored.
@@ -71,7 +71,7 @@ test('the setting lists match what the configuration readers accept (invariant 1
   assert.deepEqual(projectSettings.filter(key=>!accepted.has(key)&&!['backend','setup'].includes(key)),[]);
 });
 
-test('the superagent skills and the owner docs name every setting (invariant 13)',()=>{
+test('the superagent skills and the owner docs name every setting (GLOBAL-013)',()=>{
   const owner=section(read('docs','SETTINGS.md'),'Configuration');
   for(const [level,keys] of [['Project',projectSettings],['Global',globalSettings]] as const){
     const table=section(settings,level);
@@ -80,7 +80,7 @@ test('the superagent skills and the owner docs name every setting (invariant 13)
   }
 });
 
-test('settings.md names every key inside a setting (invariant 13)',()=>{
+test('settings.md names every key inside a setting (GLOBAL-013)',()=>{
   // Typed, so a new key fails the type check here until settings.md explains it.
   const inside={
     coverage:{executable:1,args:1,report:1,minLines:1,minBranches:1,baseline:1,timeoutMs:1} satisfies Record<keyof CoverageSpec|'executable'|'args'|'timeoutMs',1>,

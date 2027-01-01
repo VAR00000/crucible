@@ -90,6 +90,18 @@ test('only hosted CI, the hosted Developer and init push to a remote (PROJECT-00
   assert.deepEqual(pushing,['agents/remote-writer.ts','checks/remote-ci.ts','init.ts'],'only these may publish; deliveries stay local');
 });
 
+test('only the project module talks to the ticket system (GLOBAL-007)',()=>{
+  const talking=files.filter(file=>!file.startsWith('project/')&&/['"]boards['"]|\[\s*['"]issue['"]|\/issues[/?'`]|_apis\/wit\//.test(read('src/'+file)));
+  assert.deepEqual(talking,[],'use openTracker, or the capture of a bound ticket');
+});
+
+test('only the CI provider interface opens a CI service (GLOBAL-008)',()=>{
+  const opening=files.filter(file=>/\b(?:githubActionsCi|azurePipelinesCi)\(/.test(read('src/'+file).replace(/export function \w+/g,'')));
+  assert.deepEqual(opening,['checks/hosted-ci.ts'],'ask hosted-ci.ts for the provider');
+  const calling=files.filter(file=>/\/actions\/(?:runs|workflows|jobs)|_apis\/(?:build|pipelines)/.test(read('src/'+file)));
+  assert.deepEqual(calling.filter(file=>!/^checks\/(?:github-actions|azure-pipelines)-ci\.ts$/.test(file)),[],'the provider makes the calls');
+});
+
 test('only init and the project label read a name from a project folder (PROJECT-005)',()=>{
   const named=files.filter(file=>/\bbasename\([^()]*\brepo\)/.test(read('src/'+file)));
   assert.deepEqual(named.sort(),['init.ts','state/project-identity.ts']);

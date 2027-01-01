@@ -79,5 +79,5 @@ export function foldChangelog(markdown:string,version:string,entries:string):str
 }
 
 /** The docs whose setup command names a release. A stable release sets them to its own version, so they never offer an older one. */
-export const setupCommandDocs=['README.md','docs/INSTALL.md'];
+export const setupCommandDocs=['docs/INSTALL.md','docs/INSTALL-WITH-AGENT.md'];
 export const pinSetupCommand=(markdown:string,version:string)=>markdown.replace(/(crucible#v)\d+\.\d+\.\d+(?=" setup)/g,(_,name:string)=>name+version);

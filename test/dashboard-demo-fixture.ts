@@ -112,7 +112,7 @@ const expenseWords=[['Modules talk through their index file','Amounts are intege
 
 /** What each project does not use yet, from the settings its other pages show. */
 function demoRecommendations(id:string,team:Team){
-  const check=(name:string,extra:object={})=>({name,kind:'test' as const,executable:'npm',args:['run',name],...extra});
+  const check=(name:string,extra:object={})=>({name,kind:'test' as const,executable:'node',args:['--test'],...extra});
   return projectRecommendations({config:{},checks:[check('test'),check('lint'),check('coverage',{coverage:{report:'coverage/lcov.info'}}),check('mutation',{mutation:{maxSurvivors:0}}),
     check('Invariant 1 random amounts',{property:true}),{...check('Balance proof'),args:[leanCli]}] as Project['checks'],
   ciChecks:[{}] as unknown as NonNullable<Project['ciChecks']>,suggestions:id==='expense-report'?[{kind:'app evidence',tool:'capture script',installed:false}]:[],files:['.github/workflows/ci.yml'],tracker:id==='rates-service'?'azure-devops':'github',

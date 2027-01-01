@@ -33,7 +33,7 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   status:{permission:'status',does:'Goal and ticket state; `--intake <id> --json` gives `status` and `outcomeReceipts[].deliveredCommit`.',skill:commands},
   'setup status':{permission:'status',does:'Where a project\'s setup stands and what is missing.',skill:setup},
   'env list':{permission:'status',does:'The project\'s environment profiles.',skill:environments},
-  'env check':{permission:'status',does:'Runs an environment\'s read-only check. `--yes` (an ask-first environment\'s go) needs owner authority.',skill:environments},
+  'env check':{permission:'status',does:'Runs an environment\'s read-only check. Refused for an ask-first environment, whose check needs the owner\'s own terminal.',skill:environments},
   conversation:{permission:'reports',does:'The planning history of a request.',skill:commands},
   'superagent brief':{permission:'reports',does:'One event with its question, options and answer commands.',skill:holds},
   'superagent log':{permission:'reports',does:'The identity\'s action log.',skill:watchers},

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.4
+
+### What changed
+
+- **In short:** A rejected review can no longer turn into a pass when Crucible can't read one of its findings. Recommendations no longer suggests checks you already run, and you can install Crucible with one prompt.
+- When a review rejected a ticket for a changed lessons file that is allowed, and also gave a finding that Crucible could not read, Crucible dropped that finding and passed the ticket. The rejection now stays.
+- **Recommendations** and `crucible setup status` no longer offer lint, a type check, end-to-end tests, a scan or evals that a check already runs inside a script, such as `npm run check`. When a Makefile, a shell script or a program names the tool and nobody can tell whether it runs, they offer nothing, and the list of checks says **Can’t tell from the settings**.
+- Install Crucible with one prompt: the README now gives you a sentence to paste into Claude Code, Codex or Copilot. Your agent then checks your computer, asks you the few questions that matter and installs Crucible, following [these instructions](https://github.com/VAR00000/crucible/blob/main/docs/INSTALL-WITH-AGENT.md). Setup in a terminal works as before.
+- The mutation testing recipe for TypeScript says which StrykerJS version TypeScript 7 needs, and what to do when the first run fails because StrykerJS adds a comment to the files in its copy.
+
+### What to do after updating
+
+- Nothing.
+
 ## 1.7.3
 
 ### What changed

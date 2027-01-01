@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
-import {criteriaReminder,invariantFindings,listInvariants,missingInvariants,ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment} from '../src/checks/invariant-verdict.ts';
+import {criteriaReminder,doubtReminder,inScopeReports,invariantFindings,listInvariants,missingInvariants,reviewedCandidate,ROLE_ASSIGNMENT,ROLE_EVIDENCE,
+  suppliedAssignment,suppliedInvariants,suppliesScopedInvariants,violatedReports,withAssignment,withAssignmentAcceptance} from '../src/checks/invariant-verdict.ts';
 import {changedRules} from '../src/contracts/changed-rules.ts';
 import {emptyLedger,LEDGER_HEADER,ledgerText,ownerChangedRules,recordRejection,recordRulings,revokeRuling,type FindingsLedger} from '../src/checks/findings-ledger.ts';
 import {roleReminder,FORMAT_REMINDER} from '../src/checks/role-result.ts';
@@ -45,6 +46,58 @@ test('the factory, not the Verifier, decides what each reported invariant status
   assert.deepEqual(missingInvariants(invariants,[held[0]]),[6]);
   assert.match(invariantFindings(invariants,[held[0]],options)[0]!,/does not report architecture invariant 6/);
   assert.match(invariantFindings(invariants,undefined,options)[0]!,/invariants 1, 6/);
+});
+
+test('only a known status for a supplied invariant counts as a report, by its number or its ID',()=>{
+  const known=[{index:1,id:'MONEY-001',rule:'Cents.'},{index:2,rule:'Rounding.'}];
+  const missing=(...reported:unknown[])=>missingInvariants(known,reported);
+  assert.deepEqual(missing({index:1,status:'held'},{index:2,status:'changed'}),[]);
+  assert.deepEqual(missing({index:' MONEY-001 ',status:'held'}),[2]);
+  assert.deepEqual(missing({id:'MONEY-001',status:'violated'}),[2]);
+  for(const nothing of [null,'held',7,{status:'held'},{index:1,status:'fine'},{index:1},{index:'1',status:'held'},{id:'MONEY-002',status:'held'},{index:undefined,status:'held'}])
+    assert.deepEqual(missing(nothing),[1,2],JSON.stringify(nothing));
+  assert.match(invariantFindings(known,[{index:1,status:'violated',evidence:' floats '},{index:2,status:'held'}],{changesDecision:[],recordChanged:false})[0]!,/ Evidence: floats$/);
+});
+
+test('a final review names each violated invariant and nothing else',()=>{
+  assert.deepEqual(violatedReports([{index:1,status:'held',evidence:'ok'},{index:2,status:'violated',evidence:'x'.repeat(400)},{index:3,id:'MONEY-003',status:'violated'},null]),
+    ['2: '+'x'.repeat(300),'MONEY-003']);
+  assert.deepEqual(violatedReports(undefined),[]);
+});
+
+test('reports on invariants that the ticket left out are dropped, and every other one stays',()=>{
+  const reported=[{index:1,status:'violated'},{index:4,status:'violated'},{index:' MONEY-005 ',status:'violated'},{id:'MONEY-006',status:'violated'},null,'odd'];
+  const left=(outOfScope:object)=>inScopeReports(reported,{architecture:{outOfScope}});
+  assert.deepEqual(left({titles:{'ARCHITECTURE.md':['4 **Fourth.**','MONEY-005 **Fifth.**']}}),[reported[0],reported[3],null,'odd']);
+  assert.deepEqual(left({invariants:[{index:4,scope:['src/']},{index:1,scope:[7]},{index:1},null]}),[reported[0],...reported.slice(2)]);
+  assert.equal(inScopeReports(reported,{architecture:{}}),reported);
+  assert.equal(inScopeReports('none',{architecture:{outOfScope:{titles:{a:['4 x']}}}}),'none');
+});
+
+test('an assignment is read and replaced inside its input, and anything unreadable supplies nothing',()=>{
+  const assignment={role:'verifier',acceptance:['A']},whole=input(assignment);
+  const changed=withAssignmentAcceptance(whole,['B']);
+  assert.deepEqual(suppliedAssignment(changed),{role:'verifier',acceptance:['B']});
+  assert.equal(changed,input({...assignment,acceptance:['B']}),'the text around it stays');
+  assert.throws(()=>withAssignmentAcceptance('nothing',['B']),/has no assignment/);
+  assert.throws(()=>withAssignment('nothing',{}),/has no assignment/);
+  for(const text of ['[1]','7','null','{broken'])assert.equal(suppliedAssignment(ROLE_ASSIGNMENT+text+ROLE_EVIDENCE),undefined,text);
+  assert.equal(suppliedAssignment(ROLE_ASSIGNMENT+'{}'),undefined,'an input that was cut off');
+  const supplied=suppliedInvariants({architecture:{invariants:[...invariants,null,{index:'1',rule:'x'},{index:3},{rule:'y'}]},changesDecision:[1,'2',1.5],agreedDocuments:{commit:7}});
+  assert.deepEqual(supplied,{invariants,changesDecision:[1]});
+  assert.equal(suppliedInvariants({agreedDocuments:{commit:'abc'}}).reference,'abc');
+  assert.equal(suppliesScopedInvariants(input({architecture:{invariants}})),false);
+  assert.equal(suppliesScopedInvariants(input({architecture:{invariants:[invariants[0],{...invariants[1],scope:['src/']}]}})),true);
+  const candidate=(text:string)=>reviewedCandidate('Verify.\n\nVerification candidate:\n'+text);
+  assert.deepEqual(candidate('{"candidate":"a"}'),{candidate:'a'});
+  for(const text of ['[1]','7','null','{broken'])assert.equal(candidate(text),undefined,text);
+});
+
+test('only a Verifier is asked about a doubt beside `held`',()=>{
+  const verdict={pass:true,invariants:[{index:1,status:'held',evidence:'A judgment call.'},{index:6,status:'held',evidence:'ok'}]};
+  assert.match(doubtReminder(verdict,input({role:'verifier',architecture:{invariants}}))!,/- 1: A judgment call\./);
+  assert.equal(doubtReminder(verdict,input({role:'developer',architecture:{invariants}})),undefined);
+  assert.equal(doubtReminder(undefined,input({role:'verifier',architecture:{invariants}})),undefined);
 });
 
 test('one reminder each: the JSON first, then the complete invariants list for a Verifier given invariants',()=>{
@@ -233,11 +286,11 @@ test('a running ticket may change the recorded rule the owner names on it, and n
   // As the workflow writes them: this run's amendments, then the ticket's ledger, which a rerun keeps.
   const amended=(name:string,candidate:string,ledger:FindingsLedger,amendments=text)=>read(name,candidate,verdict,undefined,
     `\n\nAccepted assignment amendments:\n${amendments}${LEDGER_HEADER}${ledgerText(ledger)}\n`);
-  const approved=recordRulings(emptyLedger(),[ruling],2,'run',{decision:'D-1'});
+  const approved=recordRulings(emptyLedger(),[ruling],2,'run',{decision:'D-1'}),other='Change the recorded rule 6: round half to even.';
   assert.equal((await amended('approved',recorded,approved,ruling)).status,'passed');
   assert.match((await amended('unrecorded',floats,approved,ruling)).findings[0]!,/does not update ARCHITECTURE\.md/);
   for(const [name,ledger,amendments] of [
-    ['another rule',recordRulings(emptyLedger(),['Change the recorded rule 6: round half to even.'],2,'run')],
+    ['another rule',recordRulings(emptyLedger(),[other],2,'run'),other],
     ['revoked',revokeRuling(approved,'D-1','2026-12-23T19:00:00Z')],
     ['applied itself',recordRulings(emptyLedger(),[text],2,'run',{by:'orchestrator'})],
     ['a finding',recordRejection(emptyLedger(),{run:'run',round:1,briefRevision:1,findings:[text],notes:[]}).ledger],
