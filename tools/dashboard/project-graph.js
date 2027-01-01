@@ -165,6 +165,9 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
         'aria-label':block.name+(block.solo?'':', '+block.delivered+' of '+block.total+' tickets delivered'),
         onclick:event=>enter(block,event)},
         h('span',null,h('b',{title:block.name},block.name),block.solo?null:h('small',{class:block.delivered?'done':''},block.delivered+' of '+block.total))),
+      // Up close its name opens the goal itself. In a goal's own sheet that is open already, and a goal of one ticket has its card.
+      block.opener = embedded||block.solo ? undefined : h('button',{type:'button',class:'map-goal','data-goal':block.key,'data-desk-focus':'goal:'+block.key,
+        title:block.name,'aria-label':'Open full goal: '+block.name,onclick:()=>openSheet({detail:block.key})}),
       block.start = block.done.length ? h('button',{type:'button',class:'map-start','data-list':block.key,'data-desk-focus':'start:'+block.key,
         title:'Delivered tickets of this goal','aria-label':block.done.length+' delivered of '+block.name,onclick:event=>toggleList(block.key,event)}) : undefined,
       ...block.open.map(node=>node.element = h('button',{type:'button',class:'map-ticket '+node.kind,'data-node':node.key,'data-desk-focus':'ticket:'+node.key,
@@ -460,7 +463,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     brought = true;requestAnimationFrame(()=>{brought = false;}); // after this frame's scroll event
     point(node);
     if (node) return show(node);
-    const place = graph.blocks.find(block=>block.key===(box.request??box.list)) ?? graph.lines.find(line=>line.key===box.list);
+    const place = graph.blocks.find(block=>block.key===(box.request??box.goal??box.list)) ?? graph.lines.find(line=>line.key===box.list);
     const [mx,my] = middle(), spot = box.list&&place.startX ? {x:place.startX,y:place.startY} : {x:place.x+Math.min(place.width/2,(mx-20)/target.s),y:place.y+20};
     const x = mx+(spot.x-target.x)*target.s, y = my+(spot.y-target.y)*target.s;
     if (x<20 || x>width-20 || y<20 || y>height-60) {target = held({...target,...spot});settle();}
@@ -586,6 +589,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
       Object.assign(block.element.style,{transform:`translate(${sx(block.x)}px,${sy(y)}px)`,width:block.width*s+'px',height:tall*s+'px'});
       block.element.classList.toggle('two-lines',two);
       Object.assign(text.style,{transform:`translate(${pad}px,${9*s+(s<.8?1:0)}px) scale(${size})`,width:(block.width*s-2*pad)/size+'px',opacity:clamp(bright(block.nodes)*1.2,.3,1)});
+      // The bar of the name, as high as a finger needs; the green start and the tickets lie over it.
+      if (block.opener) Object.assign(block.opener.style,{transform:block.element.style.transform,width:block.element.style.width,height:Math.max(44,9*s+(two?34:20)*size+4)+'px'});
       if (block.start) block.start.style.transform = `translate(${sx(block.startX)-22}px,${sy(block.startY)-22}px)`;
     }
     for (const line of graph.lines) {

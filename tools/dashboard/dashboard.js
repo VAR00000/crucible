@@ -264,8 +264,16 @@ function findingsBlock(item, showEmpty=false) {
   return h('div',{class:'ticket-findings'},lines.length?h('ul',null,lines.map(line=>h('li',null,line))):h('p',{class:'muted'},empty));
 }
 /** What planning and the Developers chose without asking. Silence is fine, so it asks for nothing. */
-function chosenBlock(choices) {
-  if (!choices?.length) return null;
+function chosenBlock(goal, outcome) {
+  const ticket = goal.outcomes.length>1 ? outcome : undefined, choices = (ticket??goal).choices;
+  if (!choices?.length) {
+    const settled = ticket??(goal.outcomes.length===1?goal.outcomes[0]:goal);
+    if (settled.state!=='delivered'||settled.superseded) return null;
+    const cloud = (ticket?[ticket]:goal.outcomes).some(item=>item.pipeline?.some(step=>step.hosted));
+    // "Recorded", because a list can also be missing: the work was older, landed by hand, or stopped between merge and closing.
+    return h('p',{class:'muted chosen-none'},h('strong',null,'Chosen for you:'),' no choices were recorded'+(ticket?' for this ticket':'')+'.'+
+      (cloud?' A Developer that works in the cloud can’t report any yet.':'')+(ticket&&goal.choices?.length?' The whole goal lists some.':''));
+  }
   return h('section',{class:'desk-card chosen','aria-labelledby':'chosen-heading'},h('h3',{id:'chosen-heading'},'Chosen for you'),
     h('p',{class:'muted'},'Decided without asking you. If they are fine, there is nothing to do. To change one, tell your superagent.'),
     h('ul',null,choices.map(choice=>h('li',null,plainText(choice.chose),choice.undo==='hard'?[' ',h('span',{class:'desk-chip'},'Hard to undo')]:null,

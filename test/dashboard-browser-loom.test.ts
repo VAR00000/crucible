@@ -7,7 +7,7 @@ import type {Locator,Page} from 'playwright-core';
 import type {DashboardView} from '../src/dashboard/dashboard-model.ts';
 import {arrangement} from '../tools/dashboard/view.js';
 import {timelineBundles,timelineThread} from '../tools/dashboard/loom.js';
-import {fixture,nextDashboardPoll,now,open,resizeDashboard,shot,skip,states} from './dashboard-browser-fixture.ts';
+import {base,fixture,nextDashboardPoll,now,open,resizeDashboard,shot,skip,states} from './dashboard-browser-fixture.ts';
 
 const GRID='crucible-dashboard-grid';
 const usual=['ticket','project','status','role','activity','updated','spend'];
@@ -356,3 +356,39 @@ test('a sort saved by a column that History no longer has goes back to newest fi
     assert.deepEqual(times,[...times].sort().reverse());
   }finally{await page.close();}
 });
+
+for (const width of [390,1440]) test(`the menu icons are easy to tell apart by colour, whichever page is open, at ${width}px`,async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const page = await open('busy',{width});
+  try {
+    for (const path of ['/','/#needs','/projects','/#history','/#drafts','/usage']) {
+      await page.goto(base+path);
+      await page.locator('#boot').waitFor({state:'hidden'});
+      await page.locator('.desk-rail nav:first-child .desk-nav').first().waitFor();
+      // On a phone Usage is in the header.
+      const icons = await page.locator('.desk-rail nav:first-child .desk-nav, #usage-link').evaluateAll(entries=>entries.filter(node=>node.checkVisibility()).map(node=>({
+        name:node.querySelector('span')!.textContent!,colour:getComputedStyle(node.querySelector('svg')!).color.match(/[\d.]+/g)!.slice(0,3).map(Number)})));
+      assert.equal(icons.length,6);
+      const close = icons.flatMap((a,index)=>icons.slice(index+1).map(b=>({pair:a.name+' / '+b.name,apart:colourDistance(a.colour,b.colour)}))).filter(item=>item.apart<.09);
+      assert.deepEqual(close,[],path+' has icons of almost the same colour');
+      // The open page alone stands in a rounded box: a plain one on a phone (its Usage is in the header), a lit one on a desktop.
+      const boxed = await page.locator('.desk-rail nav:first-child .desk-nav').evaluateAll(entries=>entries.filter(node=>node.checkVisibility()).flatMap(node=>{
+        const {borderRadius,boxShadow,backgroundColor,backgroundImage} = getComputedStyle(node), plain = backgroundImage==='none'&&boxShadow==='none';
+        if (plain&&backgroundColor==='rgba(0, 0, 0, 0)') return [];
+        return [node.getAttribute('aria-current')+(parseFloat(borderRadius)>=9?'':' square')+(plain?' plain':' lit')];
+      }));
+      assert.deepEqual(boxed,width===390&&path==='/usage'?[]:[width===390?'page plain':'page lit'],path+' boxes its own entry alone');
+    }
+  } finally {await page.close();}
+});
+
+/** How different two sRGB colours look: their distance in OKLab, where about 0.02 is just visible. */
+function colourDistance(a:number[],b:number[]) {
+  const lab = (colour:number[]) => {
+    const [r,g,b_] = colour.map(value=>value/255<=.04045?value/255/12.92:((value/255+.055)/1.055)**2.4) as [number,number,number];
+    const l = Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b_), m = Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b_), s = Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b_);
+    return [.2104542553*l+.793617785*m-.0040720468*s,1.9779984951*l-2.428592205*m+.4505937099*s,.0259040371*l+.7827717662*m-.808675766*s];
+  };
+  const other = lab(b);
+  return Math.hypot(...lab(a).map((value,index)=>value-other[index]!));
+}
