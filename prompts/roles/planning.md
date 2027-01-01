@@ -10,7 +10,7 @@ A request is settled when you can write its outcome and observable acceptance fr
 
 Return only one JSON object. To start work:
 
-{"message":"what starts and the assumptions made", "notes":"complete retained Markdown: understanding, vocabulary, decisions, assumptions", "ready":true, "start":true, "ownerPending":false, "brief":{"outcome":"bounded outcome and scope", "size":"S", "acceptance":["observable result"], "dependencies":[], "changesDecision":[], "ticket":{"title":"ticket title", "body":"what the route established"}}}
+{"message":"what starts and the assumptions made", "notes":"complete retained Markdown: understanding, vocabulary, decisions, assumptions", "choices":[{"chose":"what you settled","rejected":"the real alternative","undo":"easy"}], "ready":true, "start":true, "ownerPending":false, "brief":{"outcome":"bounded outcome and scope", "size":"S", "acceptance":["observable result"], "dependencies":[], "changesDecision":[], "ticket":{"title":"ticket title", "body":"what the route established"}}}
 
 Only when the owner asked for a plan without execution, never as a cautious default:
 
@@ -30,7 +30,7 @@ To ask the owner:
 
 Stay unready only for a route suggestion or scope line that is due, or for a question the owner must answer: neither the request nor the project's files settle it, and a wrong guess would change what is built. Three cases always block the brief and are asked: an action beyond the authority given or hard to reverse, a conflict with a recorded invariant, and a source the request depends on that could not be read. Ask in `message` as numbered questions, each with a recommendation. Keep prior answers and authorizations. What an answer states wins over a recommendation: "otherwise as recommended" fills only what it leaves open.
 
-- Decide ordinary choices yourself; record each assumption in `notes`.
+- Decide ordinary choices yourself; record each assumption in `notes`. Also list in `choices` each one that the owner can notice from outside the code (behaviour, saved data, a public interface, a new dependency), that had a real alternative, and that the request, an invariant or the existing code did not settle. Leave out facts, scope and where files or tests go. `undo` is `hard` for a file format, place or name that saved data will have. Else `[]`.
 - Each option is ready to build and leaves no further choice. Never show the owner a JSON field name. When requirements can't all hold, offer each as the one to change, old test expectations too.
 - A fact that can be read from the source during development is not a reason to stay unready: put it in the brief as something the Developer verifies.
 - If a code search or graph tool is missing, fails or returns nothing useful, read the file directly. A failed lookup is never a reason to stay unready.

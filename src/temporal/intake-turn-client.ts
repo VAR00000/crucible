@@ -152,7 +152,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
     return fail(unavailable + ' because the saved reply is missing or invalid.');
   }
   const project=intakeProject(store,latest);
-  const { message: written, notes, ready, start, brief, plan, ownerPending, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
+  const { message: written, notes, ready, start, brief, plan, ownerPending, choices, planOnly: asked, caseHold, caseAnswers } = applyCasePlanning(project,latest,validated);
   const said = ownTrackerLinks(written, latest);
   if(ready&&latest.continuationOf)try{assertContinuationScope(store,{...latest,brief,plan});}
   catch(error){return fail((error as Error).message);}
@@ -168,7 +168,7 @@ export async function reconcileIntakeTurn(client: WorkflowClient, store: Factory
   const pending = replyOwnerPending({ready,start,starting,goAhead,ownerPending});
   const changes = {
     pending: false, ready, start: starting, selfStarted: starting && !goAhead && pending !== true && !latest.retryFrom && !latest.continuationOf &&
-      latest.messages.filter(item => item.role === 'user').length === 1 ? true as const : undefined, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, ...keepPlannedSizes(latest,{brief,plan}), caseHold, caseAnswers, lastError: undefined,
+      latest.messages.filter(item => item.role === 'user').length === 1 ? true as const : undefined, ownerStart: starting && saidByOwner(latest) ? 'reply' : undefined, planOnly: planOnly || undefined, deliveryStartAt: starting ? Date.now() : undefined, notes, ...(choices ? { choices } : {}), ...keepPlannedSizes(latest,{brief,plan}), caseHold, caseAnswers, lastError: undefined,
     // A go-ahead starts a plan the reply still held for it; the owner already answered that question (#38).
     messages: [...latest.messages, { role: 'assistant', content: message,
       ...(pending!==undefined?{ownerPending:pending}:{}) }],

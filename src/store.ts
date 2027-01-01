@@ -212,6 +212,8 @@ export interface Intake {
   planOnly?: boolean|'answered';
   /** The work started with the reply to the request itself, without another word from anyone. */
   selfStarted?: true;
+  /** What planning chose without asking, for the owner. */
+  choices?: import('./contracts/choices.ts').Choice[];
   /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
   ownerStart?: 'command'|'reply';
   /** Accepted during an installation-wide pause: the worker plans or starts it after `crucible resume`. */

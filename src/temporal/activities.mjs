@@ -25,6 +25,7 @@ import {GitDelivery,UncommittedChangesError} from '../project/git.ts';
 import {changedProjectFileError} from '../guard/project-file-gate.ts';
 import {createHash} from 'node:crypto';
 import {validateIntakeReply} from '../work/planning.ts';
+import {readChoices} from '../contracts/choices.ts';
 import {publishInvocationArtifact,readInvocationInput,retainInvocationInput} from '../contracts/invocation-input.ts';
 import {hasNativeLaunchEvidence,invocationStartupDecision} from '../agents/invocation-startup.ts';
 import {recoveryInput} from './contribution-context.ts';
@@ -49,7 +50,7 @@ import {assertRetainedContributionInvocation} from './contribution-input.mjs';
 import {checkReceiptRefusal,fixtureCheckReady,hasPassingCheckReceipt,retainedCheckEnvironment,retainedCheckInputs} from '../checks/check-receipt.ts';
 import {checkInputFiles} from '../checks/check-environment.ts';
 import {readAffectedPaths} from '../checks/affected-checks.ts';
-import {failedCheckOutput} from '../checks/check-output.ts';
+import {failedCheckOutput,hideLogCredentials} from '../checks/check-output.ts';
 import {failedCheckPrint} from '../checks/failure-print.ts';
 import {checkBuildStepEvidence} from '../checks/npm-check-steps.ts';
 import {uncommittedInPlan} from '../work/planning-source.ts';
@@ -729,7 +730,7 @@ export async function reconcileAmendedPublication(owner,review){
 }
 
 /** Comments the delivering commit on the outcome's ticket and closes it, detached so a tracker can never delay or fail delivery. */
-function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[],deliveredCommits,unchanged){
+function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandidate=commit,extraNotes=[],deliveredCommits,unchanged,author){
   if(!review.ticket||!review.temporalRoute?.state)return;
   let store;try{store=new FactoryStore(review.temporalRoute.state);}catch{return;}
   // The exact verdict and retained scope decisions determine which original requirements were met.
@@ -753,17 +754,19 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
     notes=deliveryCheckNotes(join(owner.directory,'..'),review.project,commit);
   }catch{/* Timing is advisory. */}
   notes.push(...new Set([...followUps,...extraNotes]));
-  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,...(amended?{amended}:{}),...(unchanged?{unchanged}:{}),
+  let choices;try{choices=readChoices(roleResult(author).choices);}catch{/* A hosted Developer returns only its commit. */}
+  void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,...(choices?.length?{choices}:{}),deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,...(amended?{amended}:{}),...(unchanged?{unchanged}:{}),
     ...(verifiedCandidate!==commit?{verifiedCandidate}:{}),
     acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
     .catch(()=>{}).finally(()=>store.close());
 }
 
-function closePublishedTickets(review,commit,verifier,owner,extraNotes,commits,unchanged){
-  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits,unchanged);return;}
+// `author` is where the Developer wrote its result. The owner can be a later identity of the ticket, renewed for a moved target or a Re-check.
+function closePublishedTickets(review,commit,verifier,owner,author,extraNotes,commits,unchanged){
+  if(!review.integrationMembers){closeDeliveredTicket(review,commit,verifier?.directory,owner,commit,extraNotes,commits,unchanged,author);return;}
   for(const [index,member] of review.integrationMembers.entries()){
     closeDeliveredTicket({...review,ticket:{intake:review.ticket.intake,key:member.key},team:{acceptance:member.acceptance}},
-      commit,member.evidenceDirectory,owner,member.candidate,index?undefined:extraNotes,commits);
+      commit,member.evidenceDirectory,owner,member.candidate,index?undefined:extraNotes,commits,undefined,member.authorDirectory);
   }
 }
 
@@ -832,7 +835,7 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   const delivery=await sealIntegrationPublication(lock,git,project,directory,group.workflowId,own?reservation:undefined);
   lock.exec('COMMIT');
   if(delivery)closePublishedTickets({project,temporalRoute:route,ticket:{intake:intake.id},integrationMembers:members},
-    delivery.commit,undefined,{directory},undefined,delivery.commits);
+    delivery.commit,undefined,{directory},undefined,undefined,delivery.commits);
   return delivery;
 }
 
@@ -852,7 +855,7 @@ async function integrationMembersReady(context,members){
  * stopped, the effect either reached the target (delivered under the policy it was verified with) or it did not
  * (the reservation is released and the delivery refreshes under the current policy).
  */
-async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,commits,database,policyHash,directory,review,verifier}){
+async function reconcileReservedPublication({lock,selected,reservation,owner,project,candidate,base,commits,database,policyHash,directory,review,verifier,author}){
   const reserved=retainedPublicationInvocation(owner,project,candidate,base,database,reservation.effect.publication);
   if(!isDeepStrictEqual(reservation.effect,{kind:'temporal-delivery',invocation:owner.id,candidate,base,publication:reserved}))
     throw Error('Delivery policy or impact changed while another publication effect remains reserved');
@@ -872,7 +875,7 @@ async function reconcileReservedPublication({lock,selected,reservation,owner,pro
   const reconciliation=join(directory,'publication-reconciliation.json');
   mkdirSync(directory,{recursive:true});
   writeFileSync(reconciliation,JSON.stringify({purpose:'reserved-effect-before-policy-change',candidate,base,policyHash,publication:reserved},null,2));
-  closePublishedTickets(review,candidate,verifier,owner,undefined,commits);
+  closePublishedTickets(review,candidate,verifier,owner,author,undefined,commits);
   return {status:'delivered',commit:candidate,base,commits,policyHash,reconciliation};
 }
 
@@ -947,7 +950,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(group.workflowId!==context.info.workflowExecution?.workflowId)throw Error('Joint publication belongs to another workflow');
       const sealed=readIntegrationPublication(group.settlementDirectory??owner.directory,group.workflowId);
       if(sealed?.delivery){
-        closePublishedTickets(review,sealed.delivery.commit,verifier,owner,outcome.followUps,sealed.delivery.commits);
+        closePublishedTickets(review,sealed.delivery.commit,verifier,owner,outcome.directory,outcome.followUps,sealed.delivery.commits);
         return sealed.delivery;
       }
       if(sealed||Date.now()>=group.expiresAt)return {status:'unavailable',finding:'The joint publication was withdrawn or expired.'};
@@ -976,7 +979,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       // A worker replacement changed the policy while this exact Git effect is reserved. Reconcile the effect first,
       // so sibling publishers are not left busy behind a reservation nobody will clear.
       return await reconcileReservedPublication({lock,selected,reservation,owner:prior??owner,project,candidate,base,commits,database,
-        policyHash:policy.policyHash,directory:owner.directory,review,verifier});
+        policyHash:policy.policyHash,directory:owner.directory,review,verifier,author:outcome.directory});
     }
     const adapter=new HerdrAdapter();
     const completed=async spec=>{
@@ -1089,7 +1092,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(group)await sealIntegrationPublication(lock,git,project,group.settlementDirectory??owner.directory,group.workflowId,reservation);
       else clearPublication(lock,reservation);
       lock.exec('COMMIT');
-      closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits);
+      closePublishedTickets(review,candidate,verifier,owner,outcome.directory,outcome.followUps,commits);
       return {status:'delivered',commit:candidate,base,commits,policyHash:current.policyHash,reconciliation};
     }
     // Commit uncertainty before spawning Git. A worker death must not release
@@ -1144,7 +1147,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     lock.exec('COMMIT');
     // The moved target brought the whole change itself: only the merge that shows it is new.
     const unchanged=!group&&await git.sameTree(project.repo,base,candidate)?{unchanged:true}:undefined;
-    closePublishedTickets(review,candidate,verifier,owner,outcome.followUps,commits,unchanged?.unchanged);
+    closePublishedTickets(review,candidate,verifier,owner,outcome.directory,outcome.followUps,commits,unchanged?.unchanged);
     return {status:'delivered',...unchanged,commit:candidate,base,commits,policyHash:current.policyHash};
   }catch(error){
     Context.current().cancellationSignal.throwIfAborted();
@@ -1330,6 +1333,13 @@ const launchTries=10;
 async function launchIsOver(adapter,invocation){
   try{return adapter.fenceUnstartedInvocation(invocation);}
   catch{return nothingLaunched(adapter,invocation).catch(()=>false);}
+}
+
+/** Hides the credentials in the logs of a check that has ended or was stopped. Other commands print data that Crucible reads back. */
+async function hideCheckLogs(state,invocation){
+  if(!invocation.checkName&&!invocation.checkTier&&!invocation.checkAdmission)return;
+  try{await hideLogCredentials(invocation.directory);}
+  catch(error){if(state)workerLogger(state)('check-log-not-hidden',{invocation:invocation.id,reason:String(error)});}
 }
 
 export async function executeInvocation(scheduled,admission){
@@ -1591,6 +1601,8 @@ export async function executeInvocation(scheduled,admission){
         ?failedCheckOutput(observed.directory??invocation.directory):undefined;
       const failurePrint=output&&invocation.checkName&&observed.state==='completed'?failedCheckPrint(observed.directory??invocation.directory,
         {cwd:invocation.cwd,commits:[invocation.checkAdmission?.candidate,invocation.checkAdmission?.base]}):undefined;
+      // After the comparison above, which reads the output as it was. Agents that run later can open these files.
+      if(observed.state!=='running')await hideCheckLogs(state,invocation);
       const attempt=controlledWait?readWait()?.attempt:undefined;
       const costWaiting=controlledWait&&invocationCostWait(invocation)?.waiting===true;
       if(costWaiting&&observed.state==='running'&&Date.now()>=nextWaitQuery){
@@ -1846,7 +1858,8 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
     catch(error){workerLogger(state)('cost-hold-cleanup',{invocation:invocation.id,reason:String(error)});}
     return status;
   };
-  const stopped=()=>{
+  const stopped=async()=>{
+    await hideCheckLogs(state,invocation);
     if(state)workerLogger(state)('invocation-recovery',{pid:process.pid,invocation:invocation.id,action:'stopped',
       reason:holdRecoveredVerifier?'paused':'stop requested'});
     return finish('stopped');
@@ -1892,11 +1905,11 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
       try{await adapter.stop(exact);}
       catch(error){
         if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')throw error;
-        return stopped();
+        return await stopped();
       }
       if(adapter.inspectInvocationProcesses(invocation)!=='NO_LIVE_PROCESSES')
         throw Error('Native invocation still runs after cancellation');
-      return stopped();
+      return await stopped();
     }
     const handle=await adapter.find(invocation);
     if(!handle&&!existsSync(join(invocation.directory,'started.json')))
@@ -1904,7 +1917,7 @@ export async function stopInvocation(scheduled,holdRecoveredVerifier=false){
     const retained=handle??exact;
     await adapter.stop(retained);
     if((await adapter.observe(retained)).state==='running')throw Error('Native invocation still runs after cancellation');
-    return stopped();
+    return await stopped();
   }finally{globalThis.clearInterval(heartbeat);}
 }
 

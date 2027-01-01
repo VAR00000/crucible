@@ -1,11 +1,11 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {Context} from '@temporalio/activity';
-import {failedCheckOutput} from '../src/checks/check-output.ts';
+import {failedCheckOutput,hideLogCredentials} from '../src/checks/check-output.ts';
 import {GitDelivery} from '../src/project/git.ts';
 import {HerdrAdapter,type Invocation} from '../src/agents/herdr.ts';
 import {projectCheckInvocations} from '../src/project/project.ts';
@@ -50,8 +50,10 @@ test('a failed check hands on what it said without its credentials (#1408)',t=>{
   // Every way to name a secret that a check is likely to print.
   for(const line of ['AWS_SECRET_ACCESS_KEY=hunter2/x','SECRET_KEY=hunter2','DB_PASS=hunter2','AccountKey=hunter2==','{\\"password\\":\\"hunter2\\"}','{"password": "hunter2 \\" x"}',
     'postgres://app:hunter2@'+'x!@h/db','postgres://app:p/hunter2@db','Server=db;Password=a hunter2 b;Timeout=3','passwd: hunter2','private_key=hunter2','login --password hunter2','SECRET_KEY_BASE=hunter2','STRIPE_KEY=hunter2','PASS=hunter2','Password=a hunter2 b;Timeout=3','password=string!hunter2','https://user:P@'+'hunter2!@'+'h/x',
-    'Authorization: token hunter2','https://hunter2@'+'github.com/a/b','npm_'+'hunter2aB'.repeat(4),'https://h.test/a?code=hunter2'])
-    assert.doesNotMatch(said(line),/hunter2/,line);
+    'Authorization: token hunter2','https://hunter2@'+'github.com/a/b','npm_'+'hunter2aB'.repeat(4),'https://h.test/a?code=hunter2','https://h.test/a?ghp_'+'a1B2c3'.repeat(6)+'&code=hunter2','Authorization: hunter2 ghp_'+'a1B2c3'.repeat(6)]){
+    const shown=said(line);
+    assert.doesNotMatch(shown,/hunter2/,line);assert.equal(said(shown),shown,'A second time changes nothing: '+line);
+  }
   const before=process.env.CRUCIBLE_TEST_API_KEY;process.env.CRUCIBLE_TEST_API_KEY='plain words';
   t.after(()=>{if(before===undefined)delete process.env.CRUCIBLE_TEST_API_KEY;else process.env.CRUCIBLE_TEST_API_KEY=before;});
   assert.equal(said('sent plain words'),'sent [credential redacted]','A value the environment names as a secret needs no known shape');
@@ -73,6 +75,62 @@ test('hiding credentials leaves the failure readable (#1408)',t=>{
   }
   writeFileSync(join(directory,'stdout.log'),'at http://localhost:5173/src/a.ts?t=17:12:3');
   assert.equal(failedCheckOutput(directory),'at http://localhost:5173/src/a.ts?[credential redacted]:12:3');
+});
+
+test('the saved output of an ended check holds no credentials, and is untouched without any',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-check-log-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const out=join(directory,'stdout.log'),err=join(directory,'stderr.log'),token='ghp_'+'a1B2c3'.repeat(6);
+  const plain=Buffer.concat([Buffer.from('\x1b[31mred\x1b[0m\r\nexpected 3, got 4\r'),Buffer.from([0xff,0xfe])]);
+  writeFileSync(out,plain);
+  writeFileSync(err,`login with ${token}\n\x1b[1mDB_PASSWORD\x1b[0m=hunter2\n{"password":"hunter2","failed":3}\n`);
+  const before=statSync(out).mtimeMs;
+  await hideLogCredentials(directory,{});
+  assert.deepEqual(readFileSync(out),plain,'Not even bytes that are no text change');
+  assert.equal(statSync(out).mtimeMs,before);
+  const shown=readFileSync(err,'utf8');
+  assert.equal(shown,'login with [credential redacted]\nDB_PASSWORD=[credential redacted]\n{"password":"[credential redacted]","failed":3}\n');
+  await hideLogCredentials(directory,{});
+  assert.equal(readFileSync(err,'utf8'),shown,'A second time changes nothing');
+  assert.deepEqual(readdirSync(directory).sort(),['stderr.log','stdout.log'],'No copy stays behind');
+  // The dashboard reads a mutation report back from its log.
+  for(const report of [['src/auth.ts:12 password=input'],['src/auth.ts:12 token: next'],['a "token=value"','b --password x'],{password:'hunter2',list:[1]}])for(const indent of [undefined,2]){
+    writeFileSync(out,JSON.stringify(report,null,indent)+'\n');
+    await hideLogCredentials(directory,{});
+    const kept=JSON.parse(readFileSync(out,'utf8'));
+    assert.equal(Object.keys(kept).length,Object.keys(report).length);assert.match(JSON.stringify(kept),/credential redacted/);
+  }
+  // Where masking the text would break the report, a secret name still hides all that is under it.
+  for(const report of [{password:'hunter2',token:123456},{password:'hunter2',credentials:{user:'bob'}},{password:'hunter2',secret:['a','b']},{db:{password:'hunter2'},credentials:[]},{secret:{deep:[{x:'hunter2'}]}},{password:72727272},{[token]:1,token:2}]){
+    writeFileSync(out,JSON.stringify({...report,failed:3})+'\n');
+    await hideLogCredentials(directory,{});
+    const text=readFileSync(out,'utf8');
+    assert.doesNotMatch(text,/hunter2|7272|ghp_/);assert.equal(JSON.parse(text).failed,3);assert.match(text,/\n$/);
+  }
+  // Thousands of names that are all hidden stay apart, and take no time.
+  const many=Object.fromEntries(Array.from({length:4000},(_,index)=>['ghp_'+String(index).padStart(36,'a'),index]));
+  writeFileSync(out,JSON.stringify({token:1,...many,x:72727272}));
+  const started=performance.now();
+  await hideLogCredentials(directory,{DB_PASSWORD:'72727272'});
+  assert.ok(performance.now()-started<5000);
+  assert.equal(Object.keys(JSON.parse(readFileSync(out,'utf8'))).length,4002);
+  assert.doesNotMatch(readFileSync(out,'utf8'),/ghp_|7272/);
+  writeFileSync(out,'x'.repeat(999_400)+'password= hunter2secret'+'y'.repeat(2000)+' end');
+  await hideLogCredentials(directory,{});
+  assert.doesNotMatch(readFileSync(out,'utf8'),/hunter2/,'A block without a safe end grows');
+  for(const line of ['"password": "hunter2secret"','password = hunter2secret','"password" : "hunter2secret"','--password hunter2secret','Authorization: Bearer hunter2secret','password:  hunter2secret','Password=a hunter2secret b;'])
+    for(let before=1_000_000-line.length-2;before<1_000_001;before+=3){
+      writeFileSync(out,'x'.repeat(before)+' '+line+' the end');
+      await hideLogCredentials(directory,{});
+      assert.doesNotMatch(readFileSync(out,'utf8'),/hunter2/,`A name and its value stay in one block: ${line} at ${before}`);
+    }
+  // A log is read in blocks. Neither a token nor a key may be cut by one.
+  const key='-----BEGIN PRIVATE '+'KEY-----\n'+('MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(2)+'\n').repeat(20)+'abc\n-----END PRIVATE '+'KEY-----\n';
+  for(const secret of [token+'\n',key])for(let before=1_000_000-secret.length-2;before<1_000_010;before+=Math.ceil(secret.length/7)){
+    writeFileSync(out,'line of ten\n'.repeat(Math.floor(before/12))+'x'.repeat(before%12)+' '+secret+'the end\n');
+    await hideLogCredentials(directory,{});
+    assert.doesNotMatch(readFileSync(out,'utf8'),/a1B2c3|MIIE|abc/);
+    assert.match(readFileSync(out,'utf8'),/the end\n$/);
+  }
 });
 
 async function checkFixture(t:TestContext,scripts:Record<string,string>,output:string){
@@ -131,6 +189,18 @@ test('a configured check in a clean checkout reaches a missing build step hold',
   const passed=await executeInvocation(check);
   assert.equal(passed.exitCode,0);
   assert.equal(passed.buildSteps,undefined);
+});
+
+test('a finished check leaves no credential in its log files',async t=>{
+  const token='ghp_'+'a1B2c3'.repeat(6);
+  const {testCheck:check,build,executeInvocation}=await checkFixture(t,{build:'node build.cjs',test:`node -e "console.log('using ${token}')" && node test.cjs`},`refused ${token}`);
+  const logs=()=>['stdout.log','stderr.log'].map(name=>readFileSync(join(check.directory,name),'utf8')).join('');
+  const failed=await executeInvocation(check);
+  assert.equal(failed.exitCode,1);
+  assert.doesNotMatch(logs(),/ghp_/);assert.match(logs(),/refused \[credential redacted\]/);
+  await executeInvocation(build);
+  assert.equal((await executeInvocation(check)).exitCode,0);
+  assert.doesNotMatch(logs(),/ghp_/);assert.match(logs(),/using \[credential redacted\]/,'A passed check too');
 });
 
 test('a failed build names the first prerequisite that has not run',async t=>{

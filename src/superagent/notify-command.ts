@@ -1,3 +1,4 @@
+import {maskCredentials} from '../checks/ci-log.ts';
 import {lstatSync} from 'node:fs';
 import {join} from 'node:path';
 import {dashboardCredentials,dashboardNotificationsFile} from '../platform/dashboard-auth.ts';
@@ -71,7 +72,7 @@ export async function notifyCommand(state:string,event:string|undefined,json:boo
   }catch(error){
     const message=error instanceof NotificationInputError?error.message:'Notification delivery is unavailable. Check Owner notifications in crucible doctor.';
     if(json)console.log(JSON.stringify({status:'error',message}));
-    else console.error(message);
+    else console.error(maskCredentials(message,process.env));
     return 1;
   }
 }

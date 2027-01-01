@@ -8,6 +8,7 @@ import {LESSONS_FILE} from '../checks/lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from '../store.ts';
 import {deliveredSubjects} from '../work/delivered-subjects.ts';
+import {chosenForYou} from '../contracts/choices.ts';
 import {againAnswer,answersTo,reviewCondition} from '../contracts/owner-question.ts';
 import {holdsAdmittingStartGrant,ownsProject,passesOwnerDecision,planOnlyRefusal} from './superagent-start.ts';
 import {waitsOn,ownerNotice} from './watch-events.ts';
@@ -18,8 +19,8 @@ import {projectFile} from '../dashboard/dashboard-actions.ts';
 import {isOwnerWay} from './owner-ways.ts';
 
 /** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
-const deliveryFacts=(store:FactoryStore,intake:Intake)=>({delivered:deliveredSubjects(store,intake),request:intake.messages.find(message=>message.role==='user')?.content,
-  note:'The request is what the owner wrote, from Crucible\'s own record. If it asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'});
+const deliveryFacts=(store:FactoryStore,intake:Intake,chosen=chosenForYou(intake,store.tickets(intake.id)))=>({delivered:deliveredSubjects(store,intake),...(chosen.length?{chosenForYou:chosen}:{}),request:intake.messages.find(message=>message.role==='user')?.content,
+  note:'The request is what the owner wrote, from Crucible\'s own record. If it asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';

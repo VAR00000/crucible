@@ -163,12 +163,17 @@ test('a delivery ticks the criteria that the Verifier says an amendment left as 
     await openTickets(store,id);
     ensureTemporalRoute(store,project);
     const temporalRoute=store.temporalRouteForIntake(id);
+    // The Developer wrote its result before the ticket's owner was renewed, for example because another ticket was merged first.
+    run.evidence.directory=join(run.root,'author');mkdirSync(run.evidence.directory);
+    writeFileSync(join(run.evidence.directory,'stdout.log'),JSON.stringify({candidate:run.candidate,choices:[{chose:'Saved as CSV',rejected:'JSON',undo:'hard'}]})+'\n');
     const delivery=await run.deliver({ticket:{intake:id,key:'outcome'},temporalRoute,team:{acceptance:amended}});
     assert.equal(delivery.status,'delivered',JSON.stringify(delivery));
     for(const end=Date.now()+20_000;!store.tickets(id)[0].settlement?.closed&&Date.now()<end;)await delay(50);
     assert.equal(store.tickets(id)[0].settlement?.closed,true);
     const body=readFileSync(tracker.env.FAKE_TRACKER_LOG+'.body','utf8');
     assert.match(body,/- \[x\] Keep the header\n- \[ \] Keep the footer/);
+    assert.deepEqual(store.tickets(id)[0].settlement.choices,[{chose:'Saved as CSV',rejected:'JSON',undo:'hard'}],'the delivery keeps what the Developer chose without asking');
+    assert.match(readFileSync(tracker.env.FAKE_TRACKER_LOG,'utf8'),/Chosen for you, without asking/);
   }finally{store.close();}
 });
 

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {measureDeveloperContext} from '../scripts/developer-context-size.mjs';
 
 // Fixed Developer context for a one-file goal (#913). Raise the ceiling only with a measured reason: see "Developer context budget" in the development docs.
-const ceilingChars=27_700;
+const ceilingChars=28_450;
 
 const measured=measureDeveloperContext();
 

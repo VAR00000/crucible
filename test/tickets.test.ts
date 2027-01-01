@@ -339,6 +339,34 @@ test('an unavailable tracker never blocks delegation: the reason is recorded and
   }finally{thrown.store.close();}
 });
 
+for(const tracker of [{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'},{type:'github',repo:'acme/widgets'}] as const)
+test(`the closing comment lists what was chosen without asking, once and hard to undo first (${tracker.type})`,async()=>{
+  const {store,env,calls}=fixture(tracker);
+  try{
+    const plan=['c','a','b'].map((key,index)=>({key,outcome:'Outcome '+key,acceptance:[key],covers:[index],dependencies:[]}));
+    const intake=settledIntake(store,{choices:[{chose:'Names are sorted',undo:'easy'}],brief:{outcome:'Export',acceptance:['c','a','b'],dependencies:[]},plan});
+    await openTickets(store,intake.id,{env});
+    const comment=async(key:string,result:object)=>{
+      const before=calls().length;
+      const settled=await settleTicket(store,intake.id,key,{outcome:'Delivered',commit:'abc1234',...result},{env});
+      return {settled,text:calls().slice(before).map(call=>(call.stdin??'')+(call.fields?.['System.History']??'')).join('').replace(/<\/?(?:p|ul|li)>/g,'')};
+    };
+    await settleTicket(store,intake.id,'c',{outcome:'Blocked',reason:'The service is gone.'},{env});
+    const first=await comment('a',{choices:[{chose:'Saved as CSV.',rejected:'JSON',undo:'hard'},{chose:'names are sorted',undo:'easy'}]});
+    assert.match(first.text,/Chosen for you, without asking[^]*Saved as CSV, instead of: JSON \(hard to undo later\)[^]*Names are sorted/);
+    assert.equal(first.text.match(/names are sorted/gi)?.length,1,'planning and the Developer named the same choice');
+    assert.equal(first.settled?.settlement?.choices?.length,2,'the page and the superagent read them from the settlement');
+    const joint=settledIntake(store,{choices:[{chose:'Dates are ISO',undo:'easy'}],brief:{outcome:'Export',acceptance:['a','b','c'],dependencies:[]},plan});
+    await openTickets(store,joint.id,{env});
+    const before=calls().length;
+    await Promise.all(['a','b'].map(key=>settleTicket(store,joint.id,key,{outcome:'Delivered',commit:'abc1234'},{env})));
+    assert.equal(calls().slice(before).filter(call=>((call.stdin??'')+(call.fields?.['System.History']??'')).includes('Dates are ISO')).length,1,'the tickets of a joint merge settle at once');
+    const second=await comment('b',{});
+    assert.match(second.text,/Delivered by Crucible/);
+    assert.doesNotMatch(second.text,/Chosen for you/);
+  }finally{store.close();}
+});
+
 test('delivery comments the commit and closes the ticket; Blocked and Cancelled comment the reason and leave it open',async()=>{
   const {store,env,calls}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'});
   try{
@@ -1007,7 +1035,7 @@ test('an item that no outcome is bound to names its tickets, becomes their paren
   const {store,env,calls}=fixture({type:'github',repo:'acme/widgets'});
   try{
     const plan=['csv','json'].map((key,index)=>({key,outcome:'Export '+key,acceptance:[key],covers:[index],dependencies:[],...(index?{ticket:{ref:'#7'}}:{})}));
-    const intake=settledIntake(store,{requestedIssue:{url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github'},
+    const intake=settledIntake(store,{requestedIssue:{url:'https://github.com/acme/widgets/issues/9',id:'9',tracker:'github'},choices:[{chose:'Dates are ISO',undo:'hard'}],
       brief:{outcome:'Export',acceptance:['csv','json'],dependencies:[]},plan});
     const subIssues=()=>calls().filter(call=>call.args[1]?.endsWith('/sub_issues')).map(call=>[call.args[1],call.args.at(-1)]);
     const comments=()=>calls().filter(call=>call.args[1]==='comment'&&call.args[2]?.endsWith('/9')).map(call=>call.stdin);
@@ -1026,6 +1054,7 @@ test('an item that no outcome is bound to names its tickets, becomes their paren
     const closed=()=>calls().filter(call=>call.args[1]==='close').map(call=>call.args[2]!.split('/').at(-1));
     assert.deepEqual(closed(),['41','7','9']);
     assert.match(comments().at(-1)!,/^Delivered by Crucible on `main`\.\n\nThe tickets of this item:\n- #41 Export csv\n- #7 Existing\n\n<!-- Crucible settlement/);
+    assert.equal(calls().filter(call=>call.stdin?.includes('Dates are ISO')).length,1,'planning\'s choices stand once, on the first delivered ticket');
     assert.equal(store.requestedTicket(intake.id)?.settlement?.closed,true);
     await settleObservedTickets(store,intake.id,{status:'COMPLETED',outcomeReceipts:receipts},{env});
     assert.equal(closed().length,3,'the end is told once');

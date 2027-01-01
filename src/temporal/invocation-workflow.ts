@@ -1041,6 +1041,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         const decision=rejectedAttempt
           ?await decisionActivities.readAssignments(author,review.base,'change',retainedKeys,{outcome:brief.outcome,acceptance:brief.acceptance},true)
           :await assessment.readAssignments(author,review.base,'change',retainedKeys);
+        if(decision.choices){result={...result,choices:decision.choices};developed={...result,contributions};}
         if(decision.rulingRequest){
           const {class:cls,reason}=decision.rulingRequest;
           return {...result,contributions,...(loop?{developerRulingRequest:true as const}:{}),
