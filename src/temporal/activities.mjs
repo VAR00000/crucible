@@ -410,7 +410,7 @@ async function readBoundVerification(invocation,candidate,base,sourceMvp,compact
     const rules=await readInvariantsVerdict(invocation,candidate,base,result,input);
     const architecture=[...rules.findings,
       ...await readPrototypeVerdict(invocation,candidate,base,input),...await readNamedRulesVerdict(invocation,candidate,base),...measureFindings(raw)];
-    if(architecture.length)return {...sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,caseEvidence),
+    if(architecture.length)return {...sourceVerdict(invocation,candidate,base,false,[...architecture,...findings],result,compactLargeEvidence,false,{...caseEvidence,runnerFindings:architecture.length}),
       ...(rules.unplanned?{unplannedRule:true}:{})};
     const contributionVerdict=async (pass,findings,locations,structured=false)=>{
       const verdict=sourceVerdict(invocation,candidate,base,pass,findings,result,compactLargeEvidence,structured,caseEvidence);

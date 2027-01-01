@@ -3,9 +3,11 @@ import {join} from 'node:path';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 
 const hidden='[credential redacted]';
-const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|glpat-|GOCSPX-|xox[baprs]-)[A-Za-z0-9_-]{20,}|\b[A-Za-z0-9]{70,80}AZDO[A-Za-z0-9]{4}\b|\b[a-z2-7]{52}\b|\bhf_(?:oauth_[\w.-]{20,}|[A-Za-z0-9]{30,})|\beyJ[\w-]+(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|glpat-|GOCSPX-|xox[baprs]-)[A-Za-z0-9_-]{20,}|\b[A-Za-z0-9]{70,80}AZDO[A-Za-z0-9]{4}\b|\b[a-z2-7]{52}\b|\bnpm_[A-Za-z0-9]{36}\b|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bhf_(?:oauth_[\w.-]{20,}|[A-Za-z0-9]{30,})|\beyJ[\w-]{1,5000}(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
 const secretFields=new Set(['token','ownerToken','tokenHash','token_hash','credential','bootstrap']);
-export const redactCredentials=(text:string)=>text.replace(tokenShape,hidden);
+/** The password of an address with a sign-in, as in postgres://app:password@host. A port, a drive or an image's tag is no password. */
+const addressPassword=/(:\/\/[^/\s:@"'<>\\[]*:)(?!\/|\d+[/?#]|[^@\s]{1,100}@sha256:)(?:[^/\s"'<>\\?#]{1,500}|[^\s@"'<>\\]{1,500})@/g;
+export const redactCredentials=(text:string)=>text.replace(addressPassword,`$1${hidden}@`).replace(tokenShape,hidden);
 
 export function nativeOwnerTokens(state:string,copiedState=false){
   const file=join(state,'factory.sqlite');

@@ -74,6 +74,8 @@ export interface Verification {correctable?:true;/** The answer was no readable 
   /** The candidate rewrites a recorded rule that neither the plan nor the owner named (#1252). Only the reading Activity sets it. */
   unplannedRule?:true;
   findingSummaries?:string[];
+  /** The start of every finding, for the ledger, where a large verdict leaves only a fixed sentence in `findings`. */
+  ledgerFindings?:string[];
   /** The Developer reported that a program, service or access is missing (#1244). */
   externalWait?:true;
   /** The passages of the ticket that the Developer reported as contradicting each other. */

@@ -2,9 +2,16 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {applyFileScope,classifyCaseFindings,hasFileScopeFinding} from '../src/checks/findings-ledger.ts';
+import {applyFileScope,classifyCaseFindings,hasFileScopeFinding,emptyLedger,recordRejection} from '../src/checks/findings-ledger.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {LESSONS_FILE} from '../src/checks/lessons.ts';
+import {sourceVerdict} from '../src/checks/source-verdict.ts';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {ledgerFindings,mergeRejections,withCheckFailure} from '../src/temporal/ticket-decisions.ts';
+import {repairMark} from '../src/temporal/ticket-run-steps.ts';
+import type {Verification} from '../src/temporal/invocation-types.ts';
 
 const lesson={summary:'Changed files',scopeFiles:[LESSONS_FILE]};
 
@@ -67,4 +74,31 @@ test('findings become notes only when every condition holds, and each one alone 
   }
   for(const [name,other] of [['no input',undefined],['no cases',input('Read it')],['no acceptance',input(cases,'Read it')],['more acceptance',input(cases,['a','b','c'])],
     ['a case named none',input(cases.replace(']}',',{"id":"none","text":"Other"}]}'))]] as const)assert.equal(classifyCaseFindings(verdict,other).verdict,verdict,name);
+});
+
+test('the ledger notes of a large verdict, or of one with findings of the Runner, stay with their own findings',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'large-verdict-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  writeFileSync(join(directory,'stdout.log'),'verdict');
+  const big=' detail'.repeat(1000),notes=[{finding:1,class:'criterion: run log',readingPoint:'log',historicalUnavailable:true},{finding:2,class:'state: total',readingPoint:'sum'}];
+  const result={findings:['Lost log'+big,'Wrong total'+big],ledger:notes},small={findings:['Late date'],ledger:[{finding:1,class:'boundary: date',readingPoint:'date'}]};
+  const read=(findings:string[],from:Record<string,unknown>,extra={})=>sourceVerdict({directory},'c1','b',false,findings,from,true,false,extra) as unknown as Verification;
+  const record=(verdict:Verification)=>recordRejection(emptyLedger(),{run:'r',round:1,briefRevision:1,candidate:'c1',findings:ledgerFindings(verdict),notes:verdict.ledger??[]});
+  const seen=(verdict:Verification)=>record(verdict).ledger.entries.map(entry=>[entry.class,entry.summary.slice(0,11).trim(),entry.status]);
+  const large=read(result.findings,result),lost=['criterion: run log','Lost log de','historical-unavailable'],wrong=['state: total','Wrong total','open'];
+  assert.deepEqual(large.findings.length,1,'the workflow still carries only a fixed sentence');
+  assert.deepEqual(seen(large),[lost,wrong]);
+  assert.equal(record(large).view.historicalOnly,false);
+  assert.deepEqual(seen(mergeRejections(large,read(small.findings,small))),[lost,wrong,['boundary: date','Late date','open']]);
+  assert.deepEqual(seen(mergeRejections(read(small.findings,small),large)),[['boundary: date','Late date','open'],lost,wrong]);
+  const own=read(['Invariant 2 is violated',...small.findings],small,{runnerFindings:1});
+  assert.deepEqual(seen(own),[['unclassified: Invariant 2 is violated','Invariant 2','open'],['boundary: date','Late date','open']]);
+  const repeat={...result,ledger:[{...notes[0],repeatOf:'F1'},notes[1]]};
+  assert.equal(repairMark(read(repeat.findings,repeat),'verifier').repeats,undefined,'the second finding is new');
+  // A failed check beside the review is a finding too, and so is what a very long list leaves out.
+  const long='Lost log'+big+big,only=read([long],{findings:[long],ledger:[{...notes[0],repeatOf:'F1'}]});
+  assert.deepEqual([record(only).view.historicalOnly,repairMark(only,'verifier').repeats],[true,true]);
+  const checked=withCheckFailure(only,{...only,findings:['unit failed'],evidence:[]});
+  assert.deepEqual([record(checked).view.historicalOnly,repairMark(checked,'verifier').repeats,checked.ledgerFindings?.length],[false,undefined,2]);
+  const many=Array.from({length:60},(_,index)=>`Finding ${index+1}`+big),noted=read(many,{findings:many,ledger:[40,41].map(finding=>({finding,class:`state: ${finding}`}))});
+  assert.deepEqual([noted.ledgerFindings?.length,noted.ledgerFindings?.at(-1),noted.ledger?.length],[41,'20 more findings are retained in the verifier invocation.',1]);
 });

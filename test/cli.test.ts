@@ -22,6 +22,24 @@ import {commandAuthority} from '../src/superagent/superagent-authority.ts';
 
 const cli = new URL('../src/cli.ts', import.meta.url);
 
+test('an error of the CLI hides the credentials in it (#1408)', t => {
+  const {path:root, remove} = fs.mkdtempDisposableSync(join(tmpdir(), 'crucible-cli-secret-'));
+  t.after(remove);
+  const token='ghp_'+'a1B2c3'.repeat(6);
+  const run=(...args:string[])=>childProcess.spawnSync(process.execPath,[fileURLToPath(cli),...args],
+    {encoding:'utf8',env:{...process.env,LOCALAPPDATA:root,HERDR_FACTORY_DASHBOARD:''}});
+  for(const args of [['dashboard','--ensure'],['conversation','x']])for(const [folder,secret] of [[token,token],['password=hunter2','hunter2']] as const){
+    const result=run(...args,'--state',join(root,folder));
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/^No Crucible state found at .*\[credential redacted\]/);
+    assert.ok(!result.stderr.includes(secret),result.stderr);
+  }
+  // The other branches need a broken installation or service to run, so their text is checked: all of it goes through the masking.
+  const raw=fs.readFileSync(cli,'utf8').split('\n').map(line=>line.trim()).filter(line=>/console\.error\(|writeFileSync\(2,/.test(line)&&
+    !/maskCredentials\(|redactCredentials\(intakeReplyText|writeFileSync\(2,(?:'[^']*'|`\$\{undelivered\}[^`]*`)\)/.test(line));
+  assert.deepEqual(raw,[]);
+});
+
 test('intake accepts an owner reply when another reader saves the same planning result', t => {
   const {path:state, remove} = fs.mkdtempDisposableSync(join(tmpdir(), 'crucible-cli-reply-'));
   t.after(remove);

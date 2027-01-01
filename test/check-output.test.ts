@@ -25,6 +25,56 @@ test('a failed check hands the end of its own output to the repair',t=>{
   assert.match(output,/^…/,'A shortened output says so');
 });
 
+test('a failed check hands on what it said without its credentials (#1408)',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-check-secret-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const said=(stdout:string,stderr='',limit?:number)=>{
+    writeFileSync(join(directory,'stdout.log'),stdout);writeFileSync(join(directory,'stderr.log'),stderr);
+    return failedCheckOutput(directory,limit)!;
+  };
+  const token='ghp_'+'a1B2c3'.repeat(6);
+  assert.equal(said(`login with ${token}\nDB_PASSWORD=hunter2\npostgres://app:s3cret@db/shop refused`,'expected 3, got 4'),
+    'login with [credential redacted]\nDB_PASSWORD=[credential redacted]\npostgres://app:[credential redacted]@db/shop refused\nexpected 3, got 4');
+  // Cut first, the rest of the token would no longer look like one.
+  const cut=said(`${token} was refused`,'',30);
+  assert.match(cut,/was refused$/);assert.doesNotMatch(cut,/1B2c3/);
+  const body='MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n'.repeat(3),begin='-----BEGIN PRIVATE '+'KEY-----',end='-----END PRIVATE '+'KEY-----';
+  for(const key of [`${begin}\n${body}${end}`,`${begin}\n${body}`,`${body}abc=\n${end}`,`${begin}\n${body}${end}`.replaceAll('\n','\\n')]){
+    const shown=said(`before it\n${key}\nnot ok 3 - parses`);
+    assert.doesNotMatch(shown,/MIIE|abc=/);assert.match(shown,/^before it\n[\s\S]*\nnot ok 3 - parses$/);
+    // Docker compose and hosted builds put something before every line.
+    for(const prefix of ['web-1  | ','2026-12-31T10:00:00.0000000Z ']){
+      const logged=said(`before it\n${key}\nnot ok 3 - parses`.split('\n').map(line=>prefix+line).join('\n'));
+      assert.doesNotMatch(logged,/MIIE|abc=/);assert.match(logged,/before it\n[\s\S]*\n.*not ok 3 - parses$/);
+    }
+  }
+  // Every way to name a secret that a check is likely to print.
+  for(const line of ['AWS_SECRET_ACCESS_KEY=hunter2/x','SECRET_KEY=hunter2','DB_PASS=hunter2','AccountKey=hunter2==','{\\"password\\":\\"hunter2\\"}','{"password": "hunter2 \\" x"}',
+    'postgres://app:hunter2@'+'x!@h/db','postgres://app:p/hunter2@db','Server=db;Password=a hunter2 b;Timeout=3','passwd: hunter2','private_key=hunter2','login --password hunter2','SECRET_KEY_BASE=hunter2','STRIPE_KEY=hunter2','PASS=hunter2','Password=a hunter2 b;Timeout=3','password=string!hunter2','https://user:P@'+'hunter2!@'+'h/x',
+    'Authorization: token hunter2','https://hunter2@'+'github.com/a/b','npm_'+'hunter2aB'.repeat(4),'https://h.test/a?code=hunter2'])
+    assert.doesNotMatch(said(line),/hunter2/,line);
+  const before=process.env.CRUCIBLE_TEST_API_KEY;process.env.CRUCIBLE_TEST_API_KEY='plain words';
+  t.after(()=>{if(before===undefined)delete process.env.CRUCIBLE_TEST_API_KEY;else process.env.CRUCIBLE_TEST_API_KEY=before;});
+  assert.equal(said('sent plain words'),'sent [credential redacted]','A value the environment names as a secret needs no known shape');
+  const started=performance.now();
+  for(const piece of ['a-b.','{"url":"https://registry.test/a.tgz"},','-eyJ','token=a;','https://a','-----BEGIN PRIVATE '+'KEY-----','-----END PRIVATE '+'KEY-----'])said(`first line\n${piece.repeat(3_000_000/piece.length)}`);
+  assert.ok(performance.now()-started<20_000,'A huge line takes no quadratic time');
+  assert.doesNotMatch(said(`x token=${'hunter2'.repeat(60_000)}`),/hunter2/,'A value longer than what is read');
+});
+
+test('hiding credentials leaves the failure readable (#1408)',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'hf-check-kept-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const before=process.env.CRUCIBLE_TOKENIZERS;process.env.CRUCIBLE_TOKENIZERS='false';
+  t.after(()=>{if(before===undefined)delete process.env.CRUCIBLE_TOKENIZERS;else process.env.CRUCIBLE_TOKENIZERS=before;});
+  for(const line of ['expected true, got false','- token: undefined','if(token===undefined)throw x',"'{ token: string; }' is not assignable to '{ token: number; }'",
+    'const token = await login(user);','const token = readToken();','# pass 12','primary_key: id','file://C:/a/node_modules/@'+'scope/pkg/x.js:3:4','docker://node:24@'+'sha256:abc','npm_config_update_notifier=x','tokens: 512','Basic usage of x','Bearer token missing','Error: --password is required','at http://localhost:5173/src/a.ts:12:3',
+    'Error: key must start with -----BEGIN PRIVATE '+'KEY-----\nnot ok 3 - parses\nAssertionError: expected 3, got 4']){
+    writeFileSync(join(directory,'stdout.log'),line);
+    assert.equal(failedCheckOutput(directory),line.replace(/-----BEGIN.*-----/,'[credential redacted]'));
+  }
+  writeFileSync(join(directory,'stdout.log'),'at http://localhost:5173/src/a.ts?t=17:12:3');
+  assert.equal(failedCheckOutput(directory),'at http://localhost:5173/src/a.ts?[credential redacted]:12:3');
+});
+
 async function checkFixture(t:TestContext,scripts:Record<string,string>,output:string){
   const root=mkdtempSync(join(tmpdir(),'hf-missing-step-')),repo=join(root,'repo'),git=new GitDelivery();
   t.after(()=>rmSync(root,{recursive:true,force:true}));

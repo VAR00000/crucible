@@ -53,6 +53,7 @@ import {deliveredSubjects,deliveredSubjectsOf} from './work/delivered-subjects.t
 import {assertRequestIsNew,assertSuperagentStartText,captureSuperagentStart,goOnWith,mayStartItself,planOnlyRefusal,requestTitle,retainSuperagentStart,SuperagentStartRefused,ticketHeldRefusal} from './superagent/superagent-start.ts';
 import {chatCliAncestors,inSuperagentWake} from './platform/windows-job.ts';
 import {chatMarked,chatSessionIds} from './contracts/chat-cli.ts';
+import {maskCredentials} from './checks/ci-log.ts';
 import {redactCredentials,reportOutput} from './platform/report-output.ts';
 
 interface CommandSyntax {
@@ -63,6 +64,9 @@ interface CommandSyntax {
   installer?: true;
   internal?: true;
 }
+const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
+/** Everything this file says on stderr. An error can quote a command, an address, a path or a file with a credential in it. */
+const printError=(text:string)=>console.error(maskCredentials(text,process.env));
 const permissions = ['yolo','no-yolo'];
 const permissionUsage = ' [--yolo | --no-yolo]';
 const superagentUsage=' [--as <name>]';
@@ -393,7 +397,7 @@ if(commandName==='architecture template'||commandName==='architecture knowledge'
       }
       if(graph.findings.some(f=>f.level==='block'))process.exitCode=1;
     }
-  }catch(error){console.error(redactCredentials((error as Error).message));process.exitCode=1;}
+  }catch(error){printError(errorText(error));process.exitCode=1;}
   await new Promise<void>(done=>process.stdout.write('',()=>done()));
   process.exit(process.exitCode??0);
 }
@@ -442,10 +446,10 @@ if(!asSuperagent||commandName==='superagent connect'&&superagentToken===undefine
     ownerConnect=commandName==='superagent connect'&&!protectedWake;
   }
   catch(error){
-    if(commandName!=='doctor')console.error(`Could not check superagent wake membership. ${(error as Error).message} Run crucible doctor for details.`);
+    if(commandName!=='doctor')printError(`Could not check superagent wake membership. ${errorText(error)} Run crucible doctor for details.`);
   }
   if(!asSuperagent&&protectedWake){
-    console.error((startupCommand==='intake'?missingIntakeIdentity:
+    printError((startupCommand==='intake'?missingIntakeIdentity:
       'Use --as <name> in a superagent session or ask the owner to run this command.')+sameCommandAs(process.env.CRUCIBLE_SUPERAGENT_NAME));
     process.exit(1);
   }
@@ -469,7 +473,7 @@ if(startupCommand==='cleanup'&&options.has('scratch')&&!asSuperagent){
     writeFileSync(1,formatScratchCleanup(await pruneTestScratch(scratchRegistries(process.cwd())))+'\n');
     process.exit(0);
   }catch(error){
-    writeFileSync(2,(error as Error).message+'\n');
+    writeFileSync(2,maskCredentials(errorText(error),process.env)+'\n');
     process.exit(1);
   }
 }
@@ -482,7 +486,7 @@ try {
   installation = readInstallation(distributionRoot);
   if (installation) applyInstallationEnvironment(installation);
 } catch (error) {
-  console.error((error as Error).message);
+  printError(errorText(error));
   process.exit(1);
 }
 // --yolo/--no-yolo decide one start; otherwise the configured permissions.yolo (project, then global, built-in on) applies.
@@ -493,7 +497,7 @@ let effectiveYolo=yoloFlag??false;
 let state:string;
 try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA??'.'));
-}catch(error){console.error(error instanceof Error?error.message:String(error));process.exit(1);}
+}catch(error){printError(errorText(error));process.exit(1);}
 if(installationControl){
   try{
     const {authorizeSuperagent,recordOwnerAct}=await import('./superagent/superagent-cli.ts');
@@ -507,7 +511,7 @@ if(installationControl){
     if(code===0)recordOwnerAct(state,context,commandName,[],options);
     process.exit(code);
   }catch(error){
-    console.error(redactCredentials(error instanceof Error?error.message:String(error)));
+    printError(errorText(error));
     process.exit(1);
   }
 }
@@ -535,15 +539,14 @@ if((ownerControlCommands.has(commandName)||ownerGoCommand||relaunchCommand)&&!as
       let ancestors:{pid:number;identity:string}[]=[];
       // Without the helper only the markers decide, as before.
       try{ancestors=chatCliAncestors(process.pid);}
-      catch(error){console.error(`Could not check for a chat CLI parent process. ${(error as Error).message} Run crucible doctor for details.`);}
+      catch(error){printError(`Could not check for a chat CLI parent process. ${errorText(error)} Run crucible doctor for details.`);}
       if(states.some(item=>connected(item,sessionIds,marked,ancestors))){
         const blocking=states.map(item=>{try{return connectedChatBlocking(item,sessionIds,marked,ancestors);}catch{return undefined;}}).find(Boolean);
         throw new OwnerRefusal(commandName==='intake'?missingIntakeIdentity+chatMatchReason(blocking):ownerOnlyInChat(commandName,blocking));
       }
     }
   }catch(error){
-    const message=redactCredentials((error as Error).message);
-    console.error(message);
+    printError(errorText(error));
     if(error instanceof OwnerRefusal){
       const {auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
       auditSuperagentCommand(state,'owner',commandName,undefined,'Refused in a connected superagent chat','refused');
@@ -717,7 +720,7 @@ if(asSuperagent||watcherCommand){
   }catch(error){
     const message=error instanceof Error?error.message:String(error);
     const secret=error instanceof SuperagentTokenPathError?undefined:superagentToken;
-    console.error(output().text(secret?message.replaceAll(secret,'[credential redacted]'):message));
+    printError(output().text(secret?message.replaceAll(secret,'[credential redacted]'):message));
     process.exit(await ownerWakeExit(1));
   }
 }
@@ -748,7 +751,7 @@ if(commandName==='setup status'){
     writeFileSync(1,(jsonOutput?output().json(status):output().text(formatSetupStatus(status)))+'\n');
     process.exit(0);
   }catch(error){
-    writeFileSync(2,redactCredentials((error as Error).message)+'\n');
+    writeFileSync(2,maskCredentials(errorText(error),process.env)+'\n');
     process.exit(1);
   }
 }
@@ -772,7 +775,7 @@ if(commandName.startsWith('setup ')){
         (kept?' Until then it stops no delivery that leaves this file alone.':'')+recorded(synced)+(warning?' '+warning:''));
     }
   }catch(error){
-    writeFileSync(2,output().text((error as Error).message)+'\n');
+    writeFileSync(2,maskCredentials(output().text(errorText(error)),process.env)+'\n');
     process.exitCode=1;
   }
   process.exit();
@@ -794,13 +797,13 @@ if(startupCommand==='dashboard'&&options.has('ensure')){
         const {servingDashboardInstance}=await import('./dashboard-launch.ts');
         queueBootResume(state,servingDashboardInstance(state),autostartTemporalRetry(state).log);
       }catch(error){
-        try{autostartTemporalRetry(state).log('The resume digest could not be queued: '+(error instanceof Error?error.message:String(error)));}catch{/* The boot goes on. */}
+        try{autostartTemporalRetry(state).log('The resume digest could not be queued: '+maskCredentials(errorText(error),process.env));}catch{/* The boot goes on. */}
       }
     }
   } catch(error) {
     const message=error instanceof Error?error.message:String(error);
     if(jsonOutput)console.log(output().json({status:'error',state,message}));
-    else console.error(message);
+    else printError(message);
     process.exitCode=1;
   }
   process.exit();
@@ -820,7 +823,7 @@ if(startupCommand==='tray'){
         ' Windows may put it behind the ^ arrow next to the clock: drag it onto the taskbar to keep it in sight.');
     }
   }catch(error){
-    console.error(error instanceof Error?error.message:String(error));
+    printError(errorText(error));
     process.exitCode=1;
   }
   process.exit();
@@ -846,7 +849,7 @@ if(startupCommand==='whatsnew'){
       catch { return undefined; }
     },from,release.commit,version));
   console.log(jsonOutput ? output().json(notes,2) : formatWhatsNew(notes));
-  } catch (error) {console.error((error as Error).message);process.exit(1);}
+  } catch (error) {printError(errorText(error));process.exit(1);}
   process.exit(0);
 }
 const temporalIntakeCommand = options.has('intake');
@@ -877,7 +880,7 @@ try{
     assignmentLaunch.yolo=effectiveYolo;
     assignmentLaunch.permissions={network:permissions.network,approvalWaitMinutes:permissions.approvalWaitMinutes};
   }
-}catch(error){console.error(String(error));process.exit(1);}
+}catch(error){printError(String(error));process.exit(1);}
 if(!superagentContext&&explicitState===undefined&&(temporalIntakeCommand||
   ['status','conversation','watch','open','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
@@ -896,7 +899,7 @@ if(startupCommand==='land'){
   try{
     const {landTicket}=await import('./work/land-cli.ts');
     sayDone(await landTicket(state,args[1]!,args[2],options.get('outcome'),superagentContext));
-  }catch(error){console.error(output().text((error as Error).message));process.exitCode=1;}
+  }catch(error){printError(output().text((error as Error).message));process.exitCode=1;}
   process.exit();
 }
 if(commandName==='notify handled'){
@@ -910,7 +913,7 @@ if(commandName==='notify handled'){
         throw Error('No open warning, notice or escalation has that event ID. crucible superagent brief <event-id> shows the event.');
       console.log(jsonOutput?JSON.stringify({event:args[2],status:'handled',by:ownerActor()}):`Marked ${args[2]} handled.`);
     }finally{queue.close();}
-  }catch(error){console.error(output().text((error as Error).message));process.exit(1);}
+  }catch(error){printError(output().text((error as Error).message));process.exit(1);}
   process.exit(0);
 }
 if(startupCommand==='notify'){
@@ -920,11 +923,11 @@ if(startupCommand==='notify'){
 const stateFile = join(state, 'factory.sqlite');
 if (installation && !superagentContext && ['intake', 'submit'].includes(startupCommand)) {
   try { registerInstallationState(installation, state); }
-  catch (error) { console.error((error as Error).message); process.exit(1); }
+  catch (error) { printError(errorText(error)); process.exit(1); }
 }
 if(readOnly&&!existsSync(stateFile)){
   if(previewDashboard||temporalIntakeCommand||startupCommand==='watch'||(startupCommand==='conversation'&&args[1])){
-    console.error('No Crucible state found at '+state);
+    printError('No Crucible state found at '+state);
     process.exit(1);
   }
   if(startupCommand==='status'){
@@ -1017,7 +1020,7 @@ try {
     let link:string;
     if(previewDashboard){
       const preview=await startDashboardPreview(state,requested);
-      if(requested)console.error(`Preview listening at ${preview.url}`);
+      if(requested)printError(`Preview listening at ${preview.url}`);
       link=preview.link;
     }else{
       if((await import('./worker-ownership.ts')).activationInProgress())
@@ -1052,7 +1055,7 @@ try {
     const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     const {uncommittedProjectFile}=await import('./project/project-setup-findings.ts');
     const uncommitted=uncommittedProjectFile(project.repo,file,project.target);
-    if(uncommitted)console.error(output().text(
+    if(uncommitted)printError(output().text(
       `Warning: ${JSON.stringify(uncommitted.path)} differs from the committed version on ${project.target}. Commit it to align the project file with the delivery branch.`));
     const previous = args[3] ? store.intake(args[3]) : undefined;
     if(start&&previous)(await import('./superagent/superagent-start.ts')).retrySuperagentStart(state,start,previous);
@@ -1138,7 +1141,7 @@ try {
       ownerReply?.('reply',message);
       let result = intake;
       if(!intake.temporalAdmission){
-        console.error(`Planning turn retained as intake ${intake.id}.`);
+        printError(`Planning turn retained as intake ${intake.id}.`);
         const {processTemporalConsoleTurn}=await import('./work/temporal-delegation.ts');
         result=await processTemporalConsoleTurn(store,state,intake.id,new AbortController().signal);
       }
@@ -1157,7 +1160,7 @@ try {
         // A failed turn is an error: stderr and a non-zero exit, with the diagnostic document kept.
         if (failure) {
           if (jsonOutput) console.log(output().json(document,2));
-          console.error(intakeReplyText(document, file));
+          console.error(redactCredentials(intakeReplyText(document, file)));
           process.exitCode = 1;
           return;
         }
@@ -1205,7 +1208,7 @@ try {
     const {delegateSelectedTemporalIntake}=await import('./work/temporal-delegation.ts');
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
     const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
-    for(const line of jsonOutput?[]:reachWarnings)console.error(output().text(line));
+    for(const line of jsonOutput?[]:reachWarnings)printError(output().text(line));
     const dispatchAsIs=options.has('dispatch-as-is'),delegate=()=>
       delegateSelectedTemporalIntake(store,state,args[1]!,revision,yoloFlag,dispatchAsIs,!superagentContext);
     // The owner's start (dashboard or terminal) answers the plan's planning hold (#38).
@@ -1233,7 +1236,7 @@ try {
         if (delegatedOwner) { if (!planProject) throw new Error(`The project of ${intake} is not registered, so the start cannot be checked against your owner authority.`); assertDelegatedProject(store, delegatedOwner.owner!, planProject); }
         const {delegateSelectedTemporalIntake}=await import('./work/temporal-delegation.ts');
         const reachWarnings=delegatedOwner?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,delegatedOwner.actor.name):[];
-        if(!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
+        if(!jsonOutput)for(const line of reachWarnings)printError(output().text(line));
         try {
           const started = await startPlan(store, intake, () => delegateSelectedTemporalIntake(store, state, intake, plan.revision, yoloFlag, false, !delegatedOwner));
           console.log(output().json({engine:'temporal',intake,worker:isPausedReceipt(started)?'paused':'ready',started,...(reachWarnings.length?{warnings:reachWarnings}:{})},2));
@@ -1279,14 +1282,14 @@ try {
       const page=pageWords(state)[intake],delivered=deliveredSubjects(store,store.intake(intake),receipts,args[3]);
       const report=output().json({...statusTroubles(state,troubleSight),title:requestTitle(store.intake(intake)),...(page?{page}:{}),...(finished?{result:finished.result}:{}),...(delivered.length?{delivered}:{}),...details,...(finished?{outcomeReceipts:finished.outcomeReceipts}:{}),orchestrator:goalOrchestrator,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
-        console.error(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
+        printError(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);
       }
       if (goalRunning ?? ['RUNNING', 'UNAVAILABLE'].includes(status.status)) {
         const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const lastExit=lastWorkerExit(workerEvents(state));
-        if (!store.runnerIsAlive()) for (const line of noWorkerLines(state,intake,lastExit,!!unreachable)) console.error(line);
-        else if (lastExit) console.error(lastExit);
+        if (!store.runnerIsAlive()) for (const line of noWorkerLines(state,intake,lastExit,!!unreachable)) printError(line);
+        else if (lastExit) printError(lastExit);
       }
       if (!unreachable) console.log(report);
     } else if (command === 'cancel') {
@@ -1354,7 +1357,7 @@ try {
               }
             }
           }finally{queue.close();}
-          if(result?.status==='not-applicable'){console.error(result.reason);process.exitCode=1;}
+          if(result?.status==='not-applicable'){printError(output().text(result.reason));process.exitCode=1;}
         }else{
         const {WatchQueue}=await import('./superagent/watch-queue.ts'),{superagentRecheck}=await import('./superagent/superagent-cli.ts');
         const queue=new WatchQueue(state,{busyMs:750});
@@ -1371,7 +1374,7 @@ try {
         const result=await requestTemporalRecheck(store,intake,address,outcome);
         console.log(output().json({...result,intake,outcome},2));
         if(result.status==='not-applicable'){
-          console.error(result.reason);
+          printError(output().text(result.reason));
           process.exitCode=1;
         }else if(result.status==='recheck-requested')record('recheck','kind' in result?'Re-check the cost budget.':'Re-check the same candidate.',options.get('reason'));
       }
@@ -1405,15 +1408,15 @@ try {
     const {superagentSees}=await import('./superagent/superagent-cli.ts');
     if(!store.runnerIsAlive()){
       const intake=await activeWorkerIntake(store).catch(error=>{
-        console.error(`Could not confirm active work. ${String(error)}`);
+        printError(`Could not confirm active work. ${String(error)}`);
       });
       if(intake &&superagentSees(superagentContext,store.intake(intake))&&!store.runnerIsAlive()){
         const {noWorkerLines,restartStatus}=await import('./runtime/worker-supervision.ts');
         const {lastWorkerExit,workerEvents}=await import('./runtime/worker-log.ts');
         const events=workerEvents(state);
         const recovery=restartStatus(events);
-        if(recovery) console.error(recovery);
-        for(const line of noWorkerLines(state,intake,lastWorkerExit(events)))console.error(line);
+        if(recovery) printError(recovery);
+        for(const line of noWorkerLines(state,intake,lastWorkerExit(events)))printError(line);
       }
     }
     const address = process.env.HERDR_TEMPORAL_ADDRESS ?? '127.0.0.1:7233';
@@ -1467,7 +1470,7 @@ try {
     if(delegatedOwner)assertDelegatedProject(store,delegatedOwner.owner!,project);
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
     const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
-    if(reachWarnings.length&&!jsonOutput)for(const line of reachWarnings)console.error(output().text(line));
+    if(reachWarnings.length&&!jsonOutput)for(const line of reachWarnings)printError(output().text(line));
     await refuseRepeatedRequest(project,brief.outcome,start);
     ensureTemporalRoute(store, project);
     {
@@ -1491,7 +1494,7 @@ try {
         console.log(output().json({intake:intake.id,...(trackerNotice?{trackerNotice}:{}),...(selected.delivery?{deliveryBranch:selected.target}:{}),...receipt,...(reachWarnings.length?{warnings:reachWarnings}:{})},2));
       } catch (error) {
         const retained = store.intake(intake.id);
-        console.error(`Submission retained as intake ${retained.id}, revision ${retained.revision}.`);
+        printError(`Submission retained as intake ${retained.id}, revision ${retained.revision}.`);
         throw error;
       }
     }
@@ -1510,8 +1513,8 @@ try {
     const {auditSuperagentCommand}=await import('./superagent/superagent-actions.ts');
     auditSuperagentCommand(state,audited.actor.name,commandName,options.get('event'),message,
       error instanceof SuperagentStartRefused?'refused':'failed',delegatedOwner?'owner':undefined);
-    console.error(output().text(message));
-  }else console.error(redactCredentials(String(error)));
+    printError(output().text(message));
+  }else printError(String(error));
   process.exitCode = 1;
 } finally {
   store.close();

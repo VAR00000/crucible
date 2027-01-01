@@ -4,6 +4,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fixtureTriageCommands,noConflict,ruling,triageScenario} from './orchestrator-triage-case.mjs';
+import {livePatchIds} from '../../src/temporal/live-patches.ts';
 
 const passWhen='Accept the fixture candidate.';
 const countReviews=root=>readFileSync(join(root,'verifier-inputs.jsonl'),'utf8').trim().split('\n').length;
@@ -80,11 +81,15 @@ test('triage can explicitly decline a Developer narrowing request before repair'
   const why='Capture and publication must ship together.';
   const decline=`Orchestrator declined narrowing: ${why}`;
   const {result,triages,developer,seen}=await triageScenario(t,{...trackedScope,developerAsks:true,
+    reviewOptions:{livePatches:livePatchIds},
     decision:{decision:'decline-narrowing',why},roundFindings:scopeFindings,passWhen:decline});
   assert.equal(triages.length,1);
   assert.equal(triages[0].narrowingRequest?.by,'developer');
   assert.equal(developer.length,3);
   assert.ok(developer.at(-1).includes(decline));
+  // It settles no finding and is not the owner's word.
+  assert.match(developer.at(-1),/"class":"declined narrowing","summary":"Orchestrator declined narrowing[^}]*"status":"settled-by-orchestrator"/);
+  assert.doesNotMatch(developer.at(-1),/settled-by-owner/);
   assert.ok(seen.every(report=>!report.needs));
   assert.equal(result.verification.pass,true);
 });
