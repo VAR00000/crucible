@@ -63,6 +63,17 @@ test('the Linux driver refuses an ordinary host', () => {
   assert.match(run.stderr, /disposable Linux Actions runner/);
 });
 
+// A CI export takes the workflow from its base, so scripts/cloud-ci-export.ts also runs this file on the candidate's own tree.
+test('a merge waits for the full tests on Windows and on Linux (GLOBAL-011)', () => {
+  const {ci, suite, linux} = workflow.jobs;
+  assert.match(suite!['runs-on'], /^windows-/);
+  assert.match(linux!['runs-on'], /^ubuntu-/);
+  for (const name of ['suite', 'linux']) assert.ok(ci!.needs!.includes(name), `ci must wait for ${name}`);
+  assert.ok(ci!.steps.some(step => step.run?.includes("else { 'success' }") && step.run.includes('Required CI jobs did not succeed')), 'ci fails when one of them did');
+  assert.ok(suite!.steps.some(step => step.run?.startsWith('node scripts/coverage.mjs --out') && step.run.endsWith('--shard $env:SUITE_SHARD')));
+  assert.ok(linux!.steps.some(step => step.run === 'node test/run-tests.ts --shard "$SUITE_SHARD"'));
+});
+
 // A CI export takes the workflow from its base, which lacks this job until it lands.
 test('the linux-install job gates ci, has the release history and stays under 25 minutes', {skip: !job && 'the base of this export has no such job yet'}, () => {
   // The base of an export can have the job from before it moved to the oldest supported system (#1083).

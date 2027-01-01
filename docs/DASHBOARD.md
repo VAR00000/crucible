@@ -103,7 +103,7 @@ The tabs above the graph switch between projects, and **Project details** opens 
 - **You said no** names what you turned down. Tell your superagent "we don't want mutation testing here" to move a card there.
 - **Also in use** names what else is set up already, and what it gives you.
 
-Each time you open it, the page reads your settings, a few files in the repository and what your superagents have set up. No agent runs for it, so it costs no tokens. Crucible knows a tool such as a linter by the commands of your checks, so one that runs inside another script, or only in your hosted pipeline, can still be listed. A new setting appears after your superagent saved it.
+Each time you open it, the page reads your settings, a few files in the repository and what your superagents have set up. No agent runs for it, so it costs no tokens. Crucible knows a tool such as a linter by the commands of your checks. It follows `npm run`, `pnpm`, `yarn` and `bun` into the scripts of `package.json`. When a check starts a shell script, a program or a build file such as a Makefile that names the tool, or one that can't be read, nobody can tell whether the tool runs. It then isn't offered, and the list of checks says **Can’t tell from the settings**. A tool that runs only in your hosted pipeline can still be listed. A new setting appears after your superagent saved it.
 
 ## Usage
 

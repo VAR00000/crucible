@@ -401,6 +401,22 @@ test('intake rejects a forged first commit even with the original guard tree', a
   assert.equal(f.remoteRef(), '');
 });
 
+test('intake rejects a later commit that does not descend from the guard commit (AGENTS-006)', async t => {
+  const f = await fixture(t), run = f.git(f.writer, 'rev-parse', 'HEAD');
+  f.write(f.writer, 'src/own.txt', 'own\n');
+  f.commit(f.writer, 'Own work');
+  f.git(f.writer, 'checkout', '-q', '--detach', run + '^');
+  f.write(f.writer, 'src/other.txt', 'without the guard\n');
+  const beside = f.commit(f.writer, 'Work beside the guard');
+  f.git(f.writer, 'checkout', '-q', '-');
+  f.git(f.writer, 'merge', '-q', '--no-ff', '-m', 'Take it in', beside);
+  f.push();
+  const result = await f.intake();
+  assert.equal(result.status, 'rejected');
+  if (result.status === 'rejected') assert.match(result.reason, /outside the expected guard commit|start with the expected guard commit/);
+  f.unchanged();
+});
+
 for (const [label, file, content] of [
   ['Claude configuration', '.claude/other.json', '{}\n'],
   ['GitHub configuration', '.github/workflows/check.yml', 'name: check\n'],

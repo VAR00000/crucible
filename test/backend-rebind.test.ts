@@ -63,6 +63,7 @@ test('a launched invocation keeps the binding it started with and Claude resume 
  assert.equal(recordBackendRebind(spec,other)?.backend.model,'claude-opus-5-5');
  const resume={provider:'claude' as const,session:randomUUID(),path:'p',invocation:'i',directory:'d'};
  assert.deepEqual(applyBackendRebind({...spec,nativeResume:resume}).nativeResume,resume);
+ assert.equal(applyBackendRebind({...spec,nativeResume:{...resume,provider:'codex' as const}}).nativeResume,undefined,'a session of another CLI is not resumed');
  const foreign={...codexRole('developer'),directory:spec.directory};
  assert.throws(()=>readBackendRebind(foreign),/does not belong/);
  assert.ok(existsSync(join(spec.directory,'backend-rebind.json')));

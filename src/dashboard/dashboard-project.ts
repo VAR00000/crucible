@@ -1,6 +1,5 @@
-import {existsSync,readFileSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve,win32} from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
 import {BACKEND_ROLES,inspectSetupBackend,inspectSetupRole,type BackendBinding,type FactoryRole} from '../agents/backend-config.ts';
 import {parseCheckBudget} from '../checks/check-budget.ts';
 import {ConfigurationRuleError,configurationFileProblem,parseConfigurationJson} from '../platform/configuration-file-error.ts';
@@ -19,7 +18,7 @@ import {DEFAULT_MAX_REPAIR_ROUNDS} from '../work/loop-controller.ts';
 import {checkBudget,loadProject,missingChecks,parseProjectChecks,parseProjectOptions,type Project} from '../project/project.ts';
 import {hasProjectCode,localProjectGit,projectSetupFiles,projectSetupFindings} from '../project/project-setup-findings.ts';
 import {suggestQualityChecks,type QualitySuggestion} from '../checks/quality-suggestions.ts';
-import {declinedFeature,projectRecommendations,type Installation,type Recommendations} from '../project/recommendations.ts';
+import {declinedFeature,lintMissing,projectRecommendations,type Installation,type Recommendations} from '../project/recommendations.ts';
 import {inspectOwnerNotifications} from '../superagent/owner-notifications.ts';
 import {readSuperagentUse} from '../superagent/watch-queue.ts';
 import {inferChecks} from '../project/startup.ts';
@@ -97,12 +96,16 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   }catch{/* An uncertain inference needs an explicit command. */}
   // These checks are opt-in: offered until configured (the running-app check also until turned off), never added on their own.
   const configuredChecks=configured?.checks??[];
+  const read=(path:string)=>{
+    const full=join(repo,path);
+    // A link may lead out of the repository.
+    try{const found=lstatSync(full);return found.isFile()&&found.size<=262_144?readFileSync(full,'utf8'):undefined;}catch{return;}
+  };
   const unused:QualitySuggestion[]=listing.files&&!checksProblem?suggestQualityChecks(repo,listing.files).filter(suggestion=>
     suggestion.kind==='coverage'?!configuredChecks.some(check=>check.coverage):
     suggestion.kind==='property tests'?!configuredChecks.some(check=>check.property):
     suggestion.kind==='app evidence'?config?.appEvidence===undefined&&!configuredChecks.some(check=>check.appEvidence):
-      !configuredChecks.some(check=>check.name==='lint'||check.executable===suggestion.check!.executable&&
-        isDeepStrictEqual(check.args,suggestion.check!.args))):[];
+      lintMissing({checks:configuredChecks,files:listing.files!,read})):[];
   const suggestions=unused.filter(({kind})=>!declinedFeature(config?.setup?.declined,kind.replace(' ','-')));
 
   let trackerConfig:Project['tracker'];
@@ -154,7 +157,7 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   const ready=(kind:string)=>readiness.some(finding=>finding.kind===kind&&finding.ready),project=registered?.id??identity?.id;
   const indexed=!!state&&await Promise.resolve().then(()=>smallRepositoryReason(repo,resolveCodebaseMemoryLimits(localAppData).minTrackedFiles)).then(small=>!small,()=>false);
   const recommendations:Recommendations|undefined=settingsProblem||!listing.files||!configured?undefined:
-    projectRecommendations({config:config??registered,checks:configured.checks,ciChecks:configured.ciChecks??[],suggestions:unused,files:listing.files,tracker:tracker.type,budgets,
+    projectRecommendations({config:config??registered,checks:configured.checks,ciChecks:configured.ciChecks??[],suggestions:unused,files:listing.files,read,tracker:tracker.type,budgets,
       hostedDevelopers:remoteWriters?.enabled===true,invariants:ready('architecture'),indexed,decisions:ready('decisions'),
       models:Object.fromEntries(roles.map(({role,backend,model})=>[role,{backend,model}])),
       ...(state&&project?{installation:readInstallation(state,project,localAppData,copiedState,devices)}:{})});

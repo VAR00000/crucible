@@ -654,6 +654,12 @@ test('setup offers lint and coverage, saves coverage with setup coverage and ver
   assert.deepEqual(offered.map((item:{kind:string;tool:string;installed:boolean})=>[item.kind,item.tool,item.installed]),
     [['lint','Biome',false],['coverage','c8',false],['property tests','fast-check',false]]);
   assert.match(offered[0].install,/@biomejs\/biome/);
+  // A linter inside the script of a check is there already.
+  const [manifest,settings]=[join(repo,'package.json'),file].map(path=>readFileSync(path,'utf8'));
+  writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{check:'node --test && biome lint'}}));
+  writeFileSync(file,JSON.stringify({id:'quality',repo:'.',target:'main',checks:[{name:'check',executable:'npm',args:['run','check']}]}));
+  assert.ok(!status().checks.suggestions.some((item:{kind:string})=>item.kind==='lint'));
+  writeFileSync(join(repo,'package.json'),manifest!);writeFileSync(file,settings!);
   const text=spawnSync(process.execPath,[cli,'setup','status',repo,'--state',state],{cwd:repo,encoding:'utf8',env:{...process.env,LOCALAPPDATA:root}});
   assert.match(text.stdout,/Suggested coverage · c8 · npx c8 --reporter=lcovonly npm test · report coverage\/lcov\.info · not installed: Add c8/);
   assert.match(text.stdout,/Suggested property tests · fast-check · not set up: Ask for one in a request/);

@@ -8,7 +8,7 @@ import {leanCli} from '../src/checks/lean.ts';
 import {checkKinds,parseProjectChecks,projectSettings,type Project} from '../src/project/project.ts';
 import {features,projectRecommendations,tuning,type ProjectFacts} from '../src/project/recommendations.ts';
 
-const check=(name:string,extra:object={})=>({name,kind:'test',executable:'npm',args:['run',name],...extra}) as Project['checks'][number];
+const check=(name:string,extra:object={})=>({name,kind:'test',executable:'node',args:['--test'],...extra}) as Project['checks'][number];
 const claude=(model:string)=>({backend:'claude',model});
 const facts=(change:Partial<ProjectFacts>={}):ProjectFacts=>({config:{},checks:[check('test')],ciChecks:[],suggestions:[],files:['src/index.js'],tracker:'github',budgets:{},
   hostedDevelopers:false,invariants:false,indexed:true,decisions:false,models:{developer:claude('sonnet'),verifier:claude('opus')},...change});
@@ -144,4 +144,77 @@ test('every kind of check is listed, with its state',()=>{
   assert.equal(told.find(({id})=>id==='exploring')?.state,'unknown');
   const fresh=(declined:string[],list:ReturnType<typeof check>[])=>projectRecommendations(facts({checks:list,config:{bootstrap:true,setup:{declined}}})).checks[0]!.state;
   assert.deepEqual([fresh([],[]),fresh(['checks'],[]),fresh([],[check('test')])],['possible','declined','used']);
+});
+
+test('a tool that runs inside a script counts, and a program that only names one is left out',()=>{
+  const quality=['lint','type-check','end-to-end','audit','evals'];
+  const look=(sources:Record<string,string>,executable:string,...args:string[])=>{
+    const {used,worth,possible,checks}=projectRecommendations(facts({files:['tsconfig.json',...Object.keys(sources)],read:file=>sources[file],checks:[check('all',{executable,args})]}));
+    const unknown=checks.filter(({state})=>state==='unknown').map(({id})=>id);
+    assert.ok(![...ids(worth),...ids(possible)].some(id=>unknown.includes(id)));
+    return {used:ids(used).filter(id=>quality.includes(id)),unknown};
+  };
+  const scripts=(own:Record<string,string>,more:object={})=>JSON.stringify({scripts:own,...more});
+  const both=['lint','type-check'];
+  for(const [said,sources,...command] of [
+    ['npm run',{'package.json':scripts({check:'tsc --noEmit && biome lint && node scripts/scan.mjs'})},'npm','run','check'],
+    ['a script in a script, with what runs before it',{'package.json':scripts({precheck:'eslint .',check:'npm run -s types',types:'tsc -b'})},'npm.cmd','run','check'],
+    ['options first',{'package.json':scripts({check:'command eslint . && tsc'})},'npm','--loglevel','error','run','check'],
+    ['npm test',{'package.json':scripts({test:'npm run a; pnpm b',a:'CI=1 eslint src',b:'vue-tsc'})},'npm','test'],
+    ['a loop of scripts',{'package.json':scripts({a:'yarn b',b:'yarn a && eslint . && tsc'})},'yarn','a'],
+    ['run-s with a pattern',{'package.json':scripts({all:'run-s "check:*"','check:a':'eslint .','check:b':'tsc'})},'npm','run','all'],
+    ['another folder',{'web/package.json':scripts({check:'eslint . && tsc'})},'npm','--prefix','web','run','check'],
+    ['cd in a shell',{'web/package.json':scripts({check:'eslint . && tsc'})},'bash','-c','cd web && npm run check'],
+    ['a workspace by its name',{'package.json':scripts({}),'packages/ui/package.json':scripts({check:'eslint . && tsc'},{name:'@a/ui'})},'npm','run','check','-w','@a/ui'],
+    ['a subshell, a setting with spaces and a time limit',{'package.json':scripts({all:'(NODE_OPTIONS="--a --b" timeout 600 npm run check)',check:'eslint . && tsc'})},'npm','run','all'],
+  ] as [string,Record<string,string>,string,...string[]][])assert.deepEqual(look(sources,...command),{used:both,unknown:[]},said);
+  // Nothing is claimed about a program, a shell script or a build file that names a tool: one part of it may run, or another.
+  for(const [said,sources,...command] of [
+    ['a program',{'scripts/check.mjs':"// eslint\nrun('npx',['tsc']);run('eslint');"},'node','scripts/check.mjs'],
+    ['a program that runs a script',{'package.json':scripts({check:'eslint . && tsc'}),'check.mjs':"execSync('npm run check')"},'node','check.mjs'],
+    ['turbo',{'packages/ui/package.json':scripts({check:'eslint . && tsc'})},'npx','turbo','run','check'],
+    ['a pattern of workspaces',{'packages/ui/package.json':scripts({check:'eslint . && tsc'})},'pnpm','--filter','./packages/*','run','check'],
+    ['make',{Makefile:'check: style\n\tmypy src\nstyle:\n\truff check .\n'},'make','check'],
+    ['make in another folder, with a part of its own',{'web/Makefile':'include rules.mk\n','web/rules.mk':'check:\n\truff check . && mypy src\n'},'uv','run','make','-C','web','check'],
+    ['just',{justfile:'check:\n    ruff check . && mypy src\n'},'just','check'],
+    ['a shell script that calls another',{'dev.sh':'case $1 in all) ./scripts/lint-all.sh;; esac','scripts/lint-all.sh':'ruff check .\nmypy src'},'./dev.sh','test'],
+    ['a shell script without an ending',{check:'npx eslint .\ntsc --noEmit'},'bash','check'],
+    ['a script named like a shell command, with a program behind it',{'package.json':scripts({test:'./scripts/test'}),'scripts/test':'case $1 in\n*) make check;;\nesac\npython tools/check.py',Makefile:'check:\n\truff check .\n','tools/check.py':"run('mypy')"},'npm','test'],
+    ['a script without an ending that calls another',{'script/cibuild':'script/test','script/test':'ruff check .\nmypy src'},'./script/cibuild'],
+    ['a program with a part of its own',{'c.mjs':"import './steps.mjs'",'steps.mjs':"run('eslint');run('tsc')"},'node','c.mjs'],
+    ['a module',{'tools/check.py':"run('ruff');run('mypy')"},'python','-m','tools.check'],
+    ['composer',{'composer.json':scripts({check:'eslint . && tsc'})},'composer','check'],
+    ['tox',{'tox.ini':'[testenv]\ncommands =\n  ruff check .\n  mypy src\n'},'python','-m','tox'],
+    ['nox',{'noxfile.py':"session.run('ruff')\nsession.run('mypy')"},'uv','run','nox'],
+    ['gradle',{gradlew:'exec java','build.gradle.kts':'plugins { checkstyle }\ntasks.register("typecheck")'},'./gradlew','check'],
+  ] as [string,Record<string,string>,string,...string[]][])assert.deepEqual(look(sources,...command),{used:[],unknown:both},said);
+  // What can't be read, or is made to take very long, leaves every tool open and never stops the page.
+  const many=(text:string,length=250_000)=>text.repeat(Math.ceil(length/text.length));
+  const started=performance.now();
+  for(const [said,sources,...command] of [
+    ['a manifest that is no JSON',{'package.json':'{'},'npm','run','check'],
+    ['a script that is missing',{'package.json':scripts({})},'npm','run','check'],
+    ['npm test without a readable manifest',{'package.json':'{'},'npm','test'],
+    ['a program of the repository that is compiled first',{},'go','run','./cmd/check'],
+    ['a container',{},'docker','run','checks'],
+    ['a script outside the repository',{},'../check.sh'],
+    ['shells in shells',{'package.json':scripts({check:many('sh -c ',9000)})},'npm','run','check'],
+    ['a pattern with many stars',{'package.json':scripts({check:'run-s '+many('a*',60)+'b',[many('a',60)]:'x'})},'npm','run','check'],
+    ['a very long line',{'package.json':scripts({check:many('"\\"')})},'npm','run','check'],
+    ['many scripts',{'package.json':scripts(Object.fromEntries(Array.from({length:3000},(_,index)=>['s'+index,'npm run s'+(index+1)])))},'npm','run','s0'],
+  ] as [string,Record<string,string>,string,...string[]][])assert.deepEqual(look(sources,...command),{used:[],unknown:['lint','type-check','audit','end-to-end','evals']},said);
+  for(const text of ['go ','a ','/','\n','$(a','- '])look({'check.sh':many(text)},'./check.sh');
+  look({'package.json':scripts(Object.fromEntries(Array.from({length:24},(_,index)=>['test'+index,many('make ',9000)]))),...Object.fromEntries(Array.from({length:5000},(_,index)=>['src/'+index+'.js','']))},'npm','run','test*');
+  const heavy=JSON.stringify({scripts:Object.fromEntries(Array.from({length:24},(_,index)=>['c'+index,many('npm ',9900)]))});
+  look(Object.fromEntries(Array.from({length:4},(_,index)=>['p'+index+'/package.json',heavy])),'npm','run','-ws','c*');
+  look(Object.fromEntries(Array.from({length:100},(_,index)=>['s'+index+'.js',many('a. ')+'s'+(index+1)+'.js'])),'node','s0.js');
+  assert.ok(performance.now()-started<5000);
+  // And a tool that a script does not start is still offered.
+  for(const [said,sources,...command] of [
+    ['another script',{'package.json':scripts({test:'node --test',lint:'eslint .',types:'tsc'})},'npm','test'],
+    ['a message, an install and a look for a tool',{'package.json':scripts({test:'echo "no lint, no tsc" && npm ci --no-audit && pip install ruff mypy && npx playwright install; command -v eslint; rm -rf e2e'})},'npm','test'],
+    ['a comment for the linter',{'run.mjs':'// tsc\nrun(); /* eslint-disable no-console */\n'},'node','run.mjs'],
+    ['a look at the tool’s settings',{'package.json':scripts({test:'prettier --check eslint.config.js && [ -f eslint.config.js ] && vitest run > eslint.log 2>&1; npm ls eslint; eslint --version; docker build -t e2e . && wait-on e2e && npx playwright show-report'})},'npm','test'],
+    ['a build file without tools',{Makefile:'test:\n\tpytest\n'},'make','test'],
+  ] as [string,Record<string,string>,string,...string[]][])assert.deepEqual(look(sources,...command),{used:[],unknown:[]},said);
 });

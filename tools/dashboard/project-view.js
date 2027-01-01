@@ -141,7 +141,7 @@ export function recommendationsPage(h,{details,name}) {
     section('possible','Also possible','These help some projects. You know best whether yours is one of them.',possible.filter(offer=>!offer.everywhere)),
     section('everywhere','For all your projects','You set these up once, and they work for every project on this computer.',possible.filter(offer=>offer.everywhere)),
     !worth.length&&!possible.length&&!incomplete?h('p',null,'This project uses everything on the list, or you turned it down.'):null,
-    worth.length||possible.length?h('p',{class:'muted'},'Not interested in one? Tell your superagent, and it moves to “You said no”. Crucible knows a tool by the commands in your settings, so one that runs inside another script can still be listed.'):null,
+    worth.length||possible.length?h('p',{class:'muted'},'Not interested in one? Tell your superagent, and it moves to “You said no”. Crucible knows a tool by the commands and scripts of your checks, so one that runs only in your hosted pipeline can still be listed.'):null,
     declined.length?h('section',{class:'project-section offers','aria-labelledby':'offers-declined'},h('h2',{id:'offers-declined'},'You said no'),
       h('p',null,declined.map(offer=>offer.name).join(', ')+'.'),h('p',{class:'muted'},'Ask your superagent if you change your mind.')):null,
     others.length?h('section',{class:'project-section offers','aria-labelledby':'offers-used'},h('h2',{id:'offers-used'},'Also in use'),

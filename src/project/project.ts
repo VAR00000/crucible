@@ -166,7 +166,7 @@ function checkProblem(check:unknown):string{
   return 'check the "tier", "exclusive", "runOnIntegration", "runOnContribution", "verificationClass" and "crossBaseInputs" values of this check';
 }
 
-/** Every top-level setting of crucible.json. The superagent's settings reference and docs/SETTINGS.md explain each one (invariant 13). */
+/** Every top-level setting of crucible.json. The superagent's settings reference and docs/SETTINGS.md explain each one (GLOBAL-013). */
 export const projectSettings=['id','repo','target','deliveryBranches','checks','bootstrap','coverage','mutation','appEvidence','environments','costBudgets','backend','review',
   'maxRepairRounds','triage','holds','intake','planning','architecture','tracker','permissions','remoteWriters','remoteWriterProtectedPaths','parallelism','concurrency',
   'timeouts','checkBudget','cleanChecks','cleanup','stall','codebaseMemory','setup'] as const;

@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {GitDelivery} from '../src/project/git.ts';
 import {judgeRulingReview,parseTriageDecision,reviewedRuling,settleTriage,type RulingReview,type TriageContext,type TriageDecision} from '../src/checks/orchestrator-triage.ts';
+import {forAll as forAllFrom,generator,type Random} from './properties.ts';
 import {finalReviewVerdict,roleResult} from '../src/checks/role-result.ts';
 // @ts-expect-error The activities are plain JavaScript.
 import {prepareOrchestratorTriage,readRulingReview} from '../src/temporal/triage-activities.mjs';
@@ -16,33 +17,7 @@ import {prepareOrchestratorTriage,readRulingReview} from '../src/temporal/triage
 const baseSeed=Number(process.env.CRUCIBLE_PROPERTY_SEED??593);
 const CASES=150;
 
-/** A small deterministic generator (mulberry32). */
-function generator(seed:number){
-  let state=seed>>>0;
-  const next=()=>{
-    state=(state+0x6D2B79F5)>>>0;
-    let value=state;
-    value=Math.imul(value^value>>>15,value|1);
-    value^=value+Math.imul(value^value>>>7,value|61);
-    return ((value^value>>>14)>>>0)/4294967296;
-  };
-  const int=(max:number)=>Math.floor(next()*max);
-  const pick=<T>(items:readonly T[]):T=>items[int(items.length)]!;
-  const shuffle=<T>(items:readonly T[]):T[]=>{
-    const copy=[...items];
-    for(let index=copy.length-1;index>0;index--){const other=int(index+1);[copy[index],copy[other]]=[copy[other]!,copy[index]!];}
-    return copy;
-  };
-  return {next,int,pick,shuffle};
-}
-type Random=ReturnType<typeof generator>;
-
-function forAll(name:string,property:(random:Random,label:string)=>void){
-  for(let index=0;index<CASES;index++){
-    const seed=baseSeed*1000+index;
-    property(generator(seed),`${name} (seed ${baseSeed}, case ${index})`);
-  }
-}
+const forAll=(name:string,property:(random:Random,label:string)=>void)=>forAllFrom(name,593,CASES,property);
 
 // Byte-exact tokens: each has a lookalike the runtime must never treat as equal.
 const literalPairs:[string,string][]=[

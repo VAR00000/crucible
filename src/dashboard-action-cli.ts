@@ -1,6 +1,6 @@
 /**
  * The owner actions the dashboard offered before it became read-only (#976), and the CLI command that does each one. The owner now asks
- * the superagent, which runs the command with --as under owner authority (ARCHITECTURE.md invariant 14, public #76);
+ * the superagent, which runs the command with --as under owner authority (GLOBAL-014, public #76);
  * test/dashboard-action-cli.test.ts checks that each command exists and that owner authority authorizes it.
  */
 export const dashboardActionCli:Readonly<Record<string,{cli:readonly string[]}>>={

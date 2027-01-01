@@ -11,7 +11,7 @@ import {ticketAddressLabel} from '../src/dashboard/dashboard-data.ts';
 import {remoteIdentity} from '../src/project/publication-readback.ts';
 import {openTracker,setupTracker,setupTrackerAnswer} from '../src/project/tracker.ts';
 
-// ARCHITECTURE.md invariant 15: what Crucible does with GitHub it does with Azure DevOps, and the other way round.
+// GLOBAL-015: what Crucible does with GitHub it does with Azure DevOps, and the other way round.
 const root=join(import.meta.dirname,'..'),read=(path:string)=>readFileSync(join(root,path),'utf8');
 const origins={github:'https://github.com/acme/shop.git',azure:'https://dev.azure.com/acme/Shop/_git/shop'};
 
@@ -23,7 +23,7 @@ const oneHostOnly:Record<string,string>={
   checkBinding:'Only an Azure DevOps project can lack the work item type or its closed state.',
 };
 
-test('both trackers have the same operations (invariant 15)',()=>{
+test('both trackers have the same operations (GLOBAL-015)',()=>{
   const [github,azure]=[setupTracker('acme/shop'),setupTracker('https://dev.azure.com/acme/Shop')]
     .map(config=>Object.keys(openTracker(config,root)!));
   const alone=[...github!.filter(name=>!azure!.includes(name)),...azure!.filter(name=>!github!.includes(name))];
@@ -31,7 +31,7 @@ test('both trackers have the same operations (invariant 15)',()=>{
     'Give the other tracker this operation too. Only when that host needs nothing there, add it to oneHostOnly with the reason.');
 });
 
-test('both CI services stand behind the one interface, from the check to the origin (invariant 15)',()=>{
+test('both CI services stand behind the one interface, from the check to the origin (GLOBAL-015)',()=>{
   assert.deepEqual(Object.keys(azurePipelinesCi()).sort(),Object.keys(githubActionsCi()).sort());
   for(const [provider,origin,other,workflow] of [
     ['github-actions',origins.github,origins.azure,'build.yml'],['azure-pipelines',origins.azure,origins.github,'azure-pipelines.yml'],
@@ -43,7 +43,7 @@ test('both CI services stand behind the one interface, from the check to the ori
   }
 });
 
-test('setup, init and the origin address know both hosts (invariant 15)',()=>{
+test('setup, init and the origin address know both hosts (GLOBAL-015)',()=>{
   for(const answer of ['acme/shop','https://dev.azure.com/acme/Shop'])assert.equal(setupTrackerAnswer(setupTracker(answer)),answer);
   assert.equal(ticketAddressLabel('https://github.com/acme/shop/issues/12'),'#12');
   assert.equal(ticketAddressLabel('https://dev.azure.com/acme/Shop/_workitems/edit/12'),'AB#12');
@@ -54,7 +54,7 @@ test('setup, init and the origin address know both hosts (invariant 15)',()=>{
   assert.match(init,/--azure-devops /);
 });
 
-test('a guide or superagent skill that names one host names the other (invariant 15)',()=>{
+test('a guide or superagent skill that names one host names the other (GLOBAL-015)',()=>{
   const files=[...readdirSync(join(root,'docs')).map(name=>'docs/'+name),
     ...readdirSync(join(root,'skills/superagent'),{recursive:true,encoding:'utf8'}).map(name=>'skills/superagent/'+name.replaceAll('\\','/'))]
     .filter(file=>file.endsWith('.md'));

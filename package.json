@@ -1,6 +1,6 @@
 {
   "name": "crucible",
-  "version": "1.7.3",
+  "version": "1.7.4",
   "crucibleReleaseCapabilities": [
     "canary-sequence",
     "stable-release-request"
@@ -47,7 +47,7 @@
     "test": "node test/run-tests.ts",
     "test:fast": "node test/run-tests.ts --fast",
     "test:changed": "node scripts/test-changed.mjs",
-    "check": "tsc --noEmit && biome lint && node scripts/module-boundaries.mjs && node scripts/public-scan.mjs",
+    "check": "tsc --noEmit && biome lint && node scripts/module-boundaries.mjs && node scripts/public-scan.mjs && node src/cli.ts architecture check",
     "lint": "biome lint",
     "changelog:fold": "node scripts/fold-changelog.mjs",
     "authority:table": "node scripts/authority-table.ts",
