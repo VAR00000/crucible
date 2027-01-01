@@ -217,7 +217,9 @@ export function fixtureStates(now=Date.now()):Record<string,DashboardView> {
       events:[event('Working',18),event('Submitted',11),event('Verifying',11,'w/c/verifier'),event('Verified',9,'w/c/verifier',{verdict:passed('Passed: the option is wired and documented.',['Loads the file','Exits 1 on a duplicate category'])}),event('Delivered',8)],
       finalReview:{at:at(8.5),end:at(8.1),verdict:passed('Passed: the three tickets together deliver monthly budgets as agreed.',['Budgets shown per category','Months scale the budget','No change without --budgets'])}}),
   ];
-  const multiDone = goal({id:'m2',title:'Monthly budgets per category (--budgets)',tickets:doneTickets.map(item=>item.ticket!),status:'COMPLETED',startedAt:at(41),closedAt:at(8),ticketsAt:at(41),
+  doneTickets[2]!.choices=[{chose:'An invalid budgets file stops the report with exit code 1',rejected:'Print the report without budgets',undo:'easy'}];
+  const multiDone = goal({id:'m2',choices:[{chose:'A new month starts with its full budget',rejected:'Carry what is left over into the next month',undo:'easy'},
+    {chose:'Budgets are saved as a CSV file with the columns category and amount',rejected:'A JSON file',undo:'hard'}],title:'Monthly budgets per category (--budgets)',tickets:doneTickets.map(item=>item.ticket!),status:'COMPLETED',startedAt:at(41),closedAt:at(8),ticketsAt:at(41),
     aggregatePassed:true,
     route:'grill-with-docs, then architecture, then to-spec and to-tickets',
     turns:[{at:at(60),end:at(57)},{at:at(52),end:at(48)},{at:at(46),end:at(43)},{at:at(42),end:at(41.5)}],

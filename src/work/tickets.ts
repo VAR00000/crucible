@@ -23,6 +23,7 @@ import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
 import type {CiReceipt} from '../checks/ci-check.ts';
 import {ciEvidenceText} from '../checks/remote-ci.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
+import {choiceText,joinChoices,type Choice} from '../contracts/choices.ts';
 import {boundTicketIdentity,requestedOutcome,type TicketOwner,type TicketSettlement,type TicketBinding,type TicketBoard,type TicketMarkKind} from '../contracts/ticket-binding.ts';
 import {assertContinuationScope} from './continuation-scope.ts';
 export type {TicketSettlement,TicketBinding} from '../contracts/ticket-binding.ts';
@@ -41,7 +42,7 @@ export function unconfirmedEnd(binding:TicketBinding):boolean{
   return !!(binding.settlement?.pending||binding.settlement?.closeRetry||ticketCloseFailure(binding));
 }
 type DeliveredTicket={outcome:'Delivered';commit?:string;deliveredCommits?:string[];verifiedCandidate?:string;evidenceDirectory?:string;met?:boolean[];notes?:string[];acceptance?:string[];decisions?:DecisionRecord[];
-  alreadySatisfied?:true;/** The target had it already when the work came to it. */unchanged?:true;checks?:string[];criteria?:TicketCriterionEvidence[];
+  /** What the Developer chose without asking. */choices?:Choice[];alreadySatisfied?:true;/** The target had it already when the work came to it. */unchanged?:true;checks?:string[];criteria?:TicketCriterionEvidence[];
   /** Positions (from 1) in `acceptance` that the Verifier says an amendment changed; absent when it was not asked. */amended?:number[];
   /** The tickets that did the work of the item a request named, one line each (#1238). */tickets?:string[]};
 /** `met` is the Verifier's per-criterion result in acceptance order. */
@@ -406,6 +407,7 @@ function settlementText(result:TicketResult,target:string,items:AcceptanceItem[]
     (result.criteria?.length?'\n\nIndependent evidence per criterion:\n'+result.criteria.flatMap(({path,note},index)=>criteria[index]?.trim()?[
       `- ${criteria[index]} (${path}) — ${note}`]:[]).join('\n'):'')+
     (result.checks?.length?`\n\nRequired checks passed:\n${result.checks.map(name=>`- ${name}`).join('\n')}`:'')+
+    (result.choices?.length?`\n\nChosen for you, without asking. Nothing to do if they are fine; a new request changes one:\n${result.choices.map(choice=>`- ${choiceText(choice)}`).join('\n')}`:'')+
     (result.notes?.length?`\n\nWarnings (not blocking):\n${result.notes.map(note=>`- ${note}`).join('\n')}`:'');
   }
   const unmet=result.met?items.filter(item=>!item.met).map(item=>item.text):[];
@@ -512,6 +514,8 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     const at=new Date().toISOString();
     const reason=result.outcome==='Delivered'?undefined:result.reason;
     const {commit,deliveredCommits,verifiedCandidate,evidenceDirectory,alreadySatisfied,unchanged,checks}=result.outcome==='Delivered'?result:{};
+    // A settlement that a crash interrupted is finished from the receipts, which don't carry the choices.
+    const choices=result.outcome==='Delivered'?result.choices??previous?.choices:undefined;
     const externalSatisfaction=alreadySatisfied&&binding.created!==true;
     if(externalSatisfaction&&!options.satisfactionAction&&!retry&&!previous?.pending)return;
     const intake=store.intake(id),selected=options.capturedProject??project(store,intake),tracker=binding.ticket&&trackerFor(store,intake,options);
@@ -536,6 +540,7 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     const settlement:TicketSettlement={outcome:result.outcome,closed:false,at,commentMarker,
       ...(commit?{commit}:{}),...(verifiedCandidate?{verifiedCandidate}:{}),...(evidenceDirectory?{evidenceDirectory}:{}),...(reason?{reason}:{}),
       ...(deliveredCommits?.length?{deliveredCommits}:{}),
+      ...(choices?.length?{choices}:{}),
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(unchanged?{unchanged}:{}),...(checks?.length?{checks}:{}),
       ...('missing' in result&&result.missing?{missing:result.missing}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
@@ -555,6 +560,10 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     using writer=ticketWriter(store,id,key,previous?.owner);
     // A new try keeps the last failure until it knows better, so the owner does not read "closed" for its duration.
     const lastFailure=retry&&previous?.error?{error:previous.error}:{};
+    // Planning's choices are about the whole request: the first ticket that is delivered with a comment names them. Nothing may
+    // wait between this look and the claim, because the tickets of a joint merge settle at the same time.
+    const named=store.tickets(id).some(item=>item.outcome!==key&&item.ticket&&item.settlement?.outcome==='Delivered'&&!(item.settlement.alreadySatisfied&&item.created!==true));
+    const planned=requested||named?undefined:intake.choices;
     if(!writer||!store.claimTicketSettlement(id,key,{...settlement,owner:writer.owner,...(retry?{closeRetry:retry,...lastFailure}:{})},previous))
       return bindingOf(store,id,key);
     if(!binding.ticket){store.finishTicketSettlement(id,key,at,settlement);return {...binding,settlement};}
@@ -569,7 +578,7 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       :result.outcome==='Delivered'&&!verified&&!requested?(result.met?.length
       ?"The final passing review's criteria could not be matched to the planned acceptance."
       :'The final passing review had no per-criterion results available.'):settlement.descriptionChanged?undefined:update?.conflict;
-    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result,selected.target,items,verified&&!amended&&!update?.complete,changed,
+    const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result.outcome==='Delivered'?{...result,choices:joinChoices(planned,choices)}:result,selected.target,items,verified&&!amended&&!update?.complete,changed,
       [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated)+checkNotes);
     const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
     const marker=`<!-- ${commentMarker} -->`;

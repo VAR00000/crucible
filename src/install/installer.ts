@@ -38,6 +38,7 @@ import {quotedArgument} from '../platform/shell-quote.ts';
 import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore, isKeptRequest} from '../store.ts';
 import {ciBranch} from '../checks/ci-check.ts';
+import {maskedReport} from '../checks/ci-log.ts';
 import {parseTrackerConfig,setupTracker,setupTrackerAnswer} from '../project/tracker.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {windowsLongPathWarning} from '../platform/windows-long-paths.ts';
@@ -707,7 +708,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
   let driftDeclined = false;
   let bindings: Record<string, BackendBinding> = {};
   // --json keeps stdout for the report: offers print to stderr and are never asked.
-  const offers = opts.json ? {...system, print: (line: string) => { process.stderr.write(line + '\n'); }} : system;
+  const offers = opts.json ? {...system, print: (line: string) => { process.stderr.write(maskedReport(line, system.env) + '\n'); }} : system;
   if (opts.fix) await offerHerdrCore(offers, {ask: !opts.json});
   const rows = baseRows(system, profile, undefined, opts.offline);
   const check=async <T>(name:string,run:()=>T|Promise<T>,fallback:T,required=true):Promise<T>=>{
@@ -1953,6 +1954,11 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
 
 export async function installer(args: string[], overrides: Partial<InstallerSystem> = {}): Promise<number> {
   const system = createInstallerSystem(overrides);
+  // Everything setup, update, doctor, pause and uninstall say: an error can quote a command, an address or a file with a credential in it.
+  for (const name of ['print', 'progress'] as const) {
+    const say = system[name];
+    system[name] = line => say(maskedReport(line, system.env));
+  }
   if (system.platform !== 'win32' && system.platform !== 'linux') {
     system.print(args[0]==='doctor'&&args.includes('--json')?reportOutput().json({ok:false,status:'error',error:UNSUPPORTED_PLATFORM,
       checks:[{name:'Platform',status:'FAIL',detail:UNSUPPORTED_PLATFORM,required:true}]}):UNSUPPORTED_PLATFORM);
@@ -1966,7 +1972,7 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
   if (!overrides.ask && process.stdin.isTTY) system.ask = async prompt => {
     input ??= createInterface({input: process.stdin, crlfDelay: Infinity});
     lines ??= input[Symbol.asyncIterator]();
-    if(json)console.error(prompt);
+    if(json)system.progress(prompt);
     else system.print(prompt);
     const reply = await lines.next();
     if (reply.done) throw Error('Input closed. Run again to finish the installation.');

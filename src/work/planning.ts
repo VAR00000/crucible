@@ -7,6 +7,7 @@ import {securityShape,validSecurity} from '../checks/review-obligations.ts';
 import type { AgreedDocument,InputForm,Intake,PlannedOutcome,TeamSlice,TicketSize,TicketSpec } from '../store.ts';
 import type {IntakeReply} from '../state/intake-reply.ts';
 import {withoutCaseBlocks} from '../contracts/case-blocks.ts';
+import {readChoices} from '../contracts/choices.ts';
 import {validatePlan} from '../state/plan-validation.ts';
 
 const trackerLink=/https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/issues|(?:dev\.azure\.com\/[^\s/"'<>()]+|[\w-]+\.visualstudio\.com)\/[^\s/"'<>()]+\/_workitems\/edit)\/(\d+)/gi;
@@ -82,6 +83,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     throw Error('Intake needs a message, retained notes and readiness');
   const {message,notes,ready}=result;
   const owner={...(typeof result.ownerPending==='boolean'?{ownerPending:result.ownerPending}:{}),...(result.planOnly===true?{planOnly:true as const}:{})};
+  const choices=readChoices(result.choices);
   // The human asked for the work to be done, not only discussed: a settled brief then starts without a confirmation keyword.
   const start=ready&&result.start===true;
   if(active){
@@ -134,7 +136,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
     if(unrecorded!==undefined)throw Error(`The plan says "${unrecorded.trim()}", but no ticket has changesDecision, so the review would refuse that change. `
       +'Set changesDecision to the number or ID of the recorded rule on the ticket that changes it. If no recorded rule changes, say so in other words.');
   }
-  if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner};
+  if(version===1)return {message,notes,ready,start,brief,plan:keyed,...owner,...(choices?{choices}:{})};
   const planned=plan===undefined?undefined:reasonedDependencies(plan,version);
   if(ready||caseQuestion){
     // Only newly returned work is held to the input rule; a planned goal is checked per ticket, a single brief as itself.
@@ -142,7 +144,7 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   }
   if(caseQuestion&&!(planned?.some(item=>item.key===caseQuestion)??caseQuestion==='outcome'))
     throw Error('caseQuestion must name a ticket in the retained draft');
-  return {message,notes,ready,start,brief,plan:planned,validation:version,...owner,...(caseQuestion?{caseQuestion}:{})};
+  return {message,notes,ready,start,brief,plan:planned,validation:version,...owner,...(choices?{choices}:{}),...(caseQuestion?{caseQuestion}:{})};
 }
 
 const ARTIFACT=/\b(code|files?|modules?|functions?|schemas?|apis?|interfaces?|tables?|migrations?|outputs?|data|metadata|fields?|types?|parsers?|index(?:es)?|models?|formats?|artifacts?|manifests?|fixtures?|exports?|components?|endpoints?|configs?|configuration|templates?|assets?|dimensions?|captions?|alt text|records?|columns?|urls?|csv|json|xml|yaml|html)\b|[\w/\\-]+\.[a-z][\w-]*\b/i;

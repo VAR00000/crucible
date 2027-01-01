@@ -77,8 +77,8 @@ interface Feature {
   fits?:(facts:ProjectFacts)=>string|undefined;
   /** A setting that already says no. */
   declined?:(facts:ProjectFacts)=>boolean;
-  /** False when the project has nothing that this could look at. */
-  applies?:(facts:ProjectFacts)=>boolean;
+  /** What was not found, when the project has nothing that this could look at. The page shows these words. */
+  missing?:(facts:ProjectFacts)=>string|undefined;
   /** Settings of crucible.json and kinds of check that this feature is about, so that a new one is never forgotten here. */
   covers:readonly string[];
 }
@@ -141,7 +141,7 @@ function runs(facts:ProjectFacts,pattern:RegExp){
 /** Whether to offer a linter: not when a check runs one, or may. */
 export const lintMissing=(facts:Pick<ProjectFacts,'checks'|'files'|'read'>)=>runs(facts as ProjectFacts,linter)===false;
 const hasInterface=(facts:ProjectFacts)=>suggested(facts,'app evidence')||facts.checks.some(check=>check.appEvidence);
-const typed=/(?:^|\/)tsconfig[^/]*\.json$|\.pyi?$/;
+const typed=/(?:^|\/)tsconfig[^/]*\.json$|\.(?:pyi?|ipynb|[cm]?ts|tsx)$/i;
 /** Copilot offers models of several providers, so the CLI alone does not tell who made the model. */
 export const modelMaker=({backend,model}:{backend:string;model:string})=>/claude|opus|sonnet|haiku|fable/i.test(model)?'anthropic':
   /gemini/i.test(model)?'google':/^(?:gpt|o\d|codex)/i.test(model)?'openai':/^grok/i.test(model)?'xai':/^mai-/i.test(model)?'microsoft':/^kimi/i.test(model)?'moonshot':
@@ -180,7 +180,7 @@ export const features:readonly Feature[]=[
     fits:facts=>{const tool=facts.suggestions.find(item=>item.kind==='coverage');return tool&&`${tool.tool} fits this project${tool.installed?' and is already there':''}.`;}},
   {id:'type-check',name:'Type check',check:['code','Makes sure that a value has the right type, such as a number where a number belongs.'],gives:'Finds values of the wrong type before the tests run.',
     needs:'Types in the code. The first run can report old findings.',ask:'Set up a type check for this project.',guide:'CHECKS.md#2-add-tests-and-lint',covers:[],
-    used:facts=>runs(facts,/\b(?:tsc|vue-tsc|mypy|pyright|typecheck|type-check|type check)\b/i),applies:facts=>hasFile(facts,typed),
+    used:facts=>runs(facts,/\b(?:tsc|vue-tsc|mypy|pyright|typecheck|type-check|type check)\b/i),missing:facts=>hasFile(facts,typed)?undefined:'No TypeScript or Python found',
     fits:facts=>hasFile(facts,/(?:^|\/)tsconfig[^/]*\.json$/)?'This project has a TypeScript configuration.':undefined},
   {id:'end-to-end',name:'End-to-end tests',check:['app','Uses the app like a real person, for example to sign in, and stops the change if a step fails.'],gives:'Tests the whole app the way a person uses it, for example to sign in and place an order.',
     needs:'A script that starts the app, and more time for each change.',ask:'Add an end-to-end test for our most important user flow.',guide:'CHECKS.md#beyond-the-basics',covers:[],
@@ -289,8 +289,8 @@ export interface Recommendations {
   /** The owner said no. */
   declined:Offer[];
   used:{id:string;name:string;gives:string}[];
-  /** Every kind of check, used or not, so that the owner sees them side by side. `other`: this project has nothing for it to look at. `unknown`: the settings don't tell. */
-  checks:{id:string;name:string;group:CheckGroup;does:string;state:'used'|'worth'|'possible'|'declined'|'other'|'unknown'}[];
+  /** Every kind of check, used or not, so that the owner sees them side by side. `other`: this project has nothing for it to look at, and `missing` says what was not found. `unknown`: the settings don't tell. */
+  checks:{id:string;name:string;group:CheckGroup;does:string;state:'used'|'worth'|'possible'|'declined'|'other'|'unknown';missing?:string}[];
   /** Something could not be read, so a feature may be missing. */
   incomplete?:true;
 }
@@ -304,13 +304,16 @@ export function projectRecommendations(facts:ProjectFacts):Recommendations{
     const why=feature.fits?.(facts),offer={id,name,gives,needs,ask,guide,...(since?{since}:{}),...(everywhere?{everywhere}:{})};
     if(declinedFeature(facts.config?.setup?.declined,id)||feature.declined?.(facts))result.declined.push(offer);
     // The first ticket of a new project declares its checks.
-    else if(used===undefined||feature.applies?.(facts)===false||id==='checks'&&facts.config?.bootstrap===true)continue;
+    else if(used===undefined||feature.missing?.(facts)||id==='checks'&&facts.config?.bootstrap===true)continue;
     else if(why)result.worth.push({...offer,why});
     else result.possible.push(offer);
   }
   const has=(list:readonly {id:string}[],id:string)=>list.some(item=>item.id===id);
-  for(const {id,name,check,applies} of features)if(check)result.checks.push({id,name,group:check[0],does:check[1],
-    state:has(result.used,id)?'used':has(result.worth,id)?'worth':has(result.declined,id)?'declined':has(result.possible,id)||id==='checks'?'possible':applies?.(facts)===false?'other':'unknown'});
+  for(const {id,name,check,missing} of features)if(check){
+    const state=has(result.used,id)?'used':has(result.worth,id)?'worth':has(result.declined,id)?'declined':has(result.possible,id)||id==='checks'?'possible':undefined;
+    const reason=state?undefined:missing?.(facts);
+    result.checks.push({id,name,group:check[0],does:check[1],state:state??(reason?'other':'unknown'),...(reason?{missing:reason}:{})});
+  }
   const order:CheckGroup[]=['code','app','ai'];
   result.checks.sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group));
   return result;

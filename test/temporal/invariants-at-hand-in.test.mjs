@@ -31,7 +31,7 @@ const reports='**Reports read one snapshot.** Two queries of one report never se
  * What each Developer turn does to the repository, given how many ran before it. Every turn keeps the input it got.
  * The Verifier rejects once when `rejects`, then passes. `during` replaces waiting for the end, for a turn that `hangs`.
  */
-async function run({turns,named=false,patches=livePatchIds,rejects=false,long=false,during}){
+async function run({turns,named=false,patches=livePatchIds,rejects=false,long=false,team,during}){
   const root=mkdtempSync(join(tmpdir(),'hf-temporal-hand-in-')),repo=join(root,'repo'),git=new GitDelivery();mkdirSync(repo);
   await git.command(repo,'init','-b','main');await git.command(repo,'config','user.name','Proof');await git.command(repo,'config','user.email','proof@example.invalid');
   if(named){
@@ -58,7 +58,7 @@ async function run({turns,named=false,patches=livePatchIds,rejects=false,long=fa
       for(const [path,text] of Object.entries(changes.files??{}))fs.writeFileSync(path,text);
       if(changes.files){git('add','.');git('commit','-m','turn '+turn);}
       if(changes.hangs)setInterval(()=>{},1000);
-      else console.log(JSON.stringify(changes.reply??{candidate:git('rev-parse','HEAD'),summary:'Done.'}));`,{architecture:recordedArchitecture(repo,'developer')});
+      else console.log(JSON.stringify(changes.reply??{candidate:git('rev-parse','HEAD'),summary:'Done.',...(changes.choices?{choices:changes.choices}:{})}));`,{architecture:recordedArchitecture(repo,'developer')});
   const verifier=role('verifier',`const pass=!${rejects}||turn>0;
       const supplied=JSON.parse(input.split(${JSON.stringify(ROLE_ASSIGNMENT)}).at(-1).split(${JSON.stringify(ROLE_EVIDENCE)})[0]).architecture.invariants;
       console.log(JSON.stringify({candidate:git('rev-parse','HEAD'),pass,summary:'Read.',findings:pass?[]:['app.js:1 misses a case'+' and more'.repeat(${long?1500:0})],evidence:['Read the change'],
@@ -68,7 +68,7 @@ async function run({turns,named=false,patches=livePatchIds,rejects=false,long=fa
   try{
     return await server.run(async()=>{
       workflow=await client.workflow.start('invocationProof',{workflowId:developer.id,taskQueue:server.taskQueue,
-        args:[developer,[],{invocation:verifier,base,repair:true,scopedInvariants:true,livePatches:patches}]});
+        args:[developer,[],{invocation:verifier,base,repair:true,scopedInvariants:true,livePatches:patches,...(team?{team}:{})}]});
       const read=name=>readdirSync(inputs).filter(file=>file.startsWith(name)).sort().map(file=>readFileSync(join(inputs,file),'utf8'));
       if(during)return during(workflow,()=>read('developer').length);
       const result=await workflow.result();
@@ -118,6 +118,14 @@ test('a repair starts with the invariants its ticket falls under and is not told
   assert.ok(developer[2].includes('Repair attempt 1')&&developer[2].includes(JSON.stringify(ledger)));
   assert.equal(developer[2].split('"role":"developer","architecture"').length-1+developer[2].split('"role": "developer",\n  "architecture"').length-1,1,'the evidence does not repeat the assignment');
   assert.ok(!developer[2].includes('"execution"'));
+});
+
+test('a repair reads what the earlier attempt chose without asking, so that it can still name it',{skip:herdrCoreSkip},async()=>{
+  const choices=[{chose:'Saved as CSV',rejected:'JSON',undo:'hard'}];
+  const {result,developer}=await run({rejects:true,team:{outcome:'Save the ledger',acceptance:['It is saved']},turns:[{files:{'app.js':'two\n'},choices},{files:{'app.js':'three\n'},choices:[]}]});
+  assert.equal(result.verification.pass,true,JSON.stringify(result.verification));assert.equal(result.repairs,1);
+  assert.deepEqual(JSON.parse(developer[1].split('Repair evidence:\n').at(-1)).choices,choices);
+  assert.equal(result.choices,undefined,'the last attempt says what its candidate contains');
 });
 
 test('no turn is added for a change outside every scope, for a reply without a candidate, or for a ticket that started before this',{skip:herdrCoreSkip},async()=>{

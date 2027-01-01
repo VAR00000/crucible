@@ -74,7 +74,7 @@ test('the page knows every feature in docs/FEATURES.md, so a new one is never fo
     'Automatic repair':undefined,'Any mix of models':'mixed-models','Joint merges':undefined,'Security review':undefined,'No gaming the checks':undefined,'Your review guide':'review-guide',
     'Codebase Memory':'codebase-memory','Hosted Developers':'hosted-developers','Your own checks':'checks','Property tests':'property-tests','Lean 4 proofs':'lean','Hosted CI':'hosted-ci',
     'Real environments':'environments','Running-app check':'app-evidence','Final review':undefined,'Dashboard':undefined,'Needs you':undefined,'Project map':undefined,'Knowledge graph':undefined,
-    'Recommendations':undefined,'Usage report':undefined,'Phone app and notifications':'phone','Agents in Herdr':'reopen','Project invariants':undefined,'Survives restarts':undefined,
+    'Recommendations':undefined,'Chosen for you':undefined,'Usage report':undefined,'Phone app and notifications':'phone','Agents in Herdr':'reopen','Project invariants':undefined,'Survives restarts':undefined,
     'Budgets and capacity':'budgets','Feature branch delivery':'feature-branches','Stable and canary releases':undefined,'Health check':undefined,'Standard Windows accounts':undefined};
   const listed=[...readFileSync(join(import.meta.dirname,'..','docs','FEATURES.md'),'utf8').matchAll(/^- \*\*\[([^\]]+)\]/gm)].map(([,name])=>name!);
   assert.deepEqual(listed.filter(name=>!(name in known)),[],'add the new feature to src/project/recommendations.ts when it is optional, and name it here');
@@ -139,6 +139,12 @@ test('every kind of check is listed, with its state',()=>{
   const {checks}=projectRecommendations(facts({config:{setup:{declined:['mutation']}},checks:[check('test'),check('lint')],files:['main.go']}));
   assert.deepEqual(Object.fromEntries(checks.map(({id,state})=>[id,state])),{checks:'used',invariants:'worth',exploring:'possible',lint:'used','type-check':'other',coverage:'possible',mutation:'declined','property-tests':'possible',
     'end-to-end':'possible','app-evidence':'possible',audit:'possible',evals:'possible',lean:'possible','hosted-ci':'possible',environments:'possible'});
+  // A kind that has nothing to look at says what is missing, never only that it does not apply.
+  const typeCheck=(...files:string[])=>projectRecommendations(facts({files})).checks.find(({id})=>id==='type-check')!;
+  assert.deepEqual([typeCheck('main.go').state,typeCheck('main.go').missing],['other','No TypeScript or Python found']);
+  assert.ok(checks.every(({state,missing})=>(state==='other')===!!missing));
+  for(const file of ['tsconfig.json','web/tsconfig.app.json','tool.py','src/index.ts','src/App.tsx','lib/a.mts','lib/b.cts','LEGACY.PY','study.ipynb'])
+    assert.deepEqual([typeCheck(file).state,typeCheck(file).missing],[/tsconfig/.test(file)?'worth':'possible',undefined],file);
   // A tool with a name that says nothing may be a browser: then nobody claims that exploring is unused or does not apply.
   const told=projectRecommendations(facts({files:['docs/journeys.md','src/App.tsx'],config:{environments:[{tools:[{kind:'mcp',name:'ui'}]}]}})).checks;
   assert.equal(told.find(({id})=>id==='exploring')?.state,'unknown');

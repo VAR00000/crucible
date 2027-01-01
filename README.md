@@ -46,6 +46,7 @@ You need Windows or Linux ([what Linux needs](docs/INSTALL.md#linux)), Node.js, 
 ## What it does
 
 - **Requirements first.** Crucible clarifies open questions, records acceptance criteria and splits large requests into [coordinated tickets](docs/HOW-IT-WORKS.md#how-a-ticket-flows).
+- **No silent choices.** What the agents settle without asking you is [listed with its alternative](docs/DASHBOARD.md#a-tickets-story) in the chat, on the dashboard and on the ticket, hard to undo first.
 - **Independent review.** A separate Verifier agent reviews every result. You [choose the model for each role](docs/SETTINGS.md#roles-models-and-personas). Rejected work returns to the Developer for repair.
 - **Enforced quality checks.** Nothing that fails your [tests, lint, coverage, property tests or mutation testing](docs/SETTINGS.md#quality-gates-tests-lint-coverage-and-mutation) is delivered.
 - **Proofs for critical rules.** Prove the few rules that must never break with [Lean 4](docs/LEAN.md), such as "a payment is released once", and every later change that breaks one is stopped. Off until you ask for it.

@@ -3433,3 +3433,18 @@ linuxTest('setup does not count the Herdr Core server or its own shell as users 
   assert.deepEqual(users({...node, argv: ['node', '/usr/lib/node_modules/npm/bin/npm-cli.js', 'run', 'setup']} as typeof shell), []);
   assert.deepEqual(users({...node, argv: ['node', '--no-warnings', 'src/cli.ts', 'chat']} as typeof shell), [`Running process PID ${process.ppid} (node)`]);
 });
+
+test('setup, update and doctor hide the credentials in what they print',async t=>{
+  const f=fixture(t),token='ghp_'+'a1B2c3'.repeat(6);
+  const broken=(command:string)=>{throw Error(`${command} refused https://app:hunter2@`+`host.test with ${token} and DB_PASS=hunter2`);};
+  assert.equal(await f.run(['setup', '--yes']),0,f.output.join('\n'));
+  Object.assign(f.system,{run:()=>broken('command'),latestRelease:async()=>broken('lookup'),ask:async()=>broken('ask')});
+  for(const args of [['setup','--yes'],['update'],['doctor'],['doctor','--json'],['update','--json']]){
+    f.output.length=0;
+    await f.run(args);
+    const said=f.output.join('\n');
+    assert.match(said,/\[credential redacted\]/,args.join(' ')+': '+said);
+    assert.doesNotMatch(said,/hunter2|ghp_/,args.join(' '));
+    if(args.includes('--json'))assert.doesNotThrow(()=>JSON.parse(f.output.at(-1)!),said);
+  }
+});

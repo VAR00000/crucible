@@ -65,6 +65,8 @@ const words:[string,string][]=[['fixture-toolkit','expense-report'],['rust-workb
   ['Row placed right after Expense spread','The report prints it'],['258.48 = 2843.25 / 11, matches the golden file','Matches the golden file'],['The row appears right after Expense spread','The report prints what the ticket asks for'],['The value is correct to the cent','Amounts are correct to the cent'],['0.00 when there are no transactions','A file without transactions works'],
   ['The change adds a budgets file and a new report column, which changes the data model','The header needs a count that no module keeps yet, which changes the data model'],['the change adds a budgets file and a new report column, which changes the data model','the header needs a count that no module keeps yet, which changes the data model'],
   ['One boundary publishes the financial result','Amounts are integer cents'],['No financial-result publication changed.','No amount changed.'],
+  // expense-report is written in JavaScript and rates-service in TypeScript, which Recommendations tells by their files.
+  ['registry.py','registry.js'],['registry_capture.py','registry_capture.js'],['summary.js','summary.ts'],['summary.test.js','summary.test.ts'],['money.js','money.ts'],['src/rates.js','src/rates.ts'],
   ['A restored Assets value','A restored EUR rate'],['unrelated Revenue data','unrelated USD data']];
 
 /** What the agents used on a hand-made goal, one row for each step they worked on, as the ledger would hold it. */
@@ -97,25 +99,29 @@ const ratesWords:[RegExp,string][]=[[/LEDGER/g,'RATES'],[/ledger/g,'rates'],[/BI
   [/Never overwrite a posted entry/g,'Never overwrite a published rate'],[/Corrections are new reversal entries/g,'Corrections are new entries'],[/Tax is computed once, when the invoice is issued/g,'A feed is read once for each day'],
   [/customer-data endpoint checks the caller owns the account/g,'endpoint checks that the caller may read the rates'],[/Partial refunds for annual plans/g,'Rates for a past date'],[/Invoice PDF endpoint/g,'Rates as CSV endpoint'],
   [/Manual rates adjustments/g,'Manual rate corrections'],[/Store customer VAT number/g,'Store the source of each rate'],[/reversal entries for chargebacks/g,'corrections by the source'],[/webhook/g,'feed'],[/Refunds add a reversal entry/g,'Corrections add an entry']];
-const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesView(rulesFacts(now,id,added('LEDGER-001 LatestEntryWins','proofs/Rates.lean · LatestEntryWins · test/rates/conformance.test.ts','BILLING-001 random files','test/reader.property.test.js')))))) as ReturnType<typeof rulesView>;
+const ratesRules=(now:number,id:string)=>JSON.parse(ratesWords.reduce((text,[from,to])=>text.replace(from,to),JSON.stringify(rulesView(rulesFacts(now,id,added('LEDGER-001 LatestEntryWins','proofs/Rates.lean · LatestEntryWins · test/rates/conformance.test.ts','BILLING-001 random files','test/reader.property.test.ts').concat(typeCheck)))))) as ReturnType<typeof rulesView>;
+
+/** The second project is written in TypeScript, the first in JavaScript, so that the demo shows a type check in use and one with nothing to look at. */
+const typeCheck:RulesFacts['checks'][number]={name:'type check',kind:'check',tier:'fast',tool:'npx tsc --noEmit'};
 
 /** A Lean proof and a property test, each a check of its own that is named after its invariant. */
 const added=(proof:string,lean:string,property:string,file:string):RulesFacts['checks']=>[
   {name:proof,kind:'Lean proof',tier:'fast',tool:lean},{name:property,kind:'property test',tier:'fast',tool:'node --test '+file}];
 /** The first project's rules, with the one that #41 and #43 were sent back for. */
 const expenseRules=(now:number,id:string)=>expenseWords.reduce((view,[from,to])=>JSON.parse(JSON.stringify(view).replaceAll(from,to)),
-  rulesView({...rulesFacts(now,id,added('LEDGER-001 ReversalBalance','proofs/Ledger.lean · ReversalBalance · test/ledger/conformance.test.ts','Invariant 1 random amounts','test/amounts.property.test.js')),checkLines:{'ARCHITECTURE.md':['check: test/corrections.test.js "a late correction"']},
+  rulesView({...rulesFacts(now,id,added('LEDGER-001 ReversalBalance','proofs/Ledger.lean · ReversalBalance · test/ledger/conformance.test.js','Invariant 1 random amounts','test/amounts.property.test.js')),checkLines:{'ARCHITECTURE.md':['check: test/corrections.test.js "a late correction"']},
     rules:[...rules,{index:3,rule:'**Availability controls every decision.** A correction counts only from the time it was observed. check: test/corrections.test.js "a late correction"'}]}));
-const expenseWords=[['Modules talk through their index file','Amounts are integer cents'],['No deep imports across modules.','They are rounded once, when they are printed.'],
+const expenseWords=[['.test.ts','.test.js'],['invoices.ts','invoices.js'],['session.ts','session.js'],['Modules talk through their index file','Amounts are integer cents'],['No deep imports across modules.','They are rounded once, when they are printed.'],
   ['Every customer-data endpoint checks the caller owns the account','Every report checks that its reader may open the file'],['A session lasts at most 12 hours','A shared report closes after 12 hours'],
   ['when the invoice is issued','when the expense is entered'],['Partial refunds for annual plans','Refunds in the report'],['Invoice PDF endpoint','Report as PDF'],['Store customer VAT number','Store the VAT number of a shop'],['Back off webhook retries','Read a file again when it is locked']] as const;
 
 /** What each project does not use yet, from the settings its other pages show. */
 function demoRecommendations(id:string,team:Team){
   const check=(name:string,extra:object={})=>({name,kind:'test' as const,executable:'node',args:['--test'],...extra});
-  return projectRecommendations({config:{},checks:[check('test'),check('lint'),check('coverage',{coverage:{report:'coverage/lcov.info'}}),check('mutation',{mutation:{maxSurvivors:0}}),
+  const typescript=id==='rates-service';
+  return projectRecommendations({config:{},checks:[check('test'),...(typescript?[check('type check',{executable:'npx',args:['tsc','--noEmit']})]:[]),check('lint'),check('coverage',{coverage:{report:'coverage/lcov.info'}}),check('mutation',{mutation:{maxSurvivors:0}}),
     check('Invariant 1 random amounts',{property:true}),{...check('Balance proof'),args:[leanCli]}] as Project['checks'],
-  ciChecks:[{}] as unknown as NonNullable<Project['ciChecks']>,suggestions:id==='expense-report'?[{kind:'app evidence',tool:'capture script',installed:false}]:[],files:['.github/workflows/ci.yml'],tracker:id==='rates-service'?'azure-devops':'github',
+  ciChecks:[{}] as unknown as NonNullable<Project['ciChecks']>,suggestions:id==='expense-report'?[{kind:'app evidence',tool:'capture script',installed:false}]:[],files:['.github/workflows/ci.yml',...(typescript?['tsconfig.json']:[])],tracker:id==='rates-service'?'azure-devops':'github',
   budgets:{},hostedDevelopers:false,invariants:true,indexed:true,decisions:true,models:Object.fromEntries(Object.entries(team).map(([role,[backend,model]])=>[role,{backend,model}])),
   installation:{superagent:true,ownSuperagent:false,owner:true,waking:false,schedules:true,council:false,reopen:'on',phone:true}});
 }
@@ -184,6 +190,11 @@ export function demoState(now:number){
   const median=goals.flatMap(goal=>goal.outcomes).find(outcome=>outcome.ticket?.label==='#15')!.pipeline.find(step=>step.checkRuns)!.checkRuns!;
   median.push({name:'Invariant 1 random amounts',property:true,phase:'candidate',result:'passed',runMs:9_000},
     {name:'Invariant 1 random amounts',property:true,repeat:'on the old version',phase:'candidate',result:'failed',runMs:4_000});
+  // What was settled without asking: planning's choices while the work runs, and a Developer's once its ticket is delivered.
+  const chosen:Record<string,NonNullable<GoalView['choices']>>={m1:[{chose:'Budgets are saved as a CSV file with the columns category and amount',rejected:'A JSON file',undo:'hard'},
+    {chose:'A new month starts with its full budget',rejected:'Carry what is left over into the next month',undo:'easy'}],
+    h2:[{chose:'With an even number of expenses, the median is rounded up to the next cent',rejected:'Round it down',undo:'easy'}]};
+  for(const goal of goals)if(chosen[goal.id])goal.choices=chosen[goal.id];
   // Hand-made tickets started with their first step, and were filed before it.
   for(const {outcomes} of goals)for(const outcome of outcomes)outcome.dispatchedAt??=outcome.pipeline.find(step=>step.at)?.at;
   for(const {event} of events)event.goal=about[event.id]!.goal;
@@ -202,7 +213,7 @@ export function demoState(now:number){
   const projectDetails=Object.fromEntries(view.projects.map(({id})=>[id,{setup:{repo:'~/work/'+id,target:'main',
     tracker:id==='rates-service'?{type:'azure-devops',organization:'example',project:id}:{type:'github',repo:'example/'+id},
     roles:Object.entries(teams[id]!).filter(([role])=>role!=='triage').map(([role,[backend,model]])=>({role,backend,model,effort:'medium'})),
-    checks:[{name:'lint',stage:'fast',executable:'npm'},{name:'test',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,triage:{narrowingRounds:2},
+    checks:[{name:'lint',stage:'fast',executable:'npm'},...(id==='rates-service'?[{name:'type check',stage:'fast',executable:'npx'}]:[]),{name:'test',stage:'full',executable:'npm'}],parallelism:'auto',maxRepairRounds:5,triage:{narrowingRounds:2},
     budgets:{},caseListRequired:false},recommendations:demoRecommendations(id,teams[id]!),readiness:[{line:'Ready: the repository, its checks and the agents were found.'}],rules:id==='rates-service'?ratesRules(now,id):expenseRules(now,id)}]));
   const knowledge=Object.fromEntries(view.projects.map(({id})=>[id,demoKnowledge(id,projectDetails[id]!.rules)]));
   return {view,projectDetails,knowledge,rows,teams};

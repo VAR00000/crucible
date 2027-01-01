@@ -144,9 +144,16 @@ test('a split request says what it is, runs its tickets in order with their own 
   assert.match(await card.locator('.split-more').evaluate(node=>node.textContent??''),/Route: grill-with-docs, then architecture/);
   const steps = (await card.locator('.desk-step-line > strong').allInnerTexts()).map(text=>text.split('\n')[0]!.split(' (')[0]);
   assert.deepEqual(steps,['Planning','Tickets filed','Tickets','Final review']);
+  // The whole goal lists planning's choices and every ticket's, hard to undo first; a ticket lists its own, and none shows no heading.
+  const chosen = card.locator('.chosen li');
+  assert.deepEqual((await chosen.allInnerTexts()).map(text=>text.replace(/\s+/g,' ')),[
+    'Budgets are saved as a CSV file with the columns category and amount Hard to undo Instead of: A JSON file',
+    'A new month starts with its full budget Instead of: Carry what is left over into the next month',
+    'An invalid budgets file stops the report with exit code 1 Instead of: Print the report without budgets']);
   const tickets = card.locator('.desk-request-tickets li');
   assert.deepEqual(await tickets.locator('.order').allInnerTexts(),['runs first','after #20','after #21']);
   await tickets.first().getByRole('button').click();
+  assert.equal(await chosen.count(),0);
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.story-item').innerText(),/Passed: the module and the agreed documents are in place/);
   assert.equal(await card.locator('.acceptance li.met').count(),2);

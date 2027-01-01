@@ -1579,6 +1579,7 @@ export class DashboardData {
           ?{property:'not configured' as const}:{}),
         ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
           ?{coverage:'not configured' as const}:{}),
+        ...(settlement?.choices?.length?{choices:settlement.choices}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,...(binding.settlement.nextTry?{nextTry:binding.settlement.nextTry}:{})}}:{}),
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
@@ -1669,6 +1670,7 @@ export class DashboardData {
       aggregateHold:report?.aggregateHold,
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
+      ...(intake.choices?.length?{choices:intake.choices}:{}),
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
       ...(plannerSlot?{plannerSlot}:{}),...(planner?planner.startedAt?{plannerStartedAt:planner.startedAt}:{plannerWaits:true as const}:{}),
       ...((wait=>wait?{plannerWait:wait}:{})(planner&&turnDirectory?(intake.temporalTurnIssue?trackerWait:providerWait)(turnDirectory):undefined)),

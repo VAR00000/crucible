@@ -10,6 +10,7 @@ import {extname,join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {buildDemo} from '../scripts/dashboard-demo/build.ts';
+import {demoState} from './dashboard-demo-fixture.ts';
 import {browser,overflow,skip,tab} from './dashboard-browser-fixture.ts';
 import {readerFaults} from './dashboard-screens-fixture.ts';
 
@@ -23,6 +24,15 @@ test('the command of the public site builds the demo outside the test harness',(
     assert.equal(built.status,0,built.stderr);
     assert.ok(existsSync(join(directory,'demo','index.html')));
   }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('the files that the demo names fit the language that Recommendations tells for each project',()=>{
+  const {view,projectDetails}=demoState(Date.now());
+  for(const [project,wrong] of [['expense-report',/[\w./-]+\.(?:[cm]?tsx?|py)\b/g],['rates-service',/[\w./-]+\.(?:[cm]?jsx?|py)\b/g]] as const){
+    const goals=[...view.running,...view.needsYou,...view.drafts,...view.history].filter(goal=>goal.project===project);
+    assert.ok(goals.length);
+    assert.deepEqual(JSON.stringify([goals,projectDetails[project]]).match(wrong),null,project);
+  }
 });
 
 test('the demo shows every page from static files below a folder, with nothing missing and times that are current',async t=>{

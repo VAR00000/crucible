@@ -221,7 +221,7 @@ export function renewCheckAttempt(run:TicketRun,outcome:InvocationOutcome){
   // Keep the Developer result and review bound to their original executions.
   run.observation={state:outcome.state,exitCode:outcome.exitCode,directory:outcome.directory,
     execution:outcome.execution??run.owner,...(outcome.model?{model:outcome.model}:{}),
-    ...(outcome.appliedInvariants?{appliedInvariants:outcome.appliedInvariants}:{})};
+    ...(outcome.appliedInvariants?{appliedInvariants:outcome.appliedInvariants}:{}),...(outcome.choices?{choices:outcome.choices}:{})};
   run.recheckingOutcome=true;
   const validationOwner=run.loop&&run.currentReview?.validationOwner;
   run.owner=renewed(validationOwner?{...run.owner,...validationOwner}:run.owner);
