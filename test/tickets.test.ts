@@ -13,7 +13,7 @@ import {fakeTrackerTools} from './fake-tracker.ts';
 import {nextIssue} from '../src/project/issues.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../src/checks/invariant-verdict.ts';
 import {bootstrapAcceptance} from '../src/temporal/root-assignment.ts';
-import {acceptanceSection} from '../src/checks/acceptance-checklist.ts';
+import {acceptanceBodyHash,acceptanceSection} from '../src/checks/acceptance-checklist.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {assertContinuationScope} from '../src/work/continuation-scope.ts';
 
@@ -50,6 +50,41 @@ test('planning registers the managed checklist and delivery ticks it after a fen
     assert.equal(readFileSync(file,'utf8'),body.replace('## Acceptance\n- [ ] CSV includes a header\n- [X] JSON includes a version',
       '## Acceptance\n- [x] CSV includes a header\n- [X] JSON includes a version'));
     assert.deepEqual(calls().slice(-4).map(call=>call.args[1]),['edit','view','comment','close']);
+  }finally{store.close();}
+});
+
+for(const tracker of [{type:'github',repo:'acme/widgets'},{type:'azure-devops',organization:'https://dev.azure.com/example',project:'Widgets'}] as const)
+test(`no credential reaches a ticket on ${tracker.type}`,async()=>{
+  const {store,env,calls}=fixture(tracker);
+  const token=(letter:string)=>['gh','p_'].join('')+letter.repeat(36);
+  try{
+    // The second criterion only looks like a credential, and its box is ticked all the same.
+    const acceptance=['CSV includes a header','Passes '+'case_name-'.repeat(4)+'abc'];
+    const intake=settledIntake(store,{brief:{outcome:'Export',acceptance,dependencies:[],ticket:{title:'Export '+token('a'),body:'Seen: '+token('b')}}});
+    await openTickets(store,intake.id,{env});
+    await commentTicketDecision(store,intake.id,'outcome','Decided '+token('c'),{env});
+    const settled=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',acceptance,met:[true,true],criteria:[{path:'a.ts:1',excerpt:'x',note:'printed '+token('d')}],notes:['warned '+token('e')]},{env});
+    assert.equal(settled?.settlement?.closed,true);
+    const sent=JSON.stringify(calls());
+    for(const letter of 'abcde')assert.ok(!sent.includes(token(letter)),letter);
+    assert.match(sent,/credential redacted/);
+    assert.doesNotMatch(sent,/could not verify/);
+    if(tracker.type==='github')assert.equal(settled?.settlement?.error,undefined);
+  }finally{store.close();}
+});
+
+test('a ticket that an older version filed with its criteria unchanged is still ticked',async()=>{
+  const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const acceptance=['Passes '+'case_name-'.repeat(4)+'abc'];
+    const intake=settledIntake(store,{brief:{outcome:'Export',acceptance,dependencies:[],ticket:{title:'Export',body:'Text'}}});
+    await openTickets(store,intake.id,{env});
+    const file=join(root,'calls.jsonl.body'),old=readFileSync(file,'utf8').replace('[credential redacted]','case_name-'.repeat(4)+'abc');
+    writeFileSync(file,old);
+    const binding=store.tickets(intake.id)[0]!;
+    store.saveTicket({...binding,acceptanceHash:acceptanceBodyHash(old,binding.acceptanceOffset!)});
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',acceptance,met:[true]},{env});
+    assert.equal(readFileSync(file,'utf8'),old.replace('- [ ]','- [x]'));
   }finally{store.close();}
 });
 

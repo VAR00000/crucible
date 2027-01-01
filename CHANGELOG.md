@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.1
+
+### What changed
+
+- **In short:** Agents can no longer act as you or get around the block on publishing, and tickets hide the credentials that an agent quoted.
+- A Developer, Verifier or Orchestrator can no longer run `crucible` commands that act as you, such as giving a superagent owner authority or answering a question. Commands that only read still work.
+- The block on pushing and publishing now also holds when the command stands behind another word, in brackets or inside `bash -c`. It covers moving a shared branch, changes through `gh` and `az`, and publishing packages too. It prevents accidents and is no sandbox.
+- Titles, texts and comments that Crucible writes on GitHub and Azure DevOps tickets now hide the tokens, keys and passwords in addresses that Crucible recognises.
+
+### What to do after updating
+
+- Nothing. Tickets that were written before the update stay as they are.
+
 ## 1.8.0
 
 ### What changed
