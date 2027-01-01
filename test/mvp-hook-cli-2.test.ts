@@ -10,6 +10,7 @@ import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId} from '../src/memory/code
 import {readCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
 import {readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
 import {evaluateMvpHook} from './read-guard-fixture.ts';
+import {outwardCommand} from '../src/guard/outward-commands.ts';
 import {policy,invocation,cli,call,nativeShells,diffReads,developerWorktree,observeCall,strictCall} from './mvp-hook-cli-fixture.ts';
 
 // Continued from mvp-hook-cli.test.ts, one of the longest files on Windows CI.
@@ -219,8 +220,32 @@ test('a worker cannot push, in any role or spelling (GLOBAL-009)',()=>{
  const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
  for(const mode of ['change','review','answer'] as const)for(const command of [
   'git push','git push origin HEAD:main','git push --force origin main',`git -C '${cwd}' push origin main`,'git status --short && git push origin main',
+  'time git push origin main','(git push)','env A=b git push','if true; then git push; fi',"bash -c 'git push'",'nohup git push','xargs git push','git send-pack origin HEAD:main',
+  'git update-ref refs/heads/main HEAD','git fetch . HEAD:main','gh api -X PUT repos/a/b/pulls/1/merge','gh api repos/a/b/issues -f title=x','gh repo delete a/b --yes',
+  'az devops invoke --http-method DELETE','az repos pr update --id 1 --status completed','yarn npm publish','cargo publish','docker push a/b','env -u X git push','sudo -u bob git push','git subtree push --prefix a origin main',"bash <<'EOF'\ngit push\nEOF","# don't forget\ngit push origin main\necho 'done'",'xargs -I % git push','bash -lc "cd a && git push"',
  ])for(const [provider,tool,payload] of nativeShells)
   assert.equal(evaluateMvpHook({...change,mode},provider,payload(cwd,command),policy).allowed,false,`${mode} ${tool} ${command}`);
+});
+
+test('a worker cannot run Crucible as the owner, and what only names or reads such a command passes',()=>{
+ const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
+ const allowed=(mode:'change'|'review'|'answer',command:string)=>nativeShells.map(([provider,,payload])=>evaluateMvpHook({...change,mode},provider,payload(cwd,command),policy).allowed);
+ for(const mode of ['change','review','answer'] as const){
+  for(const command of ['crucible superagent permissions boss --grant owner','crucible land g1','crucible superagent answer 1 a.json','time crucible cancel g1','crucible dashboard --no-open','crucible setup budget --day 9',
+   'herdr-factory land g1','npx crucible land g1','crucible env check test --yes','crucible doctor --fix','crucible setup status --verify-checks','crucible --state s land g1',
+   'crucible setup checks add lint -- eslint --version','crucible superagent install b --tool claude --launcher auto -- -h'])
+   assert.ok(allowed(mode,command).every(value=>!value),`${mode} ${command}`);
+ }
+ for(const command of ["grep -rn 'git push' docs",'rg "gh pr merge" src','git log --grep push','git fetch origin main:refs/remotes/origin/main','gh pr view 1','gh api repos/a/b/pulls','az repos pr list',
+  'crucible status','crucible superagent list','ls push','git symbolic-ref HEAD',"git commit -m 'never git push here'","cat > a.md <<'EOF'\ngit push origin main\nEOF",'npm publish --dry-run',
+  "grep -c 'git push' a.md",'rg -c "npm publish" .','git commit -m "Refuse \\`git push origin main\\` here"',"cat > a.md <<\\EOF\ngit push\nEOF","cat > a.md <<'END-DOC'\ngit push\nEND-DOC",
+  "Set-Content a.md @'\nit's git push\n'@",'gh pr -R a/b view 1',"gh api graphql -f query='{viewer{login}}'",'gh repo clone a/b','gh project item-list 3',
+  "bash -lc \"rg 'git push|gh pr merge' src\"",'crucible env check test','crucible doctor --json','crucible config --json','crucible watch list','crucible land --help','crucible --state s status'])
+  assert.equal(outwardCommand(command),undefined,command);
+ // A long text stays quick: a pattern that looks back over it takes minutes.
+ const start=Date.now();
+ for(const part of ['a << b;\n',"x @'\n",'"\\`','sh -a '])outwardCommand(part.repeat(200_000));
+ assert.ok(Date.now()-start<30_000);
 });
 
 test('Codex entrypoint emits a native pre-tool denial for a forbidden patch',()=>{

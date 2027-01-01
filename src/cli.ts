@@ -11,7 +11,7 @@ import { FactoryStore,type Intake } from './store.ts';
 import { GitDelivery } from './project/git.ts';
 import {deliveryProject,discardCreatedDelivery,retainCreatedDelivery} from './project/delivery-branch.ts';
 import { loadProject, projectFileName, type Project } from './project/project.ts';
-import {samePath} from './platform/path-identity.ts';
+import {insidePath,samePath} from './platform/path-identity.ts';
 import { ensureTemporalRoute } from './project/temporal-route.ts';
 import { prepareProject, repositoryState } from './project/startup.ts';
 import {watchWorker} from './runtime/worker-watch.ts';
@@ -31,6 +31,7 @@ import {goalOrchestrator} from './work/goal-orchestrator.ts';
 import {prepareStartupBackend} from './work/startup-backend.ts';
 import {launchOptions} from './agents/launch-options.ts';
 import {resolvePermissions} from './guard/permissions.ts';
+import {actsAsOwner} from './guard/outward-commands.ts';
 import {splitList} from './platform/option-list.ts';
 import {watchKinds} from './superagent/watch-events.ts';
 import {superagentSees} from './contracts/superagent-scope.ts';
@@ -410,6 +411,14 @@ if(commandName==='architecture check'){
   const {architectureCheck}=await import('./checks/architecture-budget.ts');
   process.exit(architectureCheck(args[2],options.get('words')));
 }
+// A worker of this state shares the owner's account, so only its marker tells them apart. Another state, such as one a project's tests make, is not its own.
+function refuseWorkerOf(selected:string){
+  const worker=process.env.CRUCIBLE_WORKER_INVOCATION;
+  if(!worker||!actsAsOwner(input)||!insidePath(selected,worker))return;
+  printError('A Crucible worker cannot run this command: it acts as the owner. Report what the owner has to decide in your result.');
+  process.exit(1);
+}
+refuseWorkerOf(resolve(options.get('state')??stateOverride()??process.env.CRUCIBLE_DEFAULT_STATE??factoryHome(process.env.LOCALAPPDATA??'.')));
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
 /** The refused command as the person can run it at once: the same words, under the identity of this chat (portal fault 71). */
 const sameCommandAs=(name:string|undefined)=>name&&/^[\w.-]+$/.test(name)?`\nRun it as this chat's identity: crucible ${redactCredentials(input.map(word=>/^[\w./:@=-]+$/.test(word)?word:JSON.stringify(word)).join(' '))} --as ${name}`:'';
@@ -499,6 +508,8 @@ let state:string;
 try{
   state = resolve(explicitState ?? process.env.CRUCIBLE_DEFAULT_STATE ?? factoryHome(process.env.LOCALAPPDATA??'.'));
 }catch(error){printError(errorText(error));process.exit(1);}
+// The installation or the repository can name another state than the environment did.
+refuseWorkerOf(state);
 if(installationControl){
   try{
     const {authorizeSuperagent,recordOwnerAct}=await import('./superagent/superagent-cli.ts');
@@ -531,6 +542,7 @@ if((ownerControlCommands.has(commandName)||ownerGoCommand||relaunchCommand)&&!as
     // Intake resolves its state from the repository, as before. The others keep their state but are checked against both.
     const repository=explicitState===undefined?await repositoryState(process.cwd(),state).catch(error=>{if(marked&&commandName==='intake')throw error;return state;}):state;
     if(marked&&commandName==='intake')state=repository;
+    refuseWorkerOf(repository);
     const states=repository===state?[state]:[state,repository];
     // Without markers this check is new (#772); a state it cannot read keeps the earlier behaviour and lets the command run.
     const connected=(...args:Parameters<typeof isConnectedSuperagentChat>)=>{
@@ -647,6 +659,7 @@ if(asSuperagent||watcherCommand){
   try{
     if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land','continue-dependants'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
+      refuseWorkerOf(state);
     if(asSuperagent){
       const {authorizeSuperagent,queueSuperagentEscalation}=await import('./superagent/superagent-cli.ts');
       superagentContext=await authorizeSuperagent(state,commandName,asSuperagent,superagentToken,superagentRun,options,args.slice(2),input,ownerConnect,
@@ -734,6 +747,7 @@ if(commandName==='setup status'){
     const selector=args[2]??scope;
     if(explicitState===undefined&&!superagentContext)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
+    refuseWorkerOf(state);
     const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext,
       verifyChecks:options.has('verify-checks'),sessionIds:chatSessionIds(),marked:chatMarked(),ancestors:statusAncestors()});
     if(jsonOutput&&status.repository.registered&&status.dashboard.projectPath){
@@ -761,6 +775,7 @@ if(commandName.startsWith('setup ')){
     const selector=options.get('project');
     if(explicitState===undefined)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
+    refuseWorkerOf(state);
     const {writeSetupSettings,syncSetupRecord}=await import('./install/setup-settings.ts');
     const recorded=(fields:string[]|undefined)=>fields===undefined?'':fields.length?' The stored project record now matches it ('+fields.join(', ')+').':
       ' The stored project record already matched it.';
@@ -885,6 +900,7 @@ try{
 if(!superagentContext&&explicitState===undefined&&(temporalIntakeCommand||
   ['status','conversation','watch','open','cleanup','dashboard','notify','project','discard','dismiss','continue-dependants','land'].includes(startupCommand))){
   state=await repositoryState(process.cwd(),state);
+  refuseWorkerOf(state);
 }
 if(commandName==='env list'||commandName==='env check'){
   const {envCheck,envList}=await import('./checks/env-cli.ts');
