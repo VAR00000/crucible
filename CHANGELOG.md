@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.5
+
+### What changed
+
+- **In short:** Passwords, tokens and keys are now hidden in the output of failed checks, and every finding of a review now counts.
+- Passwords, tokens and keys are now hidden in the output of a failed check before the Developer that repairs it gets it, in what `gh` or `az` printed when a ticket could not be filed or changed, and in the errors of most `crucible` commands. Setup, update and doctor print theirs as before. The password in an address such as `postgres://app:password@host` is hidden there and in the dashboard too. The log file of a check on your computer still holds its full output, and an agent that opens that file sees it.
+- A review with several long findings now records each of them. Before, only the first counted, so Crucible could ask you about lost evidence while a finding that a repair can solve was still open.
+- When Crucible itself found a violated invariant beside the Verifier's findings, the notes of those findings went to the wrong one, and a problem that came back was not recognised.
+- When the Orchestrator decides against making a ticket smaller, that no longer counts as a rule of yours, so problems that keep coming back are still counted.
+- A word that the ticket doesn't define is recognised again after you withdraw a rule about it, or when another finding has the same label.
+
+### What to do after updating
+
+- Nothing.
+
 ## 1.7.4
 
 ### What changed

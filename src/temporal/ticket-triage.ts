@@ -69,7 +69,10 @@ export async function decideTriage(run:TicketRun,outcome:InvocationOutcome,stop:
     const disposition=loop.disposeNarrowing({kind:'declined',reason:decision.why});
     if(!disposition)return;
     upsertMemo({narrowingDisposition:disposition});
-    amend(run,`Orchestrator declined narrowing: ${decision.why} Continue repairs under the current acceptance.`,'triage');
+    const text=`Orchestrator declined narrowing: ${decision.why} Continue repairs under the current acceptance.`;
+    // It is no ruling of the owner and settles no class of findings, so it restarts no count.
+    if(run.currentReview?.livePatches?.includes('declined-narrowing-settles-nothing'))run.rulingMeta.set(text,{by:'orchestrator',settles:'declined narrowing'});
+    amend(run,text,'triage');
     return 'applied';
   }
   if(decision.kind==='recheck'){

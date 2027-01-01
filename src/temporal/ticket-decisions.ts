@@ -5,7 +5,7 @@ import {suffixedArtifactDirectory,artifactComponentStart} from '../work/temporal
 import {specificFinding} from './outcome-reason.ts';
 import {fileScopeImpact,type ChangeImpact} from '../checks/change-impact.ts';
 import {waitAtPauseBoundary,} from './invocation-control.ts';
-import {earlierReview,LEDGER_HEADER,type LedgerView} from '../checks/findings-ledger.ts';
+import {ledgerFinding,earlierReview,LEDGER_HEADER,type LedgerView} from '../checks/findings-ledger.ts';
 import {answers,keptAcceptance,type NarrowingRequest,type NarrowingEvidence,type AskOwner,type RulingReview,type DecisionRecord,type Ruling,type Split} from '../checks/orchestrator-triage.ts';
 import {PROVIDER_WAIT_PAUSED,RECOVERED_VERIFIER_PAUSED,temporalErrorSignatures,CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE,CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED} from '../contracts/temporal-evidence-signatures.ts';
 import {nativeModelArgs} from '../agents/native-model.ts';
@@ -542,6 +542,16 @@ export function narrowingRecordFields(decision:Ruling|Split,approvedFor?:Decisio
     ...(approvedFor?{approvedFor}:{})}:{};
 }
 
+/** The findings that a verdict's ledger notes number. */
+export const ledgerFindings=(verdict:Verification)=>verdict.ledgerFindings??verdict.findings;
+
+/** A source rejection with the failure of a check that ran beside the review. */
+export function withCheckFailure(rejection:Verification,failure:Verification):Verification{
+  const added=failure.findings.map(finding=>`Also, a check ran beside the review and failed: ${finding}`);
+  return {...rejection,findings:[...rejection.findings,...added],evidence:[...rejection.evidence,...failure.evidence],
+    ...(rejection.ledgerFindings?{ledgerFindings:[...rejection.ledgerFindings,...added.map(ledgerFinding)]}:{})};
+}
+
 export function mergeRejections(first:Verification,second:Verification):Verification{
   const references=({directory,verdictSha256,structuredBlockers,verdictReferences}:Verification):SourceVerdictReference[]=>
     verdictReferences??(verdictSha256?[{directory,verdictSha256,...(structuredBlockers?{structuredBlockers}:{})}]:[]);
@@ -553,8 +563,9 @@ export function mergeRejections(first:Verification,second:Verification):Verifica
     ...(findingSummaries||second.findingSummaries?{findingSummaries:[...findingSummaries??first.findings,...second.findingSummaries??second.findings].slice(0,8)}:{}),
     ...(verdictReferences.length?{verdictReferences}:{}),
     ...(second.checkSuggestions?.length?{checkSuggestions:[...new Set([...first.checkSuggestions??[],...second.checkSuggestions])]}:{}),
+    ...(first.ledgerFindings||second.ledgerFindings?{ledgerFindings:[...ledgerFindings(first),...ledgerFindings(second)]}:{}),
     findings:[...first.findings,...second.findings],evidence:[...first.evidence,...second.evidence],
-    ledger:[...first.ledger??[],...(second.ledger??[]).map(note=>({...note,finding:note.finding+first.findings.length}))]};
+    ledger:[...first.ledger??[],...(second.ledger??[]).map(note=>({...note,finding:note.finding+ledgerFindings(first).length}))]};
 }
 
 /** Combine rejecting passes and report unavailable passes beside the signed verdict. */

@@ -204,6 +204,23 @@ test('a missing, signed-out or failing tracker CLI returns one clear sentence in
   assert.equal(openTracker({type:'none'},root,env),undefined);
 });
 
+test('what a tracker CLI printed is passed on without its credentials, on GitHub and Azure DevOps alike (#1408)',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-tracker-secret-')),{env}=fakeTrackerTools(root);
+  const github={type:'github'} as const,azure={type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'} as const;
+  const token='ghp_'+'a1B2c3'.repeat(6),pat='Ab3dE'.repeat(15)+'AZDO1a2B';
+  for(const config of [github,azure])for(const secret of [token,pat]){
+    const reason=async(said:string)=>{
+      const result=await openTracker(config,root,{...env,FAKE_TRACKER_FAIL:said})!.create({title:'t',body:'b'});
+      assert.equal(result.ok,false);return result.ok?'':result.reason;
+    };
+    assert.match(await reason(`HTTP 422: refused ${secret} here`),/failed: HTTP 422: refused \[credential redacted\] here$/);
+    assert.match(await reason(`HTTP 503 Service Unavailable for ${secret} here`),/can't be reached right now.*for \[credential redacted\] here$/);
+    // The reason is cut at 300 characters, in the middle of this one.
+    const cut=await reason('x '.repeat(140)+secret);
+    assert.ok(!cut.includes(secret.slice(0,12)),cut);
+  }
+});
+
 function repoWithRemote(remote?:string){
   const repo=mkdtempSync(join(tmpdir(),'hf-tracker-issue-'));
   execFileSync('git',['init','-b','main'],{cwd:repo,stdio:'ignore',windowsHide:true});
