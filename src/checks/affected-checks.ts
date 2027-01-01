@@ -47,7 +47,7 @@ function validPaths(paths:unknown):paths is string[]{
 export const repositoryGit=(cwd:string,executable='git')=>(args:string[],input?:string)=>repositoryBytes(cwd,executable)(args,input).toString('utf8');
 /** The same output as bytes, for objects whose size counts bytes and that may not be UTF-8. */
 export const repositoryBytes=(cwd:string,executable='git')=>(args:string[],input?:string)=>execFileSync(executable,['--no-replace-objects',...args],
-  {cwd,input,env:projectGitEnvironment(),windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore'],maxBuffer:256*1024*1024});
+  {cwd,input,env:projectGitEnvironment(),windowsHide:true,timeout:5000,stdio:['pipe','pipe','pipe'],maxBuffer:256*1024*1024});
 
 /** The object type of each repository path at a commit: `tree`, `blob`, or undefined when the path does not exist there. */
 export function pathTypesAt(cwd:string,commit:string,paths:readonly string[]):Map<string,string|undefined>{

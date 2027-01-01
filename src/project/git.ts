@@ -367,7 +367,7 @@ export class GitDelivery {
   private async assertOwnedCheckout(repo:string,path:string):Promise<void>{
     const gitFile=join(path,'.git');
     const [root,common,admin]=(await this.isolated(path,'rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir','--git-dir')
-      .catch(()=>{throw new KeepWorktreeError('Git metadata is unavailable and residual files cannot be verified');})).split(/\r?\n/);
+      .catch((error:unknown)=>{throw new KeepWorktreeError('Git metadata is unavailable and residual files cannot be verified: '+(error as Error).message);})).split(/\r?\n/);
     const repoCommon=await this.command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
     const backlink=admin&&join(admin,'gitdir');
     const registrations=join(repoCommon,'worktrees');

@@ -1,3 +1,4 @@
+import {checkFingerprint} from '../checks/check-fingerprint.ts';
 import {ticketDemand} from '../work/ticket-demand.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type BudgetState,type CostPolicy} from '../checks/cost-budget.ts';
@@ -135,20 +136,34 @@ export function providerWaited(directory:string):number|undefined {
   if (ended?.waitedMs!==undefined&&Number.isFinite(ended.waitedMs)&&!(further&&!(Date.parse(wait!.since??'')>=Date.parse(ended.at??'')))) return Math.max(0,ended.waitedMs);
   return wait?.attempt&&wait.attempt===ended?.attempt&&validTime(wait.since)&&validTime(ended.at) ? Math.max(0,Date.parse(ended.at!)-Date.parse(wait.since!)) : undefined;
 }
+/** A finished check's recorded command never changes, so its fingerprint is kept per directory. */
+const checkCommands=new Map<string,string|null>();
+function checkCommand(native:string,directory:string):string|undefined {
+  let command=checkCommands.get(directory);
+  if(command===undefined){
+    const path=contained(native,directory,'invocation.json'),run=path?json<{executable?:unknown;args?:unknown}>(path):undefined;
+    command=run&&typeof run.executable==='string'&&Array.isArray(run.args)?checkFingerprint(run.executable,run.args):null;
+    checkCommands.set(directory,command);
+  }
+  return command??undefined;
+}
 /** A finished check's retained report never changes, so its reading is kept per directory. */
 const checkMeasures=new Map<string,CheckMeasure|null>();
 /**
- * What finished coverage and mutation checks measured (#989): the coverage summary the check wrote beside its logs, and the
+ * The command each finished check ran (#1359), and what coverage and mutation checks measured (#989): the coverage summary the check wrote beside its logs, and the
  * number of surviving mutants in a mutation command's JSON report. A missing or malformed report leaves the event as it was.
  */
 export function measuredChecks(native:string,events:TimedEvent[]):TimedEvent[] {
-  return events.map(event=>{
-    if(!event.check||!(event.check.coverage||event.check.mutation)||!['CheckPassed','CheckFailed'].includes(event.stage))return event;
+  return events.map(original=>{
+    if(!original.check||!['CheckPassed','CheckFailed'].includes(original.stage))return original;
+    const command=checkCommand(native,original.directory);
+    const event=command?{...original,check:{...original.check,command}}:original;
+    if(!original.check.coverage&&!original.check.mutation)return event;
     let measured=checkMeasures.get(event.directory);
     if(measured===undefined){
       measured=null;
       if(contains(native,event.directory)){
-        if(event.check.coverage){
+        if(event.check!.coverage){
           const summary=json<{format?:unknown;total?:{lines?:{percent?:unknown}};minimums?:{lines?:unknown}}>(join(event.directory,'coverage.json'));
           const lines=summary?.total?.lines?.percent,minimum=summary?.minimums?.lines;
           if(summary&&(lines===null||typeof lines==='number'))measured={coverage:{lines:lines as number|null,
@@ -161,7 +176,7 @@ export function measuredChecks(native:string,events:TimedEvent[]):TimedEvent[] {
       }
       if(measured||event.stage==='CheckPassed')checkMeasures.set(event.directory,measured);
     }
-    return measured?{...event,check:{...event.check,measured}}:event;
+    return measured?{...event,check:{...event.check!,measured}}:event;
   });
 }
 function contains(root:string,path:string) {
@@ -438,7 +453,7 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
     try {return verdictView(raw,rejected,reported?reviewedInvariants(candidate,typeof raw?.candidate==='string'?raw.candidate:undefined,repo):[],
       retainedReviewInput(native,candidate));}
     // One unreadable verdict reads as such; it never leaves the whole dashboard on its last snapshot.
-    catch {return {pass:raw.pass===true&&!rejected,summary:'Verdict unreadable',points:[],followUps:[],details:[]};}
+    catch(error) {return {pass:raw.pass===true&&!rejected,summary:`Verdict unreadable: ${error instanceof Error?error.message:String(error)}`,points:[],followUps:[],details:[]};}
   }
   return;
 }

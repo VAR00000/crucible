@@ -3448,3 +3448,55 @@ test('setup, update and doctor hide the credentials in what they print',async t=
     if(args.includes('--json'))assert.doesNotThrow(()=>JSON.parse(f.output.at(-1)!),said);
   }
 });
+
+test('a failed npm step of setup and update says what npm and the compiler said, without credentials',async t=>{
+  const f=fixture(t),token='ghp_'+'a1B2c3'.repeat(6);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  const run=f.system.run!,{activate:_fixtureActivate,...overrides}=f.system;
+  let failing='run build';
+  const broken:InstallerSystem['run']=(command,args,cwd,env)=>command==='npm'&&args.join(' ')===failing
+    ?{ok:false,text:'src/cli.ts(3,1): error TS2304: Cannot find name.',error:`npm warn old lockfile\nnpm error code E401 for ${token}`}:run(command,args,cwd,env);
+  const system=createInstallerSystem({...overrides,run:broken},async()=>({
+    restartsWorkers:true,supportsBeforeStop:true,supportsReleaseSelection:true,runningGoals:async()=>[],
+    activate:async(root,_commit,options)=>{await options.beforeStop();options.npm(['ci'],root);options.npm(['run','build'],root);},
+  }));
+  Object.assign(f.system,{run:broken,activate:system.activate});
+  for(const [step,advice] of [['run build','Check that this release supports your Node version'],['ci','Check registry access']] as const){
+    failing=step;f.output.length=0;
+    assert.equal(await f.run(['update','v4.6.0']),1);
+    const said=f.output.join('\n');
+    assert.ok(said.includes(advice),said);
+    assert.match(said,/error TS2304: Cannot find name\.\nnpm error code E401 for \[credential redacted\]/);
+    assert.doesNotMatch(said,/ghp_|npm warn/);
+  }
+  failing='ci';f.output.length=0;
+  const fresh=fixture(t),freshRun=fresh.system.run!;
+  fresh.system.run=(command,args,...rest)=>command==='npm'&&args[0]==='ci'?{ok:false,text:'',error:'npm error code ENOSPC'}:freshRun(command,args,...rest);
+  assert.equal(await fresh.run(['setup','--yes']),1);
+  assert.match(fresh.output.join('\n'),/Dependency installation failed\.[^]*npm error code ENOSPC/);
+});
+
+test('a command that fails without a word says how it ended',()=>{
+  const {run}=createInstallerSystem({env:process.env});
+  assert.deepEqual(run(process.execPath,['-e','process.exit(3)']),{ok:false,text:'',error:'It printed nothing and exited with code 3.'});
+  assert.deepEqual(run(process.execPath,['-e','console.log("out");console.error("why");process.exit(3)']),{ok:false,text:'out',error:'why'});
+  assert.match(run('no-such-program',[]).error!,/no-such-program ENOENT/);
+});
+
+test('setup says where a settings file is broken, without quoting it',async t=>{
+  const f=fixture(t);
+  assert.equal(await f.run(['setup','--yes']),0,f.output.join('\n'));
+  writeFileSync(f.config,'{\n  "default": hunter2\n}');
+  f.output.length=0;
+  assert.equal(await f.run(['setup','--yes']),1);
+  const said=f.output.join('\n');
+  assert.match(said,/Cannot read .*cannot be parsed \(line 2, column 14\)/);
+  assert.doesNotMatch(said,/hunter2/);
+  for(const args of [['doctor'],['doctor','--json']]){
+    f.output.length=0;
+    await f.run(args);
+    const report=f.output.join('\n');
+    assert.match(report,/The configuration is invalid: .*cannot be parsed \(line 2, column 14\)\. Run setup or repair/);
+    assert.doesNotMatch(report,/hunter2/);
+  }
+});

@@ -52,9 +52,9 @@ export async function collectCopilotCatalog(command:CliCommand,localAppData:stri
   try{
    const errors=await client.stop();
    if(!Array.isArray(errors)||errors.length)throw Error('Copilot catalog process did not stop cleanly');
-  }catch{
+  }catch(error){
    await client.forceStop();
-   throw Error('Copilot catalog cleanup required forced shutdown; preflight is unavailable');
+   throw Error('Copilot catalog cleanup required forced shutdown; preflight is unavailable: '+(error as Error).message);
   }
  }
 }

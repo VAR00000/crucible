@@ -1,0 +1,1 @@
+- **An agent that finished but hangs while closing no longer looks busy until its time limit.** Crucible takes its written result after 15 seconds and stops the leftover process. Node can hang this way on Windows.

@@ -499,6 +499,13 @@ export class FactoryStore {
     return job;
   }
 
+  /** Reads and writes that no other process may come between. */
+  atomically<T>(run:()=>T):T{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{const value=run();this.database.exec('COMMIT');return value;}
+    catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
     planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent']; requestedIssue?: Intake['requestedIssue'];

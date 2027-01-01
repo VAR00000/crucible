@@ -106,8 +106,9 @@ const identity=(...values:unknown[])=>createHash('sha256').update(JSON.stringify
 const bannerReasons={generic:'The dashboard raised a warning.',temporal:'Temporal is unreachable.',
   'worker-recovery':'The Crucible worker cannot restart.','worker-down':'The Crucible worker is down.',
   'chat-unreachable':'A superagent chat is unreachable.','chat-missed':'Events never reached a superagent chat.'};
-/** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. */
-export const chatSessionMissing=(failure?:string|null)=>!!failure&&/ not found\./.test(failure);
+/** A chat send that failed because its session no longer answers, even after resolving the recorded session ID. Only Crucible's own sentence says
+ *  so: another thing that a CLI did not find, such as an attachment, leaves the chat as it is (#1359). */
+export const chatSessionMissing=(failure?:string|null)=>!!failure&&/^(?:(?:Claude Code|Codex|Copilot CLI) session|Session)\b.{0,300}? not found\./.test(failure);
 /** The recorded failure as the owner reads it: there is no superagent to ask while its chat is gone. */
 export const chatFailureText=(failure:string)=>failure.replace(' Ask the superagent to reconnect its chat.','');
 /** Of those, a session that is gone, so nobody reads what waits for it. One that only shares its name with others gets it all after a rename (#1043). */

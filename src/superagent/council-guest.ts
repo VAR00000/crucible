@@ -7,6 +7,7 @@ import {providerSignedOut} from '../agents/claude-worker.ts';
 import {superagentEnvironment} from '../platform/chat-environment.ts';
 import {findCliExecutable} from '../platform/cli-runtime.ts';
 import {defaultLinuxJobDirectory} from '../platform/linux-job.ts';
+import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {GuestFailure,guestModels,removeTurnDirectory,turnDirectory,type Guest} from './council.ts';
 import {copyCodexLogin} from './council-login.ts';
 import {watchCommandEntry} from './watch-security.ts';
@@ -134,6 +135,8 @@ function signedOut(stderr:string){
 
 // The existing watcher wrapper enters a kill-on-close job before starting the executable. It also
 // exits when its parent disappears, so interrupting the chat does not leave an orphan guest.
+/** What a guest says when nothing answers it; Codex words it in its own way (#1310). */
+const disconnected=(text:string)=>serviceUnreachable(text)||/error sending request|Reconnecting\.{3}|stream disconnected/i.test(text);
 export function runGuestProcess(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,input:string,signal:AbortSignal){
   signal.throwIfAborted();
   return new Promise<string>((resolve,reject)=>{
@@ -157,6 +160,7 @@ export function runGuestProcess(executable:string,args:string[],cwd:string,env:N
       signal.removeEventListener('abort',stop);
       if(bytes>64*1024)reject(new GuestFailure('overflow'));
       else if(code!==0&&signedOut(diagnostics))reject(new GuestFailure('signedOut'));
+      else if(code!==0&&disconnected(diagnostics))reject(new GuestFailure('connection'));
       else if(/\b(?:falling back to|switching to) (?:a different |another |default )?model\b/i.test(diagnostics)||
         code!==0&&/\b(?:model[_ -](?:not[_ -]found|not[_ -]supported|unavailable)|(?:invalid|unsupported|unknown|unavailable) model|model\b[^\r\n]{0,160}\b(?:not (?:available|supported|allowed|enabled|found)|unavailable|disabled|does not exist)|no access to (?:the )?model)\b/i.test(diagnostics))
         reject(new GuestFailure('model'));
@@ -182,6 +186,7 @@ export async function withGuestProfile(guest:Guest,revision:string,source:NodeJS
 
 export async function guestTurn(guest:Guest,prompt:string,parent:AbortSignal,revision:string,locate=findCliExecutable){
   let executable:string;
+  // Cause left out: the search for the program fails only when there is none.
   try{executable=locate(guest);}catch{throw new GuestFailure('missing');}
   // Let a normal interrupt unwind the wrapper and profile. A hard kill is recovered by status.
   const stop=new AbortController(),cancel=()=>stop.abort();

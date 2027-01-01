@@ -157,7 +157,7 @@ export function createPublicScan(root, exclusions = [], readEntry = path => {
     let content = bytes;
     if (compressed) {
       try { content = gunzipSync(bytes); }
-      catch { throw Error(path + ':1: gzip decode failed'); }
+      catch (error) { throw Error(path + ':1: gzip decode failed: ' + error.message); }
     }
     if (compressed) hits.push(...scanBytes(path, content, 'gzip'));
     for (const {encoded, line} of historyPayloads(content.toString('utf8'))) {

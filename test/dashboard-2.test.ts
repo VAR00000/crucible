@@ -5358,7 +5358,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.equal((await details()).problem,'global.json cannot be loaded: version must be 1');
   rmSync(globalConfig);mkdirSync(globalConfig);
   const unreadableGlobal=await details();
-  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: Error');
+  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: EISDIR');
   assert.equal(JSON.stringify(unreadableGlobal).includes(globalConfig),false);
   rmSync(globalConfig,{recursive:true});
   writeFileSync(file,JSON.stringify({...current,checks:undefined}));

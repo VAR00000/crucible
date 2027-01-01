@@ -73,6 +73,27 @@ for(const tracker of trackers)test(`a service that is away is tried every 2 minu
   }
 });
 
+for(const tracker of trackers)test(`a ticket keeps its next try over a restart, and another one that fails gets its own (${tracker.type}, #1359)`,async()=>{
+  const {store,id,env}=await goal(tracker),options={env:{...env,FAKE_TRACKER_FAIL:'HTTP 422: close rejected'}};
+  try{
+    const receipts=[{key:'a',status:'Delivered'}];
+    await settleTicket(store,id,'a',{outcome:'Delivered',commit:'abc1234'},options);
+    const settlement=(key:string)=>store.tickets(id).find(item=>item.outcome===key)!.settlement!;
+    const start=Date.parse(settlement('a').at),next=(key:string)=>Math.round((Date.parse(settlement(key).nextTry!)-start)/minute);
+    let waits=new Map(),tries=0;
+    const pass=(minutes:number)=>retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:async()=>{tries++;await settleObservedTickets(store,id,{status:'RUNNING',outcomeReceipts:receipts},options);}},waits,undefined,start+minutes*minute);
+    for(const minutes of [1,3,7,15])await pass(minutes);
+    assert.deepEqual([tries,next('a')],[4,31]);
+    waits=new Map();
+    await pass(20);assert.equal(tries,4,'a restart does not try early');
+    receipts.push({key:'b',status:'Delivered'});
+    await settleTicket(store,id,'b',{outcome:'Delivered',commit:'abc1234'},options);
+    await pass(22);
+    assert.deepEqual([tries,next('a'),next('b')],[5,31,24],'the new failure does not wait for the old one, nor moves it');
+  }finally{store.close();}
+});
+
 for(const tracker of trackers)test(`an outage never loses the end of a ticket when its goal is cancelled (${tracker.type}, #1243)`,async()=>{
   const {store,id,env,calls}=await goal(tracker);
   try{

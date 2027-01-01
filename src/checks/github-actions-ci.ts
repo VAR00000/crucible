@@ -1,7 +1,7 @@
 import {parse} from 'yaml';
 import {switchedOffCi,type CiInspection,type CiJobEvidence,type CiRun} from './ci-check.ts';
 import type {CiProvider, CiRunQuery} from './remote-ci.ts';
-import {logTail,maskedLog} from './ci-log.ts';
+import {logTail,maskCredentials,maskedLog} from './ci-log.ts';
 
 const api = 'https://api.github.com';
 const requestTimeout = 12_000;
@@ -190,9 +190,9 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       try {
         for (let page=1; page<=5; page++) {
           const listed=await get(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100&page=${page}`);
-          if (!listed.ok) { await listed.body?.cancel(); throw Error('Job list unavailable'); }
+          if (!listed.ok) { await listed.body?.cancel(); throw Error(`HTTP ${listed.status}`); }
           const {jobs:items}=await listed.json();
-          if (!Array.isArray(items)) throw Error('Job list unavailable');
+          if (!Array.isArray(items)) throw Error('no list in the answer');
           failedJobs.push(...items.filter(job=>failedConclusions.includes(job?.conclusion)));
           if (items.length<100) break;
           if (page===5) {
@@ -200,9 +200,9 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
             gaps.push('Job evidence was limited to the first 500 jobs.');
           }
         }
-      } catch {
+      } catch(error) {
         complete=false;
-        gaps.push('GitHub Actions did not return the full job list.');
+        gaps.push(`GitHub Actions did not return the full job list (${maskCredentials((error as Error).message,process.env)}).`);
       }
       if(!failedJobs.length)gaps.push('Failed job details unavailable.');
       const exportCheck=!!query.readWorkflow;

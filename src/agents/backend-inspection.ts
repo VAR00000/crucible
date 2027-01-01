@@ -40,7 +40,7 @@ export async function runBackendInspection(request:BackendInspectionRequest):Pro
    if(remaining>0)remaining=inspectWorkerJob(id,true);
    while(remaining>0&&Date.now()<deadline){await setTimeout(25);remaining=inspectWorkerJob(id);}
    if(remaining>0)throw Error('Probe processes remain alive');
-  }catch{throw Error(`${request.cli} catalog containment setup or shutdown observation unavailable; preflight cannot proceed`);}
+  }catch(error){throw Error(`${request.cli} catalog containment setup or shutdown observation unavailable; preflight cannot proceed: ${(error as Error).message}`);}
  }
  let catalog:BackendCatalog;
  try{catalog=JSON.parse(output);}catch{throw Error(`Invalid ${request.cli} catalog worker response`);}

@@ -249,7 +249,7 @@ export function knowledge(repo:string,ref='HEAD'):Graph {
           if(target)edges.push({from:proof,to:target,kind:'formalizes'});
         }
       }
-    }catch{report(project,'Cannot read check names from crucible.json.','warn');}
+    }catch(error){report(project,'Cannot read check names from crucible.json: '+(error as Error).message,'warn');}
   }
   for(const node of nodes.values()){
     const {id,type,owner}=node;

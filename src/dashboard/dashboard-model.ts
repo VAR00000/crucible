@@ -63,7 +63,7 @@ export interface TimedEvent {
   ci?:import('../work/temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('../checks/ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure};
+  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure;command?:string};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; droppedFollowUps?:number; details:string[];
@@ -263,6 +263,8 @@ export interface CheckRunView {
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
   /** What a coverage or mutation check measured, read from its retained report (#989). */
   measured?:CheckMeasure;
+  /** The fingerprint of the command that ran, when its record is still there (#1359). */
+  command?:string;
 }
 /** A coverage check's line percentage (null when the report has no line data), minimum and report format; a mutation check's survivors. */
 export interface CheckMeasure {coverage?:{lines:number|null;minimum?:number;format?:string};mutation?:{survivors:number}}
@@ -961,7 +963,7 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
     const repeat=onOldVersion(last)?'on the old version':/-fresh-[\da-f-]+$/.test(last.directory)?'in a fresh checkout':again?'run again':undefined;
     return {name,...(check.property?{property:true as const}:{}),phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
       ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{}),
-      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{})};
+      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{}),...(check.command?{command:check.command}:{})};
   });
 }
 

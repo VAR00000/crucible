@@ -48,7 +48,11 @@ export function recommendedEfforts(model: string, role: Role): string[] {
 
 function yaml(text: string, label: string): unknown {
   try { return parse(text, {maxAliasCount: 0}); }
-  catch { throw Error(`Invalid YAML in ${label}. Check indentation and quote paths with special characters.`); }
+  catch (error) {
+    // The parser's own message quotes the file, which can hold a password.
+    const at = (error as {linePos?: {line: number; col: number}[]}).linePos?.[0];
+    throw Error(`Invalid YAML in ${label}${at ? ` (line ${at.line}, column ${at.col})` : ''}. Check indentation and quote paths with special characters.`);
+  }
 }
 
 export function readQuestions(): Question[] {
@@ -68,7 +72,7 @@ function object(value: unknown, keys?: string[]): Record<string, unknown> {
 export function readAnswers(file: string, questions: Question[]): Partial<Record<QuestionId, unknown>> {
   let contents: string;
   try { contents = readFileSync(file, 'utf8'); }
-  catch { throw Error('The answers file could not be read. Check the path and access to the file.'); }
+  catch (error) { throw Error(`The answers file could not be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}). Check the path and access to the file.`); }
   const values = object(yaml(contents, 'the answers file'));
   if (Object.keys(values).some(key => !questions.some(q => q.id === key)))
     throw Error('An answers key is unknown. Use the IDs in docs/install-questions.yaml.');

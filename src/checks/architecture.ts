@@ -47,7 +47,7 @@ export function assertArchitectureRules(project:Pick<Project,'repo'|'architectur
     if(index<0){changes.push(`removed ${path}`);continue;}
     const {file}=current.splice(index,1)[0]!;
     try{if(ruleHash(path)!==hash)changes.push(`changed ${file}`);}
-    catch{changes.push(`could not read ${file}`);}
+    catch(error){changes.push(`could not read ${file} (${(error as NodeJS.ErrnoException).code??(error as Error).message})`);}
   }
   for(const {file} of current)changes.push(`added ${file}`);
   if(changes.length)throw new ArchitectureRulesChanged(`Architecture house rules differ from the start snapshot. ${changes.join(', ')}. `+

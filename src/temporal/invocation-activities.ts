@@ -1,6 +1,6 @@
 // Activity proxies, signals and updates of the ticket workflow (#971).
 import {proxyActivities,defineSignal,defineUpdate} from '@temporalio/workflow';
-import type {InvocationActivities,TransportCause,InvocationLocation,VerifierTransportFailure,SourceMvpReview,Verification,Policy,InvocationOutcome,SourceVerificationContext,ResultBrief,AssignmentRequest,OwnerHold,Team,Contribution,CheckObservation,CheckReceiptOrigin,ReconciliationReviewOrigin,ReconciledReview,LedgerLocation,TriageRequest,Review,Delivery,GoalPrerequisites,PauseAcknowledgement,PauseRequest} from './invocation-types.ts';
+import type {SiblingTickets,InvocationActivities,TransportCause,InvocationLocation,VerifierTransportFailure,SourceMvpReview,Verification,Policy,InvocationOutcome,SourceVerificationContext,ResultBrief,AssignmentRequest,OwnerHold,Team,Contribution,CheckObservation,CheckReceiptOrigin,ReconciliationReviewOrigin,ReconciledReview,LedgerLocation,TriageRequest,Review,Delivery,GoalPrerequisites,PauseAcknowledgement,PauseRequest} from './invocation-types.ts';
 import {invocationOptions,replacementOptions,finalReviewCleanupOptions,assessmentOptions} from './ticket-decisions.ts';
 import {ticketCheckExecutionOptions} from '../contracts/ticket-need.ts';
 import type {Invocation} from '../agents/herdr.ts';
@@ -56,7 +56,7 @@ export const assessment=proxyActivities<{
   removeCheckWorkspace(project:Pick<Project,'repo'>,path:string,owner?:string):Promise<string|undefined>;
   sharedChecksRunning(owners:SharedCheckOwner[]):Promise<boolean>;
   prepareRecoveryInput(invocation:Invocation,evidence:string):Promise<Invocation|{finding:string}>;
-  prepareSourceRepair(invocation:Invocation,instructions:string,outcome:InvocationOutcome):Promise<Invocation|{finding:string}>;
+  prepareSourceRepair(invocation:Invocation,instructions:string,outcome:InvocationOutcome,siblings?:SiblingTickets):Promise<Invocation|{finding:string}>;
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
     acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;

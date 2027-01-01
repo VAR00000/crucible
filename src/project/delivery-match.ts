@@ -42,13 +42,16 @@ export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0]
       const distinct=[...new Set(commits)];
       let picked=true;
       if(!from)for(const sha of distinct)if(!await reader.hasCommitAncestor(repo,sha,candidate)){picked=false;break;}
+      // One branch has to hold the whole range: parts on different branches leave every branch without the delivered change (#1359).
+      let holding=heads;
       if(picked)for(const sha of distinct){
-        if(sha!==candidate&&await onBranch(sha))continue;
         // A root has no limit commit for git cherry. Read the actual parent header from the object.
         const header=(await read('cat-file','commit',sha)).split('\n\n',1)[0]!;
         const parent=/^parent ([a-f0-9]+)$/m.exec(header)?.[1];
-        const patches=await Promise.all(heads.map(head=>read('cherry',head,sha,...(parent?[parent]:[])).catch(()=>'')));
-        if(!patches.some(patch=>patch===`- ${sha}`)){picked=false;break;}
+        const has=await Promise.all(holding.map(async head=>sha!==candidate&&await reader.hasCommitAncestor(repo,sha,head)||
+          await read('cherry',head,sha,...(parent?[parent]:[])).catch(()=>'')===`- ${sha}`));
+        holding=holding.filter((_head,index)=>has[index]);
+        if(!holding.length){picked=false;break;}
       }
       if(picked)return 'patch';
     }

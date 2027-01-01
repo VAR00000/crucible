@@ -50,7 +50,9 @@ export type TicketResult=DeliveredTicket|{outcome:'Superseded';replacement:strin
   /** A ticket that never started because these tickets (labels) were stopped: nothing is wrong with it. */
   waitsFor?:string[];/** The owner cancelled every one of them (#1246). */waitsForCancelled?:true;ownerHoldExpired?:true;missing?:string[]};
 interface Options {env?:NodeJS.ProcessEnv}
-interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace'}
+interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace';
+  /** Hears why a settlement stopped halfway. The next status read tries it again, so nothing else reports it. */
+  interrupted?:(reason:string)=>void}
 
 /** What a ticket records when the goal's tracker binding failed: the full text and its fix are reported once in the goal notice and by crucible setup status. */
 const bindingFailure='The tracker binding failed for this goal, so the ticket stays local. The notice on the goal and crucible setup status give the cause and the fix.';
@@ -586,7 +588,7 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     if(tracker&&ref&&text!==undefined){
       if(previous?.pending||retry){
         const found=await tracker.findCommentByBodyMarker(ref,marker,previous?.commentMarker?undefined:text);
-        if(!found.ok){store.finishTicketSettlement(id,key,at,previous);return;}
+        if(!found.ok){options.interrupted?.(found.reason);store.finishTicketSettlement(id,key,at,previous);return;}
         if(found.value)comment=undefined;
       }
       // Retain the exact comment before the tracker can see it, including any review evidence.
@@ -597,14 +599,14 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       :!closing&&comment===undefined?{ok:true as const,value:undefined}
       :await (closing?tracker.close(ref,comment,verifyClosure):tracker.comment(ref,comment!)).catch((error:unknown)=>({ok:false as const,
         reason:error instanceof Error?error.message:String(error)}));
-    if(settlementUnconfirmed){store.finishTicketSettlement(id,key,at,previous);return;}
+    if(settlementUnconfirmed){options.interrupted?.(done.ok?'The tracker could not confirm the closure.':done.reason);store.finishTicketSettlement(id,key,at,previous);return;}
     const error=done.ok?('commentWarning' in done&&typeof done.commentWarning==='string'?done.commentWarning:undefined):done.reason||'The tracker did not confirm the requested update.';
     const failedClose=!done.ok&&closing,unsaid=!done.ok&&!closing&&!!tracker;
     store.finishTicketSettlement(id,key,at,{...settlement,closed:done.ok&&closing,...(error?{error}:{}),
       ...(failedClose||unsaid?{closeRetry:{comment:text}}:{}),
       ...(failedClose&&(alreadySatisfied||result.outcome==='Superseded')?{outcome:'CloseFailed'}:{})});
     return bindingOf(store,id,key);
-  }catch{return bindingOf(store,id,key);}
+  }catch(error){options.interrupted?.(error instanceof Error?error.message:String(error));return bindingOf(store,id,key);}
 }
 
 /** Tells the item a request named how the goal of its tickets ended: delivered and closed as a whole, or stopped and left open (#1238). */

@@ -23,7 +23,7 @@ async function inspectCodexHooks(connection:Pick<CodexConnection,'request'>,cwd:
    if(!hook||[hook.key,hook.currentHash,hook.sourcePath].some(value=>typeof value!=='string'||!value.trim())
     ||typeof hook.enabled!=='boolean'||!['trusted','managed','untrusted','modified'].includes(hook.trustStatus))throw Error('Invalid hook metadata');
   }
- }catch{throw Error('Invalid Codex hook inventory');}
+ }catch(error){throw Error('Invalid Codex hook inventory: '+(error as Error).message);}
  const hooks=entry.hooks.map(hook=>({key:hook.key,currentHash:hook.currentHash,sourcePath:hook.sourcePath,trustStatus:hook.trustStatus,enabled:hook.enabled,
   ...(typeof hook.command==='string'&&hook.handlerType==='command'?{handler:{command:hook.command}}:typeof hook.handler?.command==='string'?{handler:{command:hook.handler.command}}:{}),
   ...(typeof hook.eventName==='string'?{eventName:hook.eventName}:{}),

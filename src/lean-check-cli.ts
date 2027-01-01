@@ -104,6 +104,7 @@ function verify(spec:LeanSpec){
   if(result.error)throw result.error;
   const count=result.output[3]??'';
   if(result.status!==0||!/^\d+$/.test(count)||Number(count)<1)
+    // Cause left out: the comparison has printed it, on this command's own output.
     throw Error('Conformance check did not complete successfully: '+spec.conformance);
   console.log('Passed comparisons: '+count);
 }

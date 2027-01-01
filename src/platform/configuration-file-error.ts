@@ -58,6 +58,7 @@ export function configurationFileProblem(error:unknown,fallbackFile:string):stri
     return `${file} cannot be parsed (line ${line}, column ${column})`;
   }
   const cause=failure?failure.cause:error;
-  // Other messages can quote configuration values or absolute paths, so only the error class is shown.
-  return `${file} cannot be loaded: ${cause instanceof ConfigurationRuleError?cause.message:cause instanceof Error?cause.constructor.name:'Error'}`;
+  // Other messages can quote configuration values or absolute paths, so only the system's error code or the error class is shown.
+  const code=(cause as NodeJS.ErrnoException|undefined)?.code;
+  return `${file} cannot be loaded: ${cause instanceof ConfigurationRuleError?cause.message:/^E[A-Z]+$/.test(code??'')?code:cause instanceof Error?cause.constructor.name:'Error'}`;
 }

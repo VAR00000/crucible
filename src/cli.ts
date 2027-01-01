@@ -620,7 +620,7 @@ async function refuseRepeatedRequest(project:Project,text:string,start?:Awaited<
   const context=superagentContext??delegatedOwner;
   if(!context)return;
   const {superagentSees}=await import('./superagent/superagent-cli.ts');
-  await assertRequestIsNew(store,state,context.actor,project.id,text,{grant:start?.grant,sees:intake=>superagentSees(superagentContext,intake),
+  return assertRequestIsNew(store,state,context.actor,project.id,text,{grant:start?.grant,sees:intake=>superagentSees(superagentContext,intake),
     running:async intake=>{
       const {temporalConversationStatus}=await import('./work/temporal-assignment-status.ts');
       const status=await temporalConversationStatus(store,intake,process.env.HERDR_TEMPORAL_ADDRESS??'127.0.0.1:7233',undefined,{readOnly:true});
@@ -650,8 +650,8 @@ async function ownerWakeExit(code:number,retryState?:string){
     const undelivered=await drainOwnerWakes(retryState);
     if(!undelivered)return code;
     writeFileSync(2,`${undelivered} undelivered owner ${undelivered===1?'wake':'wakes'}.\n`);
-  }catch{
-    writeFileSync(2,'Offline owner notification delivery is unavailable. Check Owner notifications in crucible doctor.\n');
+  }catch(error){
+    writeFileSync(2,maskCredentials(`Offline owner notification delivery is unavailable: ${errorText(error)} Check Owner notifications in crucible doctor.`,process.env)+'\n');
   }
   return code||1;
 }
@@ -1078,7 +1078,7 @@ try {
     if(start&&previous)(await import('./superagent/superagent-start.ts')).retrySuperagentStart(state,start,previous);
     const retried = options.get('retry-from');
     if(previous&&retried)throw Error('Run again starts a fresh intake.');
-    if(!previous&&!retried)await refuseRepeatedRequest(project,message,start);
+    const stillNew=!previous&&!retried?await refuseRepeatedRequest(project,message,start):undefined;
     const reportFile=options.get('retry-report');
     let report:import('./work/temporal-workflow-reports.ts').TemporalReportSnapshot|undefined;
     if(reportFile){
@@ -1136,7 +1136,7 @@ try {
       if (!intake) {
         try{
           const requestText=requestedIssue?message.trimEnd()+'\n\n'+requestedIssueLine(requestedIssue):message;
-          intake = start ? retainSuperagentStart(store,state,{...start,project:selected},requestText,undefined,requestedIssue)
+          intake = start ? retainSuperagentStart(store,state,{...start,project:selected},requestText,undefined,requestedIssue,stillNew)
             : store.createIntake(project.id, requestText, { backend: backend ?? null, project:selected, retryFrom, requestedIssue });
         }catch(error){await discardCreatedDelivery(store,selected);throw error;}
         retainCreatedDelivery(selected);
@@ -1489,7 +1489,7 @@ try {
     const actingAs=(superagentContext??delegatedOwner)?.actor.name;
     const reachWarnings=actingAs?await (await import('./superagent/superagent-start-reach.ts')).checkIdentityReach(state,actingAs):[];
     if(reachWarnings.length&&!jsonOutput)for(const line of reachWarnings)printError(output().text(line));
-    await refuseRepeatedRequest(project,brief.outcome,start);
+    const stillNew=await refuseRepeatedRequest(project,brief.outcome,start);
     ensureTemporalRoute(store, project);
     {
       if (dependencies.length) throw new Error('Temporal submissions need a brief without legacy job dependencies');
@@ -1501,7 +1501,7 @@ try {
         const capturedBrief={outcome:brief.outcome,acceptance:brief.acceptance,dependencies,effect:brief.effect};
         const requestedIssue=issueOption===undefined?undefined:await resolveRequestedIssue(project,issueOption);
         await refuseHeldTicket(project,brief.outcome,requestedIssue?.tracker?requestedIssue.url:undefined);
-        intake = start ? retainSuperagentStart(store,state,{...start,project:selected},brief.outcome,capturedBrief,requestedIssue)
+        intake = start ? retainSuperagentStart(store,state,{...start,project:selected},brief.outcome,capturedBrief,requestedIssue,stillNew)
           : store.createIntake(project.id,brief.outcome,{brief:capturedBrief,project:selected,requestedIssue});
       }catch(error){await discardCreatedDelivery(store,selected);throw error;}
       retainCreatedDelivery(selected);
