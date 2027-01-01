@@ -4,6 +4,8 @@ import {release, tmpdir} from 'node:os';
 import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
+import {createInterface} from 'node:readline';
+import {maskedReport} from '../checks/ci-log.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Connection} from '@temporalio/client';
 import {commandLaunch} from '../platform/windows-command.ts';
@@ -313,9 +315,10 @@ export async function restartInstallationWorkerInChild(root: string, processReco
   });
   let stderr = '';
   child.stdout.pipe(stdout, {end: false});
-  child.stderr.on('data', chunk => {
-    process.stderr.write(chunk);
-    stderr = (stderr + String(chunk)).slice(-8192);
+  createInterface({input: child.stderr, crlfDelay: Infinity}).on('line', line => {
+    const shown = maskedReport(line, process.env) + '\n';
+    process.stderr.write(shown);
+    stderr = (stderr + shown).slice(-8192);
   });
   await new Promise<void>((resolve, reject) => {
     let inputError: Error | undefined;
@@ -948,7 +951,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
     async initProject(profile, directory, ask) {
       const {initCommand} = await import(fileModule(profile.root, 'dist/src/init.js'));
       await inEnvironment(profile, env, () => initCommand(ask?[directory]:[directory,'--yes'], env.LOCALAPPDATA ?? '',
-        undefined,false,profile.state,{ask,print:overrides.print??console.log}));
+        undefined,false,profile.state,{ask,print:(line:string)=>system.print(line)}));
     },
     ...overrides,
   };

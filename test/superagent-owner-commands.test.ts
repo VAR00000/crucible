@@ -492,7 +492,7 @@ test('status gives the delivered commit\'s subject and the troubles the page sho
   const commit=git('rev-parse','HEAD').stdout.trim();
   const store=new FactoryStore(join(state,'factory.sqlite'));
   store.claimTicket({intake:goal.id,outcome:'speed',title:'Diagnose the cost of total(cart)',created:false,
-    settlement:{outcome:'Delivered',closed:true,commit,at:new Date().toISOString()}});
+    settlement:{outcome:'Delivered',closed:true,commit,at:new Date().toISOString(),choices:[{chose:'Totals round up',undo:'easy'}]}});
   store.claimTicket({intake:goal.id,outcome:'gone',title:'Merged on the host',created:false,
     settlement:{outcome:'Delivered',closed:true,commit:'0'.repeat(40),at:new Date().toISOString()}});
   store.close();
@@ -524,6 +524,8 @@ test('status gives the delivered commit\'s subject and the troubles the page sho
   assert.equal(brief.status,0,brief.stderr);
   const {delivery}=JSON.parse(brief.stdout);
   assert.deepEqual([delivery.request,delivery.delivered[0].folder,delivery.delivered[0].branch,delivery.delivered[0].pushed],['Hold a ticket.',repo,'main',true]);
+  assert.deepEqual(delivery.chosenForYou,[{chose:'Totals round up',undo:'easy'}],'the delivery message can name what nobody was asked about');
+  assert.match(delivery.note,/Name every choice under chosenForYou/);
 
   const since=new Date(Date.now()-60_000).toISOString();
   const waiting={banners:['Cost budget [day/x] Goal secret budget reached 80% of its limit.','Temporal is not reachable.'],

@@ -1,4 +1,5 @@
 // Types of the ticket (assignment) workflow in invocation-workflow.ts (#971).
+import type {Choice} from '../contracts/choices.ts';
 import type {Invocation,VerificationTiming} from '../agents/herdr.ts';
 import type {CostAdmission} from '../runtime/invocation-cost.ts';
 import type {TemporalLifecycleEvent} from '../work/temporal-workflow-reports.ts';
@@ -194,6 +195,8 @@ export interface InvocationOutcome {
   remoteWriterFallback?:string;
   /** The scoped invariants that this Developer's change falls under, in full. A repair starts with them, since its assignment has only their titles. */
   appliedInvariants?:Invariant[];
+  /** What the Developer chose without asking. A repair starts with them, since it did not make them itself. */
+  choices?:Choice[];
   /** Why no try of this launch started its role; the state is then interrupted. */
   launchFailure?:string;
   /** That reason is something only the owner can repair (the project's folder or settings), so another try does not help: what has to be true first (an older worker says only that). */

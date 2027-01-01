@@ -25,7 +25,8 @@ export function planningCorrection(refusals:readonly string[]):string{
     +'\nReturn one JSON object shaped like this filled example. Keep the original scope and decisions. A discussion reply uses ready:false with message and notes. '
     +'A cohesive brief may omit plan. Use zero-based covers for every brief acceptance criterion and [] for independent dependencies. '
     +'Use inputs only for external inputs the ticket parses or validates, and team only for disjoint slices. Acceptance describes observable candidate behavior. '
-    +'Use optional ticket:{ref} or ticket:{title,body}, documents:[{path,content}], changesDecision:[invariant number or named rule ID] and prototype:true where applicable.\n'
+    +'Use optional ticket:{ref} or ticket:{title,body}, documents:[{path,content}], changesDecision:[invariant number or named rule ID] and prototype:true where applicable. '
+    +'Keep the choices:[{chose,rejected,undo}] of the refused reply.\n'
     +JSON.stringify(example);
 }
 

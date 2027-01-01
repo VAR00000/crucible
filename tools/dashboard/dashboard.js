@@ -263,6 +263,14 @@ function findingsBlock(item, showEmpty=false) {
   if (!lines.length&&!showEmpty) return null;
   return h('div',{class:'ticket-findings'},lines.length?h('ul',null,lines.map(line=>h('li',null,line))):h('p',{class:'muted'},empty));
 }
+/** What planning and the Developers chose without asking. Silence is fine, so it asks for nothing. */
+function chosenBlock(choices) {
+  if (!choices?.length) return null;
+  return h('section',{class:'desk-card chosen','aria-labelledby':'chosen-heading'},h('h3',{id:'chosen-heading'},'Chosen for you'),
+    h('p',{class:'muted'},'Decided without asking you. If they are fine, there is nothing to do. To change one, tell your superagent.'),
+    h('ul',null,choices.map(choice=>h('li',null,plainText(choice.chose),choice.undo==='hard'?[' ',h('span',{class:'desk-chip'},'Hard to undo')]:null,
+      choice.rejected?h('p',{class:'muted'},'Instead of: '+plainText(choice.rejected)):null))));
+}
 function conversation(goal) {
   if (!goal.conversation?.length) return null;
   const key = 'talk-'+goal.id;
@@ -1348,7 +1356,7 @@ const desktop = desktopDashboard($('desktop'),{
     } catch { /* The local graph stays available on a tracker read failure. */ }
     return {issues:[],note:'Could not read the tracker queue. Showing retained work.'};
   },
-  decisionDetail,reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,
+  decisionDetail,reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,chosenBlock,
   withEarlier:goal=>withEarlier(goal,view.history),commitLink,live,kept,replaceKeepingScroll,
 });
 if (PAGE==='home') desktop.initialProject(query().get('project'));

@@ -769,7 +769,7 @@ export async function superagentCommand(command:string,state:string,root:string,
         // with the chat's markers unset or changed (#772). A connection from a terminal or a detached process adds none.
         let above:ReturnType<typeof chatCliAncestors>=[];
         try{above=chatCliAncestors(process.pid);}
-        catch(error){console.error(`Could not record the chat's ${label} process. ${(error as Error).message}`);}
+        catch(error){console.error(output.text(`Could not record the chat's ${label} process. ${(error as Error).message}`));}
         const ancestors=above.map(item=>`${item.pid} ${item.identity}`);
         // A chat that took its own name for an identity would silently become a second one (#1043). The identity's own CLI says which chat asks.
         const here=ownId?chatIdentities(state,[ownId],above):[];

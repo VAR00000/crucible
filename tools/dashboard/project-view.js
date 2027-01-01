@@ -120,7 +120,7 @@ export function recommendationsPage(h,{details,name}) {
   const {recommendations} = details??{};
   if(!recommendations)return [h('p',{role:'status'},details?'There is no list, because the project’s settings could not be read'+(details.problem?': '+details.problem:'.'):'Reading the project…')];
   const {worth,possible,declined,used,checks,incomplete} = recommendations;
-  const states = {used:'In use',worth:'Worth a look',possible:'Not used yet',declined:'You said no',other:'Doesn’t apply here',unknown:'Can’t tell from the settings'};
+  const states = {used:'In use',worth:'Worth a look',possible:'Not used yet',declined:'You said no',unknown:'Can’t tell from the settings'};
   const others = used.filter(({id})=>!checks.some(check=>check.id===id));
   const card = ({id,name,gives,needs,ask,guide,since,why}) => h('li',{class:'rules-card offer','data-offer':id},
     h('h3',null,name,since?h('span',{class:'muted'},' · since '+since):null),
@@ -136,8 +136,8 @@ export function recommendationsPage(h,{details,name}) {
     h('section',{class:'project-section offers','aria-labelledby':'offers-checks'},h('h2',{id:'offers-checks'},'Every kind of check'),
       h('p',{class:'muted'},'What each one does, and whether this project uses it.'),
       [['code','Your code and tests'],['app','The running app'],['ai','AI features in your app']].flatMap(([group,title])=>[h('h3',{class:'check-group'},title),
-        h('ul',{class:'check-kinds'},checks.filter(check=>check.group===group).map(({id,name,does,state})=>
-          h('li',{'data-check':id,'data-state':state},h('b',null,name),h('span',null,does),h('span',{class:'check-state'},states[state]))))])),
+        h('ul',{class:'check-kinds'},checks.filter(check=>check.group===group).map(({id,name,does,state,missing})=>
+          h('li',{'data-check':id,'data-state':state},h('b',null,name),h('span',null,does),h('span',{class:'check-state'},missing??states[state]))))])),
     section('possible','Also possible','These help some projects. You know best whether yours is one of them.',possible.filter(offer=>!offer.everywhere)),
     section('everywhere','For all your projects','You set these up once, and they work for every project on this computer.',possible.filter(offer=>offer.everywhere)),
     !worth.length&&!possible.length&&!incomplete?h('p',null,'This project uses everything on the list, or you turned it down.'):null,

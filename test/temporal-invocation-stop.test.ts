@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, symlinkSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -78,9 +78,11 @@ test('Temporal stops the retained check if startup won before launch acknowledge
   t.mock.method(HerdrAdapter.prototype, 'find', async () => undefined);
   const stop = t.mock.method(HerdrAdapter.prototype, 'stop', async () => { throw Error('Core acknowledgement was lost'); });
   t.mock.method(HerdrAdapter.prototype, 'inspectInvocationProcesses', () => 'NO_LIVE_PROCESSES');
+  writeFileSync(join(invocation.directory, 'stdout.log'), 'DB_PASSWORD=hunter2\n');
   const activities = await import(activitiesModule);
   const context = { info: { activityType: 'stopInvocation' }, heartbeat: () => {} } as unknown as Context;
   assert.equal(await asyncLocalStorage.run(context, () => activities.stopInvocation(invocation)), 'stopped');
+  assert.equal(readFileSync(join(invocation.directory, 'stdout.log'), 'utf8'), 'DB_PASSWORD=[credential redacted]\n', 'A stopped check leaves no credential in its log either');
   assert.deepEqual(stop.mock.calls[0]?.arguments, [{id: invocation.id, directory: invocation.directory, address: `retained:${invocation.id}`}]);
 });
 

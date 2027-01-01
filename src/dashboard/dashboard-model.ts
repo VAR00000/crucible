@@ -32,6 +32,7 @@ import type {SpendTotal} from '../checks/cost-budget.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
 import {addProjectCheckStep,missingProjectCheckStep} from '../checks/project-check-step.ts';
+import {joinChoices,type Choice} from '../contracts/choices.ts';
 import type {TicketNeedCheck} from '../contracts/ticket-need.ts';
 import type {TicketIntegrationStep} from '../temporal/ticket-integration.ts';
 import {deliveryNotStartedYet} from '../project/delivery-start.ts';
@@ -129,6 +130,8 @@ export interface OutcomeFacts {
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
+  /** What the Developer of this delivered ticket chose without asking. */
+  choices?:Choice[];
   receipt?:{status:string; narrowed?:NarrowedTicket; failureCode?:GoalOutcomeReceipt['failureCode']; waiting?:{reason:string; resumeCondition?:string; resumeAt?:string}; reason?:string;replacement?:string;followUps?:string[];
     /** Prerequisites that stopped, so this ticket never started. */
     blockedBy?:string[]};
@@ -232,6 +235,8 @@ export interface GoalFacts {
   planDependsOn?:string[];
   /** The route the Orchestrator took ("grill-with-docs, then architecture, ...") and the planning conversation. */
   route?:string; conversation?:{role:'user'|'assistant';text:string}[];
+  /** What planning chose without asking. */
+  choices?:Choice[];
   /** How the goal's workers run: yolo (full access, no prompts) or sandboxed (Codex asks before leaving its sandbox). */
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
@@ -386,6 +391,8 @@ export interface OutcomeView {
   /** The worker's recent activities, oldest first (up to ten). */
   activity?:Tail[];
   workerOutput?:WorkerOutput[];
+  /** What was chosen for the owner without asking, hard to undo first. */
+  choices?:Choice[];
   /** Tickets this one waits for, by label, and its place in the order (1 runs first). */
   after?:string[]; order?:number;
   /** Acceptance criteria with the last verdict's result: met, not met, or not yet judged. */
@@ -467,6 +474,8 @@ export interface GoalView {
   /** A request split into several tickets: how many and by which route. */
   split?:{count:number;route?:string};
   conversation?:{role:'user'|'assistant';text:string}[];
+  /** What planning and every delivered ticket chose without asking. */
+  choices?:Choice[];
   permission?:'yolo'|'sandboxed'|'mixed';
   workers?:LiveWorkerModel[];
   /** The request the Approve and Decline buttons answer. */
@@ -1316,6 +1325,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     ...(caseList?{caseList}:{}),
     ...(facts.mutation?{mutation:facts.mutation}:{}),...(facts.property?{property:facts.property}:{}),
     ...(facts.coverage?{coverage:facts.coverage}:{}),
+    ...(facts.choices?.length?{choices:facts.choices}:{}),
     ...(facts.checkSuggestions?.length||facts.receipt?.followUps?.length?
       {followUps:[...new Set([...facts.receipt?.followUps??[],...facts.checkSuggestions??[]])]}:{}),
     ...(facts.stale?{stale:facts.stale}:{}),
@@ -1727,11 +1737,13 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   }
   const usage = sumCodebaseMemoryUsage(outcomes.flatMap(outcome=>outcome.codebaseMemoryUsage?[outcome.codebaseMemoryUsage]:[]));
   const usageByRole = memoryByRole(outcomes.flatMap(outcome=>Object.entries(outcome.codebaseMemoryUsageByRole??{})));
+  const choices = joinChoices(goal.choices,...goal.outcomes.map(outcome=>outcome.choices));
   const base = {...(goal.planDependsOn?.length?{planDependsOn:goal.planDependsOn}:{}),id:goal.id,project:goal.project,projectName:goal.projectName,title:goal.title,target:goal.target,...(goal.asked?{asked:goal.asked}:{}),tickets:goal.tickets,...(goal.supersededBy?{replacedBy:goal.supersededBy}:{}),...(goal.parent?{parent:goal.parent}:{}),
     ...(usage?{codebaseMemoryUsage:usage}:{}),...(usageByRole?{codebaseMemoryUsageByRole:usageByRole}:{}),
     ...(goal.release?{release:goal.release}:{}),
     startedAt:earliest(turnsAt,goal.startedAt),temporal:goal.temporal,outcomes,stale:goal.unavailable||undefined,
     ...(goal.historyMissing?{historyMissing:true}:{}),
+    ...(choices.length?{choices}:{}),
     ...(goal.conversation?.length?{conversation:goal.conversation}:{}),...(goal.permission?{permission:goal.permission}:{}),
     ...(goal.workers?.length?{workers:goal.workers}:{}),
     ...(goal.outcomes.length>1?{split:{count:goal.outcomes.length,...(goal.route?{route:goal.route}:{})}}:{})};

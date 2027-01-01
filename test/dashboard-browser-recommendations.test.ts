@@ -28,6 +28,9 @@ for(const mobile of [false,true])test(`the project says what it does not use yet
     assert.equal(await kinds.getByRole('listitem').count(),15);
     assert.match(await kinds.locator('[data-check=mutation]').innerText(),/^Mutation testing\s+Plants small bugs in the changed code to see whether your tests notice\.\s+In use$/);
     assert.match(await kinds.locator('[data-check=evals]').innerText(),/^Tests of your app’s AI features \(evals\)[\s\S]*Not used yet$/);
+    // A kind that has nothing to look at says why, and the TypeScript project shows it in use.
+    assert.match(await kinds.locator('[data-check=type-check]').innerText(),/\sNo TypeScript or Python found$/);
+    assert.doesNotMatch(await kinds.innerText(),/apply here/);
     const others=await page.getByRole('region',{name:'Also in use'}).innerText();
     assert.match(others,/Issue tracker\s+Starts work from/);
     assert.doesNotMatch(others,/Mutation testing/);
@@ -48,6 +51,11 @@ for(const mobile of [false,true])test(`the project says what it does not use yet
     await page.getByRole('button',{name:'Back to '+project}).click();
     await page.getByRole('heading',{name:project,level:1}).waitFor();
     assert.ok(!page.url().includes('recommendations'));
+    await page.goto(base+'/project?project=rates-service#recommendations=1');
+    await page.getByRole('heading',{name:'Recommendations',level:1}).waitFor();
+    assert.match(await page.locator('[data-check=type-check]').innerText(),/\sIn use$/);
+    assert.deepEqual(await readerFaults(page),[]);
+    await shot(page,'recommendations-typescript-'+(mobile?'phone':'desktop'));
     await page.goto(base+'/projects?project='+project);
     await page.locator('.desk-projects-head').waitFor();
     await shot(page,'recommendations-projects-'+(mobile?'phone':'desktop'));

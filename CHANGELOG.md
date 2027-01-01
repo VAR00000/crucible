@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0
+
+### What changed
+
+- **In short:** Every delivery now tells you what the agents chose without asking you, and what is hard to undo later. More places hide passwords, tokens and keys.
+- **Chosen for you**: every delivery now names what the agents settled without asking you and you can notice, each with its alternative. What is **Hard to undo** later, such as a file format for saved data, comes first. The list is on the request's page, in the delivery message of your superagent and in the closing comment on the ticket, on GitHub and Azure DevOps. Nothing waits for you: leave it, or tell your superagent which one to undo.
+- The saved output of a check no longer holds passwords, tokens and keys once the check has ended or was stopped, so an agent that opens the log file doesn't see them either. Logs from before this version stay as they are.
+- `crucible setup`, `update`, `doctor`, `pause`, `resume` and `uninstall` now hide credentials in what they print, as the other commands do.
+- **Recommendations** now says why a type check has nothing to look at, **No TypeScript or Python found**, instead of "Doesn't apply here". A project with TypeScript files but no `tsconfig.json` is now offered a type check.
+
+### What to do after updating
+
+- Nothing. Requests that were planned before the update show no list, or only what their Developers chose.
+
 ## 1.7.5
 
 ### What changed

@@ -1,5 +1,6 @@
 import type {NarrowedTicket} from './review.ts';
 import type {CRUCIBLE_GUARD_DENIED,TEMPORAL_ISSUE_SOURCE_UNAVAILABLE} from './temporal-evidence-signatures.ts';
+import type {Choice} from './choices.ts';
 import type {TicketNeedCheck,TicketSatisfaction} from './ticket-need.ts';
 export interface TicketRef {tracker:'github'|'azure-devops'; id:string; url:string}
 /** An existing item a request names (`--issue`): bound to the tracker's own item, or kept as a plain link when the project has no tracker. */
@@ -49,6 +50,8 @@ export interface TicketSettlement {
   /** Who cancelled it: `owner`, or the name of the superagent that did it. */
   by?:string;
   deliveredCommits?:string[];
+  /** What the Developer chose without asking. */
+  choices?:Choice[];
   /** The target already had everything the ticket asks for: nothing was merged. */
   unchanged?:true;
   /** The ticket's text was changed after the work started; the delivery follows the earlier text. */

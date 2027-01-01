@@ -49,6 +49,7 @@ import type {SuperagentInvocation} from './superagent/superagent-cli.ts';
 import {commandAuthority} from './superagent/superagent-authority.ts';
 import {SuperagentTokenPathError} from './superagent/superagent-queue.ts';
 import {deliveredResult,type GoalOutcomeReceipt} from './work/assignment-result.ts';
+import {chosenForYou} from './contracts/choices.ts';
 import {deliveredSubjects,deliveredSubjectsOf} from './work/delivered-subjects.ts';
 import {assertRequestIsNew,assertSuperagentStartText,captureSuperagentStart,goOnWith,mayStartItself,planOnlyRefusal,requestTitle,retainSuperagentStart,SuperagentStartRefused,ticketHeldRefusal} from './superagent/superagent-start.ts';
 import {chatCliAncestors,inSuperagentWake} from './platform/windows-job.ts';
@@ -1280,7 +1281,8 @@ try {
       const finished=args[3]===undefined&&receipts?deliveredResult(receipts,store.tickets(intake).map(({outcome,settlement})=>({outcome,commit:settlement?.commit}))):undefined;
       const {pageWords,statusTroubles}=await import('./dashboard/dashboard-troubles.ts');
       const page=pageWords(state)[intake],delivered=deliveredSubjects(store,store.intake(intake),receipts,args[3]);
-      const report=output().json({...statusTroubles(state,troubleSight),title:requestTitle(store.intake(intake)),...(page?{page}:{}),...(finished?{result:finished.result}:{}),...(delivered.length?{delivered}:{}),...details,...(finished?{outcomeReceipts:finished.outcomeReceipts}:{}),orchestrator:goalOrchestrator,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
+      const chosen=chosenForYou(store.intake(intake),store.tickets(intake).filter(ticket=>args[3]===undefined||ticket.outcome===args[3]));
+      const report=output().json({...statusTroubles(state,troubleSight),title:requestTitle(store.intake(intake)),...(page?{page}:{}),...(finished?{result:finished.result}:{}),...(delivered.length?{delivered}:{}),...(chosen.length?{chosenForYou:chosen}:{}),...details,...(finished?{outcomeReceipts:finished.outcomeReceipts}:{}),orchestrator:goalOrchestrator,...(control?{controlRevision,control:controlState}:{}),release:activeRelease(state),...(jsonOutput?{cost:invocationSpendReport(state,store,[store.intake(intake)],!!(superagentContext?.scope?.project||superagentContext?.scope?.goal)),remoteWriterRequests:remoteWriterStatus(intake)}:{})},2);
       if (unreachable) {
         printError(`Temporal is not reachable at ${unreachable}. Showing the last recorded state. Restore the Temporal connection first.`);
         console.log(report);

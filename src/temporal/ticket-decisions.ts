@@ -53,8 +53,8 @@ export function acceptedContribution(outcome?:InvocationOutcome):boolean{
 }
 
 export function contributionExecution(outcome:InvocationOutcome):InvocationOutcome{
-  const {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,appliedInvariants}=outcome;
-  return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,...(appliedInvariants?{appliedInvariants}:{})};
+  const {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,appliedInvariants,choices}=outcome;
+  return {state,exitCode,directory,execution,model,verificationTiming,failure,failureCode,contributions,...(appliedInvariants?{appliedInvariants}:{}),...(choices?{choices}:{})};
 }
 
 export const repairHistoryLimit=8;

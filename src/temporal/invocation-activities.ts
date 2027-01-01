@@ -9,6 +9,7 @@ import type {Project} from '../project/project.ts';
 import type {CheckCheckout} from '../checks/check-stages.ts';
 import type {SharedCheckOwner} from '../runtime/shared-check.ts';
 import type {AssignmentWait} from '../work/assignment-result.ts';
+import type {Choice} from '../contracts/choices.ts';
 import type {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
 import type {ModelChoice} from '../agents/native-model.ts';
 import type {TicketIntegrationMember} from './ticket-integration.ts';
@@ -59,7 +60,7 @@ export const assessment=proxyActivities<{
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
     acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;
-      ownerHold?:OwnerHold;failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string}}>;
+      ownerHold?:OwnerHold;failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string};choices?:Choice[]}>;
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;

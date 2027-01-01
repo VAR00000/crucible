@@ -10,8 +10,10 @@ const secretVariable=/token|secret|password|passwd|passphrase|api[_-]?key|(?:pri
 const plainSetting=/^(?:true|false|yes|no|none|null|undefined|auto|enabled|disabled|\d{1,5})$/i;
 /** What stands for a value, a type or a call in an assertion or in code. Hiding it would hide the failure and protect nothing. */
 const plainValue=String.raw`(?:undefined|null|none|nil|true|false|string|number|boolean|unknown|any|never|object|void)(?=$|[\s,;:)}\]|&"'\x60<>\\])|\[object |await |new |process\.env\b|[A-Za-z_$][\w$.]*\(`;
-const assigned=new RegExp(String.raw`(?<![\w.-])([\w.-]*${word}(?:\\?["'])?[ \t]*(?::|=(?![=>]))[ \t]*)(?!${plainValue})(?:\[credential redacted\]|\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;]+)`,'gi');
-const flagged=new RegExp(String.raw`(?<![\w-])(--[\w-]*${word}[ \t]+)(?![-<[]|(?:is|or|and|to|must|was|not|for|with|needs|option|flag)\b)(?:"[^"\n]*"|'[^'\n]*'|\S+)`,'gi');
+/** A value without quotes, up to what closes the text around it: a JSON report with a value in one of its texts stays JSON. */
+const bareValue=String.raw`[^\s,;]+?(?=["'\x60)\]}\\]{0,8}(?:[\s,;]|$))`;
+const assigned=new RegExp(String.raw`(?<![\w.-])([\w.-]*${word}(?:\\?["'])?[ \t]*(?::|=(?![=>]))[ \t]*)(?!${plainValue})(?:\[credential redacted\]|\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|${bareValue})`,'gi');
+const flagged=new RegExp(String.raw`(?<![\w-])(--[\w-]*${word}[ \t]+)(?![-<[]|(?:is|or|and|to|must|was|not|for|with|needs|option|flag)\b)(?:"[^"\n]*"|'[^'\n]*'|${bareValue})`,'gi');
 /** A line of a key, also behind what a log puts before each line, such as a time or a container's name. */
 const keyLine=String.raw`[^\n\\]{0,200}?(?<![\w+/=])[A-Za-z0-9+/=]{30,}[ \t]*`;
 const keyBlock=new RegExp(String.raw`-----BEGIN [^\r\n-]*PRIVATE KEY-----(?:[\s\S]{0,12000}?-----END [^\r\n-]*PRIVATE KEY-----|(?:(?:\r?\n|\\r\\n|\\n)(?:[^\n\\]{0,200}?(?:Proc-Type|DEK-Info): [^\n\\]*|${keyLine}(?=\r?\n|\\|$)|[ \t]*(?=\n|\\n)))*)`,'g');
@@ -42,12 +44,50 @@ export function maskCredentials(text:string,env:NodeJS.ProcessEnv):string {
     }
   }
   return withoutKeyEnd(redactCredentials(text.replace(/\b(https?:\/\/)[^\s/?#"'<>]{1,500}@/gi,'$1'+masked+'@')).replace(keyBlock,masked))
-    .replace(/\b(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?:(?:basic|bearer|token|digest)[ \t]+)?)(?!\[credential)[^\s"',\\]+/gi,'$1'+masked)
+    .replace(/\b(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?!(?:(?:basic|bearer|token|digest)[ \t]+)?\[credential)(?:(?:basic|bearer|token|digest)[ \t]+)?)[^\s"',\\]+/gi,'$1'+masked)
     .replace(/\b(?:[Bb]earer|BEARER|[Bb]asic|BASIC)[ \t]+(?=[A-Za-z._~+/-]*[\dA-Z=]|[a-z._~+/-]{16})[A-Za-z0-9._~+/-]+=*/g,masked)
     // A connection string: its values run up to the semicolon.
-    .replace(/(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)[^;\n"']+/gi,'$1'+masked).replace(/\b((?:password|pwd)=)[^;\n"']+(?=;)/gi,'$1'+masked)
-    .replace(/\b([A-Z][A-Z\d_]*_KEY=)[^\s"']+/g,'$1'+masked)
-    .replace(assigned,'$1'+masked).replace(flagged,'$1'+masked);
+    .replace(/(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)[^;\n"']+/gi,'$1'+masked).replace(/\b((?:password|pwd)=)[^;\n"']{1,500}(?=;)/gi,'$1'+masked)
+    .replace(/\b([A-Z][A-Z\d_]*_KEY=)(?!\[credential)[^\s"']+/g,'$1'+masked)
+    .replace(assigned,(found,name:string)=>{
+      const quote=/^\\?["']/.exec(found.slice(name.length))?.[0]??'';
+      return name+quote+masked+quote;
+    }).replace(flagged,'$1'+masked);
+}
+
+/** A parsed report with the values hidden that its text would hide: under a secret name every text and number, whatever lies between. */
+function maskedValues(report:unknown,env:NodeJS.ProcessEnv):unknown {
+  // Reading the whole environment for each of a hundred thousand values takes most of the time.
+  env=Object.fromEntries(Object.entries(env).filter(([name])=>secretVariable.test(name)));
+  const secretNames=new Map<string,boolean>();
+  const isSecret=(name:string)=>{
+    let secret=secretNames.get(name);
+    if(secret===undefined)secretNames.set(name,secret=!maskCredentials(JSON.stringify({[name]:'x9'}),{}).endsWith('"x9"}'));
+    return secret;
+  };
+  const visit=(value:unknown,secret:boolean):unknown=>{
+    if(typeof value==='string')return secret&&value?masked:maskCredentials(value,env);
+    if(typeof value==='number')return secret||maskCredentials(String(value),env)!==String(value)?masked:value;
+    if(Array.isArray(value))return value.map(item=>visit(item,secret));
+    if(!value||typeof value!=='object')return value;
+    let hiddenNames=0;
+    return Object.fromEntries(Object.entries(value).map(([name,item])=>{
+      const shown=maskCredentials(name,env);
+      // Two hidden names can read the same, and an object keeps only one of them.
+      return [shown===name?name:shown+(hiddenNames++?' '+hiddenNames:''),visit(item,secret||isSecret(name))];
+    }));
+  };
+  return visit(report,false);
+}
+
+/** As `maskCredentials`, for text that can be a JSON report: what was valid JSON stays valid. */
+export function maskedReport(text:string,env:NodeJS.ProcessEnv):string {
+  const shown=maskCredentials(text,env);
+  if(shown===text||!/^\s*[[{]/.test(text))return shown;
+  let report:unknown;
+  try{report=JSON.parse(text);}catch{return shown;}
+  try{JSON.parse(shown);return shown;}catch{/* Masking the text broke the report, so its values are masked one by one. */}
+  try{return JSON.stringify(maskedValues(report,env),null,text.trim().includes('\n')?2:undefined)+/\s*$/.exec(text)![0];}catch{return shown;}
 }
 
 /** What a check, a build or a CLI printed, as plain text without its credentials. */
@@ -55,7 +95,7 @@ export function maskedLog(text:string,env:NodeJS.ProcessEnv):string {
   text=text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[^\S\n\t ]|[\p{Cf}]/gu,' ')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,'');
   // A query can carry a credential under any name. A place in a file that follows it stays.
-  return maskCredentials(text,env).replace(/(https?:\/\/[^\s?<>"'`\\]{1,2000})\?([^\s<>"'`\\]+)/gi,(_match,address:string,query:string)=>
+  return maskCredentials(text,env).replace(/(https?:\/\/[^\s?<>"'`\\]{1,2000})\?((?:\[credential redacted\]|[^\s<>"'`\\])+)/gi,(_match,address:string,query:string)=>
     address+'?'+masked+(/(?::\d+){1,2}\)?[:,]?$/.exec(query)?.[0]??''));
 }
 

@@ -13,6 +13,7 @@ import {invocationTimeouts} from '../platform/timeouts.ts';
 import {ROLE_ASSIGNMENT,ROLE_EVIDENCE,suppliedAssignment,suppliedInvariants,suppliesScopedInvariants} from '../checks/invariant-verdict.ts';
 import {committedInvariants,currentRuleNumbers,developerInvariants,namedRules,numberedRules,recordedArchitecture} from '../checks/architecture.ts';
 import {ownerChangedRules} from '../checks/findings-ledger.ts';
+import {readChoices} from '../contracts/choices.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
 import {prototypeRules} from '../project/prototype-delivery.ts';
@@ -61,7 +62,9 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
         waiting:{...waiting,reason:guard.hold.reason,resumeCondition:guard.hold.reason}};
       return {candidate,waiting};
     }
-    if(returned.assignments===undefined)return {};
+    // A repair reads them in its evidence, so that it can name those that its candidate still contains.
+    const choices=readChoices(returned.choices);
+    if(returned.assignments===undefined)return choices?.length?{choices}:{};
     validateAssignments(returned.assignments,{effect},retainedKeys);
     if(returned.assignments.some(item=>retainedKeys.includes(item.key)))
       throw Error('Contribution key already assigned. Collect its retained result; use a new key for a distinct authorized contribution and preserve explicit cancellations.');
