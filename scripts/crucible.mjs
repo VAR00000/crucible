@@ -25,7 +25,7 @@ if (problem) {
     await import(entry);
   } catch (error) {
     if (!isInstaller && entry) throw error;
-    const fix = 'Run the Git-source setup command in the Quick start, or build an authorized release checkout.';
+    const fix = 'Run the Git-source setup command in docs/INSTALL.md, or build an authorized release checkout.';
     if (doctor) doctorFailure('Doctor startup', (error instanceof Error ? error.message : String(error)) + ' ' + fix);
     else console.error('Crucible needs its build. ' + fix);
     process.exitCode = 1;

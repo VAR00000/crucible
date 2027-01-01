@@ -63,7 +63,7 @@ export function parseBackendLayer(value:unknown,level:'global'|'project'):Backen
   roles:Object.fromEntries(Object.entries(roles).map(([role,setting])=>[role,binding(setting)]))};
 }
 
-/** Every top-level setting of the global config.json; any other is refused. The superagent's settings reference and docs/SETTINGS.md explain each one (invariant 13). */
+/** Every top-level setting of the global config.json; any other is refused. The superagent's settings reference and docs/SETTINGS.md explain each one (GLOBAL-013). */
 export const globalSettings=['version','default','roles','permissions','costBudgets','triage','holds','dashboard','codebaseMemoryLimits','usageReport','projectDefaults','superagentChatCommand','selfTarget'] as const;
 
 function backendFields(value:unknown,level:'global'|'project'){

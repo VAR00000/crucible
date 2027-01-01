@@ -3051,9 +3051,10 @@ test('npm builds a Git-source package pinned by an annotated version tag', t => 
 
 test('installation docs pin downloaded code and use explicit lifecycle commands for separate installs', () => {
   const read = (file: string) => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-  for (const file of ['README.md','docs/INSTALL.md']) {
-    assert.match(read(file), /npx "github:VAR00000\/crucible#v\d+\.\d+\.\d+" setup/);
+  for (const file of ['docs/INSTALL.md','docs/INSTALL-WITH-AGENT.md']) {
+    assert.match(read(file), /npx (?:--yes )?"github:VAR00000\/crucible#v\d+\.\d+\.\d+" setup/);
   }
+  assert.match(read('README.md'), /https:\/\/raw\.githubusercontent\.com\/VAR00000\/crucible\/main\/docs\/INSTALL-WITH-AGENT\.md/);
   assert.match(read('README.md'), /with your permissions before .*ask/i);
   assert.match(read('docs/INSTALL.md'), /uninstall --install .* --state /);
 });

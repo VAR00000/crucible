@@ -50,7 +50,7 @@ flowchart TB
     linkStyle default color:#fff
 ```
 
-Every repair has to earn the next one. A failed check runs once more, and once on the old version, before anyone repairs it. A failure that the old version has too goes to triage first, and a repair that brings the work no closer stops the repairs. Triage then has the ticket checked again when the environment was the cause, gives the Developer a different approach once, or brings you a proposal or a question:
+Crucible goes on repairing only while it helps. A failed check runs once more, and once on the old version, before anyone repairs it. A failure that the old version has too goes to triage first, and a repair that brings the work no closer stops the repairs. Triage then has the ticket checked again when the environment was the cause, gives the Developer a different approach once, or brings you a proposal or a question:
 
 ```mermaid
 ---

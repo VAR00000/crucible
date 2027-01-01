@@ -109,7 +109,7 @@ export interface GitProject {
 }
 import type {TrackerConfig} from './record-types.ts';
 export type {TrackerScope,TrackerConfig} from './record-types.ts';
-/** The hosted runner that writes a remote Developer turn: one per CLI (invariant 12). */
+/** The hosted runner that writes a remote Developer turn: one per CLI (GLOBAL-012). */
 export type RemoteWriterRunner = 'claude' | 'codex' | 'copilot';
 export interface CodebaseMemoryStatus {status:'disabled'|'degraded'|'skipped'|'ready';reason?:string;version?:string;executable?:string;workspace?:string}
 export interface CodebaseMemoryExpectation {executable:string;workspace:string;cache:string;runtime:string;project?:string;providerArgs?:string[]}

@@ -52,7 +52,7 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible status` | Goal and ticket state; `--intake <id> --json` gives `status` and `outcomeReceipts[].deliveredCommit`. | permission `status` | — | [commands](commands.md) |
 | `crucible setup status` | Where a project's setup stands and what is missing. | permission `status` | — | [setup](../../crucible-setup/SKILL.md) |
 | `crucible env list` | The project's environment profiles. | permission `status` | — | [environments](environments.md) |
-| `crucible env check` | Runs an environment's read-only check. `--yes` (an ask-first environment's go) needs owner authority. | permission `status` | — | [environments](environments.md) |
+| `crucible env check` | Runs an environment's read-only check. Refused for an ask-first environment, whose check needs the owner's own terminal. | permission `status` | — | [environments](environments.md) |
 | `crucible conversation` | The planning history of a request. | permission `reports` | — | [commands](commands.md) |
 | `crucible superagent brief` | One event with its question, options and answer commands. | permission `reports` | — | [holds](../../crucible-holds/SKILL.md) |
 | `crucible superagent log` | The identity's action log. | permission `reports` | — | [watchers](watchers.md) |

@@ -12,7 +12,7 @@
 // Crucible refuses to export a checkout it runs from.
 //
 // The public CI cannot run the tests that .publish-exclude leaves out, nor follow links in the private documents,
-// so those tests run here first, and a failure stops the export.
+// so those tests run here first, and a failure stops the export. So does the test of the workflow, which comes from the base there.
 //
 // --hotfix puts the export in the hotfix lane (scripts/ci-hotfix-lane.ts): it first cancels the other
 // candidate runs on the public repository, so its jobs get the account's runners at once. A normal
@@ -57,7 +57,7 @@ process.env.LOCALAPPDATA=appData;
 function privateTests(){
   const tree=join(work,'private'),paths=new Set(git('ls-tree','-r','--name-only',candidate).split('\n'));
   const excluded=parsePublishExclusions(paths.has(publishExcludeFile)?git('show',`${candidate}:${publishExcludeFile}`):'');
-  const tests=[...paths].filter(path=>path==='test/docs.test.ts'||/^test\/.*\.test\.(?:ts|mjs)$/.test(path)&&!isPublishedPath(path,excluded));
+  const tests=[...paths].filter(path=>['test/docs.test.ts','test/ci-linux-install.test.ts'].includes(path)||/^test\/.*\.test\.(?:ts|mjs)$/.test(path)&&!isPublishedPath(path,excluded));
   if(!tests.length)return;
   git('worktree','add','--detach',tree,candidate);
   try{

@@ -1,4 +1,5 @@
 import {affectedCheckCli,parseAffectedCheck} from '../checks/affected-checks.ts';
+import {followScripts} from '../checks/check-scripts.ts';
 import {environmentCheckCli,type EnvironmentCheckSpec} from '../checks/environments.ts';
 import {leanCli} from '../checks/lean.ts';
 import type {QualitySuggestion} from '../checks/quality-suggestions.ts';
@@ -16,6 +17,8 @@ export interface ProjectFacts {
   suggestions:readonly QualitySuggestion[];
   /** Tracked and new files, relative to the repository. */
   files:readonly string[];
+  /** Text of one of them, to see which tools a script runs. */
+  read?:(file:string)=>string|undefined;
   tracker:string;
   /** Limits in force, the global defaults included. */
   budgets:{goal?:unknown;projectDay?:unknown;machineDay?:unknown};
@@ -74,25 +77,26 @@ interface Feature {
   fits?:(facts:ProjectFacts)=>string|undefined;
   /** A setting that already says no. */
   declined?:(facts:ProjectFacts)=>boolean;
+  /** False when the project has nothing that this could look at. */
+  applies?:(facts:ProjectFacts)=>boolean;
   /** Settings of crucible.json and kinds of check that this feature is about, so that a new one is never forgotten here. */
   covers:readonly string[];
 }
 
 const suggested=(facts:ProjectFacts,kind:QualitySuggestion['kind'])=>facts.suggestions.some(item=>item.kind===kind);
 const hasFile=(facts:ProjectFacts,pattern:RegExp)=>facts.files.some(file=>pattern.test(file));
-const linter=/\b(?:lint|eslint|biome|oxlint|clippy|golangci-lint|ruff|flake8|pylint|checkstyle|rubocop)\b|\bgo\b.*\bvet\b|\bdotnet\b.*\bformat\b/i;
+const linter=/\b(?:lint|eslint|biome|oxlint|clippy|golangci-lint|ruff|flake8|pylint|checkstyle|rubocop)\b|\bgo\b.{0,80}\bvet\b|\bdotnet\b.{0,80}\bformat\b/i;
 const interfaceFound='This project has a user interface.';
 const base=(path:string)=>path.replace(/^.*[\\/]/,'');
 /** The option before a value that is code, or that says what not to run. */
 const valueToSkip=/^--?(?:eval|e|print|p|k|g|grep|(?:ignore|exclude|skip|deselect)(?:-(?:pattern|path|dir|file|glob)s?)?|\w*ignore\w*patterns?)$/i;
 const starters=/^(?:npx|bunx|uvx|pnpx)(?:\.cmd|\.exe)?$/i,startWords=['dlx','exec','run','x'];
-/** The programs and subcommands that a command runs: no options, no paths of tests, nothing that is skipped or given as code. */
-function commandWords(executable:string,args:readonly string[]):string[]{
-  const shell=/^(?:ba|z|da)?sh(?:\.exe)?$|^cmd(?:\.exe)?$|^(?:powershell|pwsh)(?:\.exe)?$/i.test(base(executable)),line=shell?args.findIndex(arg=>/^(?:-\w*c|\/c|-command)$/i.test(arg)):-1;
-  if(line>=0)return args.slice(line+1).join(' ').split(/&&|\|\||[;|&\n]/).flatMap(part=>{
-    const words=(part.match(/"[^"]*"|'[^']*'|\S+/g)??[]).map(word=>word.replace(/^(["'])(.*)\1$/,'$2'));
-    return words.length?commandWords(words[0]!,words.slice(1)):[];
-  });
+/** What names a tool without running it: an install, a list or a report. */
+const installs=/^(?:\S+ ){1,3}(?:install|show-report|show-trace|codegen)\b|^(?:npm|pnpm|yarn|bun|uv|poetry|pdm|cargo|gem|composer|dotnet)(?:\.cmd|\.exe)? (?:add|i|remove|uninstall|ls|list(?! package)|view|info|why|explain|outdated)\b/i;
+const interpreter=/^(?:node|deno|bun|python[\d.]*|py|ruby|php|perl|tsx|ts-node|(?:ba|z|da)?sh|cmd|pwsh|powershell)(?:\.exe)?$/i;
+/** The program and subcommands of a command: no options, no paths of tests, nothing that is skipped or given as code. */
+function commandWords({executable,args}:{executable:string;args:readonly string[]}):string{
+  if(args.some(arg=>/^--(?:version|help)$/.test(arg)))return '';
   const words=[base(executable)];
   // After npx, pnpm dlx or go run comes a program, which may have a scope or a host in its name.
   let starts=starters.test(words[0]!);
@@ -103,23 +107,39 @@ function commandWords(executable:string,args:readonly string[]):string[]{
     starts=startWords.includes(arg)&&(arg!=='run'||/^(?:go|pipx|uv|poetry|pdm|deno)(?:\.exe)?$/i.test(words[0]!));
     // Another path counts only for the script that the command starts, such as scripts/lint.sh or node_modules/eslint/bin/eslint.js.
     const file=base(arg);
-    if(file!==arg&&words.length>1||/\.(?:test|spec)\./i.test(file))return;
+    if((file!==arg||/\.[a-z]\w*$/i.test(file))&&(words.length>1||!interpreter.test(words[0]!)&&file===arg)||/\.(?:test|spec)\./i.test(file))return;
     words.push(file);
   });
-  return [words.join(' ')];
+  const text=words.join(' ');
+  // Installing a tool does not run it.
+  return installs.test(text)?'':text;
 }
-function checkCommands({name,executable,args}:Project['checks'][number]){
-  // An invariant's ID in front, such as AUDIT-001, says nothing about the tool.
-  const said=name.replace(/^[A-Z][A-Z\d]*-\d+\b/,'');
-  if(args[0]===environmentCheckCli){
-    const {command}=JSON.parse(args[1]!) as EnvironmentCheckSpec;
-    return [said,...commandWords(command.executable,command.args)];
-  }
-  if(args[0]!==affectedCheckCli)return [said,...commandWords(executable,args)];
+function checkCommands({executable,args}:Project['checks'][number]){
+  if(args[0]===environmentCheckCli)return [(JSON.parse(args[1]!) as EnvironmentCheckSpec).command];
+  if(args[0]!==affectedCheckCli)return [{executable,args}];
   const {components,default:fallback=[]}=parseAffectedCheck(JSON.parse(args[1]!));
-  return [said,...[...components,...fallback].flatMap(command=>commandWords(command.executable,command.args))];
+  return [...components,...fallback];
 }
-const runs=(facts:ProjectFacts,pattern:RegExp)=>facts.checks.some(check=>checkCommands(check).some(text=>pattern.test(text)));
+type Texts={runs:string[];names:string[];incomplete:boolean};
+const followed=new WeakMap<ProjectFacts,Texts>();
+function checkTexts(facts:ProjectFacts){
+  let texts=followed.get(facts);
+  if(!texts){
+    // An invariant's ID in front of a check's name, such as AUDIT-001, says nothing about the tool.
+    const said=facts.checks.map(({name})=>name.replace(/^[A-Z][A-Z\d]*-\d+\b/,''));
+    const {commands,texts:names,incomplete}=followScripts(facts.checks.flatMap(checkCommands),{files:facts.files,read:facts.read??(()=>undefined)});
+    texts={runs:[...said,...commands.map(commandWords)],names,incomplete};
+    followed.set(facts,texts);
+  }
+  return texts;
+}
+/** Whether a check runs such a tool, also inside a script. Undefined when nobody can tell: a program that a check starts names it, or could not be read. */
+function runs(facts:ProjectFacts,pattern:RegExp){
+  const {runs,names,incomplete}=checkTexts(facts);
+  return runs.some(text=>pattern.test(text))||(incomplete||names.some(text=>pattern.test(text))?undefined:false);
+}
+/** Whether to offer a linter: not when a check runs one, or may. */
+export const lintMissing=(facts:Pick<ProjectFacts,'checks'|'files'|'read'>)=>runs(facts as ProjectFacts,linter)===false;
 const hasInterface=(facts:ProjectFacts)=>suggested(facts,'app evidence')||facts.checks.some(check=>check.appEvidence);
 const typed=/(?:^|\/)tsconfig[^/]*\.json$|\.pyi?$/;
 /** Copilot offers models of several providers, so the CLI alone does not tell who made the model. */
@@ -160,7 +180,7 @@ export const features:readonly Feature[]=[
     fits:facts=>{const tool=facts.suggestions.find(item=>item.kind==='coverage');return tool&&`${tool.tool} fits this project${tool.installed?' and is already there':''}.`;}},
   {id:'type-check',name:'Type check',check:['code','Makes sure that a value has the right type, such as a number where a number belongs.'],gives:'Finds values of the wrong type before the tests run.',
     needs:'Types in the code. The first run can report old findings.',ask:'Set up a type check for this project.',guide:'CHECKS.md#2-add-tests-and-lint',covers:[],
-    used:facts=>runs(facts,/\b(?:tsc|vue-tsc|mypy|pyright|typecheck|type-check|type check)\b/i)||(hasFile(facts,typed)?false:undefined),
+    used:facts=>runs(facts,/\b(?:tsc|vue-tsc|mypy|pyright|typecheck|type-check|type check)\b/i),applies:facts=>hasFile(facts,typed),
     fits:facts=>hasFile(facts,/(?:^|\/)tsconfig[^/]*\.json$/)?'This project has a TypeScript configuration.':undefined},
   {id:'end-to-end',name:'End-to-end tests',check:['app','Uses the app like a real person, for example to sign in, and stops the change if a step fails.'],gives:'Tests the whole app the way a person uses it, for example to sign in and place an order.',
     needs:'A script that starts the app, and more time for each change.',ask:'Add an end-to-end test for our most important user flow.',guide:'CHECKS.md#beyond-the-basics',covers:[],
@@ -284,13 +304,13 @@ export function projectRecommendations(facts:ProjectFacts):Recommendations{
     const why=feature.fits?.(facts),offer={id,name,gives,needs,ask,guide,...(since?{since}:{}),...(everywhere?{everywhere}:{})};
     if(declinedFeature(facts.config?.setup?.declined,id)||feature.declined?.(facts))result.declined.push(offer);
     // The first ticket of a new project declares its checks.
-    else if(used===undefined||id==='checks'&&facts.config?.bootstrap===true)continue;
+    else if(used===undefined||feature.applies?.(facts)===false||id==='checks'&&facts.config?.bootstrap===true)continue;
     else if(why)result.worth.push({...offer,why});
     else result.possible.push(offer);
   }
   const has=(list:readonly {id:string}[],id:string)=>list.some(item=>item.id===id);
-  for(const {id,name,check} of features)if(check)result.checks.push({id,name,group:check[0],does:check[1],
-    state:has(result.used,id)?'used':has(result.worth,id)?'worth':has(result.declined,id)?'declined':has(result.possible,id)||id==='checks'?'possible':id==='type-check'?'other':'unknown'});
+  for(const {id,name,check,applies} of features)if(check)result.checks.push({id,name,group:check[0],does:check[1],
+    state:has(result.used,id)?'used':has(result.worth,id)?'worth':has(result.declined,id)?'declined':has(result.possible,id)||id==='checks'?'possible':applies?.(facts)===false?'other':'unknown'});
   const order:CheckGroup[]=['code','app','ai'];
   result.checks.sort((a,b)=>order.indexOf(a.group)-order.indexOf(b.group));
   return result;

@@ -104,6 +104,8 @@ test('a repair earns the next one only when it changed something and the failure
   assert.match(noProgress([mark('a','broken')],mark('b','broken'))!,/same failure came back/);
   assert.match(noProgress([mark('a','broken')],mark('a','other'))!,/changed no code/);
   assert.equal(noProgress([mark('a','broken')],mark('b','other')),undefined);
+  assert.match(noProgress([mark('a','one'),mark('b','two')],mark('a','three'))!,/changed no code/,'back to an earlier candidate changes nothing either');
+  assert.equal(noProgress([mark('a','broken',{kind:'verifier'})],mark('b','broken')),undefined,'a review and a check are never the same problem');
   assert.match(noProgress([mark('a','broken'),mark('b','other')],mark('c','broken'))!,/same failure came back/,'back and forth is no progress');
   assert.equal(noProgress([mark('a','broken')],mark('b','broken',{key:'check:lint'})),undefined,'another check is another problem');
   assert.equal(noProgress([mark('a','',{print:undefined})],mark('b','',{print:undefined})),undefined,'a failure without readable output says nothing');
@@ -131,7 +133,9 @@ test('only a check that answers the same way every time is believed at once',()=
 test('two failed repairs count only at the same check, in the same brief',()=>{
   const loop=new LoopController(5),keep=(...rounds:RepairMark[])=>{for(const round of rounds)loop.keepFailure(round);return loop.twoRepairsFailed;};
   assert.equal(loop.twoRepairsFailed,false);
-  assert.equal(keep(mark('a','one'),mark('b','two'),mark('c','lint',{key:'check:lint'})),false);
+  assert.equal(keep(mark('a','one'),mark('b','two')),false,'the second failure is one failed repair');
+  assert.equal(keep(mark('c','review',{kind:'verifier'})),false,'a review is another problem');
+  assert.equal(keep(mark('c','lint',{key:'check:lint'})),false);
   assert.equal(keep(mark('d','three')),true);
   assert.equal(keep(mark('e','moved',{kind:'merge',key:'review'})),false,'a moved target is new work');
   loop.resetExecutionRepairs();

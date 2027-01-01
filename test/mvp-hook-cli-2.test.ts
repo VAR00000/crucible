@@ -215,6 +215,14 @@ test('change-mode Git keeps write and read boundaries for every command in a cha
   assert.equal(evaluateMvpHook(change,provider,payload(cwd,'git commit -m "own"'),policy).allowed,false,tool);
 });
 
+test('a worker cannot push, in any role or spelling (GLOBAL-009)',()=>{
+ const {cwd,policy}=developerWorktree(),change=readMvpHookPolicy(policy);
+ for(const mode of ['change','review','answer'] as const)for(const command of [
+  'git push','git push origin HEAD:main','git push --force origin main',`git -C '${cwd}' push origin main`,'git status --short && git push origin main',
+ ])for(const [provider,tool,payload] of nativeShells)
+  assert.equal(evaluateMvpHook({...change,mode},provider,payload(cwd,command),policy).allowed,false,`${mode} ${tool} ${command}`);
+});
+
 test('Codex entrypoint emits a native pre-tool denial for a forbidden patch',()=>{
  const run=call('codex',{hook_event_name:'PreToolUse',tool_name:'apply_patch',
   tool_input:{patch:'*** Begin Patch\n*** Add File: forbidden.txt\n+data\n*** End Patch'}});

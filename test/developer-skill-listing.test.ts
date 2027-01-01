@@ -11,7 +11,7 @@ import {prepareCodexThread} from '../src/agents/codex-session.ts';
 import {testModel} from '../src/install/test-model.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
 
-// Backend parity (invariant 12): every backend lists a Developer's own skills and the code graph, and every other role the whole catalog.
+// Backend parity (GLOBAL-012): every backend lists a Developer's own skills and the code graph, and every other role the whole catalog.
 const root=mkdtempSync(join(tmpdir(),'hf-skill-listing-')),instructions=captureInstructions(join(root,'state'));
 const developer=[...developerSkillNames(instructions)].sort();
 const listed=(directory:string)=>readdirSync(directory).sort();

@@ -2,7 +2,7 @@ import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {classRepairInstruction,lessonInstruction} from '../src/checks/findings-ledger.ts';
-import {eligibleNarrowing,nextLoopAction,type LoopAction} from '../src/work/loop-controller.ts';
+import {eligibleNarrowing,LoopController,nextLoopAction,submissionRejection,type LoopAction} from '../src/work/loop-controller.ts';
 
 type Inputs=Parameters<typeof nextLoopAction>[0];
 
@@ -39,6 +39,13 @@ const rows:[string,Inputs,LoopAction['kind']][]=[
   ['plain unavailable returns the outcome',{...outcome,status:'unavailable'},'return-outcome'],
   ['rejection outside the repair scope returns the outcome',{...outcome,status:'rejected'},'return-outcome'],
   ['check failure or rebuttal rejection enters repair',{...outcome,...repairable,status:'rejected'},'charge-repair'],
+  ['a reviewed check failure without an owner recheck enters repair',{...outcome,...repairable,reviewedCheckFailed:true},'charge-repair'],
+  ['an owner recheck without a reviewed check failure enters repair',{...outcome,...repairable,ownerRecheck:true},'charge-repair'],
+  ['an unavailable outcome that the Developer can repair enters repair',
+    {...outcome,...repairable,status:'unavailable',resumeCondition:'Amend'},'charge-repair'],
+  ['a rejection outside the repair scope does not wait for its resume condition',{...outcome,status:'rejected',resumeCondition:'Amend'},'return-outcome'],
+  ['a repair without its context returns the outcome',{...outcome,needsRepair:true},'return-outcome'],
+  ['context without a needed repair returns the outcome',{...outcome,hasRepairContext:true},'return-outcome'],
   ['reopened Verifier rejection enters repair with triage enabled',
     {...outcome,...repairable,checkHoldAmended:true,sourceRejected:true},'charge-repair'],
   ['contradiction wins over historical evidence',
@@ -115,4 +122,49 @@ test('after-ruling triage retains its contradiction and contribution ledger',()=
   assert.deepEqual(nextLoopAction({...ledger,contributionLedger:{version:1,entries:[]},
     recorded:{...ledger.recorded,contradicted:contradiction,triage:{kind:'after-ruling',class:className,reason}}}),
     {kind:'after-ruling',hold:{kind:'replan',cause:{kind:'ruling-did-not-hold'},reason,class:className,afterRuling:true,contradiction,ledger:'{"omitted":0,"entries":[]}'}});
+});
+test('a repair after an amended check hold goes on to the owner only when all four conditions hold',()=>{
+  const all={...outcome,...repairable,checkHoldAmended:true,sourceRejected:true};
+  const next=(change:object)=>nextLoopAction({...all,...change});
+  assert.deepEqual(next({answerableStops:false}),{kind:'charge-repair',clearCheckAmendment:false,holdAfterRecording:false});
+  assert.deepEqual(next({checkHoldAmended:false}),{kind:'charge-repair',clearCheckAmendment:false,holdAfterRecording:false});
+  assert.deepEqual(next({needsRepair:false}),{kind:'hold-blocked',clearCheckAmendment:true});
+});
+test('the owner is told why the ledger stops the loop',()=>{
+  const reason='The failure returned',className=recurring.class;
+  const stop=(recorded:object)=>nextLoopAction({...ledger,recorded:{...ledger.recorded,...recorded}});
+  assert.deepEqual(stop({historicalOnly:true,decision:'The run is gone',unprovable:'Old run'}),
+    {kind:'historical-only',hold:{kind:'decision',reason:'The run is gone',cause:{kind:'evidence-lost',finding:'Old run'}}});
+  assert.deepEqual(stop({recurring:{class:className,count:3},triage:{kind:'recurring',class:className,reason}}),
+    {kind:'recurring',hold:{kind:'replan',reason,class:className,cause:{kind:'repeated-finding',rounds:3}}});
+  assert.deepEqual(stop({triage:{kind:'undefined-term',class:className,reason}}),
+    {kind:'undefined-term',hold:{kind:'replan',reason,class:className,cause:{kind:'undefined-term'}}});
+});
+test('only a rejection from the Developer directory with nothing behind it counts as sent back before review',()=>{
+  const sent={status:'rejected',directory:'/state/runs/developer-2'};
+  for(const directory of ['/state/runs/developer','/state/runs/developer-2/','C:\\state\\runs\\developer-2'])
+    assert.equal(submissionRejection({...sent,directory}),true,directory);
+  for(const other of [undefined,{},{...sent,status:'passed'},{...sent,directory:undefined},{...sent,directory:'/state/developer-2/verifier'},
+    {...sent,directory:'/state/runs/developers'},{...sent,checkFailure:{}},{...sent,gateRejected:true},{...sent,reconciliation:{}}])
+    assert.equal(submissionRejection(other),false,JSON.stringify(other));
+});
+test('a check hold and its amendment start closed, and each opens and closes by itself',()=>{
+  const loop=new LoopController(5),state=()=>[loop.waitingOnCheck,loop.checkHoldAmended];
+  assert.deepEqual(state(),[false,false]);
+  loop.beginCheckHold();assert.deepEqual(state(),[true,false]);
+  loop.markCheckHoldAmended();assert.deepEqual(state(),[true,true]);
+  loop.endCheckHold();assert.deepEqual(state(),[false,true]);
+  loop.clearCheckHoldAmendment();assert.deepEqual(state(),[false,false]);
+});
+test('an environmental recheck belongs to its own candidate, and triage turns count up from one',()=>{
+  const loop=new LoopController(5);
+  loop.environmentalFailure('a');
+  assert.deepEqual([loop.hasEnvironmentalRecheck('a'),loop.hasEnvironmentalRecheck('b')],[true,false]);
+  assert.deepEqual([loop.nextTriageSequence(),loop.nextTriageSequence()],[1,2]);
+});
+test('a rejection that the review ladder handles never spends the execution repairs',()=>{
+  const loop=new LoopController(1);
+  for(let round=0;round<20;round++)assert.equal(loop.recordRepair('verifier',true,'c'+round),false);
+  assert.equal(loop.recordRepair('verifier',false,'d'),false);
+  assert.equal(loop.recordRepair('verifier',false,'e'),true);
 });

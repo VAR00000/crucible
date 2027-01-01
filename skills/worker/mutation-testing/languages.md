@@ -28,6 +28,10 @@ A runner plugin for Jest, Vitest or Mocha is faster, because it runs only the te
 
 For TypeScript, also install `@stryker-mutator/typescript-checker` and add `"checkers": ["typescript"], "tsconfigFile": "tsconfig.json"`. Without it, bugs that the compiler finds, such as `''` for `'full'`, are reported as missed.
 
+With TypeScript 7, use StrykerJS 10: version 9 can't read `tsconfig.json` with it and stops.
+
+StrykerJS adds a comment to every source file in its copy. If the first run fails because a test compares files byte for byte that you don't plant bugs in, set `"disableTypeChecks": false`.
+
 Ignore `reports/` and `.stryker-tmp/` in Git.
 
 A planted bug that no input can show, on the line above it:
