@@ -141,6 +141,7 @@
   "test/factory-pause.test.ts": 53,
   "test/failing-steps.test.ts": 9,
   "test/final-review.test.ts": 62,
+  "test/findings-ledger-rules.test.ts": 3,
   "test/findings-ledger.test.ts": 7,
   "test/follow-up-cap.test.ts": 6,
   "test/full-suite.test.ts": 9,

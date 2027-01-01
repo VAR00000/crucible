@@ -1,4 +1,5 @@
 import type {Intake,TicketSpec} from '../store.ts';
+import {maskedLog} from '../checks/ci-log.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {execFileSync,spawn} from 'node:child_process';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
@@ -319,7 +320,8 @@ function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,st
   });
 }
 
-const lastLine=(value:string)=>value.trim().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0,300)??'no output';
+/** The last line a tracker CLI printed, without its credentials: it goes into tickets, notices and prompts. */
+const lastLine=(value:string,env:NodeJS.ProcessEnv)=>maskedLog(value,env).trim().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0,300)??'no output';
 /** Batch shims cannot be found by spawn; report them as missing the same way as an absent executable. */
 const missingCmd=(result:Run)=>result.code!==0&&/is not recognized as an internal or external command|The system cannot find the path specified/i.test(result.stderr);
 
@@ -330,10 +332,10 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     if(result.missing||missingCmd(result))return {ok:false,reason:'GitHub CLI (gh) is not installed or not on PATH.'};
     if(result.code===0)return {ok:true,value:result.stdout};
     if(serviceUnreachable(result.stderr))
-      return {ok:false,reason:`GitHub can't be reached right now. gh ${args.slice(0,2).join(' ')}: ${lastLine(result.stderr)}`};
+      return {ok:false,reason:`GitHub can't be reached right now. gh ${args.slice(0,2).join(' ')}: ${lastLine(result.stderr,env)}`};
     if(/gh auth login|not logged in|HTTP 401|bad credentials|authentication required/i.test(result.stderr))
       return {ok:false,reason:'GitHub CLI is not signed in; run gh auth login.'};
-    return {ok:false,reason:`gh ${args.slice(0,2).join(' ')} failed: ${lastLine(result.stderr||result.stdout)}`};
+    return {ok:false,reason:`gh ${args.slice(0,2).join(' ')} failed: ${lastLine(result.stderr||result.stdout,env)}`};
   };
   const issueUrl=(id:string)=>config.repo?`https://github.com/${config.repo}/issues/${id}`:undefined;
   const parseRef=(value:string):TicketRef|undefined=>{
@@ -591,10 +593,10 @@ export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd
     if(/misspelled or not recognized|is not in the 'az' command group/i.test(result.stderr))
       return {ok:false,binding:true,reason:'The Azure DevOps CLI extension is missing; run az extension add --name azure-devops.'};
     if(result.code!==0){
-      if(serviceUnreachable(result.stderr))return {ok:false,reason:`Azure DevOps can't be reached right now. ${command}: ${lastLine(result.stderr)}`};
+      if(serviceUnreachable(result.stderr))return {ok:false,reason:`Azure DevOps can't be reached right now. ${command}: ${lastLine(result.stderr,env)}`};
       if(signInWords.test(result.stderr))
         return {ok:false,...(signedOut.test(result.stderr)?{binding:true as const}:{}),reason:'Azure CLI is not signed in to Azure DevOps; run az login (or az devops login).'};
-      return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout)}`};
+      return {ok:false,reason:`${command} failed: ${lastLine(result.stderr||result.stdout,env)}`};
     }
     if(query){
       const output=result.stdout.trim();
@@ -626,7 +628,7 @@ export function azureInvoke<Result=TrackerResult<any>>(az:(args:string[],label?:
  * the one that creates by type, so neither PATCH nor GET of an existing item is reachable (#933). The batch route has a name of its own;
  * its answer succeeds as a whole and carries the item's own HTTP code.
  */
-async function patchWorkItem(invoke:ReturnType<typeof azureInvoke<TrackerResult<any>>>,id:string,operations:unknown[]):Promise<TrackerResult<any>>{
+async function patchWorkItem(invoke:ReturnType<typeof azureInvoke<TrackerResult<any>>>,env:NodeJS.ProcessEnv,id:string,operations:unknown[]):Promise<TrackerResult<any>>{
   const label='az boards work-item update';
   const sent=await invoke('batch','PATCH',[],{label,body:[{method:'PATCH',uri:`/_apis/wit/workitems/${id}?api-version=7.1`,
     headers:{'Content-Type':'application/json-patch+json'},body:operations}]});
@@ -636,7 +638,7 @@ async function patchWorkItem(invoke:ReturnType<typeof azureInvoke<TrackerResult<
   try{item=JSON.parse(answer?.body);}catch{/* Reported below as an answer without a work item. */}
   if(answer?.code===200&&item?.id!==undefined)return {ok:true,value:item};
   const reason=item?.value?.Message??item?.message??item?.errorMessage;
-  return {ok:false,reason:`${label} failed: ${typeof reason==='string'?lastLine(reason):`Azure DevOps answered HTTP ${answer?.code??'unknown'}`}`};
+  return {ok:false,reason:`${label} failed: ${typeof reason==='string'?lastLine(reason,env):`Azure DevOps answered HTTP ${answer?.code??'unknown'}`}`};
 }
 
 /** Azure DevOps adds spaces to the HTML it is given and rewrites its entities (#933), so texts are compared without either. */
@@ -710,7 +712,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
   const createWorkItem=(route:string[],operations:PatchOperation[],query:string[]=[])=>
     invoke('workItems','POST',route,{body:operations,query,mediaType:'application/json-patch+json',label:'az boards work-item create'});
   const update=(ref:TicketRef,fields:{name:string;value:string}[])=>
-    patchWorkItem(invoke,ref.id,fields.map(({name,value}):PatchOperation=>({op:'add',path:'/fields/'+name,value})));
+    patchWorkItem(invoke,env,ref.id,fields.map(({name,value}):PatchOperation=>({op:'add',path:'/fields/'+name,value})));
   const assignedTo=(item:any):string|undefined=>{
     const value=item?.fields?.['System.AssignedTo'],name=value?.displayName??value?.uniqueName??value;
     return text(name)?name:undefined;
@@ -876,7 +878,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
     async adopt(parent,ref){
       const current=await readInScope(ref);if(!current.ok)return current;
       if(current.value.fields['System.Parent'])return {ok:false,reason:`AB#${ref.id} already has a parent.`};
-      const linked=await patchWorkItem(invoke,ref.id,relations(hierarchy,[parent.url]));
+      const linked=await patchWorkItem(invoke,env,ref.id,relations(hierarchy,[parent.url]));
       return linked.ok?{ok:true,value:undefined}:linked;
     },
     async create({title,body,acceptance,acceptanceOffset,dependsOn,related,parent}){
@@ -1015,7 +1017,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const to=inCategory('inprogress');
       if(category!=='proposed'||!to)return {ok:true,value:null};
       planned?.({from,to});
-      const moved=await patchWorkItem(invoke,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',path:'/fields/System.State',value:to}] satisfies PatchOperation[]);
+      const moved=await patchWorkItem(invoke,env,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',path:'/fields/System.State',value:to}] satisfies PatchOperation[]);
       return moved.ok?{ok:true,value:{from,to}}:moved;
     },
     async unmark(ref,kind,{from,to}){
@@ -1024,7 +1026,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const field=kind==='blocked'?left.length<tags.length&&{path:'/fields/System.Tags',value:left.join('; ')}
         :!!from&&fields['System.State']===to&&{path:'/fields/System.State',value:from};
       if(!field)return {ok:true,value:undefined};
-      const undone=await patchWorkItem(invoke,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',...field}] satisfies PatchOperation[]);
+      const undone=await patchWorkItem(invoke,env,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',...field}] satisfies PatchOperation[]);
       return undone.ok?{ok:true,value:undefined}:undone;
     },
     /** Work items keep acceptance in the Acceptance Criteria field, or in the description when their type does not show that field. */
@@ -1052,7 +1054,7 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const changed='The work item changed while Crucible was updating acceptance.';
       if(revision!==read.value?.rev||latest.value?.fields?.[field]!==current)return conflict(changed);
       if(!Number.isSafeInteger(revision)||revision<1)return conflict('Azure DevOps did not return the work item revision.');
-      const updated=await patchWorkItem(invoke,ref.id,[{op:'test',path:'/rev',value:revision},
+      const updated=await patchWorkItem(invoke,env,ref.id,[{op:'test',path:'/rev',value:revision},
         {op:'replace',path:'/fields/'+field,value:desired}] satisfies PatchOperation[]);
       if(updated.ok)return {ok:true,value:result};
       const after=await readInScope(ref);if(!after.ok)return after;

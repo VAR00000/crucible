@@ -9,7 +9,7 @@ import {narrowingFiling,outcomeHold,dryRunRecorder,boundedFinalReviewActivities,
 import {nativeModelArgs} from '../agents/native-model.ts';
 import {narrowedTicket,type Split,type NarrowingEvidence} from '../checks/orchestrator-triage.ts';
 import {amendedValueRule,effectiveCaseList,briefCaseList} from '../checks/closed-cases.ts';
-import {ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,acceptedContribution,repairsSpent,spentCause} from './ticket-decisions.ts';
+import {ledgerFindings,ticketLedgerSection,derivedArtifactDirectory,invocationLocation,repairKind,gateStopsHold,gateMinimumRepair,candidateCiGateRecovery,proposeNarrowing,carryNarrowing,captureOwnerNarrowing,acceptedContribution,repairsSpent,spentCause} from './ticket-decisions.ts';
 import {recoveryInput} from './contribution-context.ts';
 import {DEFAULT_MAX_REPAIR_ROUNDS,submissionRejection,nextLoopAction,eligibleNarrowing,type RepairKinds,type LoopAction} from '../work/loop-controller.ts';
 import type {RepairMark} from '../work/repair-progress.ts';
@@ -299,7 +299,7 @@ export function bindRemainder(run:TicketRun,location:LedgerLocation,id:string,sp
 
 /** This failed round, to compare with the earlier rounds of the same brief (#1181). */
 export function repairMark(verification:Verification,kind:keyof RepairKinds):RepairMark{
-  const check=verification.checkFailure,findings=verification.findings;
+  const check=verification.checkFailure,findings=ledgerFindings(verification);
   const notes=verification.ledger??[],print=check?check.print:
     // A long verdict leaves only a fixed sentence here, which would look the same every time.
     verification.verdictSha256||verification.verdictReferences?undefined:{text:findings.join('\n').replace(/\s+/g,' ').trim()};
@@ -380,7 +380,7 @@ export function repairLadderHold(run:TicketRun,ladder:NonNullable<ReturnType<typ
 
 export function buildLedgerRejection(run:TicketRun,next:number,briefRevision:number,controlled:ReturnType<typeof classifyRepair>['controlled'],repairVerification:Verification):LedgerRejection{
   return {run:workflowInfo().workflowId,round:next,briefRevision,
-    findings:controlled?.rejection?.findings??repairVerification.findings,
+    findings:repairVerification.ledgerFindings??controlled?.rejection?.findings??repairVerification.findings,
     notes:repairVerification.ledger??[],...(repairVerification.candidate?{candidate:repairVerification.candidate}:{}),
     ...(run.narrowingRounds&&!repairVerification.verdictSha256&&!repairVerification.verdictReferences
       ?{acceptance:run.currentReview?.team?.acceptance}:{})};

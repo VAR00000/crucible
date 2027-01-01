@@ -66,6 +66,8 @@ export function ledgerForRun(ledger:FindingsLedger,run:string|null|undefined):Fi
     entries:ledger.entries.filter(item=>!item.decision||!outside.has(item.decision))};
 }
 const clip=(text:string,length:number)=>text.replace(/\s+/g,' ').trim().slice(0,length);
+/** What the ledger keeps of a finding's text when its note has no summary. */
+export const ledgerFinding=(finding:string)=>clip(finding,300);
 const classKey=(value:string)=>clip(value,200).toLowerCase();
 /** A ruling, by the owner or the Orchestrator: decided, never raised again. */
 export const isRuling=(entry:Pick<LedgerEntry,'status'>)=>entry.status==='settled-by-owner'||entry.status==='settled-by-orchestrator';
@@ -342,11 +344,11 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
     for(const [index,finding] of rejection.findings.entries()){
       const note=rejection.notes.find(item=>item.finding===index+1);
       const origin=repeatOrigin(note);
-      const summary=note?.summary??clip(finding,300);
+      const summary=note?.summary??ledgerFinding(finding);
       const undefinedTerm=note?.kind==='undefined-term'&&note.term&&note.inputClass?{term:note.term,inputClass:note.inputClass}:undefined;
       // An undefined term under a label that already belongs to another finding is its own class, named by its term.
-      const reused=undefinedTerm&&note?.class&&ledger.entries.some(entry=>!isRuling(entry)&&classKey(entry.class)===classKey(note.class!)&&
-        (entry.term??entry.undefinedTerm?.term)!==undefinedTerm.term);
+      const owners=undefinedTerm&&note?.class?ledger.entries.filter(entry=>!isRuling(entry)&&entry.status!=='revoked'&&classKey(entry.class)===classKey(note.class!)):[];
+      const reused=undefinedTerm&&owners.length>0&&!owners.some(entry=>(entry.term??entry.undefinedTerm?.term)===undefinedTerm.term);
       const named=origin?.class??(reused?`undefined term: ${undefinedTerm.term}`:
         undefinedTerm&&(!note?.class||!namedMechanism(note.class))?`format: ${undefinedTerm.term}`:note?.class);
       const specific=named&&namedMechanism(named);

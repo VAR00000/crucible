@@ -18,7 +18,7 @@ import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import {testModel} from '../src/install/test-model.ts';
 import type {Intake} from '../src/store.ts';
 
-type Verdict={pass:boolean;status:string;findings:string[]};
+type Verdict={pass:boolean;status:string;findings:string[];ledger?:{finding:number}[]};
 const activities:string='../src/temporal/activities.mjs';
 const {readVerification}=await import(activities) as {readVerification:(invocation:object,candidate:string,base:string)=>Promise<Verdict>};
 
@@ -267,6 +267,8 @@ async function verdicts(t:TestContext){
 test('a verdict is rejected for a violated, unflagged, unrecorded or missing invariant whatever pass says',async t=>{
   const {floats,recorded,read,held,changed}=await verdicts(t);
   assert.equal((await read('held',floats,{pass:true,findings:[],invariants:held})).status,'passed');
+  const noted=await read('noted',floats,{pass:false,findings:['Wrong total'],invariants:[{index:1,status:'violated',evidence:'floats'},held[1]],ledger:[{finding:1,class:'state: total'}]});
+  assert.deepEqual(noted.ledger?.map(note=>noted.findings[note.finding-1]),['Wrong total'],'a note stays with the finding it numbers');
   const violated=await read('violated',floats,{pass:true,findings:[],invariants:[{index:1,status:'violated',evidence:'stats.js divides by 100'},held[1]]});
   assert.equal(violated.status,'rejected','a pass with a violated invariant is a rejection');
   assert.match(violated.findings[0]!,/invariant 1 .* is violated\. Evidence: stats\.js divides by 100/);
