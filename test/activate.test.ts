@@ -720,7 +720,7 @@ for (const legacyActivator of [false, true]) test(
 test('activation builds the Windows job helper before smoke testing or starting the dashboard',
   {skip:windowsOnly('windows-job.exe is a compiled Windows helper; Linux runs its job helper from source')},async t=>{
   const {activate}=await script();
-  const {scripts:{build}}=JSON.parse(readFileSync(new URL('package.json',sourceRoot),'utf8'));
+  const build='tsc && node scripts/build-windows-job.mjs';
   const files=['scripts/windows-job.cs','scripts/build-windows-job.mjs'];
   const f=releaseFixture(t,(root,phase)=>{
     if(phase==='previous')return;
@@ -836,7 +836,7 @@ test(`${name}'s activator upgrades to a canary that contains an install recorded
   mkdirSync(f.active);
   new FactoryStore(join(f.active,'factory.sqlite')).close();
   const options = {...f.options,inspect:()=>[],smoke:()=>{},
-    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'),{recursive:true})};
   await activate(f.root,f.previous,options);
   // A checkout set up from a canary tag before #871 recorded package.json's core, which sorts above every canary of it.
   const canary = '2.0.0-canary.20261212.2';
@@ -860,7 +860,7 @@ test('a downgrade checks the recorded schemas of factory and watcher databases b
   };
   changeQueue('CREATE TABLE events (id INTEGER PRIMARY KEY);');
   const options = {...f.options,states:[custom],inspect:()=>[],smoke:()=>{},
-    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'),{recursive:true})};
   await activate(f.root,f.previous,options);
   const canary = '2.0.0-canary.20261202.2';
   await activate(f.root,f.next,{...options,selection:{expectedHead:f.previous,previousChannel:'stable',previousVersion:'1.0.0',
@@ -900,7 +900,7 @@ test('candidate restores the 1.3.0 queue after an upgrade that recorded only bac
   assert.notEqual(activatorCommit, f.previous);
   assert.notEqual(activatorCommit, f.next);
   const options = {...f.options, inspect:()=>[], smoke:()=>{},
-    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'))};
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'),{recursive:true})};
   change(queue, 'PRAGMA user_version=1');
   await activate(f.root, f.previous, {...options, selection:{
     expectedHead:f.previous, channel:'stable', version:stable,
@@ -1098,7 +1098,7 @@ for (const scenario of ['match', 'older backup', 'adjacent backup', 'ambiguous',
               assert.doesNotThrow(() => change(queue, 'CREATE INDEX newer ON work (id);'));
               throw Error('Fixture build failure.');
             }
-            mkdirSync(join(cwd, args[0] === 'ci' ? 'node_modules' : 'dist'));
+            mkdirSync(join(cwd, args[0] === 'ci' ? 'node_modules' : 'dist'), {recursive:true});
           }, smoke: () => {}});
         return true;
       },

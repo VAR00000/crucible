@@ -2,6 +2,7 @@ import {copilotCommand,copilotIntakeCommand,intakeCommandFor} from './copilot.ts
 import type {BackendConfiguration,CliBackend} from './backend-config.ts';
 import type {CliCommand} from '../platform/cli-runtime.ts';
 import type {AgentCommand,IntakeCommand} from './role-command.ts';
+import {claudeRoleArgs} from './claude-role-args.ts';
 import {nativeModelArgs} from './native-model.ts';
 import {environmentMcpHeadlessArgs} from '../checks/environment-mcp.ts';
 
@@ -59,11 +60,4 @@ export function backendAgentCommand(configuration:BackendConfiguration|undefined
    args:[...command.args,...nativeModelArgs(supplied.args,{modelId:backend.model,reasoningEffort:backend.reasoning})]}
    :{...launch,executable:command.executable,args:[...command.args],stdin:supplied.stdin,backend,backendCommand:command,instructions:job.instructions,mvpEvidenceReader:supplied.mvpEvidenceReader,...readScope};
  };
-}
-
-/** Claude workers keep the Copilot role's directory scope and run with bypassed prompts under the factory PreToolUse guard. */
-export function claudeRoleArgs(command:CliCommand,backend:{model:string;reasoning:string},supplied:readonly string[]):string[]{
- const directories:string[]=[];
- for(let index=0;index<supplied.length;index++)if(supplied[index]==='--add-dir'&&supplied[index+1])directories.push('--add-dir',supplied[++index]!);
- return [...command.args.filter(arg=>arg!=='--yolo'),'--model',backend.model,'--effort',backend.reasoning,'--permission-mode','bypassPermissions',...directories];
 }

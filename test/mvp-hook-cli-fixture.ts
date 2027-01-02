@@ -20,6 +20,7 @@ export const invocation:MvpHookPolicy={version:1,invocation:'cli-test',mode:'rev
 writeFileSync(policy,JSON.stringify(invocation));
 writeFileSync(join(directory,'README.md'),'fixture');
 export const cli=fileURLToPath(new URL('../src/mvp-hook-cli.ts',import.meta.url));
+export const compiledGuard=fileURLToPath(new URL('../dist/src/mvp-hook-cli.js',import.meta.url));
 export const call=(provider:string,input:unknown)=>launchFixtureSync(process.execPath,[cli,provider,policy],{
  input:JSON.stringify(input)});
 

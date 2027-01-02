@@ -2,7 +2,8 @@ import {existsSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {globalConfigFile} from '../platform/state-home.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
-import {projectFileCandidates,type Project} from '../project/project.ts';
+import {projectFileCandidates} from '../contracts/project-files.ts';
+import type {Project} from '../contracts/project-types.ts';
 import type {FactoryStore,Intake} from '../store.ts';
 import {hasCostLimits,normalizedCostState,plannedSpend,readCostLedger,readCostPolicy,type CostLedger,type CostScope} from './cost-budget.ts';
 

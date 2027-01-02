@@ -80,7 +80,7 @@ export async function sweepWorkerPublications(store,client,signal){
   for(const {repo} of store.projects()){
     if(signal.aborted)return;
     try{
-      const common=realpathSync.native(await git.command(repo,'rev-parse','--path-format=absolute','--git-common-dir'));
+      const common=realpathSync.native(await git.commonDirectory(repo));
       const path=join(common,'herdr-factory-owner.sqlite');
       if(!existsSync(path))continue;
       using database=new DatabaseSync(path,{timeout:1000});

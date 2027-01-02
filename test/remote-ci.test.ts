@@ -818,6 +818,18 @@ test('a public scan refusal fails with a count only and publishes nothing',async
   assert.ok(readdirSync(stateDir).every(entry=>!entry.startsWith('ci-export-')));
 });
 
+test('a title names the public commit, and it is scanned like the files',async t=>{
+  const {createDriver,request,publicGit,ref,signal}=await exportFixture(t,'passed');
+  let message='';
+  const driver=createDriver(async()=>{
+    message=await publicGit('show','-s','--format=%B',ref);
+    return {status:'passed',conclusion:'success',run:{id:1,attempt:1,url:'https://example.invalid'}};
+  });
+  assert.equal((await driver.runExport({...request,title:'Release 1.2.3'},Date.now()+60_000,signal)).status,'passed');
+  assert.equal(message.trim(),'Release 1.2.3');
+  assert.equal((await driver.runExport({...request,title:'Fix fixture-denied-phrase'},Date.now()+60_000,signal)).conclusion,'scan_refused');
+});
+
 test('a candidate can add exclusions but cannot remove a trusted base exclusion',async t=>{
   const {createDriver,request,publicGit,ref,signal}=await exportFixture(t,'passed','ready',false,repo=>{
     writeFileSync(join(repo,'.publish-exclude'),'additional.txt\n');

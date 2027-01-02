@@ -14,13 +14,43 @@ export interface InvariantReport {index:number;status:InvariantStatus;evidence:s
 export const ROLE_ASSIGNMENT='\n\nAssignment:\n';
 export const ROLE_EVIDENCE='\n\nBefore returning the role\'s JSON result';
 
-/** The numbered (or bulleted) items of an ARCHITECTURE.md invariants section; continuation lines stay with their item. */
+/** The list item above a line: its number, where it starts, from where on a line belongs to it, whether it has a bold title, and whether numbered steps stand under it. */
+export interface ItemAbove {index:number;indent:number;content:number;titled:boolean;steps?:boolean}
+export const indentOf=(line:string)=>/^\s*/.exec(line)![0].replaceAll('\t','    ').length;
+/** How far a whole list is indented: the least of its numbered lines. */
+export const listIndent=(lines:readonly string[],numbered=/^\s*\d+[.)]\s/)=>lines.reduce((least,line)=>numbered.test(line)?Math.min(least,indentOf(line)):least,Infinity);
+/**
+ * A line that starts an item of a list indented by `list`. As in Markdown, one that stands under the text of the item `above`
+ * belongs to that item, unless it goes on with the numbering and the titles: then it is the next item, only indented more.
+ */
+export function listItem(line:string,list:number,above?:ItemAbove):(Omit<ItemAbove,'index'|'steps'>&{number?:number;text:string})|undefined{
+  const found=/^\s*((\d+)[.)]|[-*+])(\s+)(.*)$/.exec(line),indent=indentOf(line);
+  if(!found)return;
+  const number=found[2]?Number(found[2]):undefined,text=found[4]!.trim(),titled=/^\*\*[^*]+\*\*/.test(text);
+  // Four spaces are never an item of a list that stands further left.
+  const deep=indent>3&&list<4;
+  if(!above){if(deep||indent>list+3)return;}
+  else if(deep||indent>=above.content||above.titled&&!titled&&indent>above.indent+1){
+    if(deep||above.steps||number!==above.index+1||indent>above.indent+4||above.titled&&!titled){
+      if(number!==undefined)above.steps=true;
+      return;
+    }
+  }
+  return {...(number!==undefined?{number}:{}),text,titled,indent,content:indent+Math.min(4,found[1]!.length+(found[3]!.length>4?1:found[3]!.length))};
+}
+
+/** The numbered (or bulleted) items of an ARCHITECTURE.md invariants section; continuation lines and nested lists stay with their item. */
 export function listInvariants(section:string,{numberedOnly=false}={}):Invariant[]{
   const items:Invariant[]=[];
-  for(const line of section.replaceAll('\r\n','\n').split('\n')){
-    const numbered=/^\s{0,3}(\d+)[.)]\s+(.*)$/.exec(line),bullet=numbered?undefined:/^\s{0,3}[-*+]\s+(.*)$/.exec(line);
-    if(numbered)items.push({index:Number(numbered[1]),rule:numbered[2]!.trim()});
-    else if(bullet&&!numberedOnly)items.push({index:items.length+1,rule:bullet[1]!.trim()});
+  const lines=section.replaceAll('\r\n','\n').split('\n'),list=Math.min(listIndent(lines),numberedOnly?Infinity:listIndent(lines,/^\s*[-*+]\s/));
+  let above:ItemAbove|undefined;
+  for(const line of lines){
+    const item=listItem(line,list,above);
+    if(item&&(item.number!==undefined||!numberedOnly)){
+      const index=item.number??items.length+1;
+      items.push({index,rule:item.text});
+      above={index,indent:item.indent,content:item.content,titled:item.titled};
+    }
     else if(line.trim()&&items.length)items.at(-1)!.rule+=' '+line.trim();
   }
   if(numberedOnly)return items;
@@ -97,7 +127,8 @@ export const handInInstruction=(missing:readonly Invariant[])=>
 /** The same turn in the words of the dashboard. */
 export const handInStep=(count:number)=>`Developer compares its change with ${count} more invariant${count===1?'':'s'}`;
 
-const STATUSES=new Set(['held','violated','changed']);
+/** The worse one counts when a verdict reports an invariant twice. */
+const STATUSES:InvariantStatus[]=['held','changed','violated'];
 /** A reported invariant's number: the supplied index, or a named rule reported by its ID (as `index` or `id`). */
 function reportedIndex(item:{index?:unknown;id?:unknown},known:readonly {index:number;id?:string}[]):number|undefined{
   if(Number.isSafeInteger(item.index))return item.index as number;
@@ -109,7 +140,8 @@ function reports(value:unknown,known:readonly Invariant[]=[]):Map<number,Invaria
   if(!Array.isArray(value))return map;
   for(const item of value){
     const index=item&&typeof item==='object'?reportedIndex(item,known):undefined;
-    if(index!==undefined&&STATUSES.has(item.status))map.set(index,{index,status:item.status,evidence:typeof item.evidence==='string'?item.evidence.trim():''});
+    if(index===undefined||!STATUSES.includes(item.status)||STATUSES.indexOf(map.get(index)?.status??'held')>STATUSES.indexOf(item.status))continue;
+    map.set(index,{index,status:item.status,evidence:typeof item.evidence==='string'?item.evidence.trim():''});
   }
   return map;
 }

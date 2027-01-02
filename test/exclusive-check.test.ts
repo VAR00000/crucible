@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { exclusiveCheckKey, loadProject, projectCheckInvocations } from '../src/project/project.ts';
+import { loadProject, projectCheckInvocations } from '../src/project/project.ts';
+import {exclusiveCheckKey} from '../src/contracts/exclusive-check-key.ts';
 import { serializedCheck } from '../src/checks/serialized-check.ts';
 
 test('an exclusive check carries one lock identity for Runner checks and Developer runs', () => {

@@ -8,12 +8,15 @@ import type {SuperagentPermission} from './superagent-queue.ts';
  * Who may run a command, in order:
  * - `permission`: an identity holding that permission runs it within its listening scope (`identity`: any identity, on itself).
  * - `ownerProject`: owner authority for the command's project (the goal, event, notice or project it names) runs it as the owner.
+ * - `setup`: any identity runs it on the owner's word in its chat, never in an automatic wake (only plain `doctor` runs there): it registers or describes a project and
+ *   gives the identity no right over one.
  * - `self`: any owner authority lets an identity run it on itself (its own scope, owner authority and permissions).
  * - Owner authority for all projects runs every command, as the owner's own.
  */
 export interface CommandAuthority {
   permission?:Exclude<SuperagentPermission,'owner'>|'identity';
   ownerProject?:true;
+  setup?:true;
   self?:true;
   /** A success under owner authority leaves the owner a dashboard notice: it changes who may do what, or stops work across projects. */
   notice?:true;
@@ -26,12 +29,17 @@ export interface CommandAuthority {
 
 const holds='crucible-holds/SKILL.md',intake='crucible-intake/SKILL.md',operate='crucible-operate/SKILL.md',commands='crucible-superagent/references/commands.md',
   watchers='crucible-superagent/references/watchers.md',cloud='crucible-cloud/SKILL.md',setup='crucible-setup/SKILL.md',environments='crucible-superagent/references/environments.md',
-  authority='crucible-superagent/references/authority.md';
+  authority='crucible-superagent/references/authority.md',lessCommon='crucible-superagent/references/less-common-commands.md';
 
 export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   // Reading.
   status:{permission:'status',does:'Goal and ticket state; `--intake <id> --json` gives `status` and `outcomeReceipts[].deliveredCommit`.',skill:commands},
   'setup status':{permission:'status',does:'Where a project\'s setup stands and what is missing.',skill:setup},
+  version:{permission:'identity',does:'The installed version.',skill:lessCommon},
+  '--version':{permission:'identity',does:'The installed version.',skill:lessCommon},
+  whatsnew:{permission:'identity',does:'What the installed version changed.',skill:operate},
+  config:{permission:'status',does:'The effective backend, model and permission settings of a project.',skill:lessCommon},
+  'contract check':{permission:'status',does:'Checks a project\'s contract file.',skill:lessCommon},
   'env list':{permission:'status',does:'The project\'s environment profiles.',skill:environments},
   'env check':{permission:'status',does:'Runs an environment\'s read-only check. Refused for an ask-first environment, whose check needs the owner\'s own terminal.',skill:environments},
   conversation:{permission:'reports',does:'The planning history of a request.',skill:commands},
@@ -90,7 +98,22 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   discard:{permission:'discard',ownerProject:true,does:'Closes a plan or conversation that nothing was started for. A request under way is called off with `crucible cancel`.',skill:commands},
   dismiss:{permission:'dismiss',ownerProject:true,does:'Dismisses a goal from Needs you.',skill:commands},
   'continue-dependants':{ownerProject:true,does:'Lets dependent goals continue.',skill:commands},
-  'setup budget':{ownerProject:true,does:'Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check.',skill:'crucible-superagent/references/budgets.md'},
+  // Setting a project up. Registering gives an identity no right over the project: starting work, holds and permissions keep their own rows.
+  init:{setup:true,does:'Registers a repository, writing and committing `crucible.json` when it has none.',
+    effects:'An identity limited to a project registers only that one. `--force` and `--yolo` need owner authority for all projects: they replace settings the owner chose.',skill:setup},
+  'setup checks add':{setup:true,does:'Adds a check the owner approved.',skill:setup},
+  'setup coverage':{setup:true,does:'Sets the coverage check.',skill:setup},
+  'setup tracker none':{setup:true,does:'Keeps tickets local.',skill:setup},
+  'setup tracker scope':{setup:true,does:'Sets the part of an Azure DevOps project that is this repository\'s queue.',skill:setup},
+  'setup intake':{setup:true,does:'Sets how a request picks its route.',skill:setup},
+  'setup decline':{setup:true,does:'Records that the owner declined a stage or feature.',
+    effects:'`registration`, `owner` and `chat` are the person\'s own answers: they stay on this computer and out of `crucible.json`.',skill:setup},
+  'setup sync':{setup:true,does:'Brings the stored project record up to date with its file or folder.',skill:setup},
+  dashboard:{setup:true,does:'With `--ensure`: starts the dashboard if needed and gives its address. Every other option needs owner authority for all projects.',skill:setup},
+  doctor:{setup:true,does:'Checks the installation; `--fix` repairs what it can.',effects:'An identity limited to a project or goal runs it without `--fix`. An automatic wake runs it without `--fix` and `--deep`.',skill:lessCommon},
+  update:{setup:true,does:'Updates Crucible when the owner asks.',effects:'Not for an identity limited to a project or goal.',skill:commands},
+  'notify test':{setup:true,does:'Sends a test notification to the owner\'s devices.',skill:watchers},
+  'setup budget':{ownerProject:true,does:'Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check. Without owner authority it sets only a first limit, where none applies yet.',skill:'crucible-superagent/references/budgets.md'},
   pause:{permission:'pause',ownerProject:true,notice:true,does:'With `--intake`: pauses a goal. Without: pauses the whole installation (owner authority for all projects).',skill:operate},
   resume:{permission:'resume',ownerProject:true,notice:true,does:'With `--intake`: resumes a goal. Without: resumes the whole installation (owner authority for all projects).',skill:operate},
   // Projects and the installation.
@@ -114,6 +137,7 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
 /** A `notice:true` command that runs under owner authority leaves a notice. */
 export const noticedOwnerCommands=new Set(Object.entries(commandAuthority).filter(([,entry])=>entry.notice).map(([command])=>command));
 export const delegableOwnerCommands=new Set(Object.entries(commandAuthority).filter(([,entry])=>entry.ownerProject).map(([command])=>command));
+export const setupCommands=new Set(Object.entries(commandAuthority).filter(([,entry])=>entry.setup).map(([command])=>command));
 export const selfWideningCommands=new Set(Object.entries(commandAuthority).filter(([,entry])=>entry.self).map(([command])=>command));
 export const commandPermissions:Readonly<Record<string,SuperagentPermission|'identity'>>=Object.fromEntries(
   Object.entries(commandAuthority).flatMap(([command,entry])=>entry.permission?[[command,entry.permission]]:[]));
@@ -123,7 +147,7 @@ export function whoMayRun(command:string):string{
   const entry=commandAuthority[command];
   if(!entry)return 'owner authority for all projects';
   return [entry.permission==='identity'?'any identity, on itself':entry.permission?`permission \`${entry.permission}\``:undefined,
-    entry.ownerProject?'owner authority for its project':undefined,entry.self?'any owner authority, on the identity itself':undefined,
+    entry.setup?'any identity, when its owner asks in the chat':undefined,entry.ownerProject?'owner authority for its project':undefined,entry.self?'any owner authority, on the identity itself':undefined,
     'owner authority for all projects'].filter(Boolean).join('; ');
 }
 

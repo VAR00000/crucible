@@ -489,10 +489,14 @@ test('a long architecture document is given by its sections without the invarian
   assert.deepEqual(at(parts['Invariants, introduction']!),['Binding.']);
   assert.deepEqual(at(parts['Invariants, from the first subheading']!),['### Billing','2. **B.** Rule.']);
   // An invariant that the list lacks keeps the whole document in view.
-  for(const lost of ['1. **A.** aa:\n   1. no refunds.\n   2. no loans.\n2. **B.** Rule.','1. **A.** Rule.\n1. **B.** Rule b.','**1. Use *one* writer.** Always.\n\n2. **B.** Rule.']){
+  for(const lost of ['1. **A.** Rule.\n1. **B.** Rule b.','**1. Use *one* writer.** Always.\n\n2. **B.** Rule.']){
     writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('1. **A.** Rule.',()=>lost));
     assert.equal(recordedArchitecture(root)!.sections,undefined,lost);
   }
+  // Steps under an invariant are in the list with it.
+  writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('1. **A.** Rule.','1. **A.** aa:\n   1. no refunds.\n   2. no loans.\n2. **B.** Rule.'));
+  assert.deepEqual(recordedArchitecture(root)!.invariants!.map(item=>item.rule),['**A.** aa: 1. no refunds. 2. no loans.','**B.** Rule.']);
+  assert.deepEqual(Object.keys(recordedArchitecture(root)!.sections!),['Components','Data flow']);
   writeFileSync(join(root,'ARCHITECTURE.md'),long.replace('1. **A.** Rule.','1. **A.** Rule\n   over two lines.\n   scope: src/\n\n**2. B.** Rule.'));
   assert.deepEqual(Object.keys(recordedArchitecture(root)!.sections!),['Components','Data flow']);
   writeFileSync(join(root,'ARCHITECTURE.md'),long.replace(words,'Few words.'));

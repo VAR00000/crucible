@@ -8,6 +8,7 @@ import {projectContractStatus} from '../checks/contract-cli.ts';
 import {priceSources,recommendCostBudgets,unpricedRoles} from '../checks/cost-budget.ts';
 import {factoryRoot} from '../dashboard-launch.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
+import {personalDeclines} from '../project/personal-choices.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {readProjectDrift} from '../project/project-sync.ts';
 import {parseProjectChecks} from '../project/project.ts';
@@ -75,15 +76,17 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
   let committed:typeof config;
   if(file&&uncommitted?.committed)try{committed=parseConfigurationJson(file,uncommitted.committed);}
   catch{/* An unreadable version supplies no committed setup settings. */}
-  const declined=Array.isArray(config?.setup?.declined)?config.setup.declined:[];
+  const fileDeclined:unknown[]=Array.isArray(config?.setup?.declined)?config.setup.declined:[];
   const committedDeclines=Array.isArray(committed?.setup?.declined)?committed.setup.declined:[];
   const pendingCommit=(status:ReturnType<typeof item>,key:string,changed:boolean)=>
-    status.status!=='missing'&&uncommitted&&config&&(declined.includes(key)!==committedDeclines.includes(key)||changed)
+    status.status!=='missing'&&uncommitted&&config&&(fileDeclined.includes(key)!==committedDeclines.includes(key)||changed)
       ?item('missing',`Commit ${JSON.stringify(uncommitted.path)} on ${target} to finish this stage.`):status;
   const stage=(status:ReturnType<typeof item>,key:string,...fields:(keyof SetupConfiguration)[])=>
     pendingCommit(status,key,fields.some(field=>!isDeepStrictEqual(config?.[field],committed?.[field])));
   const pending=(key:string,reason:string)=>declined.includes(key)?item('declined','The owner declined this setup step.'):item('missing',reason);
   const id=details.identity?.id??registered?.id??(typeof config?.id==='string'?config.id:undefined);
+  // What the person at this computer declined for themselves is theirs, so it is not in the shared file.
+  const declined=[...fileDeclined,...(id===undefined?[]:personalDeclines(state,id))];
   const unreadable=(section:string,reason:string)=>item('missing',section+' could not be read. '+reason);
   // Whether the binding can create tickets (CLI, sign-in, Azure DevOps work item type and permission) is checked here, not on the first goal (#80).
   const bindingCheck=!configurationUnavailable&&!trackerProblem&&!trackerDeclined&&tracker.type==='azure-devops'?
@@ -207,7 +210,7 @@ export async function readSetupStatus(state:string,selector?:string,{localAppDat
     item('missing',details.identity?'Project configuration is present. Register the project to open its dashboard page.':
       file?'The project identity could not be read.':'Git is present. Project configuration is missing.');
   const checkPolicy=checksProblem?undefined:effectiveChecks(config);
-  const verification=file&&checkPolicy?setupCheckResults(state,path,file,checkPolicy.checks,checkPolicy.timeout,verifyChecks&&!identity):undefined;
+  const verification=file&&checkPolicy?setupCheckResults(state,path,file,checkPolicy.checks,checkPolicy.timeout,verifyChecks):undefined;
   const results=verification?.results.length?verification.results:undefined;
   const unverified=verification?.unverified??[];
   const failing=results?.filter(result=>result.exitCode!==0||result.failure);

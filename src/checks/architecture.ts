@@ -3,7 +3,7 @@ import {lstatSync,readdirSync,readFileSync,statSync} from 'node:fs';
 import {isAbsolute,join,resolve} from 'node:path';
 import type {Project} from '../project/project.ts';
 import {repositoryGit,pathMatches,pathTypesAt,readAffectedPaths,validRepositoryPath} from './affected-checks.ts';
-import {listInvariants,suppliedAssignment,suppliedInvariants,titledInvariants,withAssignment,type Invariant} from './invariant-verdict.ts';
+import {indentOf,listIndent,listInvariants,listItem,suppliedAssignment,suppliedInvariants,titledInvariants,withAssignment,type Invariant,type ItemAbove} from './invariant-verdict.ts';
 import {LESSONS_FILE,readLessons} from './lessons.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
@@ -79,20 +79,29 @@ const SECTION=/^#{2,3}\s+(?:\d+\.\s*)?Invariants\s*\n([\s\S]*?)(?=^#{1,3}\s|(?![
 export function documentInvariants(document:string):{invariants:Invariant[];warning?:string;scopeWarning?:string}{
   // A `scope:` line is kept as one marked token through the joining of continuation lines, then read off its invariant.
   const text=document.replaceAll('\r\n','\n').replace(SCOPE_LINE,(_line,list:string)=>`${SCOPE_OPEN}${list.trim()}${SCOPE_CLOSE}`),match=SECTION.exec(text);
-  const section=match?.[1]?.trim();
+  const section=match?.[1]?.trimEnd();
   if(!match||!section)return {invariants:[]};
   // A `**N. Title.**` paragraph in the section reads as the item `N. **Title.**`.
   const found:Invariant[]=listInvariants(section.replace(/^\*\*(\d+)\.\s+([^*]+?)\*\*/gm,'$1. **$2**'),{numberedOnly:true});
   if(!found.length)return {invariants:[]};
   const rest=text.slice(match.index+match[0].length),listedMax=Math.max(0,...found.map(item=>item.index));
-  let current:Invariant|undefined;
-  for(const line of rest.split('\n')){
-    const listed=/^\s{0,3}(\d+)[.)]\s+(\*\*[^*]+\*\*.*)$/.exec(line),paragraph=/^\*\*(\d+)\.\s+([^*]+?)\*\*(.*)$/.exec(line);
-    const index=Number(listed?.[1]??paragraph?.[1]);
+  let current:Invariant|undefined,above:ItemAbove|undefined,blank=false;
+  const lines=rest.split(/^(?=#{1,6}\s)/m).flatMap(part=>{
+    const own=part.split('\n'),list=listIndent(own,/^\s*\d+[.)]\s+\*\*[^*]+\*\*/);
+    return own.map(line=>({line,list}));
+  });
+  for(const {line,list} of lines){
+    const item=listItem(line,list,above),listed=item?.number!==undefined&&item.titled?item:undefined,paragraph=/^\*\*(\d+)\.\s+([^*]+?)\*\*(.*)$/.exec(line);
+    const index=listed?.number??Number(paragraph?.[1]);
     // Only numbers past the section's own continue it; a later numbered list starting at 1 is something else.
     if((listed||paragraph)&&index>listedMax){
-      current={index,rule:listed?listed[2]!.trim():`**${paragraph![2]!.trim()}**${paragraph![3]!}`.trim()};found.push(current);
-    }else if(!line.trim()||/^#{1,6}\s/.test(line)||/^\s{0,3}(\d+[.)]|[-*+])\s/.test(line))current=undefined;
+      current={index,rule:listed?listed.text:`**${paragraph![2]!.trim()}**${paragraph![3]!}`.trim()};found.push(current);blank=false;
+      // A `**N. Title.**` paragraph reads as `N. **Title.**`, as it does in the section.
+      above={index,indent:listed?.indent??0,content:listed?.content??`${index}. `.length,titled:true};
+    }else if(/^#{1,6}\s/.test(line)||item)current=above=undefined;
+    else if(!line.trim())blank=true;
+    // After an empty line, only what stands under an item's text still belongs to it.
+    else if(blank&&above&&indentOf(line)<above.content)current=above=undefined;
     else if(current)current.rule+=' '+line.trim();
   }
   const invalid:string[]=[];
@@ -307,7 +316,7 @@ export const invariantApplies=(item:Invariant,changed:readonly string[])=>
   !item.scope||changed.some(path=>item.scope!.some(pattern=>pathMatches(path,pattern)));
 
 /** An invariant's own first words: its bold title, else its first sentence. A named one's ID stands before them in the text. */
-function invariantTitle({id,rule}:Pick<Invariant,'id'|'rule'>):{lead:string;title:string}{
+export function invariantTitle({id,rule}:Pick<Invariant,'id'|'rule'>):{lead:string;title:string}{
   const lead=id&&rule.startsWith(`**${id}** `)?`**${id}** `:'',text=rule.slice(lead.length);
   return {lead,title:/^\*\*[^*]+\*\*/.exec(text)?.[0]??/^.*?[.!?](?=\s|$)/s.exec(text)?.[0]??text};
 }

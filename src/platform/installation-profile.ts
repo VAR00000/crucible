@@ -74,6 +74,8 @@ export interface Installation {
 export interface UnfinishedSetup {
   steps: string[];
   answers: Partial<Pick<InstallAnswers, 'Q13' | 'Q14' | 'Q16'>>;
+  /** The owner gave Q16 outside any connected chat. Versions up to 1.8.3 also kept a chat's refused request, so without this it is not resumed. */
+  ownerAsked?: true;
 }
 
 /** Resolve the nearest existing parent too, so junction aliases compare before a destination exists. */
@@ -174,6 +176,11 @@ export function readInstallation(root: string, {acceptMoved = false} = {}): Inst
   if (value.unfinished !== undefined && (!Array.isArray(value.unfinished?.steps) ||
       value.unfinished.steps.some(step => typeof step !== 'string') || typeof value.unfinished.answers !== 'object' || !value.unfinished.answers))
     delete value.unfinished;
+  if (value.unfinished?.answers.Q16 && !value.unfinished.ownerAsked) {
+    delete value.unfinished.answers.Q16;
+    value.unfinished.steps = value.unfinished.steps.filter((step: string) => step !== 'owner authority');
+    if (!value.unfinished.steps.length) delete value.unfinished;
+  }
   return value;
 }
 

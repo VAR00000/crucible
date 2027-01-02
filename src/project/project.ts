@@ -1,8 +1,10 @@
 import {leanCommand,leanFields,type LeanSpec} from '../checks/lean.ts';
 import {parseCostBudgets} from '../checks/cost-budget.ts';
 import type { Invocation } from '../agents/herdr.ts';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import {projectFileName} from '../contracts/project-files.ts';
+export {projectFileCandidates,projectFileName,PROJECT_FILE,LEGACY_PROJECT_FILE} from '../contracts/project-files.ts';
+import {exclusiveCheckKey} from '../contracts/exclusive-check-key.ts';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { invocationTimeouts, MAX_TIMEOUT_MS, } from '../platform/timeouts.ts';
 import {affectedCheckCli,parseAffectedCheck} from '../checks/affected-checks.ts';
@@ -70,12 +72,6 @@ export function projectCheckInvocations(author: Pick<Invocation, 'id' | 'directo
 /** Checks against one environment profile share it, whatever their names (#615). */
 const checkResource=(check:Pick<CheckCommand,'name'|'environment'>)=>check.environment?'environment:'+check.environment.toLowerCase():check.name;
 
-/** The lock identity of an exclusive check: the project repository and the check's name. */
-export function exclusiveCheckKey(repo:string,name:string):string{
-  const path=resolve(repo);
-  return createHash('sha256').update((process.platform==='win32'?path.toLowerCase():path)+'\0'+name).digest('hex');
-}
-
 export function shortCheckAdmission(check: Pick<CheckCommand,'kind'|'verificationClass'>): Pick<Invocation,'verificationClass'> {
   return check.kind==='test'&&check.verificationClass==='short'?{verificationClass:'short'}:{};
 }
@@ -93,13 +89,6 @@ export function checkBudget(check: Pick<CheckCommand, 'timeoutMs'>, fallback: nu
   }
   return budget;
 }
-
-/** The per-project file at the repository root; repositories set up before the rename keep herdr-factory.json, which is still read. */
-export const PROJECT_FILE='crucible.json',LEGACY_PROJECT_FILE='herdr-factory.json';
-/** Project files in the order they are preferred: crucible.json, herdr-factory.json, .factory/project.json. */
-export const projectFileCandidates=(repo:string)=>[join(repo,PROJECT_FILE),join(repo,LEGACY_PROJECT_FILE),join(repo,'.factory','project.json')];
-/** The name of the repository's root project file: herdr-factory.json while only that exists, else crucible.json. */
-export const projectFileName=(repo:string)=>!existsSync(join(repo,PROJECT_FILE))&&existsSync(join(repo,LEGACY_PROJECT_FILE))?LEGACY_PROJECT_FILE:PROJECT_FILE;
 
 /** In a bootstrap repository every assignment also declares the project's checks, which its delivery then runs. */
 export function bootstrapAcceptance(project:Pick<Project,'bootstrap'|'repo'>,acceptance:string[]):string[]{

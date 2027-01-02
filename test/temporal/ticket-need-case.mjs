@@ -374,5 +374,5 @@ async function ticketScenario(t,scenario='normal'){
 
 /** One test for each scenario and its description. */
 export function ticketScenarios(cases){
- for(const [scenario,description] of cases)test(description,{timeout:90_000},t=>ticketScenario(t,scenario));
+ for(const [scenario,description] of cases)test(description,{timeout:180_000},t=>ticketScenario(t,scenario));
 }

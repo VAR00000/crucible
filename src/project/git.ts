@@ -12,6 +12,7 @@ import {insidePath,samePath} from '../platform/path-identity.ts';
 import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,removeOwnedDirectory,withCheckoutRemovalLock,type CheckoutRemoval} from '../platform/remove-owned-directory.ts';
 import {HerdrAdapter} from '../agents/herdr.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
+import {commonDirectoryOnDisk} from '../platform/git-common-directory.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import type {Workspace} from '../contracts/record-types.ts';
 export type {Workspace} from '../contracts/record-types.ts';
@@ -233,6 +234,11 @@ export class GitDelivery {
     const changed=await this.command(repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
       'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',from,to,'--',...files);
     return changed.split('\n').map(line=>line.trim()).filter(Boolean);
+  }
+
+  /** The repository a worktree belongs to, by its real location. */
+  async commonDirectory(cwd:string):Promise<string>{
+    return commonDirectoryOnDisk(cwd)??realpathSync.native(await this.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir'));
   }
 
   async checkDelivery(project:GitProject,tip:string){
@@ -868,7 +874,7 @@ export class GitDelivery {
     const path = checkedOut[0]?.find(field => field.startsWith('worktree '))?.slice(9);
     if (checkedOut.length > 1 || (checkedOut.length && !path)) return false;
     if (path) {
-      const common = (cwd: string) => this.command(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+      const common = (cwd: string) => this.commonDirectory(cwd);
       if (realpathSync.native(await common(path)) !== realpathSync.native(await common(project.repo)) ||
         !await this.isPristineWorkspace(project, { path, branch: project.target, base })) return false;
     }
@@ -883,10 +889,22 @@ export class GitDelivery {
    * `pristine` also refuses untracked files, for a reserved draft that nothing may have touched yet.
    */
   async candidate(path: string, pristine = false): Promise<string> {
-    const changed = await this.command(path, 'status', '--porcelain', pristine ? '--untracked-files=normal' : '--untracked-files=no');
-    if (changed && pristine) throw new Error('Candidate worktree is not clean');
-    if (changed) throw new UncommittedChangesError(changed.split('\n').map(line => line.trim().replace(/^\S+\s+/, '')).filter(Boolean));
-    return this.command(path, 'rev-parse', 'HEAD');
+    // One call gives the commit and the changes, so nothing can move between the two.
+    const fields=(await this.command(path,'status','--porcelain=v2','--branch','--no-ahead-behind','-z',
+      pristine?'--untracked-files=normal':'--untracked-files=no')).split('\0').filter(Boolean);
+    const head=fields.find(field=>field.startsWith('# branch.oid '))?.slice('# branch.oid '.length);
+    const changed:string[]=[];
+    for(let index=0;index<fields.length;index++){
+      const field=fields[index]!,kind=field[0];
+      if(kind==='#')continue;
+      const file=field.split(' ').slice(kind==='1'?8:kind==='2'?9:kind==='u'?10:1).join(' ');
+      // A rename is followed by the name it had.
+      changed.push(kind==='2'?`${fields[++index]} -> ${file}`:file);
+    }
+    if (changed.length && pristine) throw new Error('Candidate worktree is not clean');
+    if (changed.length) throw new UncommittedChangesError(changed);
+    if(!head||!/^[a-f0-9]{40,64}$/.test(head))throw Error(`The worktree ${path} has no commit`);
+    return head;
   }
 
   /** Untracked files in a worktree, reported beside a capture as information. */
@@ -1006,7 +1024,7 @@ export class GitDelivery {
     if(ref===target||!ref.startsWith('refs/heads/factory/'))throw Error('Invalid cleanup branch');
     const contains=await this.target(project,{refOnly:true});
     if(!await this.hasCommitAncestor(project.repo,commit,contains))throw new KeepWorktreeError(`delivered commits are no longer on ${project.target}`);
-    const common=await this.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir');
+    const common=await this.commonDirectory(project.repo);
     const requireDirectRef=async()=>{
       const symbolic=await this.command(project.repo,'symbolic-ref','--quiet','--no-recurse',ref)
         .catch(error=>{if(error.code===1)return '';throw error;});

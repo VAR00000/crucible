@@ -1,4 +1,5 @@
-import {cliSignIn,type BackendConfiguration,type CliBackend} from './backend-config.ts';
+import {cliSignIn,type BackendConfiguration} from '../contracts/backend-selection.ts';
+import type {CliBackend} from '../contracts/record-types.ts';
 import {realpathSync} from 'node:fs';
 
 // Acceptance-fixture pins only; runtime compatibility is checked by capabilities, not versions.
