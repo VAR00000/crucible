@@ -10,12 +10,12 @@ function fakeGitHub(runs: LaneRun[], jobsOf: Record<number, {conclusion: string|
     if (method === 'GET' && list) return {workflow_runs: runs.filter(run => !list[1] || run.status === list[1])};
     const jobs = /^actions\/runs\/(\d+)\/jobs\?per_page=100$/.exec(path);
     if (method === 'GET' && jobs) return {jobs: jobsOf[Number(jobs[1])] ?? [{conclusion: 'success'}, {conclusion: 'cancelled'}]};
-    const one = /^actions\/runs\/(\d+)(\/cancel|\/rerun-failed-jobs)?$/.exec(path);
+    const one = /^actions\/runs\/(\d+)(\/cancel|\/rerun-failed-jobs|\/rerun)?$/.exec(path);
     const run = runs.find(item => item.id === Number(one?.[1]));
     if (!one || !run) throw Error('Unexpected call '+method+' '+path);
     if (!one[2] && method === 'GET') return {...run};
     if (one[2] === '/cancel') Object.assign(run, {status: 'completed', conclusion: 'cancelled'});
-    if (one[2] === '/rerun-failed-jobs') Object.assign(run, {status: 'queued', conclusion: null, run_attempt: (run.run_attempt ?? 1) + 1});
+    if (one[2]?.startsWith('/rerun')) Object.assign(run, {status: 'queued', conclusion: null, run_attempt: (run.run_attempt ?? 1) + 1});
     return {};
   };
   return {api, calls};
@@ -96,4 +96,12 @@ test('the wait for a hotfix stops at the deadline without rerunning', () => {
   let now = 0;
   assert.equal(resumeAfterHotfix(api, 1, 60_000, {now: () => now, sleep: ms => { now += ms; }}, () => {}), 'timed_out');
   assert.ok(!calls.some(call => call.includes('rerun')));
+});
+
+test('a run that a hotfix cancelled while it waited in line starts again from the beginning', () => {
+  const runs = [run(1, 'crucible/ci/cloud-a/x', 'pending', '2026-12-11T09:00:00Z')];
+  const {api, calls} = fakeGitHub(runs, {1: []});
+  assert.deepEqual(clearLaneForHotfix(api, () => {}), [1]);
+  assert.equal(resumeAfterHotfix(api, 1, 10_000_000, {now: () => 0, sleep: () => { Object.assign(runs[0]!, {status: 'completed', conclusion: 'success'}); }}, () => {}), 'success');
+  assert.ok(calls.includes('POST actions/runs/1/rerun') && !calls.includes('POST actions/runs/1/rerun-failed-jobs'));
 });

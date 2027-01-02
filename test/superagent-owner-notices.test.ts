@@ -16,13 +16,13 @@ import {requireHookFixtureRoot} from './watch-fixtures.ts';
 
 // Public #76: after the owner delegated everything, the superagent could not close the escalations and notices the owner held,
 // complete a claim it made minutes earlier from another shell, and routine notices about its own owner commands escalated.
-function setup(t:Parameters<typeof fixture>[0],tool:'codex'|'claude'='codex'){
+function setup(t:Parameters<typeof fixture>[0],tool:'codex'|'claude'='codex',leaseMs=limits.leaseMs){
   const {state,queue}=fixture(t,requireHookFixtureRoot()),token='sa_'+randomBytes(32).toString('base64url');
   const {repo}=fixtureGit(state);
   const store=new FactoryStore(join(state,'factory.sqlite'));
   for(const id of ['sample','other'])store.registerProject({id,repo,target:'main',checks:[]});
   store.close();
-  queue.installSuperagent({name:'lookout',tool,credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits});
+  queue.installSuperagent({name:'lookout',tool,credential:randomUUID(),tokenHash:hashSuperagentToken(token),...limits,leaseMs});
   const scoutToken='sa_'+randomBytes(32).toString('base64url');
   queue.installSuperagent({name:'scout',tool:'codex',credential:randomUUID(),tokenHash:hashSuperagentToken(scoutToken),...limits});
   const run=cliDouble(state,{},token,queue.state),scout=cliDouble(state,{},scoutToken,queue.state);
@@ -120,7 +120,8 @@ test('idle and owner-authority notices never escalate for a missed pick-up; othe
 });
 
 test('a claim made by the chat is accepted from another of its shells after its lease lapsed; another session is named (#76)',async t=>{
-  const {state,queue,token}=setup(t,'claude');
+  // Two commands start before the lease may lapse, which took a slow Windows machine longer than the usual 5 seconds.
+  const leaseMs=50_000,{state,queue,token}=setup(t,'claude',leaseMs);
   await queue.requirePrivateSuperagentQueue();
   const chat=(session:string)=>cliDouble(state,{},token,queue.state,{CRUCIBLE_SUPERAGENT_RUN:undefined,CLAUDE_CODE_SESSION_ID:session});
   const now=Date.now();
@@ -133,7 +134,7 @@ test('a claim made by the chat is accepted from another of its shells after its 
   assert.equal(other.status,1);
   assert.match(other.stderr,/being handled by lookout since .* in another session \(run [0-9a-f]{8}…, lease until .*\); this command runs in session run [0-9a-f]{8}…/);
   // Minutes pass: the lease lapses and the detector's tick releases it. The chat completes from a new shell.
-  queue.tickSuperagent(Date.now()+limits.leaseMs+1);
+  queue.tickSuperagent(Date.now()+leaseMs+1);
   assert.equal(events(queue).find(item=>item.event.id===ended)!.claim,undefined);
   const done=chat('chat-one')(['superagent','complete',ended,'--reason','Reported the failure to the owner.'],'lookout');
   assert.equal(done.status,0,done.stderr);

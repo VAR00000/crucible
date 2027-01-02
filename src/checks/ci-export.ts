@@ -152,7 +152,7 @@ export async function scanCiExport(request:CiRequest,publication:CiExport,ref:st
   const blobs=new Map<string,{bytes:Buffer;link:boolean}>();
   const scan=createPublicScan(scratch,effectiveExclusions,name=>blobs.get(name),denylist,
     {strictPrivate:true,allowlist:allowlist?await readPolicyFile(allowlist):null});
-  const message='CI candidate '+request.candidate.slice(0,12);
+  const message=request.title??'CI candidate '+request.candidate.slice(0,12);
   const hits=[...scan.scanText('git-author',publication.author),...scan.scanText('git-message',message),
     ...scan.scanText('git-branch',ref),...scan.scanText('git-repository',decodeURIComponent(publication.repository)),
     ...scan.scanText('git-base',publication.base)];

@@ -29,6 +29,14 @@ export function parseSuiteShard(value:string):SuiteShard{
  return {index,count};
 }
 
+/**
+ * The files that CRUCIBLE_CI_SHARD_FILES names for this shard, from the lookup in .github/scripts/reuse-passed-ci.mjs: the rest of the
+ * shard keeps the result of an earlier run. Undefined means the whole shard.
+ */
+export function repeatedShardFiles(value:string|undefined,{index}:SuiteShard,platform:NodeJS.Platform=process.platform):string[]|undefined{
+ return value?(JSON.parse(value) as Record<string,Record<string,string[]>>)[platform==='win32'?'suite':'linux']?.[index]:undefined;
+}
+
 const runsAlone=(file:string)=>SERIAL_FILES.has(file)||file===pythonFile;
 
 /** Files that slow down everything beside them: a real browser, or a long row of Windows programs. A run starts one at a time (#1329). */
@@ -112,9 +120,9 @@ export function suitePools(files:string[],cores=availableParallelism()){
 }
 
 /** Runs every non-live test file, each through run-tests.ts containment, in bounded pools, and prints a per-file summary. */
-export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,focusedFiles,shard,
+export async function runFullSuite(root:string,{fast=false,passThrough=[],selectedFiles,focusedFiles,shard,repeatedFiles,
  retryFailed=process.env.GITHUB_ACTIONS==='true'}: {
- fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;
+ fast?:boolean;passThrough?:string[];selectedFiles?:string[];shard?:SuiteShard;repeatedFiles?:string[];
  focusedFiles?:string[];retryFailed?:boolean;
 }={}):Promise<number>{
  const timeout=Number(process.env.HERDR_FACTORY_TEST_FILE_TIMEOUT_MS??15*60_000);
@@ -134,7 +142,11 @@ export async function runFullSuite(root:string,{fast=false,passThrough=[],select
  const pattern=process.env.HERDR_FACTORY_TEST_FILES,filter=pattern&&new RegExp(pattern);
  const selected=inventory.filter(file=>file===pythonFile?!selectedFiles:
   (!selectedFiles||selectedFiles.includes(file))&&(!filter||filter.test(file)));
- const files=focusedFiles??(shard?shardFiles(selected,shard,previous):selected);
+ const whole=focusedFiles??(shard?shardFiles(selected,shard,previous):selected);
+ const unknown=repeatedFiles?.filter(file=>!whole.includes(file));
+ if(unknown?.length||repeatedFiles&&!repeatedFiles.length)throw Error(`The files to repeat are not in this shard: ${unknown!.join(', ')}`);
+ const files=repeatedFiles?whole.filter(file=>repeatedFiles.includes(file)):whole;
+ if(repeatedFiles)console.log(`Repeating ${files.length} of the ${whole.length} files of this shard. The others keep the result of the earlier run.`);
  const label=focusedFiles?'focused':selectedFiles?'affected':fast?'fast':'full';
  const stem=`${label}-suite${shard?`-shard-${shard.index}-of-${shard.count}`:''}`;
  const logs=join(reports,stem+'-latest'),report=logs+'.log';

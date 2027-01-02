@@ -383,7 +383,7 @@ test('setup asks owner authority with the superagent, grants it before any chat 
   assert.match(text, /^Defaults applied without an answer: .*Q7.*Run setup again to answer them/m);
 });
 
-test('setup refuses to grant owner authority from inside a connected superagent chat, and keeps the answer unfinished (#867)', async t => {
+test('setup refuses to grant owner authority from inside a connected superagent chat, and the owner\'s next setup does not grant it either (#867)', async t => {
   const f = fixture(t, {setupSuperagent: true});
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
   const queue = new WatchQueue(f.state);
@@ -397,11 +397,55 @@ test('setup refuses to grant owner authority from inside a connected superagent 
   f.output.length = 0;
   assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
   assert.match(f.output.join('\n'), /Owner authority was not granted\. A connected superagent chat cannot grant owner authority/);
-  assert.match(f.output.join('\n'), /Setup stopped before it finished: owner authority\./);
+  assert.match(f.output.join('\n'), /The next setup does not grant owner authority, because [^]*\nSetup finished every other step\./);
   const after = new WatchQueue(f.state);
   try { assert.equal(after.superagents.get('superagent').ownerProjects, undefined); }
   finally { after.close(); }
-  assert.deepEqual(readInstallation(f.root)!.unfinished, {steps: ['owner authority'], answers: {Q14: true, Q16: 'all'}});
+  assert.equal(readInstallation(f.root)!.unfinished, undefined);
+
+  // A setup that stops earlier for another reason keeps what is left of it, without the chat's request.
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8') + `Q13: ${JSON.stringify(join(f.base, 'missing'))}\n`);
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 1, f.output.join('\n'));
+  const {unfinished} = readInstallation(f.root)!;
+  assert.deepEqual(unfinished?.steps, ['first project']);
+  assert.equal(unfinished?.answers.Q16, undefined);
+
+  // The owner's own setup, from a terminal outside the chat, finds no request to carry out.
+  Object.assign(f.env, {CLAUDECODE: undefined, CLAUDE_CODE_SESSION_ID: undefined});
+  writeFileSync(f.answerFile, readFileSync(f.answerFile, 'utf8').replace(/^Q1[36]: .*\n/gm, '') + 'Q13: skip\n');
+  f.output.length = 0;
+  await f.run(['setup', '--answers', f.answerFile]);
+  assert.doesNotMatch(f.output.join('\n'), /owner authority for every project/);
+  const last = new WatchQueue(f.state);
+  try { assert.equal(last.superagents.get('superagent').ownerProjects, undefined); }
+  finally { last.close(); }
+});
+
+test('an owner authority answer that already waited is the owner\'s own, and a chat\'s setup keeps it for the owner (#867)', async t => {
+  const f = fixture(t, {setupSuperagent: true});
+  assert.equal(await f.run(['setup', '--answers', f.answerFile]), 0, f.output.join('\n'));
+  const queue = new WatchQueue(f.state);
+  try {
+    const actor = {name: 'superagent', credential: queue.superagents.credential('superagent').credential};
+    queue.connectSuperagentChat(actor, 'owner-chat', Date.now(), 'chat-1');
+  } finally { queue.close(); }
+  const file = join(f.root, '.factory', 'installation.json'), waiting = {steps: ['owner authority'], answers: {Q14: true, Q16: 'all'}, ownerAsked: true};
+  assert.ok(existsSync(file), file);
+  writeFileSync(file, JSON.stringify({...JSON.parse(readFileSync(file, 'utf8')), unfinished: waiting}));
+  Object.assign(f.env, {CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'chat-1'});
+  assert.equal(await f.run(['setup', '--yes']), 1, f.output.join('\n'));
+  assert.deepEqual(readInstallation(f.root)!.unfinished, waiting);
+
+  // Versions up to 1.8.3 kept a chat's refused request without saying who asked, so such a record grants nothing.
+  const {ownerAsked: _, ...old} = waiting;
+  writeFileSync(file, JSON.stringify({...JSON.parse(readFileSync(file, 'utf8')), unfinished: old}));
+  Object.assign(f.env, {CLAUDECODE: undefined, CLAUDE_CODE_SESSION_ID: undefined});
+  f.output.length = 0;
+  await f.run(['setup', '--yes']);
+  assert.match(f.output.join('\n'), /^Q16 .* ask · default$/m);
+  const after = new WatchQueue(f.state);
+  try { assert.equal(after.superagents.get('superagent').ownerProjects, undefined); }
+  finally { after.close(); }
 });
 
 test('setup asks owner authority interactively and defaults to deciding it per project (#867)', async t => {

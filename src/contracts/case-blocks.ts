@@ -11,12 +11,28 @@ export function scanCaseBlocks(markdown:string) {
   let fence:{marker:string;length:number;lines?:string[];caseStart?:number}|undefined;
   let cases:ClosedCase[]|null|undefined;
   const spans:CaseSpan[]=[],comments:{offset:number;length:number}[]=[];
-  let removed=0;
-  const visible=markdown.replace(/<!--[\s\S]*?(?:-->|$)/g,(comment:string,index:number)=>{
-    comments.push({offset:index-removed,length:comment.length});
-    removed+=comment.length;
-    return '';
-  });
+  // Comments are invisible, except in a list that reads as it stands: there a comment is part of a case's text.
+  const opening='```crucible-cases',closing=/\n``` *\r?(?=\n|$)/g,rest=/ *\r?\n/y;
+  // Each search goes on from the last hit, so a long text is read once.
+  const next=(text:string,from:number,last:number)=>last<0||last>=from?last:markdown.indexOf(text,from);
+  let visible='',shown=0,lineStart=true,comment=markdown.indexOf('<!--'),block=markdown.indexOf(opening),close:RegExpExecArray|null|undefined;
+  for(let at=0;comment>=0;comment=next('<!--',at,comment),block=next(opening,at,block)){
+    if(block>=0&&block<comment){
+      at=rest.lastIndex=block+opening.length;
+      if(block>shown?markdown[block-1]!=='\n':!lineStart)continue;
+      if(!rest.test(markdown))continue;
+      const body=rest.lastIndex;
+      if(close===undefined||close&&close.index<body-1){closing.lastIndex=body-1;close=closing.exec(markdown);}
+      if(close&&readCases(markdown.slice(body,close.index)))at=close.index+close[0].length;
+    }else{
+      const end=markdown.indexOf('-->',comment+4);
+      if(comment>shown)lineStart=markdown[comment-1]==='\n';
+      visible+=markdown.slice(shown,comment);
+      at=shown=end<0?markdown.length:end+3;
+      comments.push({offset:visible.length,length:shown-comment});
+    }
+  }
+  visible+=markdown.slice(shown);
   // Fence recognition runs on visible Markdown. Translate its spans back to the original text for publication.
   let commentIndex=0,hidden=0;
   const originalOffset=(position:number)=>{

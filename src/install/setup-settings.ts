@@ -11,6 +11,7 @@ import {declineAliases,features} from '../project/recommendations.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
 import {withFileLock} from '../platform/file-lock.ts';
+import {declinePersonally,personalStages} from '../project/personal-choices.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
 import {projectFromFile,syncProjectRecord} from '../project/project-sync.ts';
 import {localProjectGit} from '../project/project-setup-findings.ts';
@@ -42,6 +43,15 @@ async function assertPricedRoles(repo:string,file:string,registered:Parameters<t
     'Use a token limit, or add the model to costBudgets.prices in the global config.');
 }
 
+/** An identity without owner authority sets a limit where none applies. Changing one could let it spend more than the owner allowed. */
+async function assertFirstLimit(repo:string,file:string,registered:Parameters<typeof readProjectSetup>[2],goal:boolean,day:boolean){
+  const {budgets,budgetsProblem}=await readProjectSetup(repo,file,registered);
+  if(budgetsProblem)throw Error('The spending limits could not be read: '+budgetsProblem);
+  const current=[goal&&budgets.goal?'per goal':'',day&&budgets.projectDay?'per day':''].filter(Boolean);
+  if(current.length)throw Error(`This project already has a spending limit ${current.join(' and ')}. Changing one needs owner authority for the project. `+
+    'The owner runs the same command without --as in their own terminal.');
+}
+
 /** The project file changed after this command read it. */
 class SettingsMoved extends Error{}
 
@@ -60,11 +70,16 @@ export async function writeSetupSettings(...command:Parameters<typeof applySetup
 }
 
 async function applySetup(state:string,selector:string|undefined,command:string,args:string[],
-  options:ReadonlyMap<string,string>,checkCommand:string[]=[]){
+  options:ReadonlyMap<string,string>,checkCommand:string[]=[],firstLimit?:boolean):Promise<{file:string;note?:string;synced?:string[];warning?:string;kept?:boolean;personal?:true}>{
   const {repo,file,registered,taken}=selectProject(state,registeredProjects(state),selector);
   if(!file||basename(file)!==PROJECT_FILE||!samePath(dirname(file),repo)||!lstatSync(file).isFile())
     throw Error('Initialize the repository with its own crucible.json before saving setup settings.');
   const before=readFileSync(file,'utf8');
+  if(command==='setup decline'&&personalStages.includes(declineAliases[args[0]!]??args[0]!)){
+    const id=registered?.id??loadProject(file,before,state,{allowEmptyChecks:true}).id;
+    await declinePersonally(state,id,declineAliases[args[0]!]??args[0]!);
+    return {file,personal:true,note:`Saved your answer for project ${id} on this computer. ${PROJECT_FILE} is unchanged, because this choice is yours and not the team's.`};
+  }
   loadProject(file,before,state,{allowEmptyChecks:command==='setup checks add'});
   const config=parseConfigurationJson(file,before);
   const decline=new Set<string>(config.setup?.declined??[]);
@@ -96,6 +111,7 @@ async function applySetup(state:string,selector:string|undefined,command:string,
     }
     case 'setup budget': {
       const goal=options.get('goal'),day=options.get('day');
+      if(firstLimit)await assertFirstLimit(repo,file,registered,goal!==undefined,day!==undefined);
       if([goal,day].some(limit=>limit&&'usd' in budgetLimit(limit)))await assertPricedRoles(repo,file,registered);
       config.costBudgets={...config.costBudgets,...(goal?{goal:budgetLimit(goal)}:{}),...(day?{projectDay:budgetLimit(day)}:{})};
       decline.delete('budgets');

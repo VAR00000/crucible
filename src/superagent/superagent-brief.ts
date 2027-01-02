@@ -16,6 +16,7 @@ import {costHoldNow} from '../dashboard/cost-hold-view.ts';
 import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {goalOrchestrator} from '../work/goal-orchestrator.ts';
 import {projectFile} from '../dashboard/dashboard-actions.ts';
+import {newInvariants} from './new-invariants.ts';
 import {isOwnerWay} from './owner-ways.ts';
 
 /** The request, and what the owner added in the planning conversation: what comes after the delivery is often said only there (#1359). */
@@ -25,9 +26,10 @@ const ownerMessages=(intake:Intake)=>{
 };
 
 /** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
-const deliveryFacts=(store:FactoryStore,intake:Intake,record:string|undefined,chosen=chosenForYou(intake,store.tickets(intake.id)),asked=shownPullRequest(store,intake,true))=>({delivered:deliveredSubjects(store,intake),...(asked?{pullRequest:asked}:{}),...(record?{recordPullRequest:record}:{}),...(chosen.length?{chosenForYou:chosen}:{}),...ownerMessages(intake),
+const deliveryFacts=(store:FactoryStore,intake:Intake,record:string|undefined,chosen=chosenForYou(intake,store.tickets(intake.id)),asked=shownPullRequest(store,intake,true),added=newInvariants(store,intake))=>({delivered:deliveredSubjects(store,intake),...(asked?{pullRequest:asked}:{}),...(record?{recordPullRequest:record}:{}),...(chosen.length?{chosenForYou:chosen}:{}),...(added?{newInvariants:added}:{}),...ownerMessages(intake),
   note:'The request and laterMessages are what the owner wrote, from Crucible\'s own record. If one asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(asked?.url?' The pull request under pullRequest exists already: open no second one.':'')+
-    (record?' Once a pull request is open, or one exists already, run the command under recordPullRequest with its address, so that the dashboard shows it.':'')+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
+    (record?' Once a pull request is open, or one exists already, run the command under recordPullRequest with its address, so that the dashboard shows it.':'')+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')+
+    (added?' newInvariants came in since the delivery before this one and have no property test. Read each and judge it as "When an invariant is added" in the quality setup guide (quality-setup.md) says. Recommend a property test in the delivery message only for one that needs it; otherwise say nothing about them.':'')});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';

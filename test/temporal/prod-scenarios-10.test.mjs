@@ -413,7 +413,8 @@ test('prod scenario: a Re-check after another goal moved the target integrates t
     write('result.json',{id:invocation.id,completedAt:new Date().toISOString(),exitCode:0});
     return {state:'completed',directory:invocation.directory,exitCode:0};
   };
-  for(let n=0;n<12;n++)s.deliver.push(respond);
+  // More than the 12 that a fast machine needs: a slow one repeats a check, and a role without an answer waits until the test ends.
+  for(let n=0;n<30;n++)s.deliver.push(respond);
   const goalBrief={outcome:'Add both parts',acceptance:['Both parts exist'],dependencies:[]};
   const plan=[
     {key:'first',outcome:caseOutcome('Add the first part','The first part exists'),acceptance:['The first part exists'],covers:[0],dependencies:[]},

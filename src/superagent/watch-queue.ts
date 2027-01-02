@@ -12,7 +12,7 @@ import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from '../platform/option-list.ts';
 import {chatMayHaveArrived,chatSenderSlip,chatSessionLost,chatSessionMissing,senderSlipAttempts,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation,passingWarningMs} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,pickupMissed,unreadBanner,unreadWatchEvent,
+import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hashSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,pickupMissed,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentLauncher,type SuperagentTool,type WakeLimits,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from '../runtime/worker-log.ts';
@@ -269,6 +269,12 @@ export function isConnectedSuperagentChat(state:string,sessionIds:string[],marke
 /** Whether the name is an installed superagent in this state: giving one another launcher is the owner's (#1090), installing a new one is not. */
 export function superagentInstalled(state:string,name:string):boolean{
   return !!readSuperagentQueue(state,false,(_queue,legacy,db)=>!legacy&&db.prepare('SELECT 1 FROM watch_superagents WHERE name=?').get(name));
+}
+
+/** The identity a token belongs to. */
+export function superagentOfToken(state:string,token:string):string|undefined{
+  return readSuperagentQueue(state,false,(_queue,legacy,db)=>legacy?undefined:
+    (db.prepare('SELECT name FROM watch_superagents WHERE token_hash=?').get(hashSuperagentToken(token)) as {name:string}|undefined)?.name);
 }
 
 /** The first connected chat identity that makes the owner-only guard refuse this command, with how it matched (#42). */

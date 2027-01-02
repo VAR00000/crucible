@@ -8,7 +8,7 @@ import {offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {basename,dirname,isAbsolute,join,resolve} from 'node:path';
-import {chatCliAncestors,readLiveProcessIdentity} from '../platform/windows-job.ts';
+import {chatCliAncestors,inSuperagentWake,readLiveProcessIdentity} from '../platform/windows-job.ts';
 import {lastingFolder} from '../platform/linux-launcher.ts';
 import {chatSessionId,chatSessionIds,chatTerminal,chatToolName} from '../contracts/chat-cli.ts';
 import type {ChatSender} from './superagent-chat.ts';
@@ -28,11 +28,11 @@ import {grantProjectStart,holdsAdmittingStartGrant,neitherPassageChanges,ownerOn
 import {allProjects,containsSuperagentToken,superagentDefaults,superagentNotInstalled,superagentPermissions,superagentTokenFile,type Decision,type SuperagentActor,
   type SuperagentLauncher,type SuperagentPermission,type SuperagentTool,type WakeLimits} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from '../store.ts';
-import {loadProject} from '../project/project.ts';
-import {samePath} from '../platform/path-identity.ts';
+import {LEGACY_PROJECT_FILE,loadProject,PROJECT_FILE} from '../project/project.ts';
+import {insidePath,samePath} from '../platform/path-identity.ts';
 import {registeredProjects} from '../dashboard/dashboard-project.ts';
 import {selectProject} from '../project/project-selection.ts';
-import {unknownProject} from '../state/project-identity.ts';
+import {suggestedProjectId,unknownProject} from '../state/project-identity.ts';
 import {assertRegisteredScope} from './registered-scope.ts';
 import {isStartWord} from '../state/intake-question.ts';
 import {waitsOn,type WatchKind} from './watch-events.ts';
@@ -41,7 +41,7 @@ import {chatProcessRuns,openChat} from './chat-reopen.ts';
 import {chatTabName,markChatTab,releaseChatTab} from './chat-tab.ts';
 import {continueDependants,isOwnerWay,type OwnerWay} from './owner-ways.ts';
 import {checkCommandsText,describeSelfApproval} from '../checks/self-approval.ts';
-import {authorityRefusal,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,selfWideningCommands} from './superagent-authority.ts';
+import {authorityRefusal,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,selfWideningCommands,setupCommands} from './superagent-authority.ts';
 
 export {superagentSees};
 
@@ -64,7 +64,9 @@ async function chatInbound(env:NodeJS.ProcessEnv,accept:boolean){
 /** `owner` names the project (`*` for every project) of owner authority the owner delegated to the identity, under which it runs this command. */
 export type SuperagentInvocation={actor:SuperagentActor;token:string;scope:{project?:string;goal?:string};owner?:string;
   /** Owner authority the identity holds, set for `status` and `conversation` only: those goals are readable outside the listening scope (public #84). */
-  ownerProjects?:string[]};
+  ownerProjects?:string[];
+  /** `setup budget` without owner authority: it may set a limit where none applies yet, never change one. */
+  firstLimit?:true};
 
 const grants=commandPermissions;
 
@@ -140,10 +142,20 @@ function commandProject(state:string,queue:WatchQueue,command:string,positional:
     else if(command==='superagent release')projects.add((()=>{try{return queue.superagents.event(positional[0]!).event.project??undefined;}catch{return undefined;}})());
     else if(command==='project archive'||command==='project unarchive'||command==='project remove')
       projects.add(store.projects().some(item=>item.id===positional[0])?positional[0]:undefined);
-    else if(command==='setup budget')
-      try{projects.add(selectProject(state,registeredProjects(state),fields.get('project')).registered?.id);}catch{projects.add(undefined);}
+    else if(command.startsWith('setup ')||command==='config'||command==='contract check')
+      try{projects.add(selectProject(state,registeredProjects(state),command.startsWith('setup ')?fields.get('project'):positional[0]).registered?.id);}catch{projects.add(undefined);}
     return projects.size===1?[...projects][0]:undefined;
   }finally{store.close();}
+}
+
+/** Whether init in this folder registers, or joins, exactly this project. */
+function initsProject(state:string,project:string,folder:string,id:string|undefined){
+  const registered=registeredProjects(state).find(item=>item.id===project);
+  // Inside its own repository, init itself says to run at the root.
+  if(registered&&!samePath(registered.repo,folder))return insidePath(registered.repo,folder)&&!existsSync(join(folder,'.git'));
+  const file=[PROJECT_FILE,LEGACY_PROJECT_FILE].map(name=>join(folder,name)).find(path=>existsSync(path));
+  if(!file)return (id??(registered?project:suggestedProjectId(folder)))===project;
+  try{return JSON.parse(readFileSync(file,'utf8')).id===project;}catch{return false;}
 }
 
 /** The project whose registered file is this file and whose id, repository and target the file still names. */
@@ -195,6 +207,14 @@ function nameIdentity<T>(queue:WatchQueue,state:string,name:string,error:T):T{
     else if(installed.length&&!installed.includes(name))error.message+=` Installed: ${installed.join(', ')}. A chat's own name is not a superagent name.`;
   }catch{/* The refusal itself still stands. */}
   return error;
+}
+
+/** Why this command may not run here: an automatic wake runs it, or Crucible cannot tell. */
+function automaticWake(command:string):string|undefined{
+  const refusal=`An automatic wake cannot run ${command}: setup follows what the person says in the chat.`;
+  if(process.env.CRUCIBLE_SUPERAGENT_WAKE)return refusal;
+  try{return inSuperagentWake(process.pid)?refusal:undefined;}
+  catch(error){return `Crucible could not check whether this is an automatic wake, so it did not run ${command}: ${(error as Error).message} Run crucible doctor with --as for the cause.`;}
 }
 
 export async function authorizeSuperagent(state:string,command:string,name:string,token:string|undefined,run:string|undefined,fields:Fields,
@@ -314,6 +334,31 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
       const hold=queue.superagents.answerableHold(name,roundGoal!);
       queue.superagents.refuse(name,command,`${ownerRoundShape(round)} Answer it through its hold: ${hold?'':`crucible superagent resume --as ${name} names its event. Then `}crucible superagent answer ${hold?.id??'<event>'} <decision.json> --as ${name}.`,hold?.id);
     }
+    // Setting a project up gives no right over it, so any identity does it on the person's word in its chat. Nobody speaks in an automatic wake.
+    const verifies=command==='setup status'&&fields.has('verify-checks'),firstLimit=command==='setup budget';
+    if((setupCommands.has(command)||verifies||firstLimit)&&!asOwner()){
+      const refuse=(reason:string)=>queue.superagents.refuse(name,command,reason);
+      const registration=queue.list().find(item=>item.name===name)!,{project,goal}=registration;
+      const replaces=command==='init'?['force','yolo']:command==='dashboard'&&!fields.has('ensure')?['']:[];
+      const option=replaces.find(item=>!item||fields.has(item));
+      if(option!==undefined)refuse(`Missing permission 'owner' for all projects: ${option?`init --${option} replaces settings the owner chose`:'only dashboard --ensure runs without it'}. ${widenHint(name,projects)}`);
+      // Looking at the installation changes nothing, and it is what names a broken helper. `--deep` asks every model, which costs.
+      const wake=command==='doctor'&&!fields.has('fix')&&!fields.has('deep')?undefined:automaticWake(command);
+      if(wake)refuse(wake);
+      if((project||goal)&&(command==='update'||command==='doctor'&&fields.has('fix')))
+        refuse(`${name} is limited to ${goal?'one goal':`project ${project}`}, so it does not change the installation.`);
+      if(goal&&(command==='init'||command.startsWith('setup ')))refuse(`${name} listens to one goal, so it sets up no project.`);
+      if(project&&command==='init'&&!initsProject(state,project,resolve(positional[0]??'.'),fields.get('id')))
+        refuse(`${name} is limited to project ${project}, so it registers no other project. To let it work in every project, the owner runs crucible superagent scope ${name} --all-projects in their own terminal.`);
+      if(project&&command.startsWith('setup ')){
+        const named=verifies?positional[0]??project:commandProject(state,queue,command,positional,fields);
+        if(named!==project)refuse(`${name} is limited to project ${project}, so it changes the setup of that project only.`);
+      }
+      if(!verifies){
+        queue.superagents.record({superagent:name,action:command,result:'requested'});
+        return {actor,token:token!,scope:{project,goal},...firstLimit?{firstLimit}:{}} satisfies SuperagentInvocation;
+      }
+    }
     if(!grant){
       if(asOwner())return delegated();
       queue.superagents.refuse(name,command,`Missing permission 'owner'${projects.length?' for all projects':''}. ${widenHint(name,projects)}`+
@@ -343,6 +388,11 @@ export async function authorizeSuperagent(state:string,command:string,name:strin
           ?`Answer the hold instead: ${hold.reason?hold.reason+' ':''}Run crucible superagent answer ${hold.id} <decision.json> --as ${name}.`
           :`When that request asks something, crucible superagent resume --as ${name} names the event to answer (it only lists). Otherwise ask the owner to continue or retry it.`),hold?.id);
       }
+    }else if((command==='config'||command==='contract check')&&queue.list().find(item=>item.name===name)?.project){
+      queue.superagents.require(name,'status',command,event,Date.now(),authorityRefusal(command));
+      const {project}=queue.list().find(item=>item.name===name)!;
+      if(commandProject(state,queue,command,positional,fields)!==project&&asOwner())return delegated();
+      if(commandProject(state,queue,command,positional,fields)!==project)queue.superagents.refuse(name,command,`${name} is limited to project ${project}. Name that project's file or run this in its folder.`);
     }else if(grant!=='identity')queue.superagents.require(name,grant!,command,event,Date.now(),authorityRefusal(command));
     const watcher=queue.list().find(item=>item.name===name)!;
     if(command.startsWith('watch ')&&fields.get('name')!==undefined&&fields.get('name')!==name)

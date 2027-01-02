@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import fs,{readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {newInvariants} from '../src/superagent/new-invariants.ts';
+import fs,{mkdirSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {factoryPauseFile} from '../src/work/factory-pause.ts';
 import {pathToFileURL} from 'node:url';
@@ -501,6 +502,92 @@ test('the brief of a budget wait holds the command that sets the suggested limit
   assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).commands,
     ['crucible setup budget --goal 710000 --project "sample" --state "/s"','crucible superagent answer e decision.json --state "/s"','crucible recheck --intake g1 --state "/s"']);
   assert.deepEqual(buildSuperagentBrief(superagents,'e',undefined,view,[]).ways.map(way=>way.answer),['recheck']);
+});
+
+test('new invariants: commits of one ticket, a cancelled request, a merged branch and files that cannot be read',t=>{
+  const {state}=setup(t);
+  exemptFixtureConsistency(state,'The deliveries name commits without the receipts of a real one, on purpose.');
+  const repo=join(state,'repo'),git=(...args:string[])=>spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true}).stdout.trim();
+  const commit=(file:string,...ids:string[])=>{
+    mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+    if(ids.length)writeFileSync(join(repo,`docs/invariants/${file}.md`),`# ${file}\n\n`+ids.map(id=>`## ${id}\n\n**${id.toLowerCase()} holds.** Always.\n`).join('\n'));
+    git('add','.');git('commit','--allow-empty','-m','Change');
+    return git('rev-parse','HEAD');
+  };
+  git('branch','-M','main');
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    const deliver=(...commits:string[])=>{
+      const intake=store.createIntake('sample','Work');
+      store.claimTicket({intake:intake.id,outcome:'work',title:'Work',created:false,settlement:{outcome:'Delivered',closed:true,commit:commits[0]!,deliveredCommits:commits,at:new Date().toISOString()}});
+      return intake;
+    };
+    const ids=(intake:ReturnType<typeof deliver>)=>newInvariants(store,intake)?.map(item=>item.id);
+    commit('a','OLD-001');
+    const own=commit('a','OLD-001','OWN-001'),repaired=commit('a','OLD-001','OWN-001');
+    assert.deepEqual(ids(deliver(repaired,own)),['OWN-001'],'The first delivery, in two commits');
+
+    // By hand, then a request that was cancelled after one of its tickets: nobody heard of HAND-001 yet.
+    commit('b','HAND-001');
+    const cancelled=deliver(commit('c'));
+    store.claimTicket({intake:cancelled.id,outcome:'rest',title:'Rest',created:false,settlement:{outcome:'Cancelled',closed:true,at:new Date().toISOString()}} as never);
+    assert.deepEqual(ids(deliver(commit('c'))),['HAND-001']);
+
+    // A branch from before MAIN-001, delivered to and merged later.
+    git('branch','feature');
+    deliver(commit('d','MAIN-001'));
+    git('switch','-q','feature');deliver(commit('e','BRANCH-001'));
+    git('switch','-q','main');git('merge','-q','--no-edit','feature');
+    assert.deepEqual(ids(deliver(commit('f','LAST-001'))),['LAST-001']);
+
+    deliver(commit('f','LAST-001','not an id'));
+    assert.equal(ids(deliver(commit('f','LAST-001','NEXT-001'))),undefined,'The rules before it could not be read');
+  }finally{store.close();}
+});
+
+test('the brief of a delivery names the new invariants without a property test, also those the owner wrote by hand',async t=>{
+  const {state,queue,goal,run}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  const repo=join(state,'repo'),git=(...args:string[])=>spawnSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...args],{cwd:repo,encoding:'utf8',windowsHide:true}).stdout.trim();
+  const write=(rules:string[],numbered:string[]=[],checks:object[]=[])=>{
+    mkdirSync(join(repo,'docs/invariants'),{recursive:true});
+    writeFileSync(join(repo,'docs/invariants/orders.md'),'# Orders\n\n'+rules.map(rule=>`## ${rule}\n`).join('\n'));
+    writeFileSync(join(repo,'ARCHITECTURE.md'),'# Shop\n\n## Invariants\n\n'+numbered.map((rule,at)=>`${at+1}. ${rule}\n`).join(''));
+    writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{name:'tests',executable:'node',args:['-e','0']},...checks]}));
+    git('add','.');git('commit','-m','Change');
+    return git('rev-parse','HEAD');
+  };
+  git('branch','-M','main');
+  const old='ORDER-001\n\n**An order total is never negative.** Discounts stop at zero.',layout='**Only the API writes orders.** No page does.';
+  const settle=(intake:string,commit:string,deliveredCommits?:string[])=>{
+    const store=new FactoryStore(join(state,'factory.sqlite'));
+    store.claimTicket({intake,outcome:'work',title:'Work',created:false,settlement:{outcome:'Delivered',closed:true,commit,at:new Date().toISOString(),...(deliveredCommits?{deliveredCommits}:{})}});
+    store.close();
+  };
+  const brief=()=>{
+    queue.observe({time:new Date().toISOString(),complete:true,active:[goal.id],uncertain:[],candidates:[]});
+    queue.observe({time:new Date().toISOString(),complete:true,active:[],uncertain:[],candidates:[{key:'end',stable:true,history:true,
+      event:{kind:'goal-ended',project:'sample',goal:goal.id,ticket:null,reason:'Goal delivered.',state:'delivered'}}]});
+    const ended=queue.superagents.snapshot().events.find(item=>item.event.kind==='goal-ended')!.event.id;
+    const result=run(['superagent','brief',ended,'--json'],'lookout');
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout).delivery;
+  };
+  const first=write([old],[layout]);
+  // By hand, between two deliveries; an edit that keeps the ID and a rule that moved to another number are not new.
+  const byHand='REFUND-001\n\n**Refunds never add up to more than the payment.** Also not in parts.';
+  write([old+' Gift cards too.',byHand],['**Every amount is in cents.** No fractions.',layout]);
+  const refund={name:'STOCK-001 property test',kind:'property',executable:'node',args:['-e','0']};
+  const last=write([old+' Gift cards too.',byHand,'STOCK-001\n\n**Stock is never below zero.**'],['**Every amount is in cents.** No fractions.',layout],[refund]);
+  settle(goal.id,last);
+  assert.equal(brief().newInvariants,undefined,'Nothing was delivered before, and its own invariant has a property test');
+  const store=new FactoryStore(join(state,'factory.sqlite')),earlier=store.createIntake('sample','Earlier work');
+  store.close();
+  settle(earlier.id,first);
+  const delivery=brief();
+  assert.deepEqual(delivery.newInvariants,[{id:'Invariant 1',file:'ARCHITECTURE.md',title:'Every amount is in cents.'},
+    {id:'REFUND-001',file:'docs/invariants/orders.md',title:'Refunds never add up to more than the payment.'}]);
+  assert.match(delivery.note,/Recommend a property test in the delivery message only for one that needs it/);
 });
 
 // Portal faults 93 and 95: the chat answered about the present from old messages, and about a delivery from the goal's title.

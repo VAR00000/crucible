@@ -1,5 +1,8 @@
 name: CI
 
+# The title in the list of runs. On a temporary CI branch the commit message says what it tests (scripts/cloud-ci-export.ts).
+run-name: "Full tests: ${{ github.event.pull_request.title || github.event.head_commit.message || format('branch {0}', github.ref_name) }}"
+
 on:
   pull_request:
   push:
@@ -16,9 +19,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Each temporary CI branch has its own concurrency group.
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Temporary CI branches share one line: a second full run beside the first makes both slower, because one run uses all 20 machines.
+  # Only a hotfix and the repeat of a corrected test file (--now) go past it. On other branches a newer run replaces the older one.
+  group: >-
+    ${{ startsWith(github.ref, 'refs/heads/crucible/ci/') && !startsWith(github.ref, 'refs/heads/crucible/ci/hotfix-')
+    && !startsWith(github.ref, 'refs/heads/crucible/ci/cloud-now-') && 'candidates in line' || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/crucible/ci/') }}
+  queue: ${{ startsWith(github.ref, 'refs/heads/crucible/ci/') && 'max' || 'single' }}
 
 jobs:
   reuse:
@@ -30,10 +37,12 @@ jobs:
       contents: read
     outputs:
       run: ${{ steps.find.outputs.run }}
-      # Set when only test files differ from this earlier run: the shards that still run, and the jobs that keep its result.
+      # Set when only test files differ from this earlier run: the shards that still run, the files each of them repeats, and
+      # the other parts that keep its result.
       from: ${{ steps.find.outputs.from }}
       suite: ${{ steps.find.outputs.suite }}
       linux: ${{ steps.find.outputs.linux }}
+      files: ${{ steps.find.outputs.files }}
       kept: ${{ steps.find.outputs.kept }}
     steps:
       - uses: actions/checkout@v7
@@ -207,7 +216,7 @@ jobs:
         run: .github/scripts/fast-temp.ps1
       # As on Linux below: once, on the first shard actually scheduled.
       - name: Require Lean verification and Temporal delivery on Windows
-        if: strategy.job-index == 0
+        if: strategy.job-index == 0 && !contains(fromJSON(needs.reuse.outputs.kept || '[]'), 'lean-suite')
         shell: pwsh
         env:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
@@ -230,6 +239,7 @@ jobs:
           TEMP: ${{ env.CRUCIBLE_CI_TEMP }}
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
+          CRUCIBLE_CI_SHARD_FILES: ${{ needs.reuse.outputs.files }}
           SUITE_SHARD: ${{ matrix.shard }}/12
         # Runs the shard with coverage of every Node process it starts, compacted to src/.
         run: node scripts/coverage.mjs --out "${{ runner.temp }}/coverage-shard/shard-${{ matrix.shard }}.json" --shard $env:SUITE_SHARD
@@ -352,7 +362,7 @@ jobs:
         run: npm run update -- herdr-core
       # Partial reruns can omit shard 1. Run once on the first shard actually scheduled.
       - name: Require Lean verification and Temporal delivery
-        if: strategy.job-index == 0
+        if: strategy.job-index == 0 && !contains(fromJSON(needs.reuse.outputs.kept || '[]'), 'lean-linux')
         env:
           CRUCIBLE_REQUIRE_LEAN: '1'
           HERDR_CORE_PATH: ${{ github.workspace }}/.factory/herdr-core/cli/hc
@@ -365,12 +375,13 @@ jobs:
           lean --version
           npm test -- test/lean.test.ts test/temporal/lean-delivery.test.mjs
       - name: Prepare the Playwright browsers
-        run: npx --no-install playwright-core install --with-deps chromium webkit
+        run: .github/scripts/linux-browsers.sh
       - name: Run full suite shard on Linux
         id: tests
         env:
           CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY: ${{ runner.temp }}/crucible-leases
           CRUCIBLE_TEST_FLAKE_REPORT: ${{ runner.temp }}/flakes.json
+          CRUCIBLE_CI_SHARD_FILES: ${{ needs.reuse.outputs.files }}
           SUITE_SHARD: ${{ matrix.linux-shard }}/6
         run: node test/run-tests.ts --shard "$SUITE_SHARD"
       - uses: actions/upload-artifact@v7
@@ -478,7 +489,12 @@ jobs:
           path: ${{ runner.temp }}/coverage-shards
           run-id: ${{ needs.reuse.outputs.from }}
           github-token: ${{ github.token }}
-      # The shards of this run replace their earlier files.
+      # A shard that repeats only some files adds to its earlier coverage instead of replacing it.
+      - name: Keep the coverage of the earlier run beside the new one
+        if: ${{ needs.reuse.outputs.from }}
+        run: |
+          $earlier = @(Get-ChildItem (Join-Path $env:RUNNER_TEMP 'coverage-shards') -Filter *.json)
+          foreach ($file in $earlier) { Rename-Item -LiteralPath $file.FullName -NewName ('earlier-' + $file.Name) }
       - uses: actions/download-artifact@v8
         if: ${{ !needs.reuse.outputs.run }}
         with:

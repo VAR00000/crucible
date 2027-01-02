@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.8.4
+
+### What changed
+
+- **In short:** Setting a project up and joining a colleague's work from the chat alone. Nobody has to type the registration in a terminal any more.
+- **You set a project up, or join a colleague's, from the chat alone,** whatever you answered about owner rights. Before, a chat that used its superagent name was refused at registration and sent you to a terminal. Checks, tickets, a first spending limit, updates and `doctor` work the same way. The chat gains no right over the project by it. A chat that you limited to one project sets up only that one.
+- Joining a repository that already has a `crucible.json` now says that the project was registered on this computer and that nothing was changed, instead of "Already initialized".
+- Your own no to owner rights, to registering a project or to connecting a chat stays on your computer. It no longer lands in the `crucible.json` that your team shares.
+- A command that needs `--as` now names the exact command to run.
+- A connected chat that asks `crucible setup` for owner rights is refused, and your own next setup no longer grants that request. A setup of 1.8.3 or earlier that stopped before it gave your chat owner rights asks you again.
+- **Crucible recommends a property test when a new invariant needs one.** When your superagent proposes or records an invariant, or a delivery follows one that you wrote by hand, it judges whether random inputs could find a break that examples miss. Only then does it recommend a property test, with such an input. No work waits for your answer, and after a no it is not offered again for that invariant.
+- When a Verifier reports the same invariant twice, the worse report counts. Before, a later "held" could hide a "violated".
+- A list indented under an invariant in `ARCHITECTURE.md`, such as numbered steps, now stays part of it. Before, a step could take the place of the next invariant.
+- Text such as `<!-- keep -->` in an acceptance line no longer disappears from the cases that agents get.
+
+### What to do after updating
+
+- Nothing. If you typed setup commands in a terminal because your chat was refused, ask the chat to do it from now on.
+
 ## 1.8.3
 
 ### What changed
