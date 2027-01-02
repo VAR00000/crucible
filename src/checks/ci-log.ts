@@ -1,5 +1,5 @@
 import type {CiJobEvidence} from './ci-check.ts';
-import {redactCredentials} from '../platform/report-output.ts';
+import {afterEscape,redactCredentials,wordStart} from '../platform/report-output.ts';
 
 const tailBytes = 32 * 1024;
 const masked = '[credential redacted]';
@@ -13,7 +13,11 @@ const plainValue=String.raw`(?:undefined|null|none|nil|true|false|string|number|
 /** A value without quotes, up to what closes the text around it: a JSON report with a value in one of its texts stays JSON. */
 const bareValue=String.raw`[^\s,;]+?(?=["'\x60)\]}\\]{0,8}(?:[\s,;]|$))`;
 const assigned=new RegExp(String.raw`(?<![\w.-])([\w.-]*${word}(?:\\?["'])?[ \t]*(?::|=(?![=>]))[ \t]*)(?!${plainValue})(?:\[credential redacted\]|\\"[^"\\\n]*\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|${bareValue})`,'gi');
-const flagged=new RegExp(String.raw`(?<![\w-])(--[\w-]*${word}[ \t]+)(?![-<[]|(?:is|or|and|to|must|was|not|for|with|needs|option|flag)\b)(?:"[^"\n]*"|'[^'\n]*'|${bareValue})`,'gi');
+const flagged=new RegExp(String.raw`(?:(?<![\w-])|${afterEscape})(--[\w-]*${word}[ \t]+)(?![-<[]|(?:is|or|and|to|must|was|not|for|with|needs|option|flag)\b)(?:"[^"\n]*"|'[^'\n]*'|${bareValue})`,'gi');
+const signIn=new RegExp(String.raw`${wordStart}(?:[Bb]earer|BEARER|[Bb]asic|BASIC)[ \t]+(?=[A-Za-z._~+/-]*[\dA-Z=]|[a-z._~+/-]{16})[A-Za-z0-9._~+/-]+=*`,'g');
+const signInField=new RegExp(String.raw`${wordStart}(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?!(?:(?:basic|bearer|token|digest)[ \t]+)?\[credential)(?:(?:basic|bearer|token|digest)[ \t]+)?)[^\s"',\\]+`,'gi');
+const connectionPassword=new RegExp(String.raw`${wordStart}((?:password|pwd)=)[^;\n"']{1,500}(?=;)`,'gi');
+const keySetting=new RegExp(String.raw`${wordStart}([A-Z][A-Z\d_]*_KEY=)(?!\[credential)[^\s"']+`,'g');
 /** A line of a key, also behind what a log puts before each line, such as a time or a container's name. */
 const keyLine=String.raw`[^\n\\]{0,200}?(?<![\w+/=])[A-Za-z0-9+/=]{30,}[ \t]*`;
 const keyBlock=new RegExp(String.raw`-----BEGIN [^\r\n-]*PRIVATE KEY-----(?:[\s\S]{0,12000}?-----END [^\r\n-]*PRIVATE KEY-----|(?:(?:\r?\n|\\r\\n|\\n)(?:[^\n\\]{0,200}?(?:Proc-Type|DEK-Info): [^\n\\]*|${keyLine}(?=\r?\n|\\|$)|[ \t]*(?=\n|\\n)))*)`,'g');
@@ -43,12 +47,12 @@ export function maskCredentials(text:string,env:NodeJS.ProcessEnv):string {
       text=text.replaceAll(value,masked).replaceAll(encodeURIComponent(value),masked);
     }
   }
-  return withoutKeyEnd(redactCredentials(text.replace(/\b(https?:\/\/)[^\s/?#"'<>]{1,500}@/gi,'$1'+masked+'@')).replace(keyBlock,masked))
-    .replace(/\b(authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?(?!(?:(?:basic|bearer|token|digest)[ \t]+)?\[credential)(?:(?:basic|bearer|token|digest)[ \t]+)?)[^\s"',\\]+/gi,'$1'+masked)
-    .replace(/\b(?:[Bb]earer|BEARER|[Bb]asic|BASIC)[ \t]+(?=[A-Za-z._~+/-]*[\dA-Z=]|[a-z._~+/-]{16})[A-Za-z0-9._~+/-]+=*/g,masked)
+  return withoutKeyEnd(redactCredentials(text.replace(/(https?:\/\/)[^\s/?#"'<>]{1,500}@/gi,'$1'+masked+'@')).replace(keyBlock,masked))
+    .replace(signInField,'$1'+masked)
+    .replace(signIn,masked)
     // A connection string: its values run up to the semicolon.
-    .replace(/(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)[^;\n"']+/gi,'$1'+masked).replace(/\b((?:password|pwd)=)[^;\n"']{1,500}(?=;)/gi,'$1'+masked)
-    .replace(/\b([A-Z][A-Z\d_]*_KEY=)(?!\[credential)[^\s"']+/g,'$1'+masked)
+    .replace(/(;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)[^;\n"']+/gi,'$1'+masked).replace(connectionPassword,'$1'+masked)
+    .replace(keySetting,'$1'+masked)
     .replace(assigned,(found,name:string)=>{
       const quote=/^\\?["']/.exec(found.slice(name.length))?.[0]??'';
       return name+quote+masked+quote;

@@ -80,6 +80,8 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   recheck:{permission:'recheck',ownerProject:true,does:'Re-checks a goal or outcome. On a ticket that contradicts itself, permission `recheck` also needs `amend` or owner authority.',skill:holds},
   run:{permission:'restart',ownerProject:true,does:'Restarts a goal\'s worker; under owner authority `--intake` also starts a settled plan that was never started.',effects:'Starting a plan may record the identity\'s chat as unreachable and warn that it cannot be reached.',skill:commands},
   land:{permission:'answer',ownerProject:true,does:'Records a delivery that landed outside Crucible.',skill:commands},
+  'pull-request':{permission:'watch',ownerProject:true,does:'Records the pull request of a goal by its address, that the owner asked for one (`--wanted`), or that none is wanted (`--none`).',
+    effects:'The dashboard shows it, and the worker follows its state. Nothing changes on GitHub or Azure DevOps.',skill:commands},
   amend:{ownerProject:true,does:'Amends a running assignment.',skill:commands},
   revoke:{ownerProject:true,does:'Override: revokes a ticket decision; the ticket asks how to continue.',skill:commands},
   narrow:{ownerProject:true,does:'Narrows an outcome.',skill:commands},

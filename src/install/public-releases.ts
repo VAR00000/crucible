@@ -53,7 +53,9 @@ export async function latestPublishedRelease(channel: ReleaseChannel, request: t
       return await request(endpoint,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(singleRequest?1_500:5_000),headers});
     } catch (error) {
       if (!token) throw error;
-      throw Error(`The public ${channel} release check failed.`);
+      // The request carries a token, so only the code of its failure is passed on, never its text.
+      const failure = error as {name?: string; cause?: {code?: string}};
+      throw Error(`The public ${channel} release check failed (${failure.cause?.code ?? failure.name ?? 'no answer'}).`);
     }
   };
   let retried = false;

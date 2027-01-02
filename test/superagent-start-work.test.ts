@@ -491,6 +491,26 @@ test('owner authority delegated to a superagent runs goal commands under --as, i
   f.refuse(['project','archive','sample'],/Missing permission 'owner'/);
 });
 
+test('--pull-request records who passed on the wish for a pull request, on a fresh request only (#1270)',async t=>{
+  const f=startFixture(t,{});
+  f.grant();
+  const start=(command:string[],as?:string)=>{
+    const result=f.run(command,as);
+    assert.equal(result.status,0,result.stderr);
+    return f.store.intakes().at(-1)!;
+  };
+  const brief=(outcome:string)=>writeFileSync(f.brief,JSON.stringify({outcome,acceptance:[outcome]}));
+  const asked=start([...f.intake,'--pull-request'],f.name);
+  assert.equal(asked.pullRequest?.wanted?.by,f.name);
+  assert.match(f.run([...f.intake,asked.id,'--pull-request']).stderr,/Ask for a pull request on a fresh request/);
+  brief('Use YAML.');
+  assert.equal(start([...f.submit,'--pull-request'],f.name).pullRequest?.wanted?.by,f.name);
+  brief('Use TOML.');
+  assert.equal(start([...f.submit,'--pull-request']).pullRequest?.wanted?.by,'owner');
+  brief('Use INI.');
+  assert.equal(start(f.submit).pullRequest,undefined);
+});
+
 test('feature delivery follows an approved branch across intake, submit and publication without moving main',async t=>{
   const f=startFixture(t,{deliveryBranches:['feature/*','VR/*']});
   f.git('add','crucible.json');

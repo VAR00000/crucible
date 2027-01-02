@@ -80,6 +80,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Closing the ticket | waiting | (step of a delivered ticket) The delivery is done, but its issue or work item is still open. The step says why and when Crucible tries again: every two minutes while the service can't be reached. | None, unless it names a sign-in: then the bell says so too, and the ticket stays open until the owner signs in. |
 | No connection | waiting | A worker cannot reach Claude, Codex or Copilot (**Waiting for Claude, next try 11:44**); tries again by itself for 2 to 3 hours, the final reviewer of a goal for an hour or more. | None. |
 | Paused | waiting | Paused by the owner or a superagent. | Resume when wanted. |
+| Pausing | waiting | A pause is asked for, and the step that runs now still ends first. | None; it turns to Paused. |
 | Queued | queued, (tracker issue) | A ticket waits for a machine slot or its prerequisite tickets. Under machine pressure the scheduler starts no new ones. On the Projects page: an open tracker issue no goal has taken. | None, or start a request for that issue. |
 | In progress elsewhere | (tracker issue) | A branch outside Crucible works that tracker issue: its name has the issue's number, such as `work-12`, `fix/12` or `12-login-form` with a word from the issue's title. | None. |
 | Running | running | An AI agent (Developer, Verifier or Orchestrator) is working now. | None. |
@@ -92,7 +93,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Waits for a cancelled ticket | blocked | The goal ended, and these tickets never started only because the owner cancelled the one they waited for. | Ask the owner: continue without it (`continue-dependants`), or dismiss and leave them open. |
 | Blocked | blocked | Stopped after its repairs or by a hold it cannot pass. | Read the reason; rerun, amend or cancel. |
 | Crucible fault | blocked | Crucible itself failed (for example a guard denied a needed command). | File the defect; Run again once fixed. |
-| Delivered | delivered | On the target branch of the local repository after passing checks and review; the page says whether `origin` has it. Crucible closes its issue. | None. |
+| Delivered | delivered | On the target branch of the local repository after passing checks and review; the page says whether `origin` has it, and how the pull request stands that the owner asked for. Crucible closes its issue. | Open that pull request if it is still missing. |
 | Run again | blocked | An older run that stopped; a later run delivered its ticket. | None. |
 | Delivered (landed by hand) | delivered | Someone merged the change outside Crucible and recorded it. | None. |
 | Delivered (not verified) | delivered | Delivered without a usable final verification. | Check the evidence. |

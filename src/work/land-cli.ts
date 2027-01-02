@@ -59,8 +59,8 @@ export async function landTicket(state:string,id:string,range:string|undefined,o
     if(!match||match[1]!.endsWith('.'))throw Error('Provide a commit range as <base>..<tip>.');
     const git=new GitDelivery(),flags=['--no-lazy-fetch','--no-replace-objects'];
     const resolveCommit=(revision:string)=>git.command(project.repo,...flags,'rev-parse','--verify','--end-of-options',revision+'^{commit}');
-    const [base,commit]=await Promise.all([resolveCommit(match[1]!),resolveCommit(match[2]!)]).catch(()=>{
-      throw Error('Both ends of the landing range must name commits in the project repository.');
+    const [base,commit]=await Promise.all([resolveCommit(match[1]!),resolveCommit(match[2]!)]).catch((error:unknown)=>{
+      throw Error('Both ends of the landing range must name commits in the project repository. '+(error as Error).message);
     });
     if(base===commit||!await git.hasCommitAncestor(project.repo,base,commit))
       throw Error('Use a nonempty landing range whose base is an ancestor of its tip.');

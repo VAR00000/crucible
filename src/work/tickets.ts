@@ -1,3 +1,4 @@
+import {redactCredentials} from '../platform/report-output.ts';
 import {acceptanceHash} from '../checks/acceptance-checklist.ts';
 import {formatCaseBlock,omitCaseBlocks,withoutCaseBlocks} from '../checks/closed-cases.ts';
 import type {FactoryStore,Intake,PlannedOutcome,TicketSpec} from '../store.ts';
@@ -50,7 +51,10 @@ export type TicketResult=DeliveredTicket|{outcome:'Superseded';replacement:strin
   /** A ticket that never started because these tickets (labels) were stopped: nothing is wrong with it. */
   waitsFor?:string[];/** The owner cancelled every one of them (#1246). */waitsForCancelled?:true;ownerHoldExpired?:true;missing?:string[]};
 interface Options {env?:NodeJS.ProcessEnv}
-interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace'}
+interface OpenOptions extends Options {/** Why `claimPlanTickets` could not assign a ticket, by URL. */ unassigned?:Record<string,string>}
+interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace';
+  /** Hears why a settlement stopped halfway. The next status read tries it again, so nothing else reports it. */
+  interrupted?:(reason:string)=>void}
 
 /** What a ticket records when the goal's tracker binding failed: the full text and its fix are reported once in the goal notice and by crucible setup status. */
 const bindingFailure='The tracker binding failed for this goal, so the ticket stays local. The notice on the goal and crucible setup status give the cause and the fix.';
@@ -147,7 +151,7 @@ function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
  * Binds each outcome of a settled goal to a ticket before dispatch: an existing ticket the human named, a read issue source,
  * or a new one. Never throws; an unavailable tracker is recorded and reported once in `notice`.
  */
-export async function openTickets(store:FactoryStore,id:string,options:Options={}):Promise<{tickets:TicketBinding[];notice?:string}>{
+export async function openTickets(store:FactoryStore,id:string,options:OpenOptions={}):Promise<{tickets:TicketBinding[];notice?:string}>{
   const failures:string[]=[],unassigned=new Map<string,string>();
   /** Set by a failure of the binding itself: the remaining tickets of the goal are not attempted and only point to the one report. */
   let bindingFailed=false;
@@ -175,7 +179,7 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
         if(ref){
           // An existing ticket keeps its own title; the outcome text is only the fallback when it cannot be read.
           const read=await tracker.read(ref).catch(()=>undefined);
-          Object.assign(binding,{ticket:ref,created:false,...(read?.ok&&read.value.title.trim()?{title:read.value.title.trim()}:{}),
+          Object.assign(binding,{ticket:ref,created:false,unassigned:options.unassigned?.[ref.url],...(read?.ok&&read.value.title.trim()?{title:read.value.title.trim()}:{}),
             ...(read?.ok?{descriptionHash:descriptionHash(read.value.body)}:{})});
           if(parent)await tracker.adopt(parent,ref);
         }
@@ -201,7 +205,12 @@ export async function openTickets(store:FactoryStore,id:string,options:Options={
       store.saveTicket(binding);
       if(binding.created&&binding.ticket){
         const claim=await tracker!.claim(binding.ticket);
-        if(!claim.ok&&!unassigned.has(claim.reason))unassigned.set(claim.reason,unclaimed(binding.ticket,claim.reason));
+        // GitHub leaves a ticket to whoever else was assigned to it in the same moment, such as by a repository's own automation.
+        const why=!claim.ok?claim.reason:claim.value.takenBy&&`${claim.value.takenBy.join(' and ')} was assigned to it in the same moment, so Crucible left it to them.`;
+        if(why){
+          store.saveTicket({...binding,unassigned:why});
+          if(!unassigned.has(why))unassigned.set(why,unclaimed(binding.ticket,why));
+        }
       }
     }
     const unsaid=await announceRequestedItem(store,intake,options);
@@ -344,9 +353,17 @@ export const ticketLabel=(ref:TicketRef)=>(ref.tracker==='github'?'#':'AB#')+ref
  * them too (#1113). When someone has one, `taken` names them and nothing is assigned; `known` are the people the owner was told
  * about before starting anyway. An issue the request named counts also when the plan only links it, and so do tickets an earlier goal handed on. A tracker failure is a notice.
  */
-export async function claimPlanTickets(store:FactoryStore,intake:Intake,known:Record<string,string[]>={},options:Options={}):Promise<{taken:TakenTicket[];notice?:string}>{
-  const taken:TakenTicket[]=[],failures=new Map<string,string>(),free:TicketRef[]=[];
-  const failed=(ref:TicketRef,reason:string)=>{if(!failures.has(reason))failures.set(reason,unclaimed(ref,reason));};
+export async function claimPlanTickets(store:FactoryStore,intake:Intake,known:Record<string,string[]>={},options:Options={}):Promise<{taken:TakenTicket[];notice?:string;unassigned?:Record<string,string>}>{
+  const taken:TakenTicket[]=[],failures=new Map<string,string>(),free:TicketRef[]=[],unassigned:Record<string,string>={};
+  /** Keeps with each binding of the ticket why it is not assigned, or forgets that. `openTickets` binds what has none yet. */
+  const noted=(ref:TicketRef,reason?:string)=>{
+    for(const binding of store.tickets(intake.id))if(binding.ticket?.url===ref.url&&!binding.pending&&binding.unassigned!==reason)
+      store.saveTicket({...binding,unassigned:reason});
+  };
+  const failed=(ref:TicketRef,reason:string)=>{
+    if(!failures.has(reason))failures.set(reason,unclaimed(ref,reason));
+    unassigned[ref.url]=reason;noted(ref,reason);
+  };
   try{
     const tracker=intake.brief&&trackerFor(store,intake,options);
     if(!tracker)return {taken};
@@ -361,7 +378,7 @@ export async function claimPlanTickets(store:FactoryStore,intake:Intake,known:Re
       const held=await tracker.holders(ref);
       if(!held.ok){failed(ref,held.reason);continue;}
       const {mine,others}=held.value;
-      if(mine)continue;
+      if(mine){noted(ref);continue;}
       if(others.some(name=>!known[ref.url]?.includes(name)))take(ref,others);
       // A work item has one assignee: started anyway, it stays with the person who has it.
       else if(!others.length||ref.tracker==='github')free.push(ref);
@@ -370,9 +387,10 @@ export async function claimPlanTickets(store:FactoryStore,intake:Intake,known:Re
       const claim=await tracker.claim(ref,known[ref.url]);
       if(!claim.ok)failed(ref,claim.reason);
       else if(claim.value.takenBy)take(ref,claim.value.takenBy);
+      else noted(ref);
     }
   }catch(error){failures.set('',`Crucible could not assign the tickets of this plan to you: ${String(error)} Delivery continues.`);}
-  return {taken,...(failures.size?{notice:[...failures.values()].join(' ')}:{})};
+  return {taken,...(failures.size?{notice:[...failures.values()].join(' ')}:{}),...(Object.keys(unassigned).length?{unassigned}:{})};
 }
 
 /** The question a plan returns with when other people have its tickets. */
@@ -382,6 +400,7 @@ export const takenTicketsQuestion=(taken:TakenTicket[])=>'Plan settled, but it h
 
 /** What the human and the Orchestrator see of a binding. */
 export const ticketView=(item:TicketBinding)=>({outcome:item.outcome,title:item.title,...(item.ticket?{url:item.ticket.url,created:item.created}:{local:item.reason}),
+  ...(item.unassigned?{unassigned:item.unassigned}:{}),
   ...(item.settlement?{settled:item.settlement.outcome,closed:item.settlement.closed,...(item.settlement.descriptionChanged?{note:descriptionChanged}:{}),...(item.settlement.replacement?{replacement:item.settlement.replacement}:{}),
     ...(item.settlement.error?{error:item.settlement.error}:{})}:{}),
   ...(item.board?.error?{boardError:item.board.error}:{})});
@@ -541,6 +560,9 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       ...(commit?{commit}:{}),...(verifiedCandidate?{verifiedCandidate}:{}),...(evidenceDirectory?{evidenceDirectory}:{}),...(reason?{reason}:{}),
       ...(deliveredCommits?.length?{deliveredCommits}:{}),
       ...(choices?.length?{choices}:{}),
+      ...(retry&&previous?.openBoxes?{openBoxes:previous.openBoxes}:{}),
+      // A later try to close the ticket keeps who cancelled it and why.
+      ...(result.outcome==='Cancelled'&&previous?.by?{by:previous.by,...previous.why?{why:previous.why}:{}}:{}),
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(unchanged?{unchanged}:{}),...(checks?.length?{checks}:{}),
       ...('missing' in result&&result.missing?{missing:result.missing}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
@@ -568,7 +590,8 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       return bindingOf(store,id,key);
     if(!binding.ticket){store.finishTicketSettlement(id,key,at,settlement);return {...binding,settlement};}
     const marked=!retry&&!alreadySatisfied&&tracker&&ref&&acceptsChecklist(tracker,binding)&&verified&&reviewed.some(item=>item.met)
-      ?await tracker.markAcceptance(ref,reviewed,writtenAcceptance(binding)).catch(()=>undefined):undefined;
+      ?await tracker.markAcceptance(ref,reviewed,writtenAcceptance(binding)).catch((error:unknown)=>({ok:false as const,
+        reason:redactCredentials(error instanceof Error?error.message:String(error))})):undefined;
     if(!retry&&result.outcome==='Delivered'&&binding.descriptionHash&&tracker&&ref){
       const now=await tracker.read(ref).catch(()=>undefined);
       if(now?.ok&&descriptionHash(now.value.body)!==binding.descriptionHash)settlement.descriptionChanged=true;
@@ -577,7 +600,13 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     const notice=amended?'The owner changed this ticket during the work. The review confirmed the delivery against the change.'
       :result.outcome==='Delivered'&&!verified&&!requested?(result.met?.length
       ?"The final passing review's criteria could not be matched to the planned acceptance."
-      :'The final passing review had no per-criterion results available.'):settlement.descriptionChanged?undefined:update?.conflict;
+      :'The final passing review had no per-criterion results available.'):marked?.ok===false
+      ?`Crucible could not tick the acceptance boxes: ${marked.reason}`:settlement.descriptionChanged?undefined:update?.conflict;
+    // Only a list that Crucible wrote has boxes to explain.
+    const unmet=verified&&!amended?items.filter(item=>!item.met&&!changed.some(line=>line.startsWith(item.text+' — '))&&!update?.repeated?.includes(item.text)).map(item=>item.text):[];
+    if(result.outcome==='Delivered'&&!retry&&binding.acceptanceHash&&items.length&&(unmet.length||amended||!verified||marked?.ok===false||update?.conflict||update?.repeated?.length||changed.length))
+      settlement.openBoxes=[settlement.descriptionChanged&&!notice?descriptionChanged:'',notice,update?.repeated?.length?repeatedNote(update.repeated):'',
+        unmet.length?`The final review did not confirm: ${unmet.join('; ')}`:'',changed.length?`Acceptance affected by scope changes: ${changed.join(' ')}`:''].filter(Boolean).join(' ');
     const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result.outcome==='Delivered'?{...result,choices:joinChoices(planned,choices)}:result,selected.target,items,verified&&!amended&&!update?.complete,changed,
       [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated)+checkNotes);
     const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
@@ -586,7 +615,7 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
     if(tracker&&ref&&text!==undefined){
       if(previous?.pending||retry){
         const found=await tracker.findCommentByBodyMarker(ref,marker,previous?.commentMarker?undefined:text);
-        if(!found.ok){store.finishTicketSettlement(id,key,at,previous);return;}
+        if(!found.ok){options.interrupted?.(found.reason);store.finishTicketSettlement(id,key,at,previous);return;}
         if(found.value)comment=undefined;
       }
       // Retain the exact comment before the tracker can see it, including any review evidence.
@@ -597,14 +626,14 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       :!closing&&comment===undefined?{ok:true as const,value:undefined}
       :await (closing?tracker.close(ref,comment,verifyClosure):tracker.comment(ref,comment!)).catch((error:unknown)=>({ok:false as const,
         reason:error instanceof Error?error.message:String(error)}));
-    if(settlementUnconfirmed){store.finishTicketSettlement(id,key,at,previous);return;}
+    if(settlementUnconfirmed){options.interrupted?.(done.ok?'The tracker could not confirm the closure.':done.reason);store.finishTicketSettlement(id,key,at,previous);return;}
     const error=done.ok?('commentWarning' in done&&typeof done.commentWarning==='string'?done.commentWarning:undefined):done.reason||'The tracker did not confirm the requested update.';
     const failedClose=!done.ok&&closing,unsaid=!done.ok&&!closing&&!!tracker;
     store.finishTicketSettlement(id,key,at,{...settlement,closed:done.ok&&closing,...(error?{error}:{}),
       ...(failedClose||unsaid?{closeRetry:{comment:text}}:{}),
       ...(failedClose&&(alreadySatisfied||result.outcome==='Superseded')?{outcome:'CloseFailed'}:{})});
     return bindingOf(store,id,key);
-  }catch{return bindingOf(store,id,key);}
+  }catch(error){options.interrupted?.(error instanceof Error?error.message:String(error));return bindingOf(store,id,key);}
 }
 
 /** Tells the item a request named how the goal of its tickets ended: delivered and closed as a whole, or stopped and left open (#1238). */

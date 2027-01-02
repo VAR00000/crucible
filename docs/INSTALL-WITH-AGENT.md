@@ -35,7 +35,7 @@ If the owner cannot use Docker, stop here. They can run setup in their own termi
 The setup command is the same in PowerShell and in a Linux shell. It downloads and builds the release, so allow it ten minutes.
 
 ```sh
-npx --yes "github:VAR00000/crucible#v1.8.2" setup
+npx --yes "github:VAR00000/crucible#v1.8.3" setup
 ```
 
 You have no interactive terminal, so always add options to it. First add `--yes --dry-run`, which changes nothing. It prints the questions (Q1 to Q16) with their defaults, and what setup would do.

@@ -20,7 +20,7 @@ a { color:var(--live); text-underline-offset:2px; }
 .small { font-size:.86rem; }
 
 /* Header */
-.sticky-top { position:sticky; top:0; z-index:5; }
+.sticky-top { position:sticky; top:0; z-index:6; } /* over what scrolls under it, such as a graph's card */
 .top { position:relative; z-index:1; background:var(--rail); border-bottom:1px solid var(--line); }
 .top-inner { max-width:1180px; margin:0 auto; padding:10px 24px; display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
 .brand { margin:0; font-size:1.08rem; font-weight:650; }

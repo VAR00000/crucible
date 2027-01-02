@@ -515,5 +515,6 @@
   "test/worker-skill-catalog.test.ts": 7,
   "test/worker-supervision.test.ts": 26,
   "test/worker-watch.test.ts": 9,
-  "test/worktree-cleanup.test.ts": 18
+  "test/worktree-cleanup.test.ts": 18,
+  "test/written-text-properties.test.ts": 5
 }

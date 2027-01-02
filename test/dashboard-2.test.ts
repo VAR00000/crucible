@@ -1247,6 +1247,31 @@ test('a native worker crash remains visible after a stop request',async t=>{
   assert.match((await data.refresh(supervisor)).banners.join(),/\(code 3221225477\): crash/);
 });
 
+test('a planning turn that never started asks for no worker, and says that it settles by itself (#1344)',()=>{
+  const health={temporal:'up' as const,worker:'down' as const},turn={admitted:false,pending:true,outcomes:[]};
+  const unissued=goalView(goal({...turn,id:'new',turnUnissued:true}),NOW),other=goalView(goal({id:'g2'}),NOW);
+  assert.deepEqual([unissued.state,unissued.needsYou],['planning',false]);
+  assert.match(unissued.next??'',/about 5 minutes, Crucible asks you here/);
+  const alone=dashboardView([unissued],{...context,health});
+  assert.deepEqual([alone.banners,alone.workerDown],[[],undefined]);
+  assert.match(dashboardView([unissued,other],{...context,health}).banners.join(),/crucible run --intake g2 /);
+  assert.match(dashboardView([goalView(goal({...turn,id:'issued'}),NOW)],{...context,health}).banners.join(),/crucible run --intake issued /);
+});
+
+test('the page knows a stored message whose planning turn nothing issued (#1344)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-unissued-'));
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  store.registerProject({id:'p',repo:state,target:'main',checks:[]});
+  const {id}=store.createIntake('p','Add a total');
+  store.close();
+  const data=new DashboardData(state,'http://localhost:8233/');
+  data.observeTemporal=async()=>{};
+  const view=await data.refresh(new WorkerSupervisor());
+  assert.equal(view.running.find(item=>item.id===id)?.step,'Planning has not started yet');
+  assert.doesNotMatch(view.banners.join(),/crucible run/);
+});
+
 test('a paused goal shows automatic worker recovery, its failure reason and the last exit',()=>{
   const paused = goalView(goal({paused:'user'}),NOW);
   const health = {temporal:'up' as const,worker:'down' as const,lastWorkerExit:'Last Crucible worker exit at 2026-12-01T05:31:00Z (code 1): crash'};
@@ -5326,7 +5351,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.equal(/--api-key|opaque-check-value|opaque-env-value|opaque-tenant-value|verify\.yml|example\/checks/.test(JSON.stringify(second.setup)),false,
     'Setup must omit check arguments, environment values and CI workflow settings');
   assert.deepEqual(second.setup.checks,[{name:'unit',stage:'fast',executable:'node.exe'},
-    {name:'mutation',stage:'full',executable:'npm'},{name:'smoke',stage:'environment staging',executable:'smoke.exe'},{name:'remote',stage:'CI export'}]);
+    {name:'mutation',stage:'full',executable:'npm run mutate'},{name:'smoke',stage:'environment staging',executable:'smoke.exe'},{name:'remote',stage:'CI export'}]);
   assert.deepEqual(second.setup.parallelism,{maxParallelTickets:2,maxAgentsPerTicket:1,maxLocalJobs:3});
   assert.equal(second.setup.concurrency,1);
   assert.equal(second.setup.maxRepairRounds,4);
@@ -5358,7 +5383,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.equal((await details()).problem,'global.json cannot be loaded: version must be 1');
   rmSync(globalConfig);mkdirSync(globalConfig);
   const unreadableGlobal=await details();
-  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: Error');
+  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: EISDIR');
   assert.equal(JSON.stringify(unreadableGlobal).includes(globalConfig),false);
   rmSync(globalConfig,{recursive:true});
   writeFileSync(file,JSON.stringify({...current,checks:undefined}));
@@ -5919,6 +5944,8 @@ test('a build that no machine of its pool can take says so, and needs the owner 
   assert.match([item.reason,item.next,item.need?.summary].join(' '),says);
   assert.match(item.next!,/The build then starts by itself, and there is nothing to answer here/);
   assert.equal(shown(6,{status:'queued'}).needsYou.length,0,'with a machine on again it needs nobody');
+  assert.match(shown(6,{status:'queued',noMachine:{pool:'self-hosted, Build',labels:true,since:at(6)}}).needsYou[0]!.outcomes[0]!.reason!,
+    /^No build machine with the labels self-hosted, Build is online/);
   assert.equal(shown(6,{status:'in_progress',startedAt:at(1)}).needsYou.length,0);
 });
 

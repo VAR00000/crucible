@@ -134,7 +134,7 @@ function commandProject(state:string,queue:WatchQueue,command:string,positional:
       projects.add(positional[0]===undefined?undefined:projectFileOwner(store,resolve(positional[0])));
       if(command==='intake'&&positional[2]!==undefined)projects.add(goalProject(positional[2]));
     }
-    else if(['delegate','send','discard','dismiss','land','continue-dependants'].includes(command))projects.add(goalProject(positional[0]));
+    else if(['delegate','send','discard','dismiss','land','pull-request','continue-dependants'].includes(command))projects.add(goalProject(positional[0]));
     // A warning, notice or escalation belongs to its project; an installation-wide one (null) needs owner authority for all projects (#76).
     else if(command==='notify handled')projects.add(queue.superagents.warningProject(positional[0]!)??undefined);
     else if(command==='superagent release')projects.add((()=>{try{return queue.superagents.event(positional[0]!).event.project??undefined;}catch{return undefined;}})());
@@ -568,6 +568,9 @@ async function applyPlanningDecision(state:string,store:FactoryStore,id:string,h
   }
 }
 
+/** A chat went on saying that its escalation was open, after nothing of it was left on the dashboard. */
+const escalationClosed='Its escalation is closed with it: nothing about it is open on the dashboard.';
+
 /**
  * Run again or Continue on a needs-owner event (#973): the same code as the dashboard's buttons were and `crucible retry` and
  * `continue-dependants` are, offered only when the brief lists it. `by` names the identity acting under owner authority.
@@ -582,8 +585,9 @@ async function answerOwnerWay(queue:WatchQueue,state:string,id:string,actor:Supe
   const offered=brief.ways.find(item=>item.answer===way);
   if(!offered)throw new Error(`${name} is not offered on this event. Read a fresh brief before choosing.`);
   if(way==='not-now'){
+    const escalated=queue.superagents.event(id,actor).work?.escalated!=null;
     const {until}=queue.superagents.defer(id,actor!,{reason,until:Date.now()+7*86_400_000,notNow:true});
-    return {event:id,status:'deferred',answer:way,until,message:'Nothing starts. The plan waits under Drafts, and the owner can order it at any time.'};
+    return {event:id,status:'deferred',answer:way,until,message:'Nothing starts. The plan waits under Drafts, and the owner can order it at any time.'+(escalated?' '+escalationClosed:'')};
   }
   const store=new FactoryStore(join(state,'factory.sqlite'));
   let message:string;
@@ -1039,10 +1043,12 @@ export async function superagentCommand(command:string,state:string,root:string,
           /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(until)?Date.parse(until):Number.NaN;
         if(at!==undefined&&!Number.isFinite(at))
           throw Error('Use --until with a date, time and time zone, such as 2026-01-31T09:00:00Z or 2026-01-31T10:00:00+01:00.');
+        // The owner's "later" holds for an escalated hold too, and owner authority for the project passes it on.
+        const {event:held,work}=superagents.event(name,actor),later=work?.escalated!=null&&ownerRuling(superagents,actor,held.project);
         const deferred=superagents.defer(name,actor!,{reason:superagentText(fields.get('reason'),'The reason',context?.token),
-          goal:fields.get('until-goal'),until:at});
+          goal:fields.get('until-goal'),until:at,...later?{notNow:true as const}:{}});
         print({event:name,status:'deferred',...deferred},`Deferred ${name} ${deferred.until?'until '+deferred.until:'until goal '+deferred.goal+' ends'}. `+
-          'It stays visible to the owner, who can answer it at any time.');
+          'It stays visible to the owner, who can answer it at any time.'+(later?' '+escalationClosed:''));
         break;
       }
       case 'note': {
@@ -1073,7 +1079,7 @@ export async function superagentCommand(command:string,state:string,root:string,
           const asked=await asks();
           const result=input.answer==='recheck'?await superagentRecheck(queue,state,name,context,input.reason)
             :await answerOwnerWay(queue,state,name,actor,owner,input.answer,superagentText(input.reason,'The reason',context?.token),context?.scope);
-          print({...result,...asked},`${name} ${result.status}.${renderAsked(asked)}`);
+          print({...result,...asked},`${name} ${result.status}.${'message' in result?' '+result.message:''}${renderAsked(asked)}`);
           break;
         }
         const target=superagents.event(name,actor);

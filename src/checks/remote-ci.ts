@@ -13,6 +13,7 @@ import {samePath} from '../platform/path-identity.ts';
 import {assertNotFactoryRepository} from '../platform/self-target.ts';
 import {FactoryStore} from '../store.ts';
 import {maskedLog} from './ci-log.ts';
+import {commandFailure} from './command-failure.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 
@@ -103,9 +104,9 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       const url=urls[0]!;
       const repository=urls.length===1&&provider.repository(url,request.check.provider);
       return repository?{url,repository}:{reason:'The configured CI remote must have exactly one push URL supported by its provider.'};
-    } catch {
+    } catch(error) {
       signal?.throwIfAborted();
-      return {reason:'Could not resolve the configured CI remote and candidate branch.'};
+      return {reason:commandFailure('Could not resolve the configured CI remote and candidate branch.',{error:(error as Error).message})};
     }
   }
 
@@ -207,7 +208,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
       try{
         const check=parseCiCheck(configured);
         scopes.push({repository:check.export!.repository,branchPrefix:check.branchPrefix});
-      }catch{notes.push(`Could not ${fix?'sweep':'list'} temporary CI branches on ${configured.export.repository}.`);}
+      }catch(error){notes.push(`Could not ${fix?'sweep':'list'} temporary CI branches on ${configured.export.repository}: ${(error as Error).message}`);}
     }
     const seen=new Set<string>();
     for(const scope of scopes){

@@ -257,7 +257,7 @@ test('Now grids show the project, filter by project and text, resize columns and
     await project.selectOption('tile-fixture');
     const header = running.getByRole('columnheader',{name:'Goal'});
     const before = (await header.boundingBox())!.width;
-    const handle = header.getByRole('separator',{name:'Resize Goal column'});
+    const handle = header.getByRole('separator',{name:'Resize Goal or ticket column'});
     const box = (await handle.boundingBox())!;
     await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
     await page.mouse.down();
@@ -447,10 +447,11 @@ test('ages and day captions move on while no data changes, without disturbing wh
     await search.waitFor();
     await tab(page,'Needs you');
     const asked = page.locator('.desk-request time');
-    assert.equal(await asked.innerText(),'1 min ago');
+    // The page's clock also runs while a slow computer draws it.
+    assert.match(await asked.innerText(),/^waits 1 min \d\d s$/);
     await page.locator('.desk-request-open').focus();
     await page.clock.fastForward(5*60_000);
-    await page.getByText('6 min ago').waitFor();
+    await page.getByText(/^waits 6 min \d\d s$/).waitFor();
     assert.equal(await page.evaluate(()=>document.activeElement?.className),'desk-request-open','the focus stays');
     await tab(page,'History');
     const age = page.locator('.desk-cell-updated time'), caption = page.locator('.desk-group th');
@@ -1119,4 +1120,36 @@ test('a whole goal opens the ticket it came from, and a ticket without one of it
       assert.deepEqual(await page.locator('.desk-run-controls a',{hasText:'Open ticket'}).allInnerTexts(),name?[name]:[],address);
     }
   } finally {await page.close();}
+});
+
+test('Now and the ticket say that the requested pull request is still to come, then link it and say how it stands (#1270)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const snapshot = structuredClone(states.busy!), [first,second] = snapshot.history, running = snapshot.running.find(goal=>goal.active&&goal.outcomes.length===1)!;
+  const url = 'https://dev.azure.com/example/Shop/_git/shop/pullrequest/17';
+  running.pullRequest = {state:'wanted',text:'You asked for a pull request. It comes after the delivery.'};
+  snapshot.at = new Date(now).toISOString();
+  first!.pullRequest = {state:'wanted',text:'The pull request you asked for is not open yet.'};
+  second!.pullRequest = {state:'open',url,number:'17',name:'Pull request #17',text:'is open.'};
+  for (const width of [390,1440]) {
+    const page = await open('busy',{width,mobile:width===390,snapshot});
+    try {
+      const row = (id:string) => page.locator(`#now-delivered [data-desk-row^="${id}/"]`);
+      assert.equal(await row(first!.id).locator('.desk-pull-request').innerText(),first!.pullRequest.text);
+      assert.equal(await row(second!.id).locator('.desk-pull-request').innerText(),'Pull request #17 is open.');
+      assert.equal(await row(second!.id).locator('.desk-pull-request a').getAttribute('href'),url);
+      assert.equal(await page.locator('#now-running .desk-pull-request').count(),0,'before the delivery only the ticket says it');
+      const since = await page.locator('#now-since').innerText();
+      assert.ok(since.includes(first!.pullRequest.text),since);
+      assert.equal(await overflow(page),0);
+      await row(second!.id).scrollIntoViewIfNeeded();
+      await shot(page,`pull-request-now-${width}`);
+      for (const goal of [running,first!,second!]) {
+        await page.goto('about:blank');
+        await page.goto(base+'/#detail='+goal.id);
+        assert.equal(await page.locator('#desk-detail .desk-pull-request').innerText(),[goal.pullRequest!.name,goal.pullRequest!.text].filter(Boolean).join(' '));
+        await shot(page,`pull-request-ticket-${goal.pullRequest!.state}-${goal.id}-${width}`);
+      }
+      assert.equal(await page.locator('#desk-detail .desk-pull-request a').getAttribute('href'),url);
+    } finally {await page.close();}
+  }
 });

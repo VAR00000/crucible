@@ -1,7 +1,7 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -306,4 +306,15 @@ test('Azure description text keeps no tag, even one rebuilt by removing an inner
   assert.equal(stripTags('<scr<b>ipt>alert(1)'),'ipt>alert(1)');
   assert.equal(stripTags('a < b'),'a < b');
   assert.equal(stripTags('<'.repeat(20000)+'x'),'<'.repeat(20000)+'x');
+});
+
+test('the fake tracker keeps every comment of tickets that are commented at the same time (#1278)',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-fake-comments-'));
+  try{
+    const {env}=fakeTrackerTools(root),tracker=openTracker({type:'github',repo:'acme/widgets'},root,env)!;
+    const ids=Array.from({length:24},(_,index)=>String(index+1));
+    const sent=await Promise.all(ids.map(id=>tracker.comment(tracker.parseRef(id)!,'Delivered '+id+'.'.repeat(4000))));
+    assert.deepEqual(sent.filter(result=>!result.ok),[]);
+    for(const id of ids)assert.deepEqual(await tracker.findCommentByBodyMarker(tracker.parseRef(id)!,'none','Delivered '+id+'.'.repeat(4000)),{ok:true,value:true},id);
+  }finally{rmSync(root,{recursive:true,force:true});}
 });

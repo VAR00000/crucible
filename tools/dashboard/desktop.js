@@ -1,6 +1,6 @@
 import {ticketUsage,usagePage} from './usage.js';
-import {ago,answerPlaces,answerWhere,arrangement,checkRunName,checkRunResult,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
-import {decisionKey,stopCard,superagentDecisionLink} from './superagent-view.js';
+import {ago,answerPlaces,answerWhere,arrangement,checkRunName,checkRunResult,checkSeconds,clock,dayName,goalStatus,lastKnown,stepsWithRulings,stillLanes,longestWaitFirst,pipelineMarkers as markers,mergeChanged,pillWord,needLine,needsTotal,nowBoard,outcomeCase,outcomeStatus,ownerSaid,phaseOf,pipelineLanes,plainText,plural,projectGraph,queueGroups,queueRow,runAgainText,sameControl,since,sinceLastLooked,spendText,splitProgress,statusHint,stepDuration,ticketLabel,ticketStatusItem,trackerLabelOf,trackerLinks,waitsSince} from './view.js';
+import {actionTitle,decisionKey,stopCard,superagentDecisionLink} from './superagent-view.js';
 import {contractCheckRecord,projectPage,recommendationsPage} from './project-view.js';
 import {rulesState} from './rules-view.js';
 import {projectGraphPanel} from './project-graph.js';
@@ -19,7 +19,7 @@ const queueColumns = columns.filter(([key])=>key!=='role'&&key!=='activity');
 /** The columns of a section of Now. */
 const nowColumns = id => id==='running'?workColumns:id==='needs'?queueColumns:columns;
 /** Work in progress (#979): one row per running goal with its stage, who works on it, time in that stage and spend so far. */
-const workColumns = [['ticket','Goal'],['project','Project'],['status','Stage'],['role','Who'],['activity','Latest activity'],['updated','In stage'],['spend','Spend']];
+const workColumns = [['ticket','Goal or ticket'],['project','Project'],['status','Stage'],['role','Who'],['activity','Latest activity'],['updated','In stage'],['spend','Spend']];
 const permissions = {
   yolo:['full access','Workers run with full access and no approval prompts.'],
   mixed:['mixed','Some live workers have full access and others run in the Codex sandbox.'],
@@ -46,6 +46,8 @@ function icon(name) {
   return svg;
 }
 
+/** How long a request has waited for the owner, not when it began to. */
+const waited = at => 'waits '+since(at);
 /** The sign in a finished row's lamp. */
 const lampSigns = {done:'✓',blocked:'×',attention:'!',live:'›'};
 const gridKey = 'crucible-dashboard-grid', minColumn = 64;
@@ -142,7 +144,7 @@ export function desktopDashboard(root, ui) {
   }
   function nowPage(board) {
     const cards=board.map(({id,label,tone})=>button(
-      [h('span',null,label,h('strong')),icon('next')],()=>{
+      [h('span',null,label,h('strong'),h('small')),icon('next')],()=>{
         const section=content.querySelector('#now-'+id);
         section.focus({preventScroll:true});
         section.scrollIntoView({block:'start'});
@@ -213,13 +215,14 @@ export function desktopDashboard(root, ui) {
     }
   }
   const arranged = shown => order.map(key=>shown.find(([name])=>name===key)).filter(Boolean);
-  const sinceLabels = {delivered:['Delivered','done'],unchanged:['No change','quiet'],cancelled:['Cancelled','quiet'],ended:['Ended','quiet'],failed:['Failed','blocked'],said:['You decided','done'],decided:['Decided for you','attention']};
+  const sinceLabels = {yours:['Needs you','attention'],delivered:['Delivered','done'],unchanged:['No change','quiet'],cancelled:['Cancelled','quiet'],ended:['Ended','quiet'],failed:['Failed','blocked'],said:['You decided','done'],decided:['Decided for you','attention']};
   function sinceItem(item) {
     const [label,tone] = sinceLabels[item.kind], name = [item.ticket,item.title].filter(Boolean).join(' ');
     // A decision opens its row in the Superagent action log; a delivery or a failure opens its goal.
     const target = item.row ? h('a',{class:'desk-link',href:'/superagent?decision='+encodeURIComponent(decisionKey(item.row)),'data-desk-focus':'since:'+decisionKey(item.row)},name)
       : button(name,()=>openSheet({detail:item.goal}),{className:'desk-link',focus:'since:'+item.goal});
-    const note = item.row ? (item.said?(item.kind==='cancelled'?'by you, ':'')+'passed on by '+item.superagent:(item.kind==='cancelled'?'by ':'')+item.superagent+' as owner')+(item.text!==item.title?': '+item.text:'') : ['failed','ended','unchanged'].includes(item.kind) ? item.text : '';
+    const said = item.row&&item.text!==item.title ? item.row.decision&&item.row.decision!=='As owner' ? item.text : actionTitle(item.row) : '';
+    const note = item.row ? (item.said?(item.kind==='cancelled'?'by you, ':'')+'passed on by '+item.superagent:(item.kind==='cancelled'?'by ':'for you by ')+item.superagent)+(said?': '+said:'') : ['delivered','failed','yours','ended','unchanged'].includes(item.kind) ? item.text : '';
     return h('li',{class:'now-since-item '+tone,'data-since-kind':item.kind,onclick:event=>{if (!event.target.closest('button,a')) target.click();}},chip({label,tone}),
       h('span',{class:'now-since-project muted'},item.projectName??''),h('div',{class:'now-since-what'},target,note?h('span',{class:'now-since-note'},note):null),
       h('time',{dateTime:item.at,title:item.at,class:'muted'},clock(item.at)));
@@ -234,7 +237,7 @@ export function desktopDashboard(root, ui) {
     section.dataset.key = key;
     const {counts} = feed;
     const tally = filtering ? feed.total+(feed.total===1?' matching event':' matching events')
-      : [[counts.delivered,'delivered'],[counts.unchanged,'without a change'],[counts.cancelled,'cancelled'],[counts.ended,'ended'],[counts.failed,'failed'],[counts.said,'decided by you'],[counts.decided,'decided for you']]
+      : [[counts.delivered,'delivered'],[counts.unchanged,'without a change'],[counts.cancelled,'cancelled'],[counts.ended,'ended'],[counts.failed,'failed'],[counts.yours,'waiting for you'],[counts.said,'decided by you'],[counts.decided,'decided for you']]
         .filter(([value])=>value).map(([value,word])=>value+' '+word).join(' · ');
     setText(section.querySelector('.now-since-when'),
       (feed.first?'First look from this browser: the last 24 hours':'Since '+clock(feed.since))+(tally?' · '+tally:'')+'.');
@@ -243,14 +246,15 @@ export function desktopDashboard(root, ui) {
     section.toggleAttribute('data-empty',!feed.items.length);
     const list = section.querySelector('.now-since-list'), focused = list.contains(document.activeElement)&&document.activeElement.dataset.deskFocus;
     list.replaceChildren(...(feed.items.length?feed.items.map(sinceItem):[h('li',{class:'muted'},empty)]),
-      feed.more?h('li',{class:'muted'},feed.more+' more in History and the Superagent action log.'):'');
+      feed.more?h('li',{class:'muted'},feed.more+' more in ',button('History',()=>navigate('history'),{className:'desk-link',focus:'since:history'}),
+        ' and the ',h('a',{class:'desk-link',href:'/superagent','data-desk-focus':'since:log'},'Superagent action log'),'.'):'');
     if (focused) restoreFocus(list,focused);
     loom.events.update();
   }
   /** Whether a row or an event passes Now's three filters: its project, the word its chip shows, and every word typed. */
-  function nowMatches({project}, label, texts) {
+  function nowMatches({project,statuses=[]}, label, texts) {
     const text = [label,pillWord(label),...texts].join(' ').toLocaleLowerCase();
-    return (!nowView.project||project===nowView.project)&&(!nowView.status||label===nowView.status)&&
+    return (!nowView.project||project===nowView.project)&&(!nowView.status||label===nowView.status||statuses.includes(nowView.status))&&
       nowView.search.toLocaleLowerCase().trim().split(/\s+/).every(word=>text.includes(word));
   }
   /** Since when all work stands still, or undefined while it goes on. */
@@ -259,7 +263,7 @@ export function desktopDashboard(root, ui) {
   /** Now filters by the status its chips show, so Paused rows can be picked out too. */
   function nowStatuses(board) {
     const events = sinceLastLooked(snapshot,looked.since,looked.projects).counts;
-    const labels = new Set([...board.flatMap(({rows})=>rows.map(row=>row.chip.label)),...Object.keys(sinceLabels).filter(kind=>events[kind]).map(kind=>sinceLabels[kind][0])]);
+    const labels = new Set([...board.flatMap(({rows})=>rows.flatMap(row=>[row.chip.label,...row.statuses??[]])),...Object.keys(sinceLabels).filter(kind=>events[kind]).map(kind=>sinceLabels[kind][0])]);
     if (nowView.status) labels.add(nowView.status);
     return [['','All statuses'],...[...labels].sort().map(label=>[label,label])];
   }
@@ -271,6 +275,8 @@ export function desktopDashboard(root, ui) {
       const card=content.querySelector(`[data-desk-focus="metric:${label}"]`), section=content.querySelector('#now-'+id);
       const changed=card.querySelector('strong').textContent!==String(count);
       setText(card.querySelector('strong'),String(count));
+      // A filter narrows the count, and the card still says of how many.
+      setText(card.querySelector('small'),count===board[index].count?'':'of '+board[index].count);
       for (const part of [card,section]) part.toggleAttribute('data-empty',!count);
       if(changed)loom.counts[index].update();
       const table=section.querySelector('table'), body=table.tBodies[0];
@@ -467,6 +473,12 @@ export function desktopDashboard(root, ui) {
       ticket.dataset.runAgain=newer?.id??'';
       if(newer)ticket.append(h('p',{class:'muted desk-run-again'},button(runAgainText({runAgain:newer}),()=>openSheet({detail:(node.row.outcome??node.row.goal).runAgain.id}),{className:'desk-link'})));
     }
+    const pullKey=row.pullRequest?JSON.stringify([row.pullRequest.url,row.pullRequest.name,row.pullRequest.text]):'';
+    if((ticket.dataset.pullRequest??'')!==pullKey){
+      ticket.querySelector('.desk-pull-request')?.remove();
+      ticket.dataset.pullRequest=pullKey;
+      if(pullKey)link.after(pullRequestLine(ui,row.pullRequest));
+    }
     const answer=row.sub||row.bucket==='needs'||newer?undefined:(row.outcome??row.goal)?.superagentAnswer;
     if(ticket.dataset.superagentAnswer!==String(answer?.id??'')){
       ticket.querySelector('.superagent-attribution')?.remove();
@@ -590,7 +602,7 @@ export function desktopDashboard(root, ui) {
     box.dataset.key = key;
     box.hidden = !asked.length;
     box.replaceChildren(h('h2',{id:'desk-questions-title'},'Open questions'),...asked.map((row,index)=>h('div',null,
-      asked.length>1?h('strong',null,row.title):null,h('p',{class:'desk-question'},row.goal.planningQuestion?.text||row.goal.question),
+      h('strong',null,row.title),h('p',{class:'desk-question'},row.goal.planningQuestion?.text||row.goal.question),
       places.rows[index]?.chats?answerWhere(h,places.rows[index].chats,places.rows[index].projects,true):null)),
     ...places.shared?[answerWhere(h,places.shared.chats,places.shared.projects)]:[]);
   }
@@ -649,7 +661,7 @@ export function desktopDashboard(root, ui) {
       const value = outcome?outcomeStatus(outcome,card):goalStatus(goal,card), at = waitsSince(card), place = places.rows[index];
       return h('li',{class:'desk-case desk-request '+value.tone,'data-goal':goal.id,'data-outcome':outcome?.key,'data-need-key':card.key,'data-need':kind},
         h('div',{class:'desk-request-meta'},h('span',null,block.name+' · '+(value.wholeGoalHold?'Goal':card.trackerLabel||(goal.draft?'Draft':'Goal'))),
-          at?h('time',{dateTime:at,title:at},ago(at)):null),
+          at?h('time',{dateTime:at,title:at},waited(at)):null),
         h('h3',null,button(plainText(card.title),()=>openSheet(ownerTarget(card)),{className:'desk-request-open',focus:'need:'+card.key})),
         h('p',{class:'need-summary'},needLine(card)),
         place?.chats?answerWhere(h,place.chats,place.projects,true):null,
@@ -743,7 +755,7 @@ export function desktopDashboard(root, ui) {
     ];
   }
   /** Needs you keeps its rows while time passes: only their ages change, so a text selected there stays selected. */
-  const redrawAges = () => {for (const time of content.querySelectorAll('.desk-request-meta time')) setText(time,ago(time.dateTime));};
+  const redrawAges = () => {for (const time of content.querySelectorAll('.desk-request-meta time')) setText(time,waited(time.dateTime));};
   let drawnAt, drawnFrom, heldSince;
   function render(view, next, nextBlocks) {
     const samePage = root.dataset.view===next;
@@ -941,6 +953,11 @@ function earlierRuns(ui,goal,outcome) {
     runs.length>shown.length?h('p',{class:'muted'},(runs.length-shown.length)+' older ones are in History.'):null);
 }
 
+/** How the pull request stands; its name opens it. */
+function pullRequestLine({h,external},{url,name,text}) {
+  return h('p',{class:'muted desk-pull-request'},name?[external(name,url,'desk-link'),' ']:null,text);
+}
+
 function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,usageTab,tab,setTab}) {
   const {h,external,openSheet,needBlock,activityBlock,decidedLine,decisionDetail,requestTickets,splitLine,helpFor,
     reviewList,story,stepAnchor,acceptanceList,invariantList,checkResultsBlock,finishedWorkerBlock,findingsBlock,memoryUsageLine,guardObservationLine,conversation,chosenBlock,commitLink,live} = ui;
@@ -950,7 +967,9 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
   const value = shown(statusItem,statusItem===goal?goalStatus(goal,card):outcomeStatus(statusItem,card));
   const owner = 'desk:'+goal.id+'/'+(outcome?.key??'');
   const pipeline = (goal.outcomes.length===1 ? goal.pipeline : item.pipeline)??[];
-  const lanes = pipelineLanes({...statusItem,pipeline,rulingSteps:item.rulingSteps},card), flow = stoodSince?stillLanes(lanes,stoodSince):lanes;
+  // A goal that asks about one of its tickets has waited as long as that ticket.
+  const asked = statusItem===goal&&card?.outcome&&card.attention?{since:waitsSince(card)}:{};
+  const lanes = pipelineLanes({...statusItem,...asked,pipeline,rulingSteps:item.rulingSteps},card), flow = stoodSince?stillLanes(lanes,stoodSince):lanes;
   const evidenceSteps = flow.flatMap(group=>group.steps).filter(step=>step.verdict||step.findings?.length);
   const reviewAnchors = new Set(item.reviews?.map(review=>review.anchor).filter(Boolean));
   const current = flow.flatMap(group=>group.steps).findLast(step=>step.current);
@@ -1021,6 +1040,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
         stageSince?live(stageSince):null,
         permission?h('span',{class:'mode '+goal.permission,title:permission[1]},permission[0]):null):null,
       item.next&&!cases.length&&item.state!=='delivered'?h('p',{class:'muted desk-next'},item.next):null,
+      goal.pullRequest?pullRequestLine(ui,goal.pullRequest):null,
       outcome&&goal.outcomes.length>1
         ? h('p',{class:'in-request'},'In goal: ',h('strong',null,goal.title),' ',button('Open the whole goal',()=>open(goal)))
         : !outcome&&goal.outcomes.length>1
@@ -1096,7 +1116,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
           reviewList({...item,pipeline:evidenceSteps},owner,pipeline),
           item.reviews?.length?story(evidenceSteps.filter(step=>!reviewAnchors.has(step.id)),owner,pipeline):null,
           acceptanceList(item.checklist,item.reviewedAt),invariantList(item.invariants,item.reviewedAt,owner,item.invariantsOutOfScope),
-          item.verdict?h('p',null,item.verdict):null,
+          item.verdict&&item.verdict!==value.headlineText?h('p',null,item.verdict):null,
           memoryUsageLine(item.codebaseMemoryUsage,item.codebaseMemoryUsageByRole),
           guardObservationLine(item.observedGuardDenials),
           conversation(goal),!goal.active?earlierRuns(ui,goal,outcome):null,
@@ -1106,7 +1126,7 @@ function ticketDetail(ui,{goal,outcome,scoped,cases,card,checkProof,stoodSince,u
       requests?h('div',{class:'desk-card'},requests):null),
       beside?h('aside',{class:'desk-context desk-card','aria-label':'Ticket context'},
         h('header',null,h('h2',null,'Context'),h('a',{class:'desk-link',href:'/usage?'+new URLSearchParams({project:goal.project,goal:goal.id,...(outcome?{ticket:outcome.key}:{})})},'Usage report')),
-        context('Worker output',finishedWorkerBlock(item)??recent??h('p',{class:'muted'},'No worker output recorded.'),
+        context('Worker output',finishedWorkerBlock(item)??recent??(workers.length?null:h('p',{class:'muted'},'No worker output recorded.')),
           item.team?.map(member=>h('p',{class:'desk-team-line'},h('strong',null,member.name),member.tail?' · '+member.tail.text:null)),
           workers.length?h('ul',{'aria-label':'Live worker models'},workers.map(worker=>h('li',null,
             (worker.name??worker.role)+' · '+worker.model+' ('+worker.cli+(worker.reasoning?', '+worker.reasoning:'')+')'))):null),
@@ -1134,7 +1154,10 @@ function spendBlock(h, goal, ticket) {
     : goal.outcomes.filter(item=>item.spend).map(item=>line(ticketLabel(item),item.spend.spend));
   return [h('ul',{'aria-label':'Spend'},goal.spend?line('Whole goal',goal.spend):null,...lines),
     !goal.spend||!ticket&&!lines.length ? null : note(!ticket ? 'The whole goal also counts planning and the final review, which belong to no ticket.'
-      : (own?'':'Nothing recorded for this ticket itself yet. ')+'The spend on the page Now is that of the whole goal, which also counts planning'+(several?', the other tickets':'')+' and the final review.')];
+      : (own?'':'Nothing recorded for this ticket itself yet. ')+
+      // Only a goal at work shows its spend on Now, and only one of several tickets has a final review of its own.
+      (goal.active?'The spend on the page Now is that of the whole goal, which also counts planning':'The whole goal also counts planning')+
+      (several?', the other tickets and the final review.':' and the final review.'))];
 }
 
 /** What happened, oldest first like the pipeline, as the same line of lamps. */

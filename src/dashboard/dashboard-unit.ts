@@ -1,3 +1,4 @@
+import {commandFailure} from '../checks/command-failure.ts';
 import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, userInfo} from 'node:os';
 import {join} from 'node:path';
@@ -92,8 +93,9 @@ export function dashboardUnit(system: TaskHost, key: string, operation: 'inspect
   };
   const systemctl = (...args: string[]) => system.run('systemctl', ['--user', ...args]);
   const must = (...args: string[]) => {
-    if (!systemctl(...args).ok) throw Error(`systemctl --user ${args.join(' ')} failed. Run it to see why; ` +
-      `the units are in ${directory}, which the user manager must also use as its configuration folder.`);
+    const result = systemctl(...args);
+    if (!result.ok) throw Error(commandFailure(`systemctl --user ${args.join(' ')} failed. ` +
+      `The units are in ${directory}, which the user manager must also use as its configuration folder.`, result, system.env));
   };
   const erase = () => {
     systemctl('disable', '--now', name);

@@ -35,7 +35,7 @@ export interface TemporalProgress {
   checkFailure?:string;deliveryFailure?:string};
 }
 export interface TemporalReportSnapshot {
- runId:string;status:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
+ runId:string;status:string;/** Why a failed run ended, in its own words. */failure?:string;receipts:GoalOutcomeReceipt[];aggregate?:boolean;paused?:boolean;progress?:TemporalProgress[];
  /** Live shared integration reports, keyed to the lead ticket for watcher observations. */
  integrationProgress?:TemporalProgress[];
  aggregateFinding?:string;

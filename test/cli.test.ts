@@ -400,7 +400,7 @@ test('CLI preflights help and malformed arguments for every command in its usage
       await run([...args, '--', 'unexpected-operand'], 'error', usage);
   });
   await t.test('option boundaries and missing arguments', async () => {
-    await run(['cancel','--intake','goal','--as','scout','--other=1'],'error','Usage: crucible cancel --intake <intake-id> [<outcome> [--dependents <build|cancel>]] [--as scout] [--json]');
+    await run(['cancel','--intake','goal','--as','scout','--other=1'],'error','Usage: crucible cancel --intake <intake-id> [<outcome> [--dependents <build|cancel>]] [--reason <text>] [--as scout] [--json]');
     assert.match(stderr,/^Unknown option --other for crucible cancel\./);
     assert.match(await run(['superagent','resume','--help'],'help','Usage: crucible superagent resume'),/only lists what waits: it answers, claims and changes no request/);
     assert.match(await run(['cleanup','--scratch','--help'],'help','Usage: crucible cleanup'),/--scratch/);

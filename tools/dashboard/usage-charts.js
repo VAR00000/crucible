@@ -81,7 +81,7 @@ function ceiling(value) {
 }
 /** The same for minutes: whole hours once there is more than one. */
 export const clock = value => value>60?ceiling(value/60)*60:value>30?60:ceiling(value);
-const monthDay = time => new Date(time).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
+const monthDay = time => new Date(time).toLocaleDateString('en-GB',{month:'short',day:'numeric',timeZone:'UTC'});
 const hour = time => new Date(time).toISOString().slice(11,16);
 
 /** What a step of the trend is called: its hour, its day or its days. */
@@ -181,8 +181,10 @@ export function timeline(trend, {format,least=value=>value,axis=format,round=cei
   root.append(soft(...lights));
   // Dates below the chart: each one narrows the report to itself.
   const hourly = until-from===day, each = hourly?1:Math.max(1,day/step), parts = Math.ceil(count/each), labels = Math.min(parts,compact&&parts>7?4:hourly?6:7);
-  for (let part=0;part<labels;part++) {
-    const slotAt = Math.floor(part*parts/labels)*each, begin = at(slotAt), after = Math.min(count,slotAt+each);
+  // Hours stand evenly apart; dates spread over the whole period.
+  const stride = Math.ceil(parts/labels);
+  for (let part=0;part<(hourly?Math.ceil(parts/stride):labels);part++) {
+    const slotAt = (hourly?part*stride:Math.floor(part*parts/labels))*each, begin = at(slotAt), after = Math.min(count,slotAt+each);
     // Under the points of an area, in the middle of the bars.
     const middle = line?x((slotAt+after-1)/2):L+(R-L)*(slotAt+after)/2/count;
     const name = hourly?hour(begin):monthDay(begin), to = Math.min(until,begin+each*step)-day;
@@ -313,7 +315,7 @@ export function scatter(known, {number,time,color,open,compact}) {
 }
 
 /** One ticket's runs, tests and owner waits side by side in real time. */
-export function lanes(tracks, from, to, {time,compact}) {
+export function lanes(tracks, from, to, {time,at,compact}) {
   const W = compact?380:640, L = compact?92:108, H = tracks.length*24+24, scale = (W-L-6)/(to-from||1), root = chart(W,H,'Runs, tests and waits over time');
   tracks.forEach(({name,spans},line)=>{
     root.append(text(0,line*24+15,name),node('path',{d:`M${L} ${line*24+11}H${W-6}`,stroke:'var(--line)'}));
@@ -322,7 +324,7 @@ export function lanes(tracks, from, to, {time,compact}) {
       root.append(active(node('rect',{x:L+(span.from-from)*scale,y:line*24+3,width,height:16,rx:Math.min(6,width/2),fill:span.color,'fill-opacity':span.faint?.42:1}),span.tip));
     }
   });
-  root.append(text(L,H-3,'0'),text(W-6,H-3,time((to-from)/60_000),{'text-anchor':'end'}));
+  root.append(text(L,H-3,at(from)),text(W-6,H-3,at(to)+' · '+time((to-from)/60_000),{'text-anchor':'end'}));
   return root;
 }
 export {palette,monthDay};

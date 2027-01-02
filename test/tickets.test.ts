@@ -1026,6 +1026,43 @@ for(const {name,tool,label,url,config} of trackers){
   });
 }
 
+// A work item that Crucible filed stayed unassigned, and nothing said why afterwards: only the start's reply had it, which an automatic start shows nobody (#1367).
+for(const {name,config,refused,why} of [
+  {name:'GitHub',config:trackers[0]!.config,refused:{FAKE_GH_ASSIGN_IGNORED:'1'} as Record<string,string>,why:/GitHub did not assign it to crucible/},
+  {name:'Azure DevOps',config:trackers[1]!.config,refused:{FAKE_AZ_FAIL_ONCE:'update:TF401027: you need the Edit work items permission'} as Record<string,string>,why:/TF401027/},
+])test(`why a filed ${name} ticket was not assigned is kept with it until it is (#1367)`,async()=>{
+  const {store,env}=fixture(config);
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+    const {tickets,notice}=await openTickets(store,intake.id,{env:{...env,...refused}});
+    assert.match(notice??'',why);
+    assert.match(store.tickets(intake.id)[0]!.unassigned??'',why);
+    assert.match((ticketView(tickets[0]!) as {unassigned?:string}).unassigned??'',why);
+    assert.deepEqual(await claimPlanTickets(store,store.intake(intake.id),{},{env}),{taken:[]});
+    assert.equal(store.tickets(intake.id)[0]!.unassigned,undefined);
+  }finally{store.close();}
+});
+
+test('a filed GitHub issue that someone else took in the same moment says why it is not assigned (#1367)',async()=>{
+  const {store,env}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[]}});
+    const {notice}=await openTickets(store,intake.id,{env:{...env,FAKE_GH_ASSIGN_RACE:'bob'}});
+    assert.match(notice??'',/could not assign #\d+ to you: bob was assigned to it in the same moment/);
+    assert.match(store.tickets(intake.id)[0]!.unassigned??'',/^bob was assigned/);
+  }finally{store.close();}
+});
+
+test(`why a named ticket was not assigned is kept on its binding (#1367)`,async()=>{
+  const {store,env}=fixture({type:'github',repo:'acme/widgets'});
+  try{
+    const intake=settledIntake(store,{brief:{outcome:'Fix totals',acceptance:['Totals correct'],dependencies:[],ticket:{ref:'#7'}}});
+    const claimed=await claimPlanTickets(store,intake,{},{env:{...env,FAKE_GH_ASSIGN_IGNORED:'1'}});
+    await openTickets(store,intake.id,{env,unassigned:claimed.unassigned});
+    assert.match(store.tickets(intake.id)[0]!.unassigned??'',/GitHub did not assign it to crucible/);
+  }finally{store.close();}
+});
+
 test('two people who start one GitHub issue in the same moment do not both get it (#1113)',async()=>{
   const {store,env,root}=fixture({type:'github',repo:'acme/widgets'});
   try{
@@ -1282,4 +1319,36 @@ test(`two open requests never work on one ticket, also when they start in the sa
   assert.equal(await take(plan({retryFrom:{intake:winner.id,outcome:'outcome'} as never}),false),undefined);
   runs.delete(winner.id);
   assert.equal(await take(loser),undefined,'an ended goal holds nothing');
+});
+
+test('a delivery that leaves boxes open keeps the reason the ticket gets (#1274)',async()=>{
+  const {store,env,calls}=fixture({type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Widgets'});
+  try{
+    const deliver=async(title:string,met:boolean[],change:NodeJS.ProcessEnv={})=>{
+      const intake=settledIntake(store,{brief:{outcome:title,acceptance:[title+' shown',title+' saved'],dependencies:[],ticket:{title,body:'Spec.'}}});
+      await openTickets(store,intake.id,{env});
+      const settled=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',commit:'abc',met},{env:{...env,...change}});
+      return {reason:settled?.settlement?.openBoxes,comment:calls().findLast(call=>call.fields?.['System.History'])!.fields!['System.History']!};
+    };
+    const short=await deliver('Budgets',[true]);
+    assert.equal(short.reason,"The final passing review's criteria could not be matched to the planned acceptance.");
+    assert.match(short.comment,/could not be matched to the planned acceptance\./);
+    const refused=await deliver('Totals',[true,true],{FAKE_AZ_FAIL_ONCE:'acceptance:VS403474: the field is read-only'});
+    assert.match(refused.reason??'',/^Crucible could not tick the acceptance boxes: .*the field is read-only/);
+    assert.match(refused.comment,/could not tick the acceptance boxes/);
+    assert.equal((await deliver('Loans',[true,false])).reason,'The final review did not confirm: Loans saved');
+    assert.equal((await deliver('Funds',[true,true])).reason,undefined);
+  }finally{store.close();}
+});
+
+test('a settlement that stops halfway says why to whoever asks (#1278)',async()=>{
+  const {store,env}=fixture({type:'github',repo:'acme/widgets'}),heard:string[]=[];
+  try{
+    const acceptance=['Export CSV'],intake=settledIntake(store,{brief:{outcome:'Export',acceptance,dependencies:[],ticket:{title:'Export',body:''}}});
+    await openTickets(store,intake.id,{env});
+    let asked=0;
+    const settled=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',acceptance,met:[true]},{env,canSettle:()=>asked++===0,interrupted:reason=>heard.push(reason)});
+    assert.notEqual(settled?.settlement?.closed,true);
+    assert.deepEqual(heard,['The ticket settlement attempt expired.']);
+  }finally{store.close();}
 });

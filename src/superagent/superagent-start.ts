@@ -419,32 +419,37 @@ export function ticketHeldRefusal(state:string,{goal,ticket}:TicketHolder,name?:
  * an answer to it, or a repeat of it. `running` asks the workflow of a started goal, and `sees` says which goals the identity may read. A request whose approved checks or permissions changed
  * since cannot go on, so the fresh one that Crucible asks for then passes. A text that only names another open request passes too: it can be
  * the repair which that one waits for (portal fault 320). Whether it takes that request's ticket is known once it is planned (planTicketHolder).
+ * Returns the check for the moment the request is stored: another submission can have stored the same one in between (#1359).
  */
 export async function assertRequestIsNew(store:FactoryStore,state:string,actor:SuperagentActor,project:string,text:string,
-  {running,sees,grant}:{running:(intake:string)=>Promise<boolean>;sees:(intake:Intake)=>boolean;grant?:ProjectStartGrant}):Promise<void>{
+  {running,sees,grant}:{running:(intake:string)=>Promise<boolean>;sees:(intake:Intake)=>boolean;grant?:ProjectStartGrant}):Promise<()=>void>{
   const title=sameWords(requestTitle({messages:[{role:'user',content:text}]})),words=sameWords(text);
+  const same=(intake:Intake)=>sees(intake)&&(words===sameWords(intake.messages.find(message=>message.role==='user')?.content??'')||title===sameWords(requestTitle(intake)));
+  const refused=(intake:Intake)=>new SuperagentStartRefused(`Nothing was opened: the request ${quotedTitle(intake)} is already there as goal ${intake.id} and ${standing(intake)}. ${goOnWith(state,intake,actor.name)} `+
+    `If the owner wants other work, say in the first sentence of the request what is different.`);
+  const known=new Set<string>();
   for(const intake of store.intakes(project).toReversed()){
-    const first=intake.messages.find(message=>message.role==='user')?.content??'';
-    if(!sees(intake)||words!==sameWords(first)&&title!==sameWords(requestTitle(intake)))continue;
+    known.add(intake.id);
+    if(!same(intake))continue;
     const admitted=intake.superagent;
     if(intake.temporalAdmission){
       if(intake.temporalAdmission.cancelStartRequested||!await running(intake.id))continue;
     }else if(!waitsUnstarted(intake)||grant&&admitted&&
       (admitted.checksHash!==grant.checksHash||admitted.permissionsHash!==grant.permissionsHash))continue;
-    throw new SuperagentStartRefused(`Nothing was opened: the request ${quotedTitle(intake)} is already there as goal ${intake.id} and ${standing(intake)}. ${goOnWith(state,intake,actor.name)} `+
-      `If the owner wants other work, say in the first sentence of the request what is different.`);
+    throw refused(intake);
   }
+  return ()=>{for(const intake of store.intakes(project))if(!known.has(intake.id)&&same(intake))throw refused(intake);};
 }
 
 export function retainSuperagentStart(store:FactoryStore,state:string,captured:Awaited<ReturnType<typeof captureSuperagentStart>>,
-  message:string,brief?:NonNullable<Intake['brief']>,requestedIssue?:Intake['requestedIssue']):Intake{
+  message:string,brief?:NonNullable<Intake['brief']>,requestedIssue?:Intake['requestedIssue'],stillNew?:()=>void):Intake{
   const {actor,project,grant,instructions,backend,rules}=captured;
   const queue=new WatchQueue(state,{busyMs:750});
   try{
     // Repository setup and validation can wait. Recheck the grant and scope before retaining the request.
     assertStartGrant(queue,state,actor,grant);
     if(!store.temporalRouteForRepository(project.repo))throw Error('The Temporal repository route changed during admission');
-    const intake=store.createIntake(project.id,message,{project,brief,instructions,backend:{...backend,frozenPermissions:true},
+    const intake=store.createIntake(project.id,message,{project,stillNew,brief,instructions,backend:{...backend,frozenPermissions:true},
       planningArchitectureRules:rules,...(requestedIssue?{requestedIssue}:{}),...(actor.credential?{superagent:{name:actor.name,credential:actor.credential,
         checksHash:grant.checksHash,permissionsHash:grant.permissionsHash}}:{})});
     queue.superagents.record({superagent:actor.name,action:brief?'submit':'intake',goal:intake.id,reason:`Project ${project.id}`,

@@ -50,7 +50,7 @@ function interpreter(path:string){
 export function assertLinuxLauncher(launcher:string){
   const target=assertChain(launcher);
   try{accessSync(target,constants.X_OK);}
-  catch{throw Error(`Choose an executable launcher file: '${launcher}' is not executable by you.`);}
+  catch(error){throw Error(`Choose an executable launcher file: '${launcher}' is not executable by you (${(error as NodeJS.ErrnoException).code}).`);}
   const script=interpreter(target);
   if(script)assertChain(script);
 }

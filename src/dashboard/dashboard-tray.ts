@@ -1,3 +1,4 @@
+import {commandOutput} from '../checks/command-failure.ts';
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -82,7 +83,7 @@ function schedule(host: TaskHost, state: string, request: {staged?: string; argu
   const powershell = join(host.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = host.run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', command], undefined, {CRUCIBLE_TRAY: JSON.stringify({
     ...request, key: createHash('sha256').update(pathKey(state)).digest('hex').slice(0, 32), executable: trayExecutable(host, state)})});
-  if (!result.ok) throw Error(`Windows could not change the tray icon. ${result.text || 'Check Task Scheduler access for this Windows account.'}`);
+  if (!result.ok) throw Error(`Windows could not change the tray icon. ${result.text || commandOutput(result, host.env) || 'Check Task Scheduler access for this Windows account.'}`);
   return JSON.parse(result.text) as {running: boolean};
 }
 
@@ -95,7 +96,7 @@ export function turnTrayOn(host: TaskHost, state: string, root: string): {runnin
     const compiler = join(host.env.SystemRoot ?? 'C:/Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
     const built = host.run(compiler, ['/nologo', '/target:winexe', '/optimize+',
       '/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll', `/out:${staged}`, join(root, 'scripts', 'windows-tray.cs')]);
-    if (!built.ok) throw Error(`The tray icon could not be built. ${built.text}`.trim());
+    if (!built.ok) throw Error(`The tray icon could not be built. ${commandOutput(built, host.env)}`.trim());
     return schedule(host, state, {staged,
       arguments: [process.execPath, join(root, 'scripts', 'crucible.mjs'), state, dashboardRecordFile(directory)].map(quoted).join(' ')});
   } finally { rmSync(staged, {force: true, maxRetries: 10}); }

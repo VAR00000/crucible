@@ -99,6 +99,26 @@ test('a ticket the owner paused leaves the machine to the next one once nothing 
   assert.equal(await admit('c'), true);
 });
 
+test('a ticket whose hosted build ended and waits for the owner leaves the machine to the next one (#1276)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'hf-ended-ci-slots-')), repo = join(root, 'repo');
+  execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore', windowsHide: true });
+  const connection = Connection.lazy({ address: '127.0.0.1:7233' });
+  t.after(() => connection.close());
+  const runId = '00000000-0000-4000-8000-000000000001';
+  let events: { stage: string; ci?: { state?: string } }[] = [{ stage: 'Waiting for CI', ci: { state: 'running' } }];
+  const client = { withDeadline: (_: number, run: () => Promise<unknown>) => run(), workflow: { connection, options: { namespace: 'default' },
+    getHandle: () => ({ describe: async () => ({ status: { name: 'RUNNING' } }), query: async () => ({ events }) }) } };
+  const context = { client, info: { workflowExecution: { workflowId: 'goal', runId }, workflowNamespace: 'default' } } as unknown as Context;
+  const project = { id: 'p', repo, target: 'main', checks: [] };
+  const machine = { cores: 2, totalMemory: 8 * GB, freeMemory: 4 * GB, cpu: 0.2, at: Date.now() };
+  const admit = (key: string) => asyncLocalStorage.run(context, () => admitGoalSlot(project, undefined, `goal/${runId}/${key}`, undefined, () => machine));
+  assert.equal(await admit('a'), true);
+  assert.equal(await admit('b'), false, 'its build runs');
+  // A poll without an answer says nothing about the run.
+  events = [{ stage: 'Waiting for CI', ci: { state: 'ended' } }, { stage: 'Waiting for CI', ci: {} }];
+  assert.equal(await admit('b'), true);
+});
+
 test('a ticket held by the machine limit says so instead of "Waiting to start"', () => {
   const facts: GoalFacts = { id: 'g', project: 'p', projectName: 'p', title: 'Two fixes', target: 'main', pending: false, noWork: false, turns: [], tickets: [],
     admitted: true, status: 'RUNNING', startedAt: new Date().toISOString(),

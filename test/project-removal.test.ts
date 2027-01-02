@@ -417,6 +417,60 @@ test('a second removal of a project that is being removed is refused, and the lo
   await assert.rejects(removeProject(state,store,DOOMED,options),(error:Error)=>error instanceof RemovalRefused&&/not registered/.test(error.message));
 });
 
+test('a project being removed takes no new work from another connection, so every accepted goal is kept or backed up (#1441)',async t=>{
+  const state=mkdtempSync(join(tmpdir(),'crucible-remove-accept-'));
+  const {store,options}=worktreeFixture(t,state,state),other=new FactoryStore(store.filename);
+  t.after(()=>rmSync(state,{recursive:true,force:true}));
+  // Closed before the fixture deletes the folder: Windows deletes no open file.
+  try{
+    const project=other.project(DOOMED),accepted:string[]=[],refused:string[]=[];
+    let running=true;
+    const removal=removeProject(state,store,DOOMED,options).finally(()=>{running=false;});
+    while(running){
+      for(const add of [()=>other.createIntake(DOOMED,'Late goal').id,()=>other.createIntake(DOOMED,'Late plan',{project,backend:null}).id,
+        ()=>other.accept({project:DOOMED,outcome:'Late work',acceptance:['It works.'],dependencies:[]}).id]){
+        if(!running)break;
+        try{accepted.push(add());}catch(error){refused.push((error as Error).message);}
+      }
+      await new Promise(done=>setTimeout(done,2));
+    }
+    const result=await removal;
+    assert.ok(refused.some(text=>/is being removed right now, so it takes no new work/.test(text)),refused[0]);
+    const backup=new DatabaseSync(result.backups[0]!,{readOnly:true});
+    try{
+      for(const id of accepted)assert.ok(backup.prepare('SELECT 1 FROM intakes WHERE id=? UNION SELECT 1 FROM jobs WHERE id=?').get(id,id),'a goal is gone without a copy');
+    }finally{backup.close();}
+    // The lock is gone with the removal: the project can be registered and used again.
+    other.registerProject(project);
+    assert.ok(other.createIntake(DOOMED,'New goal').id);
+  }finally{other.close();}
+});
+
+test('work that an older Crucible process adds during the removal survives with the records of the project (#1441)',async t=>{
+  for(const moment of ['before the first deletion','after the worktrees went'] as const){
+    const state=mkdtempSync(join(tmpdir(),'crucible-remove-old-process-'));
+    const {store,path,options}=worktreeFixture(t,state,state);
+    t.after(()=>rmSync(state,{recursive:true,force:true}));
+    // An older version writes the row without looking for the lock.
+    const add=()=>{const database=new DatabaseSync(store.filename);database.prepare('INSERT INTO intakes VALUES (?,?)')
+      .run('late',JSON.stringify({id:'late',project:DOOMED,revision:0,messages:[{role:'user',content:'Late'}],notes:'',pending:true,ready:false}));database.close();};
+    let added=false;
+    const timer=setInterval(()=>{
+      const reached=moment==='before the first deletion'?existsSync(join(state,'locks')):!existsSync(path);
+      if(reached&&!added){added=true;add();}
+    },1);
+    const result=await removeProject(state,store,DOOMED,options).catch((reason:Error)=>reason);
+    clearInterval(timer);
+    assert.ok(added,moment);
+    // Added before the survey it is an unfinished goal like any other, and after it the removal stops. It is never deleted without a copy.
+    if(result instanceof Error){assert.ok(result instanceof RemovalRefused,result.stack);assert.equal(store.intake('late').id,'late');assert.equal(store.project(DOOMED).id,DOOMED);}
+    else{
+      const backup=new DatabaseSync(result.backups[0]!,{readOnly:true});
+      try{assert.ok(backup.prepare("SELECT 1 FROM intakes WHERE id='late'").get());}finally{backup.close();}
+    }
+  }
+});
+
 test('a refused removal releases the lock so the owner can fix the cause and try again (#75 review)',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-remove-lock-refused-'));
   const {store,path,options}=worktreeFixture(t,state,state);

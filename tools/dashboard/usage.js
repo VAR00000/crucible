@@ -149,7 +149,12 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
   const blank = text => h('p',{class:'ur-blank'},text);
   const link = (text,click,focus=text) => button(text,click,{class:'ur-link',focus});
   const pickMetric = () => select('Measure',Object.entries(metrics).map(([key,{name}])=>[key,name]),choice.metric,metric=>change({metric}));
-  const openTicket = ({project,goal,ticket,name,open},text=name) => link(text,()=>open?openUsage({detail:goal,ticket}):choose({project,goal,...(ticket?{ticket}:{})}),'ticket-'+goal+'-'+ticket);
+  const openTicket = ({project,goal,ticket,name,open},text=name) => link(text,()=>{
+    if (open) return openUsage({detail:goal,ticket});
+    // What has no page of its own is filtered to, and Back returns from it.
+    history.pushState(history.state,'',location.href);
+    choose({project,goal,...(ticket?{ticket}:{})});
+  },'ticket-'+goal+'-'+ticket);
   const more = left => left?button('Show more · '+left+' left',()=>{limit += page();void load();},{class:'ur-more',focus:'more'}):null;
   /** Columns are [name, raw value, shown value]; one shown as false is only in the file. The first table of a tab is the one that Export saves. */
   function grid(columns, rows, left=0) {
@@ -215,7 +220,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
         button([icon('filter'),h('span',null,'Filters')],()=>{showFilters = !showFilters;draw();},{focus:'filters','aria-expanded':String(showFilters),'aria-label':'Filters'}),
         upright?null:refresh(),report?exports():null)),
       box('tabs',tabs.map(name=>button(name,()=>change({tab:name}),{'aria-current':name===choice.tab?'page':undefined}))),
-      box('sub',h('span',null,report?(dates[0]<'0002'?'All time':monthDay(dates[0])+(dates[0].slice(0,4)===dates[1].slice(0,4)?'':', '+dates[0].slice(0,4))+(dates[0]===dates[1]?'':' to '+monthDay(dates[1]))+', '+dates[1].slice(0,4))+
+      box('sub',h('span',null,report?(dates[0]<'0002'?'All time':monthDay(dates[0])+(dates[0].slice(0,4)===dates[1].slice(0,4)?'':' '+dates[0].slice(0,4))+(dates[0]===dates[1]?'':' to '+monthDay(dates[1]))+' '+dates[1].slice(0,4))+
         ' · as of '+report.asOf.slice(11,16)+' UTC':''),
         upright?null:compare()),
       choice.period==='Custom'&&dates?box('tools ur-dates',...dates.map(dateField)):null,
@@ -238,15 +243,15 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
   /** The five figures of the overview, each with its change since the period before. */
   function figures({values,prior,priorPartial,firstKnown,lines},{total,delivered,dates,asOf}) {
     const {tokens:unmeasured,usd:unpriced} = total.partial, names = ['Total tokens','Est. cost','Delivered','Tokens / delivery','First-pass delivery'];
-    const notes = ['in period','estimated','tickets','all use ÷ deliveries',firstKnown+' of '+delivered+' known'];
+    const notes = ['in period','estimated','tickets','all use ÷ deliveries','known for '+firstKnown+' of '+delivered];
     const text = [least(tokens(values[0]),unmeasured),least(money(values[1]),unpriced),values[2].toLocaleString('en-US'),delivered?least(tokens(values[3]),unmeasured):NA,percent(values[4])];
     const before = 'Previous period'+(dates[1]===asOf.slice(0,10)?', to the same time of day':'')+': ';
     return names.map((name,index)=>{
       const past = prior?.[index], value = values[index], delta = past==null||value==null||index<4&&!past?null:index===4?100*(value-past):100*(value-past)/past;
       const good = index<2||!delta?'':(delta>0)===(index!==3)?'good':'bad';
-      return {name,text:text[index],line:lines[index],tip:prior?before+[value=>least(tokens(value),priorPartial.tokens),value=>least(money(value),priorPartial.usd),String,
+      return {name,text:text[index],line:lines[index],compared:delta!=null,tip:prior?before+[value=>least(tokens(value),priorPartial.tokens),value=>least(money(value),priorPartial.usd),String,
           value=>value==null?NA:least(tokens(value),priorPartial.tokens),percent][index](past):undefined,
-        change:h('small',{class:good},delta==null?notes[index]:delta>999?'>999%':(delta>0?'+':'')+trim(delta,1)+(index===4?' pp':'%'))};
+        change:h('small',{class:good},delta==null?notes[index]:(delta>999?'>999%':(delta>0?'+':'')+trim(delta,1)+(index===4?' pp':'%')))};
     });
   }
   const cards = (data,shown) => box('cards',...figures(data,shown).map(({name,text,line,tip,change:delta},index)=>h('section',{class:'ur-card','data-tip':tip},h('h2',null,name),h('strong',null,text),
@@ -272,7 +277,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     const {metric,dimension} = choice, {format} = metrics[metric], name = moment(data), read = h('p',{class:'ur-read'});
     const all = data.keys.map(({value})=>value), sum = (values,floors) => values.every(value=>value==null)?format(null):least(format(values.reduce((total,value)=>total+(value??0),0)),values.includes(null)||floors.includes(true));
     const amounts = data.keys.map(()=>h('b')), {step} = data, hint = metric==='minutes'?metrics.minutes.name:step===day?'Daily '+metrics[metric].name.toLowerCase():'';
-    const total = data.keys.length<2?hint:hint?hint+', top line is the total':'Top line is the total';
+    const total = data.keys.length<2?hint:hint?hint+', stacked: the upper edge is the total':'Stacked: the upper edge is the total';
     const show = index => {
       const values = index===undefined?all:data.keys.map(({values})=>values[index]);
       const floors = data.keys.map(key=>index===undefined?key.partial:key.floors[index]);
@@ -286,6 +291,7 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
         const key = ['tokens','usd'][index];
         return button([h('span',null,name),h('strong',null,text),delta],()=>change({metric:key}),{focus:'measure-'+key,'aria-pressed':String(metric===key)});
       })),
+      list.slice(0,2).some(({compared})=>compared)?h('small',{class:'ur-against'},'Changes are '+against()):null,
       ...(chart?[read,chart,box('legend',...data.keys.map(({name},index)=>button([dot(color(dimension,name)),h('span',null,nameOf(dimension,name)),amounts[index]],()=>choose({[dimension]:name}),{focus:'legend-'+name})))]:[noTrend(data)]),
       box('tools',...breakdown()),
       chart?h('details',{class:'ur-values'},h('summary',null,'The same as a table'),h('table',null,h('thead',null,h('tr',null,['Time',...data.keys.map(({name})=>nameOf(dimension,name))].map(text=>h('th',{scope:'col'},text)))),
@@ -305,14 +311,15 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     const chart = timeline(data,{format:tokens,compact:small.matches,wide:!phone.matches,area:choice.bars!=='1',label:key=>names[key],color:key=>shades[key],choose:()=>{},zoom,inspect:show,name:'Cached tokens over time'});
     show();
     return h('section',{class:'ur-panel ur-cache','aria-label':'Cached tokens'},h('div',{class:'ur-head'},h('div',null,h('h2',null,'Cached tokens'),
-      h('small',null,'What agents read again from the cache costs a fraction of new input'))),
+      h('small',null,'What agents read again from the cache costs a fraction of new input. The parts are stacked, so the upper edge is all they read.'))),
     ...(chart?[read,chart,box('legend',...keys.map(({name:key},index)=>h('span',null,dot(shades[key]),h('span',null,names[key]),amounts[index]))),
       h('details',{class:'ur-values'},h('summary',null,'The same as a table'),h('table',null,h('thead',null,h('tr',null,['Time',...keys.map(({name:key})=>names[key]),'Share from the cache'].map(text=>h('th',{scope:'col'},text)))),
         h('tbody',null,Array.from({length:data.count},(_,index)=>h('tr',null,h('td',null,name(index)),keys.map(({name:key,values})=>h('td',{'data-label':names[key]},tokens(values[index]))),
           h('td',{'data-label':'Share from the cache'},share(data.shares[index])))))))]
       :[blank(data.keys.some(({value})=>value==null)?'No run in this period reported its cache.':'No matching usage in this period.')]));
   }
-  const deliveries = (list,prior) => h('section',{class:'ur-panel ur-lines'},h('div',{class:'ur-head'},h('h2',null,'Delivery'),prior?h('small',null,'vs. previous '+(/\d+ days/.exec(choice.period)?.[0]??'period')):null),...list.slice(2).map(({name,text,change:delta})=>h('section',null,h('h3',null,name),h('strong',null,text),delta)));
+  const against = () => 'vs. previous '+(/\d+ days/.exec(choice.period)?.[0]??'period');
+  const deliveries = (list,prior) => h('section',{class:'ur-panel ur-lines'},h('div',{class:'ur-head'},h('h2',null,'Delivery'),prior?h('small',null,against()):null),...list.slice(2).map(({name,text,change:delta})=>h('section',null,h('h3',null,name),h('strong',null,text),delta)));
   const dot = shade => h('i',{class:'ur-dot',style:'--series:'+shade+';color:var(--series)','aria-hidden':'true'});
   function split(entries) {
     const {format,name} = metrics[choice.metric], all = entries.reduce((total,{value})=>total+(value??0),0);
@@ -334,18 +341,18 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     ...amounts,...floors,['Delivered',row=>row.delivered],['Tokens / delivery',row=>row.effective,(value,row)=>row.delivered?least(tokens(value),row.partial.tokens):NA],['First pass',row=>row.first,percent]],rows)));
   function hours(data) {
     const {format,name} = metrics[choice.metric], chart = heatmap(data,{format,least,zoom,compact:small.matches});
-    return panel(['Activity by hour','When runs began · '+name.toLowerCase()+' · UTC'],null,chart??blank(data.timed?'Nothing measured in this period.':'No run in this period has a recorded start time.'),
+    return panel(['Activity by hour','When runs began · '+name.toLowerCase()+' · UTC · brighter is more'],null,chart??blank(data.timed?'Nothing measured in this period.':'No run in this period has a recorded start time.'),
       chart&&data.missing?h('small',null,plural(data.missing,'invocation')+' without a recorded start time '+(data.missing===1?'is':'are')+' not shown.'):null);
   }
   const signalList = list => list.length?h('ul',{class:'ur-signals'},list.map(signal=>h('li',null,icon('signal'),h('div',null,h('b',null,signal.title),...(signal.goal?[' ',openTicket(signal),' ',h('small',null,projectName(signal.project))]:[' ',link('Compare versions',()=>change({tab:'Efficiency'}),'versions')]),h('p',null,signal.evidence)),signal.goal?h('strong',null,least(tokens(signal.tokens),signal.partial)):null))):blank('No signals in this period.');
   function streams(data) {
     const chart = flow(data,{format:metrics[choice.metric].format,least,label:(key,value)=>nameOf(key,value),color,choose});
-    return panel(['Usage flow','Select a stream to look at that work alone'],pickMetric(),chart?box('scroll ur-flow',chart):blank('No matching usage in this period.'));
+    return panel(['Usage flow','Select a stream to look at that work alone'+(phone.matches?'. Swipe sideways to see all of it':'')],pickMetric(),chart?box('scroll ur-flow',chart):blank('No matching usage in this period.'));
   }
   function totals(data,shown) {
     if (!phone.matches) return [cards(data.cards,shown),box('pair',trend(data.trend),split(data.ring))];
     const list = figures(data.cards,shown);
-    return [consumption(data.trend,list),deliveries(list,!!data.cards.prior),split(data.ring)];
+    return [consumption(data.trend,list),deliveries(list,list.slice(2).some(({compared})=>compared)),split(data.ring)];
   }
   const overview = (data,shown) => [...totals(data,shown),cached(data.cache),box('pair',projects(data.projects),byActivity(data.activity)),
     box('halves',hours(data.hours),panel(['Optimization opportunities'],shown.count?link('View all '+shown.count,()=>change({tab:'Optimization'}),'to-optimization'):null,signalList(data.signals))),streams(data.flow)];
@@ -365,9 +372,9 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     const name = row => group==='ticket'?row.name:group==='goal'?row.title??row.name:nameOf(group,row.name);
     return [box('pair',trend(data.trend),split(data.ring)),cached(data.cache),panel(['Agent breakdown',plural(total.runs,'invocation')+' · '+least(time(total.minutes),total.partial.minutes)+' of agent time'],
       select('Group by',Object.entries(fields),group,value=>change({group:value})),grid([[fields[group],name,(text,row)=>link(text,()=>choose(group==='ticket'?{project:row.project,goal:row.goal,...(row.ticket?{ticket:row.ticket}:{})}:{[group]:row.name}),'group-'+row.name)],
-        ['Invocations',row=>row.runs],amounts[0],['Share',row=>row.tokens==null||!total.tokens?null:row.tokens/total.tokens,(value,row)=>row.tokens==null?UNKNOWN:percent(value)],part('Input','input'),part('Cache read','cached'),
+        ['Invocations',row=>row.runs],amounts[0],['Share',row=>row.tokens==null||!total.tokens?null:row.tokens/total.tokens,(value,row)=>row.tokens==null?UNKNOWN:percent(value)],['Input',row=>row.input,(value,row)=>least(tokens(value),row.inputPartial)],part('Cache read','cached'),
         part('Cache write','writes'),['From cache',row=>row.from.share,(value,row)=>share(row.from)],part('Output','output'),amounts[1],['Agent time',row=>row.minutes,(value,row)=>least(time(value),row.partial.minutes)],
-        ...floors,floor('Agent time',row=>row.partial.minutes)],data.breakdown.rows,data.breakdown.more)),
+        ...floors,floor('Input',row=>row.inputPartial),floor('Agent time',row=>row.partial.minutes)],data.breakdown.rows,data.breakdown.more)),
     panel(['Invocations','The latest '+data.runs.rows.length+' of '+(data.runs.rows.length+data.runs.more)+' records. Export has all of them.'],null,grid([['Ticket',row=>row.name,(value,row)=>openTicket(row)],
       ['Started',row=>row.startedAt??row.day,(value,row)=>row.startedAt?monthDay(value)+' '+value.slice(11,16):monthDay(value)],['Role',row=>nameOf('role',row.role)],['Model',row=>row.model],['Effort',row=>row.effort],
       ['Activity',row=>row.activity],['Tokens',row=>row.tokens,(value,row)=>least(tokens(value),row.partial)],
@@ -387,7 +394,8 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
       grid([[pairs?'Developer → Verifier':'Developer',row=>row.name],['Delivered',row=>row.count],['First pass',row=>row.first,percent],['Median tokens',row=>row.tokens,tokens],
         ['Median time',row=>row.elapsed,time],['Repairs / ticket',row=>row.repairs,count],['Evidence',row=>row.measured<data.few?'Limited':'Enough',(value,row)=>(value==='Limited'?'Limited, ':'')+row.measured+' measured']],data.comparison)),
       versionTable(data.versions),
-      box('halves',panel(['Delivery time against tokens','Larger circles were planned as larger tickets'],null,plot??blank('No delivery with measured tokens and time.')),
+      box('halves',panel(['Delivery time against tokens','Larger circles were planned as larger tickets'],null,plot??blank('No delivery with measured tokens and time.'),
+          plot?box('key',...[...new Set(data.points.map(point=>point.developer))].map(model=>h('span',null,dot(color('model',model)),' '+model+' '))):null),
         panel(['Time per delivery','Medians. Agents side by side add up in agent time.'],null,delivered?bars(data.spent,time,name=>palette[Object.keys(spent).indexOf(name)],name=>spent[name]):blank('No delivery in this period.')))];
   }
   /** Every recorded delivery by the version that built it. Like for like compares only tickets of one kind. */
@@ -419,13 +427,13 @@ export function usagePage(root, {h,query,openUsage,loadUsage}) {
     };
     const item = (name,make) => button(name,save(make));
     const menu = h('details',{class:'ur-export'},h('summary',{'data-focus':'export'},icon('export'),h('span',null,'Export')),h('div',null,
-      item('This table (CSV)',async()=>{
+      table?item(choice.tab==='Overview'?'Projects table (CSV)':'This table (CSV)',async()=>{
         const whole = await ask({limit:0},disposed.signal), before = table;
         table = undefined;body(whole);
         const {columns,rows} = table??{columns:[],rows:[]};
         table = before;
         download(whole.tab.toLowerCase()+'-'+span+'.csv',csv([columns.map(([name])=>name),...rows.map(row=>columns.map(([,value])=>value(row)))]),'text/csv');
-      }),
+      }):null,
       item('All records (CSV)',async()=>{
         const {records} = await ask({export:1},disposed.signal), keys = ['day','startedAt','finishedAt',...Object.keys(fields),'version','commandMs','tokens','input','cached','writes','output','usd','minutes','usageStatus','costStatus','running'];
         download('records-'+span+'.csv',csv([keys,...records.map(row=>keys.map(key=>row[key]))]),'text/csv');
@@ -482,7 +490,7 @@ export function ticketUsage({h,loadUsage}) {
   let shown = '', loaded, at = 0, abort, latest, reading = false, failed = false;
   const stat = (name,value) => h('div',null,h('span',null,name),h('b',null,value));
   // The other tabs of the panel tell local time, so this one does too. A day alone is a UTC day.
-  const stamp = value => value.length>10?new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}):monthDay(value);
+  const stamp = value => value.length>10?new Date(value).toLocaleString('en-GB',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}):monthDay(value);
   const length = ({spans}) => spans.reduce((total,[from,to])=>total+to-from,0)/60_000;
   function draw() {
     const {single,direct,shared,time:times,events} = loaded, color = colors({}), names = {owner:'You',test:'Tests'};
@@ -495,14 +503,14 @@ export function ticketUsage({h,loadUsage}) {
       stat('Shared by the goal',least(tokens(shared.tokens),shared.partial.tokens)),stat('Est. cost without shared work',least(money(direct.usd),direct.partial.usd)),
       ...(times?[...(times.elapsed==null?[]:[stat('Elapsed',time(times.elapsed))]),stat('Agent time',least(time(direct.minutes),direct.partial.minutes)),stat('Its commands',time(times.commands)),stat('Tests',time(times.tests)),...(times.waiting==null?[]:[stat('Other waiting',time(times.waiting))]),...(times.elapsed==null&&!times.owner?[]:[stat('Waiting for you',time(times.owner))]),
         stat('Most agents at once',String(times.peak??UNKNOWN))]:[stat('Agent time',least(time(direct.minutes),direct.partial.minutes))])),
-    ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,compact:small.matches})]:[]),
+    ...(edges.length?[lanes(tracks,Math.min(...edges),Math.max(...edges),{time,at:value=>stamp(new Date(value).toISOString()),compact:small.matches})]:[]),
     h('ol',{class:'ur-events'},events.map(event=>event.kind==='run'?run(event):h('li',null,h('time',{dateTime:event.at},stamp(event.at)),h('div',null,h('b',null,event.name),h('small',null,time(length(event))+(event.failed?' · failed':'')))))),
     ...(events.length?[]:[h('p',{class:'ur-blank'},'No usage recorded for this ticket.')]),tip);
     if (focused) root.querySelector(`[data-run="${CSS.escape(focused)}"] summary`)?.focus({preventScroll:true});
   }
-  function run({id,at:began,role,activity,outcome,models,parts,review,partial,...total}) {
+  function run({id,at:began,ticket,role,activity,outcome,models,parts,review,partial,...total}) {
     const details = h('details',{open:open.has(id),'data-run':id},
-      h('summary',null,h('b',null,activity),h('span',null,roleNames[role]??role,' · ',models.join(' + ')),h('strong',null,least(tokens(total.tokens),partial.tokens)),
+      h('summary',null,h('b',null,activity),h('span',null,ticket?ticket+' · ':'',roleNames[role]??role,' · ',models.join(' + ')),h('strong',null,least(tokens(total.tokens),partial.tokens)),
         h('small',{class:{Accepted:'good',Rejected:'bad',Interrupted:'bad'}[outcome]??''},time(total.minutes)+' · '+outcome)),
       h('dl',null,...parts.flatMap(part=>[h('dt',null,part.model+(parts.length>1?' · '+part.day:'')),h('dd',null,['input '+tokens(part.input),'cache read '+tokens(part.cached),'cache write '+tokens(part.writes),'output '+tokens(part.output),
         money(part.usd),'effort '+part.effort].join(' · '))]),...(review?[h('dt',null,'Review'),h('dd',null,review.summary,review.findings.length?h('ul',null,review.findings.map(finding=>h('li',null,finding))):null)]:[])));

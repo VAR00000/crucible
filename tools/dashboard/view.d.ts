@@ -52,7 +52,7 @@ export type LaneMarker = 'passed'|'failed'|'running'|'owner'|'stopped'|'unreache
 export function stepsWithRulings(item:Pick<OutcomeView,'pipeline'|'rulingSteps'>):StepView[];
 export function pipelineLanes(item:Pick<OutcomeView,'step'|'pipeline'|'since'|'reason'|'asks'|'approval'|'rulingSteps'|'decisions'>&{state:OutcomeView['state']|GoalView['state'];needsYou?:boolean},card?:OwnerCase):
   {label:string;steps:(StepView&{marker:LaneMarker;current:boolean;connected:boolean;currentStatus?:string;reason?:string;decisions?:OutcomeView['decisions']})[]}[];
-export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;/** What the row's pill says, when that is not its status, and the full stages when the pill has no room for them. */pill?:string;stages?:string[];updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string}
+export interface QueueRow {id:string;project:string;projectName?:string;ticket:string;title:string;status:string;role:string;activity:string;currentStep?:string;/** What the row's pill says, when that is not its status, and the full stages when the pill has no room for them. */pill?:string;stages?:string[];updated?:string;running?:boolean;startedAt?:string;ticketIdentity?:string;/** Delivered work: how the pull request of its goal stands. */pullRequest?:GoalView['pullRequest']}
 export function queueRow(goal:GoalView,outcome?:OutcomeView,live?:LiveRow):QueueRow&{goal:GoalView};
 export interface NowRow extends QueueRow {goal?:GoalView;outcome?:OutcomeView;summary?:string;bucket:ReturnType<typeof dashboardTickets>[number]['bucket'];chip:Pick<DisplayStatus,'label'|'tone'>;
   /** Work in progress (#979): who works on the goal's live step, its time in that step and the goal's spend so far. */
@@ -116,6 +116,8 @@ export function projectBlocks(view:Shown&Pick<DashboardView,'projects'>,now?:num
 export function archivedCount(view:Pick<DashboardView,'projects'>):number;
 export function plural(count:number,word:string):string;
 export const STAGES:readonly string[];
+/** STAGES in the order this ticket goes through them: its checks first where they ran before the review. */
+export function stagesOf(outcome:Pick<ProjectGraphOutcome,'pipeline'>):readonly string[];
 /** The step of STAGES a ticket is in, 0 before its first agent turn. */
 export function ticketStage(outcome:Pick<ProjectGraphOutcome,'pipeline'>):number;
 export type DotKind = 'needs'|'repairing'|'running'|'progress'|'wait'|'paused'|'next'|'stopped'|'unknown'|'over'|'queued'|'done';

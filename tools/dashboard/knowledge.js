@@ -436,6 +436,8 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     // A phone on its side is low rather than narrow: there the areas spread out like on a desktop.
     narrow=stage.width<750&&!(innerHeight<=500&&innerWidth>innerHeight);
     $('#reset').hidden=!order.size;
+    const hint=lens==='Health'?'Shows only what needs attention.':lens==='Impact'&&!base&&!plannedPaths?'Starts from the selected item: choose one to see what it touches.':'';
+    $('#lens-hint').textContent=hint;$('#lens-hint').hidden=!hint;
     $('#files').hidden=lens!=='Structure'||Boolean(query)||!nodes.some(n=>n.type==='Document');
     $('#files').textContent=showFiles?'Hide files':'Show files';
     const arrangements=new Map(),{plan,names}=arrange(shown,query);
@@ -760,7 +762,7 @@ function explore({nodes,edges,findings,commit,target,base,plannedPaths,changedPa
     if(goal.s<.6||Math.abs(p.x-goal.x)*goal.s>w/2-50||Math.abs(p.y-goal.y)*goal.s>h/2-60)move({s:Math.max(goal.s,.8),x:p.x,y:p.y});
   });
   scroll.addEventListener('scroll',()=>scroll.scrollTo(0,0));
-  for(const name of lenses)$('nav').append(button(name,()=>{lens=name;draw();}));
+  for(const name of lenses)$('nav').append(button(name,()=>{lens=name;reader.scrollTop=0;draw();}));
   $('input[type=search]').oninput=()=>select();
   $('#less').onclick=()=>zoom(1/1.35);
   $('#more').onclick=()=>zoom(1.35);

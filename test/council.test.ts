@@ -312,6 +312,13 @@ test('Council recognizes CLI sign-in errors only on failure and never shares the
   const retry=await command('retry');
   assert.match(retry.message,/not signed in/i);
   assert.doesNotMatch(queue.council(actor,session)!.document,/private|Unauthorized|public/);
+  for(const said of ['Reconnecting... 5/5\nERROR: failed to refresh available models: Connection failed: error sending request for url (http://private-proxy)',
+    'TypeError: fetch failed: connect ECONNREFUSED 10.0.0.1:8080 private']){
+    diagnostic=said;
+    const away=await command('retry');
+    assert.match(away.message,/could not reach its service\. Check the network connection and the proxy/,said);
+    assert.doesNotMatch(queue.council(actor,session)!.document,/private|10\.0\.0\.1/);
+  }
   diagnostic='ERROR: unexpected status 403 Forbidden: private reason';
   assert.doesNotMatch((await command('retry')).message,/signed in|private|403|Forbidden/);
   diagnostic='ERROR: Model gemini-4-hydrogen is not available on your plan: private';

@@ -1,6 +1,5 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -16,6 +15,7 @@ import type {BackendBinding,ParallelismCaps,TrackerConfig} from '../src/contract
 import type {UsageReportSettings} from '../src/checks/usage-report.ts';
 import type {CodebaseMemoryLimits} from '../src/memory/codebase-memory-limits.ts';
 import type {InvocationTimeouts} from '../src/platform/timeouts.ts';
+import {offered} from './offered-commands.ts';
 import {projectSettings} from '../src/project/project.ts';
 import {authorityTableEnd,authorityTableStart} from '../src/superagent/superagent-authority.ts';
 
@@ -28,20 +28,6 @@ const lines=readdirSync(skills,{recursive:true,encoding:'utf8'}).filter(file=>fi
   return (start<0?text:text.slice(0,start)+text.slice(text.indexOf(authorityTableEnd))).split(/\r?\n/);
 });
 const has=(line:string,option:string)=>new RegExp(`--${option}(?![\\w-])`).test(line);
-
-/** What `crucible --help` offers: each command with its options. */
-function offered(){
-  const commands=new Map<string,Set<string>>();
-  for(const line of execFileSync(process.execPath,[join(root,'src','cli.ts'),'--help'],{encoding:'utf8'}).split(/\r?\n/)){
-    const command=/^\s*crucible ([a-z][a-z-]*(?: [a-z][a-z-]*)*)/.exec(line)?.[1];
-    if(!command)continue;
-    const options=commands.get(command)??new Set();
-    for(const [,option] of line.matchAll(/--([a-z][a-z-]*)/g))options.add(option!);
-    commands.set(command,options);
-  }
-  assert.ok(commands.size>80&&commands.get('intake')?.has('issue'),'crucible --help lists the commands');
-  return commands;
-}
 
 test('the superagent skills name every command and every option (GLOBAL-013)',()=>{
   const shared=['as','state','json','yolo','no-yolo'];

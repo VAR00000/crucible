@@ -49,6 +49,8 @@ export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
   /** Who cancelled it: `owner`, or the name of the superagent that did it. */
   by?:string;
+  /** The reason they gave with `crucible cancel --reason`. */
+  why?:string;
   deliveredCommits?:string[];
   /** What the Developer chose without asking. */
   choices?:Choice[];
@@ -56,6 +58,8 @@ export interface TicketSettlement {
   unchanged?:true;
   /** The ticket's text was changed after the work started; the delivery follows the earlier text. */
   descriptionChanged?:true;
+  /** Why a delivered ticket's acceptance boxes stayed open, in the words its comment uses. */
+  openBoxes?:string;
   /** When the worker tries again to tell the tracker, after a failure. */
   nextTry?:string;
   error?:string;pending?:true;alreadySatisfied?:true;checks?:string[];replacement?:string;closeRetry?:{comment?:string};
@@ -69,6 +73,8 @@ export const requestedOutcome='@requested';
 export interface TicketBinding {
   intake:string; outcome:string; title:string;
   ticket?:TicketRef; created?:boolean; acceptanceHash?:string; acceptanceOffset?:number; reason?:string; pending?:true;
+  /** Why the latest try to assign the ticket to the owner's account did not (#1367). */
+  unassigned?:string;
   /** The ticket's text at planning, so a delivery can say that it changed since (#1247). */
   descriptionHash?:string;
   claimedAt?:string;owner?:TicketOwner;

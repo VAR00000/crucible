@@ -515,6 +515,16 @@ test('a running goal refuses its repeat, an ended one and one with outdated chec
   await check({running:async()=>false});
 });
 
+test('of two submissions of the same request at the same moment only one is stored (#1359)',async t=>{
+  const f=startFixture(t),actor={name:f.name};
+  const check=()=>assertRequestIsNew(f.store,f.state,actor,'sample','Use JSON.',{running:async()=>true,sees:()=>true});
+  const submit=(stillNew:()=>void)=>f.store.createIntake('sample','Use JSON.',{stillNew});
+  const [first,second]=await Promise.all([check(),check()]);
+  const stored=submit(first!);
+  assert.throws(()=>submit(second!),new RegExp(`already there as goal ${stored.id}`));
+  assert.equal(f.store.intakes('sample').length,1);
+});
+
 test('the repair that an open ticket waits for is a request of its own, also when it names that goal (portal faults 313 and 320)',async t=>{
   const f=startFixture(t),actor={name:f.name},open=f.store.createIntake('sample','Add count(cart).');
   const check=(text:string)=>assertRequestIsNew(f.store,f.state,actor,'sample',text,{running:async()=>true,sees:()=>true});

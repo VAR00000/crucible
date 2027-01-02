@@ -59,7 +59,7 @@ export function chatMessage(claim:ChatClaim) {
   const list=`Now run crucible superagent resume --as ${claim.name} (it only reads). Then tell the owner the title, question and choices of this event in full, never only an ID.`;
   const {kind,goal,id,relatedEvent,note,resolution,warningKey}=claim.event;
   // An id says nothing to the owner, so a budget warning speaks of the request and names the command that shows its title (portal fault 119).
-  const budgetGoal=warningKey?.startsWith('cost-budget:')?/^Goal ([\w-]+) (?:[\w-]+ )?budget reached/.exec(claim.event.reason)?.[1]:undefined;
+  const budgetGoal=warningKey?.startsWith('cost-budget:')?/^Goal ([\w-]+) (?:[\w-]+ )?budget (?:reached|has no price)/.exec(claim.event.reason)?.[1]:undefined;
   const named=(text:string)=>{const kept=warningKey?.startsWith('cost-budget:')?text.replace(/\bGoal [\w-]+ is held\b/g,'A request is held'):text;
     return budgetGoal?kept.replaceAll(`Goal ${budgetGoal}`,'The request’s'):kept;};
   const reason=named(claim.event.reason),detail=claim.event.detail&&named(claim.event.detail);
@@ -117,7 +117,8 @@ export function chatMessage(claim:ChatClaim) {
       ...claim.event.asked?[`The owner's request was: "${claim.event.asked}"`]:[],
       'If the request itself asks for something after its delivery, such as a pull request, that is the owner\'s order too: read it in Crucible\'s record with that brief command, then do it now, pushing the branch first. Otherwise just say that it is delivered. Go on with a plan that waited on this goal.',
       // The chat asked for a second go-ahead here, though the owner had decided it when they ordered the repair (portal fault 326).
-      `If the owner ordered this as a repair that a held ticket waits for, they decided already that the ticket goes on: answer its hold now, as its brief says, and ask nothing. Find it with: crucible superagent resume --as ${claim.name}`].join('\n');
+      // Without a held ticket the line only puzzled the owner.
+      ...claim.held?[`If the owner ordered this as a repair that a held ticket waits for, they decided already that the ticket goes on: answer its hold now, as its brief says, and ask nothing. Find it with: crucible superagent resume --as ${claim.name}`]:[]].join('\n');
   if(kind==='hold-resolved'&&resolution){
     lines.push(`Resolved event: ${relatedEvent}`,`Resolved by ${resolution.actor} at ${resolution.at}`,`Decision: ${clip(resolution.decision,300)}`);
     if(note)lines.push(clip(note,300));

@@ -1,3 +1,4 @@
+import {commandFailure} from '../checks/command-failure.ts';
 import {existsSync,lstatSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve,win32} from 'node:path';
 import {BACKEND_ROLES,inspectSetupBackend,inspectSetupRole,type BackendBinding,type FactoryRole} from '../agents/backend-config.ts';
@@ -26,6 +27,14 @@ import {FactoryStore} from '../store.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
 import {parseTrackerConfig,projectTracker} from '../project/tracker.ts';
 
+/** The program of a check, and of a task runner the script it runs: "npm run lint" or "npm test". No other argument is shown, as it can hold a secret. */
+function commandName(executable:string,args:readonly string[]){
+  const program=win32.basename(executable),words=[program];
+  if(/^(npm|npx|pnpm|yarn|bun|cargo|go|dotnet|make)(\.(cmd|exe))?$/i.test(program))
+    if(args[0]==='test')words.push('test');
+    else if(args[0]==='run'&&/^[a-z][\w:-]*$/i.test(args[1]??''))words.push('run',args[1]!);
+  return words.join(' ');
+}
 function displayTracker(tracker:ReturnType<typeof projectTracker>){
   if(tracker.type!=='azure-devops')return tracker;
   try{
@@ -179,7 +188,7 @@ function checkDetails(check:Project['checks'][number]){
       executable=(check.appEvidence?spec.declared:spec.command)?.executable;}catch{/* shown without it */}
     return {name:check.name,stage:`environment ${check.environment}`,...(executable?{executable:win32.basename(executable)}:{})};
   }
-  return {name:check.name,stage:check.tier??'fast',executable:win32.basename(check.executable)};
+  return {name:check.name,stage:check.tier??'fast',executable:commandName(check.executable,check.args)};
 }
 
 export function registeredProjects(state:string,copiedState=false):Project[]{
@@ -206,6 +215,7 @@ function readCoverage(store: FactoryStore, state: string, project: ReturnType<Fa
     const {summary,goal,invariants}=latestContractCoverage(contract,project,state,store,matches?project.id:undefined);
     return {summary,goal,invariants};
   } catch {
+    // Cause left out: the command that the page names prints it.
     return {unavailable:true,summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};
   }
 }
@@ -224,7 +234,7 @@ function projectRules(project:Project,coverage:DashboardContractCoverage,view:No
     if(coverage.unavailable)return {problem:'Contract configuration is unavailable. Check the project contract.'};
     const contract=coverage.invariants?.map(({id,status,tagEvidence})=>({id,status,...tagEvidence}));
     return readProjectRules({project,view,...(contract?{contract}:{}),now});
-  }catch{return {problem:'The invariants could not be read.'};}
+  }catch(error){return {problem:commandFailure('The invariants could not be read.',{error:(error as Error).message})};}
 }
 
 async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean,devices?:()=>number) {

@@ -26,6 +26,7 @@ export async function createAzureRepository({organization,project,repository}:Re
   const found=created.ok?created:await az(['repos','show','--repository',repository,'--project',project]);
   if(!found.ok)throw Error(created.ok?found.reason:created.reason);
   if(!created.ok&&found.value?.size!==0)
+    // Cause left out: the repository was found, so the name is taken.
     throw Error(`${organization}/${project} already has a repository ${repository} with commits. Name another one, or set origin to it and run init without --azure-devops.`);
   const url=found.value?.webUrl;
   if(typeof url!=='string'||!url.startsWith('https://'))throw Error('Azure DevOps did not return the address of the repository.');

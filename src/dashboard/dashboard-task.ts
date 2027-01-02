@@ -1,3 +1,4 @@
+import {commandFailure, commandOutput} from '../checks/command-failure.ts';
 import {createHash} from 'node:crypto';
 import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -198,7 +199,7 @@ const schedulerCommand = Buffer.from(scheduler, 'utf16le').toString('base64');
 export interface TaskHost {
   env: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
-  run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): {ok: boolean; text: string};
+  run(command: string, args: string[], cwd?: string, additionalEnv?: NodeJS.ProcessEnv): {ok: boolean; text: string; error?: string};
 }
 
 export function dashboardTask(system: TaskHost, profile: Installation,
@@ -231,7 +232,7 @@ export function dashboardTask(system: TaskHost, profile: Installation,
   if (!isAbsolute(powershell)) throw Error(`The Windows PowerShell path ${powershell} must be absolute.`);
   if (operation === 'install') {
     const checked = run(checkPaths, {CRUCIBLE_DASHBOARD_TASK_PATHS: JSON.stringify({executable: action.executable, script, directory: action.directory})});
-    if (!checked.ok) throw Error(`Dashboard autostart refused. ${checked.text ||
+    if (!checked.ok) throw Error(`Dashboard autostart refused. ${checked.text || commandOutput(checked, system.env) ||
       `Could not verify access to ${action.executable}, the runtime files under ${action.directory}, or their ancestors.`}`);
     if (!primary) registerInstallationState(profile, state);
   }
@@ -241,6 +242,6 @@ export function dashboardTask(system: TaskHost, profile: Installation,
     observed = JSON.parse(result.text) as DashboardTaskResult;
   } catch { /* Treat an unreadable scheduler response as unavailable. */ }
   if (!observed || typeof observed.name !== 'string' || !['correct', 'mismatch', 'missing', 'unrecorded'].includes(observed.status))
-    throw Error('Could not access the Windows dashboard task. Check Task Scheduler access for this Windows account.');
+    throw Error(commandFailure('Could not access the Windows dashboard task. Check Task Scheduler access for this Windows account.', result, system.env));
   return remember(observed);
 }

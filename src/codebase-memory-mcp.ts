@@ -194,8 +194,8 @@ export function serveCodebaseMemory(options:Options):void {
     const building=/^\s*status:\s*(?:indexing|pending|failed|not indexed)\b/im.test(text);
     if(status.isError||!match||building)throw Error('restarted server did not confirm the requested index');
     record('restart-ready');
-   } catch {
-    disable('replacement failed to initialize or confirm the worktree index');
+   } catch(error) {
+    disable('replacement failed to initialize or confirm the worktree index: '+(error as Error).message);
    } finally { recovering=undefined; }
   })();
   return recovering;

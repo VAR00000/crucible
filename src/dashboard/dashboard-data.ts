@@ -1,4 +1,6 @@
+import {checkFingerprint} from '../checks/check-fingerprint.ts';
 import {ticketDemand} from '../work/ticket-demand.ts';
+import {unissued} from '../work/unissued-planning-turns.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {costBanners,goalSpendBreakdown,normalizedCostState,readCostLedger,type BudgetState,type CostPolicy} from '../checks/cost-budget.ts';
 import {budgetRaise,plainAmount} from '../checks/planning-budget.ts';
@@ -35,6 +37,7 @@ import {RepositoryOwnership} from '../state/repository-ownership.ts';
 import {shownCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
 import {boundTicketIdentity,withoutRequestedIssueLine} from '../project/tracker.ts';
+import {pullRequestView} from '../contracts/pull-request.ts';
 import {azureWorkItem} from '../contracts/ticket-binding.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {mainBranchOf,mainBranchRefs} from '../work/delivered-subjects.ts';
@@ -135,20 +138,34 @@ export function providerWaited(directory:string):number|undefined {
   if (ended?.waitedMs!==undefined&&Number.isFinite(ended.waitedMs)&&!(further&&!(Date.parse(wait!.since??'')>=Date.parse(ended.at??'')))) return Math.max(0,ended.waitedMs);
   return wait?.attempt&&wait.attempt===ended?.attempt&&validTime(wait.since)&&validTime(ended.at) ? Math.max(0,Date.parse(ended.at!)-Date.parse(wait.since!)) : undefined;
 }
+/** A finished check's recorded command never changes, so its fingerprint is kept per directory. */
+const checkCommands=new Map<string,string|null>();
+function checkCommand(native:string,directory:string):string|undefined {
+  let command=checkCommands.get(directory);
+  if(command===undefined){
+    const path=contained(native,directory,'invocation.json'),run=path?json<{executable?:unknown;args?:unknown}>(path):undefined;
+    command=run&&typeof run.executable==='string'&&Array.isArray(run.args)?checkFingerprint(run.executable,run.args):null;
+    checkCommands.set(directory,command);
+  }
+  return command??undefined;
+}
 /** A finished check's retained report never changes, so its reading is kept per directory. */
 const checkMeasures=new Map<string,CheckMeasure|null>();
 /**
- * What finished coverage and mutation checks measured (#989): the coverage summary the check wrote beside its logs, and the
+ * The command each finished check ran (#1359), and what coverage and mutation checks measured (#989): the coverage summary the check wrote beside its logs, and the
  * number of surviving mutants in a mutation command's JSON report. A missing or malformed report leaves the event as it was.
  */
 export function measuredChecks(native:string,events:TimedEvent[]):TimedEvent[] {
-  return events.map(event=>{
-    if(!event.check||!(event.check.coverage||event.check.mutation)||!['CheckPassed','CheckFailed'].includes(event.stage))return event;
+  return events.map(original=>{
+    if(!original.check||!['CheckPassed','CheckFailed'].includes(original.stage))return original;
+    const command=checkCommand(native,original.directory);
+    const event=command?{...original,check:{...original.check,command}}:original;
+    if(!original.check.coverage&&!original.check.mutation)return event;
     let measured=checkMeasures.get(event.directory);
     if(measured===undefined){
       measured=null;
       if(contains(native,event.directory)){
-        if(event.check.coverage){
+        if(event.check!.coverage){
           const summary=json<{format?:unknown;total?:{lines?:{percent?:unknown}};minimums?:{lines?:unknown}}>(join(event.directory,'coverage.json'));
           const lines=summary?.total?.lines?.percent,minimum=summary?.minimums?.lines;
           if(summary&&(lines===null||typeof lines==='number'))measured={coverage:{lines:lines as number|null,
@@ -161,7 +178,7 @@ export function measuredChecks(native:string,events:TimedEvent[]):TimedEvent[] {
       }
       if(measured||event.stage==='CheckPassed')checkMeasures.set(event.directory,measured);
     }
-    return measured?{...event,check:{...event.check,measured}}:event;
+    return measured?{...event,check:{...event.check!,measured}}:event;
   });
 }
 function contains(root:string,path:string) {
@@ -179,7 +196,7 @@ export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined
   const {tracker,id,url} = binding.ticket;
   const identity=boundTicketIdentity(binding.ticket);
   return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,...(identity?{identity}:{}),
-    ...(binding.settlement?.closed?{closed:true}:{})};
+    ...(binding.settlement?.closed?{closed:true}:{}),...(binding.unassigned?{unassigned:binding.unassigned}:{})};
 }
 
 /** How people name the ticket at an address: #12 on GitHub, AB#12 in Azure DevOps. */
@@ -438,7 +455,7 @@ function readVerdict(native:string,directory:string,rejected=false,repo?:string)
     try {return verdictView(raw,rejected,reported?reviewedInvariants(candidate,typeof raw?.candidate==='string'?raw.candidate:undefined,repo):[],
       retainedReviewInput(native,candidate));}
     // One unreadable verdict reads as such; it never leaves the whole dashboard on its last snapshot.
-    catch {return {pass:raw.pass===true&&!rejected,summary:'Verdict unreadable',points:[],followUps:[],details:[]};}
+    catch(error) {return {pass:raw.pass===true&&!rejected,summary:`Verdict unreadable: ${error instanceof Error?error.message:String(error)}`,points:[],followUps:[],details:[]};}
   }
   return;
 }
@@ -1565,7 +1582,7 @@ export class DashboardData {
         ...(dispatchedAt?{dispatchedAt}:{}),
         ...(caseList!==undefined?{caseList}:{}),
         ...(receipt?.cancelled||receipt?.status==='Cancelled'||binding?.settlement?.outcome==='Cancelled'?{cancelled:true as const,
-          ...(binding?.settlement?.outcome==='Cancelled'?{cancellation:{at:binding.settlement.at,...(binding.settlement.by?{by:binding.settlement.by}:{})}}:{})}:{}),
+          ...(binding?.settlement?.outcome==='Cancelled'?{cancellation:{at:binding.settlement.at,...(binding.settlement.by?{by:binding.settlement.by}:{}),...(binding.settlement.why?{why:binding.settlement.why}:{})}}:{})}:{}),
         ...(ticket?{ticket}:{}),...(manualLanding?{manualLanding}:{}),dependencies:item?.dependencies??[],events,started:!!child,
         ...(unavailableOutcomes.has(key)?{stale:true as const}:{}),
         ...(item&&'dependencyReasons' in item&&item.dependencyReasons?{dependencyReasons:item.dependencyReasons}:{}),
@@ -1580,6 +1597,7 @@ export class DashboardData {
         ...(project&&!project.checks.some(check=>check.coverage)&&!events.some(event=>event.check?.coverage)
           ?{coverage:'not configured' as const}:{}),
         ...(settlement?.choices?.length?{choices:settlement.choices}:{}),
+        ...(settlement?.openBoxes?{openBoxes:{reason:settlement.openBoxes,at:settlement.at}}:{}),
         ...(closeFailure&&binding?.settlement?{trackerCloseFailure:{reason:closeFailure,at:binding.settlement.at,...(binding.settlement.nextTry?{nextTry:binding.settlement.nextTry}:{})}}:{}),
         workerActive:workers.length>0,
         ...(workerOutput?.length?{workerOutput}:{}),
@@ -1656,7 +1674,7 @@ export class DashboardData {
       ...(intake.withdrawn?{withdrawn:intake.withdrawn}:{}),
       // A closed request records why in its outcome; a question can carry an empty placeholder brief.
       noWork:!admission && !!intake.brief?.outcome?.trim() && !intake.brief.acceptance?.length,
-      turns,ticketsAt,tickets,admitted:delivery.kind==='running'||delivery.kind==='ended'&&!!delivery.admission,status:report?.status,
+      turns,ticketsAt,tickets,admitted:delivery.kind==='running'||delivery.kind==='ended'&&!!delivery.admission,status:report?.status,...(report?.failure?{failure:report.failure}:{}),
       ciChecks:capture? (capture.project.ciChecks??[]).map(check=>check.name)
         : (capturedProject??(!admission?project:undefined))?.ciChecks?.map(check=>check.name),
       startedAt:report?.startedAt??runStartedAt(admission?.runId),closedAt:report?.closedAt,
@@ -1664,6 +1682,7 @@ export class DashboardData {
       ...(paused?{pause:this.pauseOf(intake.id)}:{}),
       ...(intake.waitsForResume&&!admission&&(intake.pending?!intake.temporalTurn?.runId&&!intake.temporalTurn?.startIssued:intake.ready&&intake.start)&&
         readFactoryPause(this.state)?{waitsForResume:true as const}:{}),
+      ...(unissued(intake)?{turnUnissued:true as const}:{}),
       ended,unavailable:endpointUnavailable||sample?.unavailable,
       ...(unavailableReason?{unavailableReason}:{}),...(unread?{unread:true as const}:{}),aggregatePassed:aggregateUnavailable?undefined:report?.aggregate,
       aggregateUnavailable,aggregateContractCoverage:report?.aggregateContractCoverage,aggregateConformance:report?.aggregateConformance,aggregateFindings:(report?.aggregateFindings??(recordedFinding?[recordedFinding]:retainedFindings))?.map(trimFinding),
@@ -1671,6 +1690,7 @@ export class DashboardData {
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(intake.choices?.length?{choices:intake.choices}:{}),
+      ...(pull=>pull?{pullRequest:pull}:{})(pullRequestView(intake.pullRequest)),
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
       ...(plannerSlot?{plannerSlot}:{}),...(planner?planner.startedAt?{plannerStartedAt:planner.startedAt}:{plannerWaits:true as const}:{}),
       ...((wait=>wait?{plannerWait:wait}:{})(planner&&turnDirectory?(intake.temporalTurnIssue?trackerWait:providerWait)(turnDirectory):undefined)),

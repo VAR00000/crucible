@@ -6,9 +6,9 @@ import {Client} from '@temporalio/client';
 import {defaultPayloadConverter} from '@temporalio/common';
 import {NativeConnection} from '@temporalio/worker';
 import {randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,mkdtempSync,unlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -53,7 +53,8 @@ const cases={merge:'three overlapping tickets deliver in one integration round',
   'lossy-publication':'work that a merge by somebody else lost is not delivered until it is back on the target',
   pause:'a dashboard pause after offers excludes that ticket from joint publication',
   resume:'a ticket paused during collection can offer again after resume and get a reply',
-  cancel:'a ticket cancelled during joint verification is excluded from delivery'};
+  cancel:'a ticket cancelled during joint verification is excluded from delivery',
+  'refused-close':'a ticket the tracker refuses to close after delivery says why in the worker log'};
 
 async function eventually(read,message,budget=15_000,signal){
   const deadline=Date.now()+budget;
@@ -92,7 +93,7 @@ for(const [mode,name] of Object.entries(cases))test(name,
   await command('config','user.name','Fixture');await command('config','user.email','fixture@example.invalid');
   for(const file of files)writeFileSync(join(repo,file),'baseline\n');
   await command('add','.');await command('commit','-m','base');
-  const checkedFiles=mode==='merge'||fail||recovering?files:files.slice(0,1);
+  const checkedFiles=mode==='merge'||mode==='refused-close'||fail||recovering?files:files.slice(0,1);
   const checks=checkedFiles.map((file,index)=>({name:file,kind:'test',tier:index?'full':'fast',executable:process.execPath,args:['-e',
     `const fs=require('node:fs'),assert=require('node:assert/strict');assert.match(fs.readFileSync(${JSON.stringify(file)},'utf8'),/^baseline/m);`]}));
   const project={id:'overlap',repo,target:'main',concurrency:3,cleanChecks:false,checks,maxRepairRounds:4,
@@ -101,6 +102,10 @@ for(const [mode,name] of Object.entries(cases))test(name,
   for(const key of ['GH_EXECUTABLE','FAKE_TRACKER_LOG']){
     const previous=process.env[key];process.env[key]=tracker.env[key];
     t.after(()=>previous===undefined?delete process.env[key]:process.env[key]=previous);
+  }
+  if(mode==='refused-close'){
+    process.env.FAKE_TRACKER_REJECT_CLOSE='https://github.com/acme/widgets/issues/43';
+    t.after(()=>delete process.env.FAKE_TRACKER_REJECT_CLOSE);
   }
   mkdirSync(join(root,'state'));
   const store=new FactoryStore(join(root,'state','factory.sqlite'));
@@ -427,12 +432,25 @@ for(const [mode,name] of Object.entries(cases))test(name,
     }
   }
   const closeCalls=()=>tracker.calls().filter(call=>call.args[1]==='close');
+  // Why a ticket stayed open: what its settlement kept and what the worker logged (#1278).
+  const workerLog=join(dirname(route.state),'worker.log');
+  const refusals=()=>existsSync(workerLog)?readFileSync(workerLog,'utf8').split('\n').filter(line=>line.includes('ticket-not-closed')):[];
+  const closeEvidence=()=>{
+    return [...store.tickets(intake.id).filter(binding=>!binding.settlement?.closed).map(binding=>binding.outcome+': '+JSON.stringify(
+      binding.settlement?{outcome:binding.settlement.outcome,pending:binding.settlement.pending,error:binding.settlement.error}:'no settlement')),
+    ...refusals()].join('\n');
+  };
+  if(mode==='refused-close'){
+    const [line]=await eventually(()=>refusals().length&&refusals(),()=>'The refused close was not logged.\n'+closeEvidence(),30_000,t.signal);
+    assert.match(line,/"outcome":"gamma".*HTTP 422: close rejected/);
+    return;
+  }
   let open=keys;
   const bindings=await eventually(()=>{
     const observed=store.tickets(intake.id);
     open=keys.filter(key=>!observed.some(binding=>binding.outcome===key&&binding.settlement?.closed));
     return open.length===0&&closeCalls().length>=keys.length?observed:undefined;
-  },()=>`Ticket settlement incomplete. Still open: ${open.join(', ')||'none'}. Tracker closes: ${closeCalls().length}/${keys.length}.`,testTimeoutMs/2,t.signal);
+  },()=>`Ticket settlement incomplete. Still open: ${open.join(', ')||'none'}. Tracker closes: ${closeCalls().length}/${keys.length}.\n${closeEvidence()}`,testTimeoutMs/2,t.signal);
   assert.equal(bindings.filter(binding=>binding.settlement?.outcome==='Delivered').length,keys.length);
   assert.equal(closeCalls().length,keys.length);
   // A ticket closed because of the outside merge would name that merge.

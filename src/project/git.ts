@@ -57,6 +57,13 @@ export class TargetWorktreeDirty extends Error {
     this.paths=paths;
   }
 }
+/** The owner's own folder stops the delivery, and only they can clear it. Nothing was delivered. `resume` says when to try again. */
+export class TargetObstructed extends Error {
+  readonly paths:string[];readonly resume:string;
+  constructor(message:string,paths:string[],resume:string){
+    super(message);this.name='TargetObstructed';this.paths=paths;this.resume=resume;
+  }
+}
 /** Tracked files changed but not committed: the Developer that owns the worktree commits or discards them. */
 export class UncommittedChangesError extends Error {
   readonly paths:string[];
@@ -68,16 +75,82 @@ export class UncommittedChangesError extends Error {
 export class KeepWorktreeError extends Error {
   readonly bytesFreed:number=0;
 }
+const removedDependencies=(bytes:number,failed:number)=>(bytes?'; removed only its dependency and cache folders':'')+
+  (failed?`; could not remove ${failed} of its dependency and cache folders`:'');
 /** Files in the worktree exist nowhere else, so it stays. `bytesFreed` counts the dependency directories removed from it. */
 class LeftoverFilesError extends KeepWorktreeError {
   readonly count:number;
   override readonly bytesFreed:number;
   constructor(count:number,bytesFreed=0,failed=0){
-    super(`has files that exist nowhere else (${count})${bytesFreed?'; removed only its dependency and cache folders':''}${
-      failed?`; could not remove ${failed} of its dependency and cache folders`:''}`);
+    super(`has files that exist nowhere else (${count})`+removedDependencies(bytesFreed,failed));
     this.count=count;this.bytesFreed=bytesFreed;
   }
 }
+/** A Git repository inside a dependency or cache folder can hold commits that exist nowhere else. */
+class NestedRepositoryError extends KeepWorktreeError {
+  readonly names:string[];
+  override readonly bytesFreed:number;
+  constructor(names:string[],bytesFreed=0,failed=0){
+    super(`has a Git repository of its own in ${listPaths(names)}, with commits that can exist nowhere else`+removedDependencies(bytesFreed,failed));
+    this.names=names;this.bytesFreed=bytesFreed;
+  }
+}
+/**
+ * Git repositories below the dependency and cache folders of a worktree, as paths with forward slashes. `cleared` names further folders that
+ * removal deletes without asking, and `from` limits the search to one folder.
+ */
+function nestedRepositories(root:string,cleared:string[],from=''):string[]{
+  const found:string[]=[],pending=[from];
+  while(pending.length){
+    const folder=pending.pop()!;
+    let entries;
+    try{entries=readdirSync(toNamespacedPath(join(root,folder)),{withFileTypes:true});}
+    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+    const parts=folder.split('/'),names=new Map(entries.map(entry=>[entry.name,entry]));
+    const disposable=parts.some(part=>disposableDirectories.includes(part))||cleared.some(name=>folder===name||folder.startsWith(name+'/'));
+    if(folder&&disposable&&(names.has('.git')||names.get('HEAD')?.isFile()&&names.get('objects')?.isDirectory()&&names.get('refs')?.isDirectory())){
+      found.push(folder);continue;
+    }
+    for(const entry of entries)if(entry.isDirectory()&&entry.name!=='.git')pending.push(folder?folder+'/'+entry.name:entry.name);
+  }
+  return found.sort();
+}
+/** A file that a delivery changes, with the mode and content it has on each side that has it. */
+interface TreeChange {name:string;base?:string;candidate?:string}
+interface TreeChanges {files:TreeChange[];modules:{name:string;base:boolean;candidate:boolean}[]}
+/** What is at this path, a link itself included. Node's `throwIfNoEntry` still throws when a parent is a file. */
+const present=(path:string)=>{
+  try{return lstatSync(toNamespacedPath(path),{throwIfNoEntry:false});}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOTDIR')return;throw error;}
+};
+const listPaths=(paths:string[])=>paths.slice(0,10).map(path=>JSON.stringify(path)).join(', ')+(paths.length>10?` and ${paths.length-10} more`:'');
+/** Git's own words for a failure, without the command line. */
+const gitReason=(error:unknown)=>{
+  const {stderr,message}=error as {stderr?:string;message?:string};
+  const text=(stderr?.trim()||message||String(error)).split(/\r?\n/).filter(Boolean).slice(0,5).join(' ').trim();
+  return /[.!?]$/.test(text)?text:text+'.';
+};
+/** What a worktree's Git directory holds while a rebase or bisect is under way there. */
+const operationFiles=['rebase-apply','rebase-merge','BISECT_START'];
+/** The Git directory of the repository and of each of its linked worktrees. */
+function worktreeAdmins(common:string):string[]{
+  const linked=join(common,'worktrees');
+  const registrations=lstatSync(linked,{throwIfNoEntry:false});
+  if(registrations&&!registrations.isDirectory())throw new KeepWorktreeError('worktree registrations cannot be verified');
+  const entries=registrations?readdirSync(linked,{withFileTypes:true}):[];
+  if(entries.some(entry=>entry.isSymbolicLink()))throw new KeepWorktreeError('worktree registrations cannot be verified');
+  return [common,...entries.filter(entry=>entry.isDirectory()).map(entry=>join(linked,entry.name))];
+}
+/** Whether a rebase in this Git directory will move or restore the branch when it ends. Its HEAD is detached meanwhile. */
+function rebasing(admin:string,branch:string):boolean{
+  const lines=(name:string)=>{
+    try{return readFileSync(join(admin,name),'utf8').split(/\r?\n/);}
+    catch(error){if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))return [];throw error;}
+  };
+  // `update-refs` names a stacked branch that `rebase --update-refs` moves too. The end of a bisect only checks the branch out again.
+  return ['rebase-merge/head-name','rebase-apply/head-name','rebase-merge/update-refs'].some(name=>lines(name).includes('refs/heads/'+branch));
+}
+
 export class GitDelivery {
   private readonly alternateObjects?:string;
   constructor(alternateObjects?:string) {this.alternateObjects=alternateObjects;}
@@ -96,6 +169,15 @@ export class GitDelivery {
     const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
     const {stdout}=await execute(installedGit(cwd), command, { cwd, env:this.environment(), windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024 });
     return stdout;
+  }
+
+  /** Runs Git with text on its standard input, and optionally another index file. */
+  async commandWith(cwd:string,input:string,args:string[],settings:NodeJS.ProcessEnv={}):Promise<string>{
+    const command=process.platform==='win32'?['-c','core.longpaths=true',...args]:args;
+    const running=execute(installedGit(cwd),command,{cwd,env:{...this.environment(),...settings},windowsHide:true,timeout:60000,maxBuffer:64*1024*1024});
+    running.child.stdin!.on('error',()=>{}); // The exit below carries the failure.
+    running.child.stdin!.end(input);
+    return (await running).stdout;
   }
 
   async featureHead(repo:string,branch:string):Promise<string|undefined>{
@@ -330,11 +412,11 @@ export class GitDelivery {
       retire,discard,delivered,
       mark:()=>{if(intent)writeFileSync(marker,intent,{flag:'wx',flush:true});},
     }).catch(async error=>{
-      if(!delivered||!(error instanceof LeftoverFilesError))throw error;
+      if(!delivered||!(error instanceof LeftoverFilesError||error instanceof NestedRepositoryError))throw error;
       verifyNoWriters?.();
       if(checkoutIdentity(path)!==identity)throw Error('Worktree changed cleanup ownership');
       const {bytes,failed}=await this.removeDependencies(path,state);
-      throw new LeftoverFilesError(error.count,bytes,failed);
+      throw error instanceof NestedRepositoryError?new NestedRepositoryError(error.names,bytes,failed):new LeftoverFilesError(error.count,bytes,failed);
     });
     if(bytes!=='busy')rmSync(marker,{force:true});
     return bytes;
@@ -367,7 +449,7 @@ export class GitDelivery {
   private async assertOwnedCheckout(repo:string,path:string):Promise<void>{
     const gitFile=join(path,'.git');
     const [root,common,admin]=(await this.isolated(path,'rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir','--git-dir')
-      .catch(()=>{throw new KeepWorktreeError('Git metadata is unavailable and residual files cannot be verified');})).split(/\r?\n/);
+      .catch((error:unknown)=>{throw new KeepWorktreeError('Git metadata is unavailable and residual files cannot be verified: '+(error as Error).message);})).split(/\r?\n/);
     const repoCommon=await this.command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
     const backlink=admin&&join(admin,'gitdir');
     const registrations=join(repoCommon,'worktrees');
@@ -393,9 +475,9 @@ export class GitDelivery {
     catch(error){return {broken:(error as Error).message,dirty:[],leftovers:[]};}
     const lines=(text:string,separator:string|RegExp)=>text.split(separator).filter(Boolean);
     const dirty=lines(await this.isolated(path,'--no-optional-locks','diff','--name-only','HEAD').catch(()=>''),/\r?\n/);
-    const leftovers=lines(await this.isolated(path,'-c','core.fsmonitor=false','ls-files','--others','-z','--','.',
-      ...(await this.leftoverPathspecs(path)).specs),'\0');
-    return {dirty,leftovers};
+    const {specs,allowed}=await this.leftoverPathspecs(path);
+    const leftovers=lines(await this.isolated(path,'-c','core.fsmonitor=false','ls-files','--others','-z','--','.',...specs),'\0');
+    return {dirty,leftovers:[...leftovers,...(await this.unsavedRepositories(path,allowed)).map(name=>name+'/')]};
   }
 
   /** Pathspecs that exclude the disposable directories (the ones removal may delete without asking), shared by the check, the survey and --discard. */
@@ -443,13 +525,29 @@ export class GitDelivery {
       .filter(name=>name.endsWith('/')&&disposableDirectories.includes(basename(name))).map(name=>name.slice(0,-1));
     let bytes=0,failed=0;
     for(const name of await this.ignoredByProject(path,directories,tracked)){
+      if((await this.unsavedRepositories(path,[name],name)).length)continue;
       try{bytes+=await removeOwnedDirectory(state,join(path,name));}
       catch{failed++;}
     }
     return {bytes,failed};
   }
 
-  private async assertAssignmentFiles(path:string,tracked:Set<string>,manifest?:Map<string,string>,delivered=false):Promise<void>{
+  /**
+   * The repositories below dependency and cache folders with a commit that no branch of a remote is known to have. A plain clone, as package managers
+   * make them, can be made again. Edits without a commit don't count there, as in any dependency.
+   */
+  private async unsavedRepositories(path:string,cleared:string[],from=''):Promise<string[]>{
+    const unsaved:string[]=[];
+    for(const name of nestedRepositories(path,cleared,from)){
+      // Git doesn't record where a tag came from, so a tag outside every remote branch counts too. What can't be read counts as unsaved.
+      const missing=await this.isolated(join(path,name),'--no-replace-objects','rev-list','--max-count=1','--all','HEAD','--not','--remotes')
+        .catch(()=>'unknown');
+      if(missing||!await this.isolated(join(path,name),'rev-parse','--is-inside-git-dir').catch(()=>''))unsaved.push(name);
+    }
+    return unsaved;
+  }
+
+  private async assertAssignmentFiles(path:string,tracked:Set<string>,manifest?:Map<string,string>,delivered=false,discard=false):Promise<void>{
     const {specs,allowed}=await this.leftoverPathspecs(path);
     // Without standard excludes Git lists both ignored and untracked files. Exclude descendants, not files
     // that merely have the same name as a disposable directory.
@@ -478,6 +576,9 @@ export class GitDelivery {
       leftovers=leftovers.filter(file=>file.endsWith('/')||bare.some(dir=>file.startsWith(dir))||!builds.some(dir=>file.startsWith(dir+'/')));
     }
     if(leftovers.length)throw new LeftoverFilesError(leftovers.length);
+    // Git reports nothing below a dependency folder, where a repository can hold commits that exist nowhere else.
+    const repositories=discard?[]:await this.unsavedRepositories(path,allowed);
+    if(repositories.length)throw new NestedRepositoryError(repositories);
     // Git can collapse or skip entries. Independently justify every leaf in the manifest.
     if(manifest)for(const [name,stamp] of manifest){
       if(stamp.startsWith('d:')||name==='.git'||tracked.has(name))continue;
@@ -520,7 +621,7 @@ export class GitDelivery {
         // Discarding runs only here, after the ownership checks above and under the removal lock, never in a folder Git might resolve elsewhere.
         if(assignment?.discard&&!capture)await this.discardWorktreeChanges(path);
         const tracked=await this.assertTrackedFilesClean(path);
-        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest,assignment.delivered);
+        if(assignment)await this.assertAssignmentFiles(path,tracked,manifest,assignment.delivered,assignment.discard);
       }
       return {record,manifest};
     };
@@ -916,13 +1017,7 @@ export class GitDelivery {
       if(await this.command(project.repo,'for-each-ref','--format=%(worktreepath)',ref))
         throw new KeepWorktreeError('the branch is in use by a worktree');
       // A detached HEAD can still own a branch, including refs queued by rebase --update-refs.
-      const linked=join(common,'worktrees');
-      const registrations=lstatSync(linked,{throwIfNoEntry:false});
-      if(registrations&&!registrations.isDirectory())throw new KeepWorktreeError('worktree registrations cannot be verified');
-      const entries=registrations?readdirSync(linked,{withFileTypes:true}):[];
-      if(entries.some(entry=>entry.isSymbolicLink()))throw new KeepWorktreeError('worktree registrations cannot be verified');
-      const admins=[common,...entries.filter(entry=>entry.isDirectory()).map(entry=>join(linked,entry.name))];
-      if(admins.some(dir=>['rebase-apply','rebase-merge','BISECT_START'].some(name=>lstatSync(join(dir,name),{throwIfNoEntry:false}))))
+      if(worktreeAdmins(common).some(dir=>operationFiles.some(name=>lstatSync(join(dir,name),{throwIfNoEntry:false}))))
         throw new KeepWorktreeError('a worktree has a rebase or bisect in progress');
     };
     await checkUnattached();
@@ -950,7 +1045,18 @@ export class GitDelivery {
       if(dirty.length)throw new TargetWorktreeDirty(dirty);
       const collisions = await this.targetCollisions(path, base, candidate);
       if (collisions.length) throw new TargetCollision(collisions);
-      await this.command(path, 'read-tree', '-m', '-u', base, candidate);
+      await this.assertTargetFree({repo:path,target});
+      const changes=await this.treeChanges(path,base,candidate);
+      // A sparse checkout leaves files out on purpose.
+      const sparse=new Set((await this.commandWith(path,'',['ls-files','-t','-z'])).split('\0').filter(entry=>entry.startsWith('S ')).map(entry=>entry.slice(2)));
+      try{
+        await this.command(path, 'read-tree', '-m', '-u', base, candidate);
+        // Git only warns about a file that it could not delete.
+        const kept=await this.undeleted(path,changes.files);
+        if(kept.length)throw Error('These files could not be deleted: '+listPaths(kept));
+      }catch(error){
+        await this.undoCheckout(path,base,candidate,changes,sparse,error);
+      }
       try {
         await send('commit', 'commit: ok');
       } catch (error) {
@@ -965,6 +1071,97 @@ export class GitDelivery {
     });
     // Git's fast-forward merge also treats post-merge hooks as notifications.
     await this.command(path, 'hook', 'run', '--ignore-missing', 'post-merge', '--', '0').catch(() => {});
+  }
+
+  /** Refuses a target that a rebase in any worktree will move or restore: `git rebase --abort` would drop the delivery. */
+  private async assertTargetFree(project:{repo:string;target:string}):Promise<void>{
+    const common=await this.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir');
+    for(const admin of worktreeAdmins(common)){
+      if(!rebasing(admin,project.target))continue;
+      const folder=admin===common?(await this.worktreeRecords(project.repo))[0]![0]!.slice('worktree '.length)
+        :dirname(resolve(admin,readFileSync(join(admin,'gitdir'),'utf8').trimEnd()));
+      // Nobody can end a rebase in a folder that was deleted. Git locks one that is only away, such as on a drive that is not connected.
+      if(!present(folder)&&!present(join(admin,'locked')))continue;
+      throw new TargetObstructed(`A Git rebase of ${project.target} is under way in ${folder}. Finish or abort it there. `+
+        `Until then Crucible doesn't deliver to ${project.target}, because aborting the rebase would drop the delivered commits.`,
+        [folder],'Once the rebase has ended, choose Re-check to deliver.');
+    }
+  }
+
+  /** The files that differ between two commits, and the submodules that come or go. */
+  private async treeChanges(path:string,base:string,candidate:string):Promise<TreeChanges>{
+    const fields=(await this.commandWith(path,'',['diff-tree','-r','-z','--raw','--no-renames','--no-abbrev',base,candidate])).split('\0');
+    const files:TreeChange[]=[],modules:TreeChanges['modules']=[];
+    for(let index=0;index+1<fields.length;index+=2){
+      const [before,mode,was,blob]=fields[index]!.slice(1).split(' ');
+      const old=before!=='000000'&&before!=='160000',next=mode!=='000000'&&mode!=='160000';
+      const name=fields[index+1]!;
+      if(old||next)files.push({name,...(old?{base:`${before} ${was}`}:{}),...(next?{candidate:`${mode} ${blob}`}:{})});
+      if((before==='160000')!==(mode==='160000'))modules.push({name,base:before==='160000',candidate:mode==='160000'});
+    }
+    return {files,modules};
+  }
+
+  /** Files that the candidate deletes and that are still in the folder. */
+  private async undeleted(path:string,changes:TreeChange[]):Promise<string[]>{
+    const ignoreCase=await this.command(path,'config','--type=bool','--get','core.ignorecase').catch(()=>'')==='true';
+    const fold=(name:string)=>ignoreCase?name.toLowerCase():name;
+    // A new file can take the place of a deleted one: the same name in other case, or a file or link where its folder was.
+    const added=new Set(changes.filter(change=>change.candidate).map(change=>fold(change.name)));
+    const replaced=(name:string)=>{const parts=fold(name).split('/');return parts.some((_,index)=>added.has(parts.slice(0,index+1).join('/')));};
+    const deleted=changes.filter(change=>!change.candidate&&!replaced(change.name));
+    const remaining=()=>deleted.filter(({name})=>present(join(path,name))?.isDirectory()===false).map(change=>change.name);
+    let left=remaining();
+    // Windows can show a deleted file for a moment while another program still has it open.
+    for(let attempt=0;left.length&&process.platform==='win32'&&attempt<10;attempt++){await new Promise(done=>setTimeout(done,100));left=remaining();}
+    return left;
+  }
+
+  /**
+   * Puts back what a failed checkout of the candidate changed, then reports why it failed. A file that holds neither version, such as one that
+   * the owner saved meanwhile, stays as it is.
+   */
+  private async undoCheckout(path:string,base:string,candidate:string,touched:TreeChanges,sparse:Set<string>,cause:unknown):Promise<never>{
+    const changes=touched.files.filter(change=>!sparse.has(change.name));
+    let left:string[]=[],trouble='';
+    const scratch=mkdtempSync(join(tmpdir(),'crucible-undo-'));
+    try{
+      // After a successful checkout the index holds the candidate. This changes only the index, and keeps what it holds beyond the delivery.
+      if((await this.commandWith(path,'',['diff-index','--cached','--name-only','-z',base])).split('\0').some(name=>name&&[...touched.files,...touched.modules].some(change=>change.name===name))){
+        await this.command(path,'read-tree','-m','-i',candidate,base);
+        const skipped=touched.files.filter(change=>change.base&&sparse.has(change.name));
+        if(skipped.length)await this.commandWith(path,skipped.map(change=>change.name+'\0').join(''),['update-index','--skip-worktree','-z','--stdin']);
+      }
+      // Which of the touched files hold the version in `side` now? An index of their own, with that version, tells.
+      const holding=async(side:'base'|'candidate')=>{
+        const index={GIT_INDEX_FILE:join(scratch,side)},listed=changes.filter(change=>change[side]);
+        await this.commandWith(path,listed.map(change=>`${change[side]}\t${change.name}\0`).join(''),['update-index','-z','--index-info'],index);
+        await this.commandWith(path,'',['update-index','-q','--refresh'],index).catch(()=>{});
+        const other=new Set((await this.commandWith(path,'',['diff-files','--name-only','-z'],index)).split('\0'));
+        return new Set(listed.filter(change=>!other.has(change.name)).map(change=>change.name));
+      };
+      const absent=(name:string)=>!present(join(path,name));
+      for(const {name,candidate:added} of touched.modules)if(added)try{rmdirSync(toNamespacedPath(join(path,name)));}catch{/* It holds files, or Git never made it. */}
+      const delivered=await holding('candidate');
+      for(const change of changes)if(!change.base&&delivered.has(change.name)){
+        const file=join(path,change.name);
+        try{rmSync(toNamespacedPath(file));for(let folder=dirname(file);insidePath(path,folder)&&!samePath(path,folder);folder=dirname(folder))rmdirSync(toNamespacedPath(folder));}
+        catch{/* A folder with other files stays. What could not be deleted is reported below. */}
+      }
+      const restore=changes.filter(change=>change.base&&(delivered.has(change.name)||absent(change.name))).map(change=>change.name);
+      // The attributes first: they decide how the other files are written.
+      const attributes=(name:string)=>basename(name)==='.gitattributes';
+      for(const names of [restore.filter(attributes),restore.filter(name=>!attributes(name))])
+        if(names.length)await this.commandWith(path,names.map(name=>name+'\0').join(''),['checkout-index','-f','-u','-q','-z','--stdin']).catch(error=>{trouble=gitReason(error);});
+      for(const {name,base:was} of touched.modules)if(was&&absent(name))mkdirSync(toNamespacedPath(join(path,name)),{recursive:true});
+      const restored=await holding('base');
+      left=changes.filter(change=>change.base?!restored.has(change.name):present(join(path,change.name))?.isDirectory()===false).map(change=>change.name);
+      await this.command(path,'update-index','-q','--refresh').catch(()=>{});
+    }catch(error){left=changes.map(change=>change.name);trouble=gitReason(error);}
+    finally{rmSync(scratch,{recursive:true,force:true});}
+    throw new TargetObstructed(`Git could not update your own folder ${path}, so nothing was delivered. ${gitReason(cause)} `+
+      (left.length?`These files there may still differ from before, so compare them with git diff: ${listPaths(left)}.${trouble?' '+trouble:''}`:'Its files are as they were before.'),
+      left.length?left:[path],'Once Crucible can change these files, choose Re-check to deliver.');
   }
 
   private async trackedChanges(path:string,delivery?:{base:string;candidate:string}):Promise<string[]>{
@@ -1038,7 +1235,12 @@ export class GitDelivery {
     if (path) {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
-      await this.command(project.repo, 'update-ref', ...(project.delivery?['--no-deref']:[]), `refs/heads/${project.target}`, candidate, base);
+      await this.refTransaction(project.repo,'herdr-factory: fast-forward',async send=>{
+        await send(`${project.delivery?'option no-deref\n':''}update refs/heads/${project.target} ${candidate} ${base}\nprepare`,'prepare: ok');
+        // With the branch locked: a rebase that started since the lookup has written its files by now.
+        await this.assertTargetFree(project);
+        await send('commit','commit: ok');
+      });
     }
     if (await this.target(project) !== candidate) throw new Error('Target changed during integration');
   }

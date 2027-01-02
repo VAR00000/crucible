@@ -192,7 +192,7 @@ export async function delegateTemporalIntake(store, state, id, revision, ensureW
   }
   // Checked again in one step with noting them as its own: another plan can have started meanwhile.
   if (!approved.temporalAdmission) await assertTicketsFree(store, approved, worker.address, true);
-  const opened = await openTickets(store, id);
+  const opened = await openTickets(store, id, {unassigned: claimed.unassigned});
   const dispatch = async client => {
     const current = assertCurrent(approved.revision);
     const retained = current.temporalAdmission;

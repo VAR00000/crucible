@@ -153,8 +153,8 @@ function reviewList(item, owner, pipeline=item.pipeline??[]) {
         h('summary',null,h('span',{class:'story-mark','aria-hidden':'true'},review.pass?'✓':'✕'),
           h('strong',null,review.contribution?review.contribution+' · Review '+review.review:review.by==='Checks'?'Checks':'Review '+review.review),
           h('span',{class:'review-verdict'},review.pass?'passed':review.by==='Checks'?'failed':'rejected'),
-          review.end?h('span',{class:'muted'},'· '+clock(review.end)):null,
-          times?h('span',{class:'muted small'},'· '+times):null,
+          review.end?h('span',{class:'muted'},clock(review.end)):null,
+          times?h('span',{class:'muted small'},times):null,
           h('span',{class:'story-head'},review.summary)),
         h('div',{class:'story-body'},
           review.rule?h('p',null,h('strong',null,'Rejected for: '),review.rule):null,
@@ -374,7 +374,7 @@ function needBlock(entry) {
   return h('div',{class:'need need-'+content.kind,'data-need':content.kind},handling,landing,
     content.asksOnly&&questionBlock?null:h('p',{class:'need-summary'},content.summary),
     content.recheckReason?h('p',{class:'rule-note'},content.recheckReason):null,
-    content.findings?.length?h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line))):null,
+    content.findings?.length?[h('p',{class:'who'},'Findings'),h('ul',{class:'need-findings'},content.findings.map(line=>h('li',null,line)))]:null,
     questionBlock,answer,content.plannerErrors?kept('planner-errors:'+entry.key,{class:'full-rule'},
       h('summary',null,'What was wrong with the planner’s answer'),h('div',null,rich(content.plannerErrors))):null,approvalBlock(goal));
 }
@@ -695,7 +695,7 @@ function renderSheet() {
   } else if (goal) {
     const scoped = ticketActionScope(goal,outcome);
     const activeTab = desktop.selectDetail(goal,outcome,changedTarget&&!!needKey);
-    setSheetTitle(goal.projectName+' · '+(trackerLabelOf(outcome??(goal.outcomes.length===1?goal.outcomes[0]:undefined))??(outcome?ticketLabel(outcome):requestLabel(goal)??'Goal')),scoped.title);
+    setSheetTitle(goal.projectName+' · '+(trackerLabelOf(outcome??(goal.outcomes.length===1?goal.outcomes[0]:undefined))??(outcome?ticketLabel(outcome):requestLabel(goal)??(goal.draft?'Draft':'Goal'))),scoped.title);
     reconcile($('sheet-body'),[{...goal,ticketKey,needKey}],item=>'detail:'+item.id+':'+(item.ticketKey??''),
       ()=>desktop.detail(goal,outcome,{scoped,cases,card,checkProof}),
       (still?.idle?'|still':'')+'|'+activeTab+'|'+requestView+'|'+JSON.stringify(checkProof));

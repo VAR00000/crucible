@@ -65,6 +65,7 @@ What Crucible does, one line each. Each name links to more detail.
 - **[Survives restarts](REFERENCE.md#dashboard-autostart):** running work continues after a restart, a crash or a power cut. A step that was cut off runs again.
 - **[Budgets and capacity](SETTINGS.md#budgets-capacity-and-time):** limit tokens or dollars per goal and per day, and how much runs at once. Work pauses at a limit.
 - **[Feature branch delivery](OPERATING.md#deliver-follow-ups-to-one-pull-request):** collect several goals on one branch for a single pull request.
+- **[Pull request on request](OPERATING.md#ask-for-a-pull-request):** say in your request that you want a pull request on GitHub or Azure DevOps. The dashboard says that it is still to come, then links it and shows when it is merged.
 - **[Stable and canary releases](OPERATING.md#stable-and-canary-releases):** choose how early you get changes. An update carries running goals over, or names the ones that must finish first. Afterwards your superagent tells you what is new.
 - **[Health check](REFERENCE.md#commands):** `crucible doctor` finds problems in the installation, and `--fix` repairs what it can.
 - **[Standard Windows accounts](INSTALL.md#non-admin-windows-account):** Crucible runs without admin rights and lists the few one-time steps that need an administrator.

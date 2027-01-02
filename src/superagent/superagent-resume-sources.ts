@@ -2,6 +2,7 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {dashboardCredentials,expiredDashboardSessions} from '../platform/dashboard-auth.ts';
 import {appliedSince} from '../platform/update-applied.ts';
+import {shownPullRequest} from '../work/delivered-subjects.ts';
 import {planningQuestion} from '../state/planning-question.ts';
 import {FactoryStore} from '../store.ts';
 import {DashboardData} from '../dashboard/dashboard-data.ts';
@@ -33,6 +34,7 @@ export async function completeResumeDigest(state:string,digest:ResumeDigest,gran
         }catch{return undefined;}
       },
       branch:goal=>{try{return store?.intake(goal).temporalProject?.delivery?.branch;}catch{return undefined;}},
+      pullRequest:goal=>{try{return store&&shownPullRequest(store,store.intake(goal),true);}catch{return undefined;}},
       // One recorded while this message is on its way gets its own (see noteUpdates).
       updates:()=>appliedSince(state,Date.parse(digest.since)).filter(item=>item.at<=digest.at),
       dashboardNote:()=>{
