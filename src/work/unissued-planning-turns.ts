@@ -9,7 +9,7 @@ export const unissuedTurnFailure='The planning turn for the last message never s
  * A stored message waits for a planning turn that nothing issued: only the command that stored it would have. The worker settles an
  * issued turn without a receipt, and starts a turn that a pause kept.
  */
-const unissued=(intake:Intake)=>intake.pending&&!intake.temporalTurn?.startIssued&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation&&
+export const unissued=(intake:Intake)=>intake.pending&&!intake.temporalTurn?.startIssued&&!intake.temporalTurn?.runId&&!intake.temporalAdmission&&!intake.native&&!intake.invocation&&
   !intake.job&&!intake.jobs?.length&&!intake.dashboardDismissedAt&&!isKeptRequest(intake);
 
 /** `cause`: why the worker could not start a turn that was kept during a pause. */

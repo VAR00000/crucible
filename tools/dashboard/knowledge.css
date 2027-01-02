@@ -24,6 +24,7 @@
 #panel,.knowledge aside{background:#191a20;border:1px solid var(--line);border-radius:14px;min-width:0}
 #panel{flex:1;overflow:hidden;display:flex;flex-direction:column;background:#121318}
 #actions{gap:5px;padding:8px}
+#lens-hint{margin:0;padding:0 12px 8px;color:var(--muted);font-size:.9em}
 #less,#more{min-width:2.5em}
 #full,#phone-commits{margin-left:auto}
 #phone-commits{display:none}

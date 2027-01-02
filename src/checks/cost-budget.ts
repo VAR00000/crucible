@@ -109,7 +109,7 @@ interface Hold {id:string;scope:CostScope;day:string;
  since?:string;reason:string;recheck:number;wake?:CostWake;budgets:ScopeKind[]}
 type Admission={admitted:boolean;reason?:string};
 const hash=(...values:unknown[])=>createHash('sha256').update(JSON.stringify(values)).digest('hex');
-const utcDay=(at:string)=>at.slice(0,10);
+export const utcDay=(at:string)=>at.slice(0,10);
 const now=()=>new Date().toISOString();
 const positive=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>0;
 const rate=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0;

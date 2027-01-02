@@ -282,3 +282,17 @@ test('native launch transports and fingerprints the caller Codebase Memory direc
  assert.throws(()=>writeNativeLaunch(file,entry,[],{...environment,CBM_RUNTIME_DIR:'other-runtime'}),/Retained native launch environment changed/);
  assert.equal(readFileSync(file,'utf8'),original);
 });
+
+// A drafted plan started by hand was refused because the worker had the dashboard's own two settings and the owner's command had not (#1367).
+test('the dashboard settings never make a command a different native launch environment',()=>{
+ const dashboard={CRUCIBLE_DASHBOARD_STATE:resolve('state'),HERDR_TEMPORAL_UI:'http://127.0.0.1:8233'};
+ const owner=nativeLaunchIdentity(dashboard);
+ // The worker of an earlier release recorded them in its hash and its settings; one without settings recorded its launch capture.
+ for(const recorded of [owner,{nativeEnvironment:owner.nativeEnvironment,launchEnvironment:completeNativeLaunchEnvironment(dashboard),state:resolve('state')}]){
+  for(const caller of [{},{CRUCIBLE_DASHBOARD_STATE:resolve('other'),HERDR_TEMPORAL_UI:'http://127.0.0.1:1'}])
+   assert.equal(nativeLaunchMismatch(recorded,caller),undefined);
+  assert.match(nativeLaunchMismatch(recorded,{CRUCIBLE_DEFAULT_STATE:resolve('state')})??'',/^CRUCIBLE_DEFAULT_STATE \(worker null[^]*\)$/);
+ }
+ // Both still reach what the worker launches.
+ assert.equal(nativeChildEnvironment({},nativeLaunchEnvironment(dashboard)).HERDR_TEMPORAL_UI,dashboard.HERDR_TEMPORAL_UI);
+});

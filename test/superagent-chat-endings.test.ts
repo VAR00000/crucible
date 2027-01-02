@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {superagentListenerRow} from '../src/install/installer.ts';
 import {chatMessage} from '../src/superagent/superagent-chat.ts';
 import {chatEndingOwedMs,hashSuperagentToken} from '../src/superagent/superagent-queue.ts';
-import {chatMissedLine,dashboardBanner,type WatchCandidate} from '../src/superagent/watch-events.ts';
+import {chatMissedLine,chatSessionLost,dashboardBanner,type WatchCandidate} from '../src/superagent/watch-events.ts';
 import {WatchQueue} from '../src/superagent/watch-queue.ts';
 import {fixture,limits} from './superagent-fixture.ts';
 
@@ -412,4 +412,23 @@ test('a chat that only shares its name with another still gets the endings that 
   const endings=events(queue).filter(event=>event.kind==='goal-ended').map(event=>event.id);
   assert.deepEqual(pumpChat(queue,'lookout',start+200).flatMap(item=>item.ids),endings);
   assert.deepEqual(queue.chatUnreachableLines(),[]);
+});
+
+test('only Crucible\'s own sentence about a lost session counts as one (#1359)',()=>{
+  for(const failure of ['Claude Code session my chat not found.','Codex session x not found. Ask the superagent to reconnect its chat.','Copilot CLI session 1-2 not found.'])
+    assert.equal(chatSessionLost(failure),true,failure);
+  for(const failure of ['Attachment not found.','Claude Code SendMessage failed: Attachment not found.','Message held by permission mode.',undefined])
+    assert.equal(chatSessionLost(failure),false,failure);
+});
+
+test('a delivered message speaks of a held ticket only when one of the project waits (#1276)',t=>{
+  const {queue}=fixture(t);
+  install(queue,'lookout',start-1);
+  queue.connectSuperagentChat({name:'lookout'},'chat',start);
+  const sent:{text:string;ids:string[]}[]=[];
+  observe(queue,start+1,['g1'],[]);
+  observe(queue,start+2,[],[ended('g1')]);
+  pump(queue,start+2,sent);
+  const delivered=sent.find(item=>item.text.includes('State: delivered'))!.text;
+  assert.doesNotMatch(delivered,/held ticket|answer its hold/);
 });

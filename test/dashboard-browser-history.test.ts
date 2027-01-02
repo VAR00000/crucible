@@ -303,7 +303,7 @@ test('a ticket stopped by the repair cap leads with its verdict and shows one ro
   const reviews = card.locator('details.review');
   assert.equal(await reviews.count(),6);
   const heads = await reviews.locator(':scope > summary').allInnerTexts();
-  heads.forEach((text,index)=>assert.match(text,new RegExp('^✕\\s*Review '+(index+1)+'\\s+rejected\\s+· \\d\\d:\\d\\d')));
+  heads.forEach((text,index)=>assert.match(text,new RegExp('^✕\\s*Review '+(index+1)+'\\s+rejected\\s+\\d\\d:\\d\\d')));
   assert.match(heads[1]!,/Repair 1.5 min · review.3 min/);
   assert.match(heads[5]!,/revalidating a legacy receipt still backdates/);
   assert.match(await card.locator('.repeated').innerText(),/Same invariant rejected 6 times in a row: Invariant 3: Availability controls every decision/);
@@ -356,7 +356,7 @@ test('a blocked ticket and the tickets that only wait for it read differently, a
   const card = body.locator('article');
   await card.getByRole('tab',{name:'Evidence'}).click();
   assert.match(await card.locator('.desk-evidence-result').first().innerText(),/Blocked at #31 \(no repairs left, Invariant 3\)\. #33 and #34 did not start\./);
-  assert.match(await card.locator('.split-line').innerText(),/1 goal · 5 tickets · 2 of 5 delivered · 1 blocked · 2 not started/);
+  assert.match(await card.locator('.split-line').innerText(),/1 goal · 5 tickets · 2 of 5 delivered · 1 needs you · 2 not started/);
   const children = card.locator('.desk-request-tickets li');
   assert.equal(await children.count(),5);
   assert.deepEqual(await card.locator('.desk-request-tickets .order').allInnerTexts(),['runs first','after #30','after #30','after #31 and #32','after #33']);
@@ -706,13 +706,13 @@ for (const width of [1440,390]) test(`Since you last looked, below Needs you, sa
       return [needs!.compareDocumentPosition(since!),since!.compareDocumentPosition(running!)].map(value=>!!(value&Node.DOCUMENT_POSITION_FOLLOWING));
     });
     assert.deepEqual(order,[true,true],'the feed sits directly below Needs you');
-    assert.match(await feed.locator('.now-since-when').innerText(),/1 delivered · 1 failed · 1 decided for you/);
+    assert.match(await feed.locator('.now-since-when').innerText(),/1 delivered · 1 waiting for you · 1 decided for you/);
     const items = feed.locator('.now-since-item');
-    assert.deepEqual(await items.evaluateAll(nodes=>nodes.map(node=>(node as HTMLElement).dataset.sinceKind)),['decided','failed','delivered']);
+    assert.deepEqual(await items.evaluateAll(nodes=>nodes.map(node=>(node as HTMLElement).dataset.sinceKind)),['decided','yours','delivered']);
     const [decided,failed,delivered] = [items.nth(0),items.nth(1),items.nth(2)];
-    assert.match(await decided.innerText(),/Decided for you[\s\S]*crucible pause b1[\s\S]*lookout as owner/);
+    assert.match(await decided.innerText(),/Decided for you[\s\S]*crucible pause b1[\s\S]*for you by lookout/);
     assert.match(await decided.getByRole('link',{name:'crucible pause b1'}).getAttribute('href')??'',/^\/superagent\?decision=2$/);
-    assert.match(await failed.innerText(),/Failed[\s\S]*#18 Add --format json to the report/);
+    assert.match(await failed.innerText(),/Needs you[\s\S]*#18 Add --format json to the report/);
     assert.match(await delivered.innerText(),/Delivered[\s\S]*#16 Add --quiet option to suppress skipped-row warnings/);
     assert.doesNotMatch(await feed.innerText(),/Median expense|crucible resume h3/,'what was seen before the last look stays out');
     // An item opens what it is about; nothing in the feed changes the Factory.

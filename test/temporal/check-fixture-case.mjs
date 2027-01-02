@@ -1,7 +1,7 @@
 import {herdrCoreTestSkip} from '../fixture-prerequisites.ts';
 import assert from 'node:assert/strict';
 import { lockFixtureFile } from '../fixture-file-lock.ts';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,6 +41,14 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
   const installer = fileURLToPath(new URL('../../', import.meta.url));
   const invocations = new Map();
   let slotHolders = [], queuedCheck;
+  // For a wait that runs out (#1401): what the fixture started and when, and what each invocation still holds.
+  const began = Date.now(), timeline = [];
+  const record = text => timeline.push(`${((Date.now() - began) / 1000).toFixed(1)} s ${text}`);
+  const fixtureState = () => [...timeline, ...[...invocations.values()].map(spec => {
+    let processes;
+    try { processes = adapter.inspectInvocationProcesses(spec); } catch (error) { processes = String(error); }
+    return `${spec.id} ${processes} [${existsSync(spec.directory) ? readdirSync(spec.directory).join(' ') : 'no directory'}] ${spec.directory}`;
+  })].join('\n');
   const stopFixtureInvocation = async spec => {
     if (!existsSync(join(spec.directory, 'invocation.json'))) return;
     if (adapter.inspectInvocationProcesses(spec) !== 'NO_LIVE_PROCESSES')
@@ -58,7 +66,8 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
         catch (error) { stopErrors.push(error); }
       }
       // Keep the slot closed to any unconfirmed check until suite containment stops it.
-      if (stopErrors.length) throw new AggregateError(stopErrors, `Fixture shutdown unconfirmed in ${root}`);
+      if (stopErrors.length) throw new AggregateError(stopErrors, `Fixture shutdown unconfirmed in ${root}\n`
+        + `${stopErrors.map(String).join('\n')}\n${fixtureState()}`);
       for (const holder of slotHolders) await stopFixtureInvocation(holder);
     } finally {
       try { await unlock?.(); }
@@ -174,11 +183,13 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
       async executeInvocation(spec) {
         launches.push(spec.id);
         invocations.set(spec.id, spec);
+        record('start ' + spec.id);
         if (queued && spec.id === owner.id + '-check-0') queuedCheck = spec;
         if(timedOut&&spec.checkName==='npm test'&&deadlineFailure){
           writeFileSync(join(cwd,'.factory','check-ready'),'ready');
         }
         const result = await activities.executeInvocation(spec);
+        record(`end ${spec.id} exit ${result.exitCode} ${result.failureCode ?? ''}`);
         if(timedOut&&result.failureCode==='INVOCATION_DEADLINE'){
           assert.match(spec.directory,/-repair-1(?:[\\/]|$)/);
           deadlineFailure=result;
@@ -279,6 +290,14 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
       }else if(!exhausted)restoreTools();
       // The restored command can queue behind other fixtures in the affected run.
       return await server.connection.withDeadline(Date.now() + 60_000, () => handle.result());
+    } catch (error) {
+      const workflow = await server.connection.withDeadline(Date.now() + 10_000, async () => ({
+        pending: (await handle.describe()).raw.pendingActivities?.map(activity =>
+          `${activity.activityType?.name} attempt ${activity.attempt} ${activity.lastFailure?.message ?? ''}`),
+        reports: (await handle.query('workflowReports')).events.map(({ stage, detail }) => `${stage}: ${detail}`),
+      })).catch(String);
+      t.diagnostic(`The wait failed with the workflow at ${JSON.stringify(workflow, null, 2)}\n${fixtureState()}`);
+      throw error;
     } finally {
       if ((await handle.describe()).status.name === 'RUNNING') {
         await handle.cancel();

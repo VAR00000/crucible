@@ -91,6 +91,7 @@ const waitOf = item => item.wait ?? list(item.outcomes).find(outcome=>outcome?.s
 const planReady = goal => ['plan-settled','continuation-ready'].includes(goal.planningQuestion?.cause?.kind);
 const startEnded = goal => ['start-failed','start-cancelled'].includes(goal.planningQuestion?.cause?.kind);
 
+const isPausing = item => !!item.pausing||list(item.outcomes).some(outcome=>outcome?.pausing);
 function baseStatus(item, needsYou) {
   if (item.step==='Superseded') return {label:'Superseded',icon:'✓',tone:'done'};
   // The delivered part passed the final review; the rest was cancelled.
@@ -107,7 +108,8 @@ function baseStatus(item, needsYou) {
   return ({
     planning:{label:'Planning',icon:'●',tone:'live'},
     running:{label:'Running',icon:'●',tone:'live'},
-    waiting:item.paused ? {label:'Paused',icon:'⏸',tone:'waiting'}
+    // While a pause still takes hold, the pill says what the step says.
+    waiting:item.paused ? {label:isPausing(item)?'Pausing':'Paused',icon:'⏸',tone:'waiting'}
       : {...waiting,label:{limit:LIMITS[waitOf(item)?.cli]??'Provider limit',connection:'No connection'}[waitOf(item)?.on]??waiting.label},
     queued:{label:item.inProgressElsewhere?'In progress elsewhere':'Queued',icon:'○',tone:'quiet'},
     // Never ran because a prerequisite stopped: calm, and distinct from a ticket that is blocked itself.
@@ -204,7 +206,7 @@ function statusFor(item={}, card) {
   const graphStatus = owner||item.runAgain||['Superseded','Report ready','Delivered (not verified)','Delivered (landed by hand)'].includes(item.step)||card&&graph.word==='Needs you';
   const liveRowStatus = graphStatus ? label : phase==='external-wait' ? waiting.label : graph.word;
   return {...appearance,label,rowStatus:label,stepStatus,stepBadge,ownerStep,ruling,currentText,headlineText,
-    graphWord:graphStatus?label:graph.word,liveRowStatus};
+    graphWord:graphStatus||label==='Pausing'?label:graph.word,liveRowStatus:label==='Pausing'?label:liveRowStatus};
 }
 
 /** An older run that stopped, once a later one delivered the ticket: "Run again, delivered 09:16". */
@@ -504,10 +506,18 @@ export function checkResults(item) {
   const completed = runs.filter(run=>['passed','failed','superseded'].includes(run.result));
   const total = completed.length && completed.every(run=>Number.isFinite(run.runMs))
     ? checkSeconds(completed.reduce((sum,run)=>sum+run.runMs,0)/1000) : undefined;
-  const lines = list(item.pipeline).flatMap(step=>list(step.checkRuns).map(run=>{
+  // With runs of more than one round, each result names its round.
+  let round = 1;
+  const rounds = list(item.pipeline).map(step=>{
+    const repair = /^Repair (\d+)$/.exec(step.name);
+    if (repair) round = Number(repair[1])+1;
+    return list(step.checkRuns).length ? round : undefined;
+  });
+  const several = new Set(rounds.filter(Boolean)).size>1;
+  const lines = list(item.pipeline).flatMap((step,index)=>list(step.checkRuns).map(run=>{
     const workspace = run.workspace==='clean'?'clean checkout':run.workspace==='developer'?'Developer worktree':'';
     const where = run.phase==='integration'&&workspace?'integration, '+workspace:workspace||run.phase;
-    return `${checkRunName(run)} (${where}) · ${checkRunResult(run,step)}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
+    return `${checkRunName(run)} (${several?'round '+rounds[index]+', ':''}${where}) · ${checkRunResult(run,step)}`+(Number.isFinite(run.runMs)?' in '+checkSeconds(run.runMs/1000):'');
   }));
   if(item.mutation)lines.push(item.mutation==='not configured'?'Mutation tests: not set up for this project':'mutation: '+item.mutation);
   if(item.coverage)lines.push(item.coverage==='not configured'?'Coverage: not set up for this project':'coverage: '+item.coverage);
@@ -695,10 +705,10 @@ export const PHASES = {
 };
 const fallbackPhase = {delivered:'delivered',running:'running',blocked:'blocked',held:'not-started',queued:'not-started',waiting:'external-wait',stopped:'stopped'};
 
-/** A ticket's repairs per cause, never one summed count: "rejected by Verifier 2 · check failed 1". */
+/** A ticket's repairs per cause, never one summed count: "2 after a Verifier rejection · 1 after a failed check". */
 export function repairLabel(outcome) {
   const kinds = outcome.repairKinds;
-  return kinds ? [['rejected by Verifier',kinds.verifier],['check failed',kinds.check],['merge',kinds.merge],['sent back before review',kinds.submission]].filter(([,count])=>count).map(([word,count])=>word+' '+count).join(' · ')
+  return kinds ? [['after a Verifier rejection',kinds.verifier],['after a failed check',kinds.check],['after a failed merge',kinds.merge],['sent back before review',kinds.submission]].filter(([,count])=>count).map(([why,count])=>count+' '+why).join(' · ')
     : outcome.rounds ? outcome.rounds===1 ? '1 repair' : outcome.rounds+' repairs' : '';
 }
 /** Steps that mean the ticket itself was worked on: an agent turn or a check, not the pre-start "Still needed?" check or a tracker close. */
@@ -869,8 +879,9 @@ export function liveRows(goal) {
   });
 }
 const spendNumber = new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
-const spendUsd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:4});
-export const spendAmount = (unit,value) => unit==='usd'?spendUsd.format(value):spendNumber.format(value)+' tokens';
+const spendUsd = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2});
+/** Money has two decimals everywhere; what is less than a cent still does not read as nothing. */
+export const spendAmount = (unit,value) => unit!=='usd'?spendNumber.format(value)+' tokens':value>0&&value<.005?'<'+spendUsd.format(.01):spendUsd.format(value);
 /**
  * Recorded spend in one line: tokens / dollars. Dollars are always estimated from token usage at model prices; a model
  * without a price is named. A finished run without usage is "usage unknown"; a run that goes on, or waits for its provider, is "not finished".
@@ -920,14 +931,16 @@ export function queueRow(goal, outcome, live) {
     role:live?.role??'',since:live?.since,activity,updated:live?.tail?.at??item.tail?.at??goal.endedAt??item.since??goal.since??goal.startedAt,
     running:outcome ? outcome.state==='running' : goal.state==='running'||(!!live&&goal.state==='planning'),
     active:outcome ? working(outcome) : goal.state==='planning'||!!live?.tail,
-    ...(names?{names}:{}),...(live?.sub?{sub:true}:{})};
+    ...(names?{names}:{}),...(live?.sub?{sub:true}:{}),...(pullRequestNote(goal)&&item.state==='delivered'?{pullRequest:goal.pullRequest}:{})};
 }
+/** A wish alone says nothing beside delivered work while the rest of the goal goes on. */
+const pullRequestNote = goal=>goal.pullRequest&&(goal.pullRequest.url||goal.result||goal.endedAt) ? [goal.pullRequest.name,goal.pullRequest.text].filter(Boolean).join(' ') : undefined;
 
 /** The goal's recorded spend so far in a few characters: estimated dollars, tokens when no price is known (#979). */
 export function spendShort(total) {
   if (!total) return 'None recorded';
   if (total.costStatus==='unknown') return total.usageStatus==='unknown' ? 'Unknown' : spendAmount('tokens',total.tokens);
-  return spendAmount('usd',total.usd)+(total.costStatus==='partly unknown'?'+':'');
+  return (total.costStatus==='partly unknown'?'≥ ':'')+spendAmount('usd',total.usd);
 }
 /** Who works on a live step: the agent role and its model, the Runner for checks, Crucible for a merge, or nobody while it waits. A pause that still takes hold names who is at work. */
 function whoOf(goal, item, step) {
@@ -961,7 +974,7 @@ function workRow(goal, entries, standstill, asking=[]) {
   const label = (line,text) => split&&line.ticket ? line.ticket+' '+text : text;
   const own = goalRowLabel(goal), title = plainText(goalTitleLine(goal)||own.title);
   // A row that waits or is paused already says so, and an unread goal has no known step.
-  const still = standstill&&entries.some(({outcome})=>(outcome?[outcome]:list(goal.outcomes)).some(item=>item.pausing)||lead.chip.label!=='Paused'&&!['waiting','unknown'].includes((outcome??goal).state));
+  const still = standstill&&entries.some(({outcome})=>(outcome?[outcome]:list(goal.outcomes)).some(item=>item.pausing)||!['Paused','Pausing'].includes(lead.chip.label)&&!['waiting','unknown'].includes((outcome??goal).state));
   const stages = lines.map(line=>label(line,line.stage)), stage = stages.join(' · '), last = still?'Last known: ':'';
   const chip = still?{...lead.chip,...waiting}:lines.find(line=>line.row.chip.tone==='live')?.row.chip??lead.chip;
   // A pill holds one short stage. What is longer, or the stages of several tickets, stands under the title, and the pill says the status.
@@ -973,7 +986,9 @@ function workRow(goal, entries, standstill, asking=[]) {
     spend:spendShort(goal.spend),spendTitle:goal.spend?spendText(goal.spend):'No spend recorded for this goal yet.',
     // The goal reads as running while any of its tickets is worked.
     ...(still?{active:false}:{}),
-    pill:short?last+stage:chip.label,chip};
+    pill:short?last+stage:chip.label,chip,
+    // The status filter finds the row by the status of any of its tickets.
+    statuses:still?[chip.label]:[...new Set(lines.map(line=>line.row.chip.label))]};
 }
 
 const nowSections = [
@@ -1039,7 +1054,8 @@ export function sinceLastLooked(snapshot,since,blocks,limit=8,matches=()=>true) 
       :goal.result==='cancelled'?'cancelled':goal.result?'ended':undefined;
     if(!kind||!visible.has(goal.project)||!after(at))continue;
     const row=queueRow(goal);
-    items.push({kind,at,goal:goal.id,project:goal.project,projectName:goal.projectName,ticket:row.ticket,title:row.title,names:row.names,text:goal.step});
+    // What still waits for the owner says so, as on every other page, and not that it failed.
+    items.push({kind:kind==='failed'&&goal.needsYou?'yours':kind,at,goal:goal.id,project:goal.project,projectName:goal.projectName,ticket:row.ticket,title:row.title,names:row.names,text:kind==='delivered'?pullRequestNote(goal)??'':goal.step});
   }
   const seen=new Set(),log=snapshot.superagent;
   for(const row of [...list(log?.log),...list(log?.answers)]){
@@ -1057,7 +1073,7 @@ export function sinceLastLooked(snapshot,since,blocks,limit=8,matches=()=>true) 
   const passed=new Set(items.filter(item=>item.kind==='cancelled'&&item.row&&(!item.row.outcome||list(goals.get(item.goal)?.outcomes).length<2)).map(item=>item.goal));
   for(let index=items.length-1;index>=0;index--)if(items[index].kind==='cancelled'&&!items[index].row&&passed.has(items[index].goal))items.splice(index,1);
   items.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
-  const counts={delivered:0,unchanged:0,cancelled:0,ended:0,failed:0,said:0,decided:0};
+  const counts={delivered:0,unchanged:0,cancelled:0,ended:0,failed:0,yours:0,said:0,decided:0};
   for(const item of items)counts[item.kind]++;
   const found=items.filter(matches);
   return {first:!Date.parse(since??''),since:new Date(from).toISOString(),counts,total:found.length,items:found.slice(0,limit),more:Math.max(0,found.length-limit)};
@@ -1095,7 +1111,7 @@ function nowRows(snapshot,blocks,trackers,now) {
     if(goal.actions.includes('resume')){
       const item=goal.outcomes.length===1?goal.outcomes[0]:undefined;
       // A pause by itself asks nothing of the owner, who chose it (#1035). What the goal asks besides stands under Needs you already.
-      running(goal,item,undefined,{label:'Paused',tone:'waiting'});
+      running(goal,item,undefined,{label:isPausing(goal)?'Pausing':'Paused',tone:'waiting'});
     }else if(['planning','unknown'].includes(goal.state)||!goal.outcomes.length||
       goal.finalReview?.state==='running'&&!goal.outcomes.some(outcome=>/^Final review\b/i.test(outcome.step))){
       running(goal,undefined,work.find(row=>!row.outcome));
@@ -1115,7 +1131,9 @@ function nowRows(snapshot,blocks,trackers,now) {
     }else if(goal.active&&(bucket==='running'||bucket==='queued'&&phase==='external-wait')&&phase!=='paused'){
       running(goal,outcome,live.get(goal.id)?.get(outcome.key));
     }else if(goal.active&&goal.state!=='unknown'&&['not-started','waits-for-ticket'].includes(phase)&&!outcome.ticket?.closed){
-      add(queueRow(goal,outcome),'queued');
+      // Up next says what a ticket waits for, so the owner need not open it.
+      const blockers=list(outcome.dependsOn).map(key=>list(goal.outcomes).find(item=>item.key===key)).filter(item=>item&&!['delivered','stopped'].includes(item.state));
+      add({...queueRow(goal,outcome),...(blockers.length?{wants:'Waits for '+blockers.map(ticketLabel).join(' and ')}:{})},'queued');
     }
   }
   for(const [goal,entries] of working)add(workRow(goal,entries,snapshot.standstill,
@@ -1180,7 +1198,7 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
     const blockers = [...new Set(waits.flatMap(item=>(item.dependsOn??[]).map(key=>outcomes.find(other=>other.key===key))
       .filter(other=>other && other.state!=='delivered').map(ticketLabel)))];
     const queued = outcomes.filter(item=>item.state==='queued'&&phaseOf(item)==='not-started').length;
-    return tally+(queued?' · '+queued+' queued':'')+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
+    return tally+(queued?' · '+queued+' not started':'')+(waits.length?' · '+waits.length+' waiting for '+(blockers.join(', ')||'a ticket'):'');
   }
   if (outcomes.length>1 && goal.state!=='planning') return tally;
   if (goal.state==='planning') return 'planning';
@@ -1317,10 +1335,11 @@ function deliveredTally(outcomes) {
 
 export function splitProgress(goal) {
   const outcomes = list(goal.outcomes);
-  const count = state => outcomes.filter(outcome=>outcome.state===state).length;
+  // Sorted and named as the counts of the goal's graph, so that the header and the graph agree.
+  const kinds = outcomes.map(outcome=>graphDot({key:outcome.key,outcome,goal},!goal.endedAt||!!goal.needsYou).kind);
   return [deliveredTally(outcomes),
-    ...[['running','running'],['waiting','waiting'],['blocked','blocked'],['held','not started'],['queued','queued']]
-      .filter(([state])=>count(state)).map(([state,word])=>count(state)+' '+word)].join(' · ');
+    ...Object.entries(DOTS).filter(([kind])=>kind!=='done'&&kind!=='over').map(([kind,{word}])=>[kinds.filter(each=>each===kind).length,word.toLowerCase()])
+      .filter(([count])=>count).map(([count,word])=>count+' '+word)].join(' · ');
 }
 
 export function dashboardSnapshot(snapshot) {
@@ -1333,10 +1352,28 @@ export function dashboardSnapshot(snapshot) {
 // ---------- the project graph: one small graph per open request, from what is done, through what runs now, to what waits ----------
 /** The steps the ring round a ticket counts: a quarter each, closed at Merged. */
 export const STAGES = ['Planned','Developer','Verifier','Checks','Merged'];
+/**
+ * Whether the checks run before the review in the current attempt, which began with its Developer or Repair step: they started, and
+ * no review of it passed yet nor started before them.
+ */
+function checksFirst(outcome) {
+  const all = list(outcome.pipeline);
+  const attempt = all.slice(Math.max(0,all.findLastIndex(step=>step.state!=='todo'&&STEPS_OF_STAGE[1].test(step.name))));
+  const checks = attempt.find(step=>step.name==='Checks'&&step.state!=='todo'), reviews = attempt.filter(step=>step.name==='Verifier');
+  if (!checks||reviews.some(step=>step.state==='done')) return false;
+  const verifier = reviews.find(step=>step.state!=='todo');
+  return !verifier||Date.parse(checks.at)<Date.parse(verifier.at);
+}
+/** STAGES in the order this ticket goes through them. */
+export const stagesOf = outcome => checksFirst(outcome) ? ['Planned','Developer','Checks','Verifier','Merged'] : STAGES;
 // Local and remote checks count as one step; the wait for sibling tickets and the final review leave only the merge.
 const STEPS_OF_STAGE = [undefined,/^(Developer|Repair \d+)$/,/^Verifier$/,/^(Checks$|CI · )/,/^(Waiting for sibling tickets$|Final review|Merged$|Merging )/];
-/** The step of STAGES a ticket is in; 0 before its first agent turn. A repair starts again at the Developer. */
+/** The step of `stagesOf` a ticket is in; 0 before its first agent turn. A repair starts again at the Developer. */
 export function ticketStage(outcome) {
+  const stage = stageByName(outcome);
+  return checksFirst(outcome)&&(stage===2||stage===3) ? 5-stage : stage;
+}
+function stageByName(outcome) {
   const stageOf = step => STEPS_OF_STAGE.findIndex(names=>names?.test(step.name));
   const all = list(outcome.pipeline), steps = all.filter(step=>step.state!=='todo');
   const start = steps.findLastIndex(step=>stageOf(step)===1);
@@ -1346,8 +1383,9 @@ export function ticketStage(outcome) {
   const attempt = steps.slice(Math.max(start,decided+1)).filter(step=>stageOf(step)>0);
   const current = attempt.find(step=>['current','waiting'].includes(step.state)) ?? attempt.find(step=>step.state!=='done');
   if (current) return stageOf(current);
-  const last = stageOf(attempt.at(-1));
-  return last===3 && !all.some(step=>step.state==='todo'&&stageOf(step)===3) ? 4 : last;
+  // The furthest step done, whichever of review and checks came first.
+  const last = Math.max(...attempt.map(stageOf));
+  return last===3 && !checksFirst(outcome) && !all.some(step=>step.state==='todo'&&stageOf(step)===3) ? 4 : last;
 }
 
 /** What a dot of the graph says, most urgent first. The counts above the graph use the same words and filter by them. */
@@ -1377,8 +1415,10 @@ function graphDot(entry, open) {
   if (open && shown.ownerStep) kind = 'needs';
   else if (kind==='needs' && word==='Waiting') kind = 'wait'; // answered, not taken up yet
   // A pause holds back what the ticket asks until the request resumes.
-  if (kind==='needs' && word==='Paused') kind = 'paused';
+  if (kind==='needs' && (word==='Paused'||word==='Pausing')) kind = 'paused';
   if (phase==='open') word = 'Open again';
+  // A wait for a provider says which, as the ticket does everywhere else.
+  if (kind==='wait' && (shown.label==='No connection'||shown.label==='Provider limit'||Object.values(LIMITS).includes(shown.label))) word = shown.label;
   if (['Superseded','Report ready'].includes(word)) kind = 'over';
   const unknown = goal?.state==='unknown';
   if ((!open||unknown) && goal && !['done','queued','over'].includes(kind)) {

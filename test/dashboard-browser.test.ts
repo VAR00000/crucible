@@ -96,7 +96,7 @@ test('a phone shows current work and keeps project and worker details reachable'
     assert.equal(await overflow(page),0);
     await shot(page,'crucible-phone-current-work');
     await goal.locator('button').click();
-    assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 queued/);
+    assert.match(await page.locator('.desk-request-progress').innerText(),/0 of 5 delivered · 2 running · 3 not started/);
     await page.keyboard.press('Escape');
     await tab(page,'Projects');
     const project = page.locator('.desk-project-summary');
@@ -689,7 +689,7 @@ test('a multi-ticket goal shows a line per live ticket and, opened, each ticket 
   assert.match(await page.locator('#sheet-body .in-request').innerText(),/In goal:/);
   await page.locator('#sheet-body').getByRole('button',{name:'Open the whole goal'}).click();
   const card = page.locator('#desk-detail');
-  assert.match(await card.locator('.desk-request-progress').innerText(),/1 of 3 delivered · 1 running · 1 queued/);
+  assert.match(await card.locator('.desk-request-progress').innerText(),/1 of 3 delivered · 1 running · 1 not started/);
   assert.match(await card.locator('.desk-request-tickets li').nth(1).locator('p').innerText(),/^Check 2 of 3 running/);
   const outcomes = card.locator('.desk-request-tickets li');
   assert.equal(await outcomes.count(),3);
@@ -913,7 +913,7 @@ for (const width of [1440,390]) test(`work in progress answers, per running goal
   try {
     const section = page.locator('#now-running');
     assert.equal(await section.getByRole('heading').innerText(),'Work in progress');
-    if (!phone) assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal','Project','Stage','Who','Latest activity','In stage','Spend']);
+    if (!phone) assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal or ticket','Project','Stage','Who','Latest activity','In stage','Spend']);
     const rows = section.locator('[data-desk-row]');
     assert.deepEqual((await rows.evaluateAll(items=>items.map(row=>row.getAttribute('data-desk-row')))).sort(),['m1','p1','r1','r2','w1'],
       'one row per running goal');
@@ -938,7 +938,7 @@ for (const width of [1440,390]) test(`work in progress answers, per running goal
     if (phone) return;
     // A phone on its side gets this layout 1024 px wide: a heading that is cut there stands over a column that says nothing.
     await page.setViewportSize({width:1024,height:473});
-    assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal','Project','Stage','Who','In stage','Spend']);
+    assert.deepEqual(await section.getByRole('columnheader').allInnerTexts(),['Goal or ticket','Project','Stage','Who','In stage','Spend']);
     assert.deepEqual(await page.locator('#now-running,#now-queued,#now-delivered').getByRole('columnheader').evaluateAll(cells=>
       cells.filter(cell=>[cell,...cell.querySelectorAll('*')].some(part=>part.scrollWidth>part.clientWidth+1&&getComputedStyle(part).overflowX==='hidden')).map(cell=>cell.textContent)),[]);
     assert.equal(await overflow(page),0);

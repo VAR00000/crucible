@@ -17,7 +17,7 @@ const model='claude-sonnet-5-6',effort='medium';
 const brief='scripts/portal-walk/fresh-tester.md',explore='skills/superagent/crucible-explore/SKILL.md';
 export const tester='scripts/portal-walk/fresh-tester.ts',testerRecord='scripts/portal-walk/fresh-tester.json';
 /** What the tester sees: the page, the demo, its example data and the modules that turn this data into what the page shows. */
-export const testedPaths=['tools/dashboard','scripts/dashboard-demo','src/dashboard','src/contracts/release-version.ts','src/contracts/choices.ts','src/checks/cost-budget.ts','src/checks/lean.ts','src/checks/usage-report.ts',
+export const testedPaths=['tools/dashboard','scripts/dashboard-demo','src/dashboard','src/contracts/release-version.ts','src/contracts/choices.ts','src/contracts/pull-request.ts','src/checks/cost-budget.ts','src/checks/lean.ts','src/checks/usage-report.ts',
   'src/project/recommendations.ts','src/state/planning-question.ts','src/superagent/superagent-log-page.ts','src/superagent/superagent-queue.ts','src/superagent/superagent-reach.ts','test/dashboard-demo-fixture.ts','test/dashboard-fixtures.ts','test/dashboard-rules-fixture.ts','test/planner-asks.ts','test/usage-fixture.ts'];
 
 /** The tester notices what a superagent notices in the owner's own app: both read the same section of the explore skill. */

@@ -274,7 +274,7 @@ export async function updateTemporalDeployment({ directory, projectName = defaul
 
   const backups = () => docker(env, ['volume', 'ls', '--quiet', '--filter', `label=${backupLabel}=${projectName}`]).split(/\r?\n/).filter(Boolean);
   const removeVolume = name => {
-    try { docker(env, ['volume', 'rm', name], 120_000); } catch { log(`The Docker volume ${name} could not be removed.`); }
+    try { docker(env, ['volume', 'rm', name], 120_000); } catch (error) { log(`The Docker volume ${name} could not be removed: ${error.message}`); }
   };
 
   /** Brings the previous version and its data back. `copied`: an earlier try exchanged the data already, so only the start is left. */

@@ -93,6 +93,7 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible recheck` | Re-checks a goal or outcome. On a ticket that contradicts itself, permission `recheck` also needs `amend` or owner authority. | permission `recheck`; owner authority for its project | — | [holds](../../crucible-holds/SKILL.md) |
 | `crucible run` | Restarts a goal's worker; under owner authority `--intake` also starts a settled plan that was never started. | permission `restart`; owner authority for its project | Starting a plan may record the identity's chat as unreachable and warn that it cannot be reached. | [commands](commands.md) |
 | `crucible land` | Records a delivery that landed outside Crucible. | permission `answer`; owner authority for its project | — | [commands](commands.md) |
+| `crucible pull-request` | Records the pull request of a goal by its address, that the owner asked for one (`--wanted`), or that none is wanted (`--none`). | permission `watch`; owner authority for its project | The dashboard shows it, and the worker follows its state. Nothing changes on GitHub or Azure DevOps. | [commands](commands.md) |
 | `crucible amend` | Amends a running assignment. | owner authority for its project | — | [commands](commands.md) |
 | `crucible revoke` | Override: revokes a ticket decision; the ticket asks how to continue. | owner authority for its project | — | [commands](commands.md) |
 | `crucible narrow` | Narrows an outcome. | owner authority for its project | — | [commands](commands.md) |

@@ -14,6 +14,8 @@ export async function inspectCodexCatalog(command:CliCommand,timeoutMs=15_000,cw
 }
 
 /** Runs only inside the contained one-shot inspection worker. */
+/** The skills that a Codex worker must have cannot be used. */
+export class CodexSkillsError extends Error {}
 export async function collectCodexCatalog(command:CliCommand,timeoutMs:number,cwd?:string,instructions?:InstructionSnapshot):Promise<BackendCatalog>{
  const versionResult=await promisify(execFile)(command.executable,[...command.args,'--version'],
   {windowsHide:true,timeout:timeoutMs,maxBuffer:1024*1024});
@@ -71,7 +73,7 @@ export async function collectCodexCatalog(command:CliCommand,timeoutMs:number,cw
    try{
     if(!cwd)throw Error('Missing skill workspace');
     await configureCodexSkills({request},cwd,instructions);
-   }catch{throw Error('Captured native skill preflight failed');}
+   }catch(error){throw new CodexSkillsError('Captured native skill preflight failed: '+(error as Error).message);}
   }
   catalog={cli:'codex',version,authenticated:Boolean(account.account),models,
    ...(hooks?{startup:{cwd:hooks.cwd,hookReviews:hooks.needsReview.length,hookErrors:hooks.errors,

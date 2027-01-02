@@ -1,3 +1,4 @@
+import type {PullRequestView} from '../contracts/pull-request.ts';
 import type {Downtime} from './factory-downtime.ts';
 import {chatMessageLimit} from './superagent-chat.ts';
 import {ownerNotice} from './watch-events.ts';
@@ -12,7 +13,7 @@ export interface ResumeDigest {
   since:string;
   at:string;
   factory:{downtime:{from:string;to:string;reason:string}[];workerExits:{at:string;reason:string}[]};
-  ended:{event:string;goal:string|null;project:string|null;state:string;time:string;commit?:string;/** The delivery branch of a goal that did not deliver to the target itself. */branch?:string}[];
+  ended:{event:string;goal:string|null;project:string|null;state:string;time:string;commit?:string;/** The delivery branch of a goal that did not deliver to the target itself. */branch?:string;/** The pull request its owner asked for, or the one that exists. */pullRequest?:PullRequestView}[];
   decisions:({event:string;goal:string|null;project:string|null;ticket:string|null;reason:string;time:string;claim:string}&AskedOfOwner)[];
   waiting:({event:string;goal:string|null;waitsOn:string;reason:string}&AskedOfOwner)[];
   /** Requests on Needs you whose event is not there yet; the listing command adds them. */
@@ -55,12 +56,12 @@ export function buildResume(snapshot:Pick<SuperagentSnapshot,'registrations'|'ev
 
 /** Adds what only the Factory store or the project files can tell: the verified commit of an ending and stale start grants. */
 export async function completeResume(digest:ResumeDigest,
-  sources:{commit:(goal:string)=>string|undefined;branch?:(goal:string)=>string|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>;
+  sources:{commit:(goal:string)=>string|undefined;branch?:(goal:string)=>string|undefined;pullRequest?:(goal:string)=>PullRequestView|undefined;staleGrants:()=>Promise<ResumeDigest['ownerBlockers']>;
     updates?:()=>{from:string;to:string;at:string}[];dashboardNote?:()=>string|undefined}):Promise<ResumeDigest> {
   const ended=digest.ended.map(item=>{
     if(!item.goal||item.state!=='delivered')return item;
-    const commit=sources.commit(item.goal),branch=sources.branch?.(item.goal);
-    return {...item,...commit?{commit}:{},...branch?{branch}:{}};
+    const commit=sources.commit(item.goal),branch=sources.branch?.(item.goal),pullRequest=sources.pullRequest?.(item.goal);
+    return {...item,...commit?{commit}:{},...branch?{branch}:{},...pullRequest?{pullRequest}:{}};
   });
   const ownerBlockers=await sources.staleGrants();
   const updates=sources.updates?.()??[],dashboardNote=sources.dashboardNote?.();
@@ -110,7 +111,7 @@ export function renderResume(digest:ResumeDigest):string {
   };
   list('Decide now, oldest first',digest.decisions.map(item=>`${item.event} ${item.goal??''}`.trim()));
   if(digest.decisions.length)lines.push(claimHint(digest.name));
-  list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}${item.branch?` on ${item.branch}`:''}`.trim()));
+  list('Ended while away',digest.ended.map(item=>`${item.event} ${item.goal??''}${item.commit?' '+item.commit.slice(0,10):''}${item.branch?` on ${item.branch}`:''}${item.pullRequest?.state==='wanted'?' (pull request still to open)':''}`.trim()));
   list('Waiting',digest.waiting.map(item=>`${item.event} on ${item.waitsOn}`));
   list('Never reached your chat',(digest.missed??[]).map(item=>`${item.event} ${item.kind}${item.goal?' '+item.goal:''}`));
   list('Owner only',digest.ownerBlockers.map(item=>`start grant for ${item.project}`));

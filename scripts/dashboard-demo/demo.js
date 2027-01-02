@@ -42,6 +42,8 @@ const view=today(dashboard),details=today(projectDetails),log=today(logPages);
 const [mine,other]=view.projects;
 const {usage,history:recorded}=usageState({...view,projects:[other,mine,mine]},first,teams),finished=recorded.filter(goal=>goal.state==='delivered'),ids=new Set(finished.map(goal=>goal.id));
 const work=today(workRows).map(row=>({...row,day:row.startedAt.slice(0,10)}));
+// They copy a request whose pull request is still missing, which would say so two months later.
+for(const goal of finished)delete goal.pullRequest;
 view.history=[...view.history,...finished];
 const recordedRows=[...work,...usage.rows.filter(row=>ids.has(row.goal))];
 

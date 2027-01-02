@@ -202,7 +202,7 @@ const titleOf=(outcome:OutcomeView)=>{
 };
 const ticketName=(prepared:Prepared,key:string)=>{
   const [,goal,ticket]=JSON.parse(key) as [string,string,string|null],found=prepared.tickets.get(key);
-  return found?titleOf(found.outcome):ticket??'Shared work · '+(prepared.goals.get(goal)?.title??goal);
+  return found?titleOf(found.outcome):ticket??'Shared work · '+(prepared.goals.get(goal)?.title??'an earlier goal');
 };
 /** Where a row leads: a ticket the snapshot still holds opens, anything else can only be filtered. */
 const placeOf=(prepared:Prepared,key:string)=>{
@@ -400,7 +400,7 @@ export function usageReport(prepared:Prepared,query:UsageQuery,settings:UsageRep
     partial:row.running||row.usageStatus!=='complete',outcome:row.outcome});
   const breakdown=()=>[...Map.groupBy(rows,row=>query.group==='ticket'?row.key:valueOf(row,query.group))].map(([key,own])=>({
     ...(query.group==='ticket'?placeOf(prepared,key):{name:key,...(query.group==='goal'?{title:prepared.goals.get(key)?.title}:{})}),...totals(own),
-    input:sum(own,row=>row.input),cached:sum(own,row=>row.cached),writes:sum(own,row=>row.writes),output:sum(own,row=>row.output),from:(({share,partial,none})=>({share,partial,none}))(cacheUse(own))})).sort((a,b)=>(b.tokens??0)-(a.tokens??0));
+    /* New input, so that the parts add up to Tokens for every provider. */input:sum(own,row=>row.reads?.fresh??row.input),inputPartial:own.some(row=>row.reads?.partial),cached:sum(own,row=>row.cached),writes:sum(own,row=>row.writes),output:sum(own,row=>row.output),from:(({share,partial,none})=>({share,partial,none}))(cacheUse(own))})).sort((a,b)=>(b.tokens??0)-(a.tokens??0));
   const efficiency=()=>{
     // Nothing to measure is zero; something that nobody measured is not.
     const used=(test:(row:Row)=>unknown)=>{
@@ -451,9 +451,11 @@ export function ticketUsage(prepared:Prepared,goalId:string,ticket?:string) {
   // Zero only beside recorded use: with none for the ticket or its goal, nothing is known.
   const none=common.length||own.length?0:null;
   const summary=(rows:Row[])=>{const all=totals(rows);return {...all,tokens:rows.length?all.tokens:none,usd:rows.length?all.usd:none};};
+  // The runs of a goal with several tickets say which one each worked on.
+  const named=(row:Row)=>!single&&outcomes.length>1&&row.ticket?outcomes.find(item=>item.key===row.ticket):undefined;
   const runs=[...Map.groupBy([...common,...own],row=>row.invocation)].map(([id,rows])=>{
-    const first=rows[0]!,last=rows.at(-1)!,verdict=rows.find(row=>row.verdict)?.verdict,spans=rows.flatMap(row=>row.spans??[]);
-    return {id,at:first.startedAt??first.day,kind:'run' as const,role:first.role,activity:first.activity,outcome:last.outcome,models:unique(rows.map(row=>row.model)),...totals(rows),
+    const first=rows[0]!,ticketOf=named(first),last=rows.at(-1)!,verdict=rows.find(row=>row.verdict)?.verdict,spans=rows.flatMap(row=>row.spans??[]);
+    return {id,at:first.startedAt??first.day,kind:'run' as const,...(ticketOf?{ticket:ticketOf.ticket?.label??ticketOf.title}:{}),role:first.role,activity:first.activity,outcome:last.outcome,models:unique(rows.map(row=>row.model)),...totals(rows),
       spans:[...new Map(spans.map(span=>[span.join(),span])).values()],
       parts:rows.map(({day,model,effort,input,cached,writes,output,usd})=>({day,model,effort,input,cached,writes,output,usd})),
       ...(verdict?{review:{summary:verdict.summary,findings:verdict.findings??[]}}:{})};

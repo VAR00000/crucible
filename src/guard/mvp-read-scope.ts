@@ -57,6 +57,7 @@ function location(cwd:string,path:string,allowMissing=false){
   try{
    if(realLocation(dirname(prefix))===dirname(realLocation(prefix)))continue;
   }catch{
+   // Cause left out: an agent reads this refusal, and how the path fails to resolve would tell it about files it may not see.
    throw new ReadScopeError(path,'uses parent traversal through an unresolved directory');
   }
   throw new ReadScopeError(path,'uses parent traversal through a filesystem alias');
@@ -156,6 +157,7 @@ export class ReadScope {
     const physicalCwd=realLocation(cwd),bases=physicalCwd===this.workspace?[physicalCwd,this.assignedCwd]:[physicalCwd];
     if(bases.some(base=>base!==cwd&&location(base,path,kind==='git-path')!==real))throw unverified(path,workspaceOnly);
    }
+  // Cause left out: an agent reads this refusal, and how the path fails to resolve would tell it about files it may not see.
   }catch{throw unverified(path,workspaceOnly);}
   if(workspaceOnly?!inside(this.workspace,real):!this.allowed(real))throw unverified(path,workspaceOnly);
   if(ignoreGitMetadata&&gitMetadata(real))throw new ReadScopeError(path,'names Git metadata. Use a scoped Git command');
@@ -197,6 +199,7 @@ export class ReadScope {
      continue;
     }
     let real:string;
+    // Cause left out: an agent reads this refusal, and how the path fails to resolve would tell it about files it may not see.
     try{real=location(directory,path);}catch{throw unverified(path);}
     if(!this.allowed(real))throw unverified(path);
     if(this.readStat(path,real).isDirectory())pending.push(real);

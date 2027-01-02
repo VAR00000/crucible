@@ -23,6 +23,9 @@ const installationNames=['CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DA
 // Settings added after workers were first recorded; an older record without them still restarts with the setting unset.
 const laterSettings=new Set(['PATHEXT',...hostSettings]);
 const optionalSettings=new Set([...laterSettings,...retiredSettings]);
+// Only the dashboard reads these: which state gets the configured port, and where its Temporal links point. They are passed on and
+// recorded, but neither chooses a binary or a policy, so a command without them still matches the worker (#1367).
+const uncomparedSettings=new Set([...retiredSettings,'CRUCIBLE_DASHBOARD_STATE','HERDR_TEMPORAL_UI']);
 const clearedNames=[...names,...installationNames];
 const directories=new Set(['CODEX_HOME','COPILOT_HOME','CLAUDE_CONFIG_DIR','LOCALAPPDATA','APPDATA','CBM_CACHE_DIR','CBM_RUNTIME_DIR',
  'CRUCIBLE_CONFIG','CRUCIBLE_DEFAULT_STATE','CRUCIBLE_DASHBOARD_STATE','CRUCIBLE_TEST_MACHINE_LEASE_DIRECTORY']);
@@ -140,7 +143,7 @@ export function nativeLaunchMismatch(owner:LaunchIdentity,environment:NodeJS.Pro
  }
  const differences=[];
  for(const name of new Set([...Object.keys(worker),...Object.keys(caller.nativeLaunchSettings)])){
-  if(retiredSettings.includes(name))continue;
+  if(uncomparedSettings.has(name))continue;
   const before=JSON.stringify(worker[name]??null),after=JSON.stringify(caller.nativeLaunchSettings[name]??null);
   if(before!==after)differences.push(`${name} (worker ${before}, caller ${after})`);
  }

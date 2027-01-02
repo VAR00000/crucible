@@ -258,7 +258,7 @@ test('the Projects page draws the project as one graph: open requests with their
     await card.waitFor();
     assert.equal(await dot(graph,'#41').getAttribute('aria-pressed'),'true');
     assert.equal(await card.locator('[aria-current=step]').innerText(),'Developer');
-    assert.match(await card.innerText(),/Developer repairing \(repair 2\)[^]*Repairs: rejected by Verifier 2\./);
+    assert.match(await card.innerText(),/Developer repairing \(repair 2\)[^]*Repairs: 2 after a Verifier rejection\./);
     // What it holds up is one tap away.
     await card.getByRole('button',{name:'#45 Validated dataset and coverage report'}).click();
     const next = graph.getByRole('region',{name:/^#45/});
@@ -976,6 +976,32 @@ test('a double tap on the project graph ends where a single tap does, also when 
           `${what}, request ${index+1}: ${JSON.stringify([once,twice])}`);
       }
       assert.deepEqual(errors,[]);
+    } finally {await page.close();}
+  }
+});
+
+test('the key under the project graph stays clear of its buttons on an upright phone (#1325)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  for (const width of [320,360,390,430]) {
+    const page = await open('split-graph',{width,height:780,mobile:true,path:'/projects'});
+    try {
+      const graph = graphIn(page);
+      await dot(graph,'#41').waitFor();
+      await rested(graph);
+      const covered = await graph.evaluate((node,right)=>{
+        const buttons = [...node.querySelectorAll('.map-tools button')].map(button=>button.getBoundingClientRect()).filter(box=>box.width);
+        // Every word and dot of the key, also where the key is plain text.
+        const parts:[string,DOMRect][] = [];
+        const walk = document.createTreeWalker(node.querySelector('.map-key')!,NodeFilter.SHOW_ALL);
+        for (let part=walk.nextNode();part;part=walk.nextNode()) {
+          const range = document.createRange();
+          range.selectNode(part);
+          const box = range.getBoundingClientRect();
+          if (box.width) parts.push([part.textContent||(part as Element).className,box]);
+        }
+        return parts.filter(([,a])=>a.left<0||a.right>right||buttons.some(b=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top)).map(([name])=>name);
+      },width);
+      assert.deepEqual(covered,[],width+' px');
     } finally {await page.close();}
   }
 });

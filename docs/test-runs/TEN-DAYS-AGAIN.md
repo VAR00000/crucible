@@ -1,6 +1,6 @@
 # Ten days again, on version 1.5.4
 
-[Back to README](../../README.md#test-runs)
+[All documents](../README.md)
 
 Delivering once can be luck. So two days after [the first ten days](TEN-DAYS.md) we played them again on a new version of Crucible, with the same requests and the same trouble, on real Azure DevOps and GitHub projects.
 

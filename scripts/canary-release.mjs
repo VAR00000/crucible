@@ -27,7 +27,8 @@ export function readRequest(git, request, branch) {
   const changes = git(['diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', released, request]).trim();
   if (changes !== 'A\t'+requestFile) throw Error('The release request may only add '+requestFile+'.');
   let parsed;
-  try { parsed = JSON.parse(git(['show', request+':'+requestFile])); }
+  const text = git(['show', request+':'+requestFile]);
+  try { parsed = JSON.parse(text); }
   catch { throw Error(requestFile+' is not valid JSON.'); }
   const {version, channel, tag, commit, title, notes} = parsed ?? {};
   if (version !== 1 || !['canary', 'stable'].includes(channel))

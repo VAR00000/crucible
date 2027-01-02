@@ -54,6 +54,17 @@ A stable release is promoted from a published canary (or a staged revision) of t
 
 Each update first backs up the Crucible database and the watcher queue. Going back to an older release restores that backup only if the database format differs, after asking you. Restoring discards database work done since the upgrade and needs all goals finished or cancelled first.
 
+## Ask for a pull request
+
+Crucible delivers to a branch on this computer. Your superagent pushes that branch and opens the pull request, on GitHub or Azure DevOps, when you ask for one.
+
+1. You need a Git remote named `origin` and a signed-in `gh` (GitHub) or `az` (Azure DevOps).
+2. In chat, ask for the work and add what comes after it: "When it is delivered, push the branch and open a pull request."
+3. Open the ticket on the dashboard. It says "You asked for a pull request. It comes after the delivery."
+4. After the delivery it says "The pull request you asked for is not open yet." Within a few minutes after it is opened, by your superagent or by you, it names the pull request with a link and its state: open, open as a draft, merged or closed.
+
+If the page still says "not open yet" although the pull request exists, tell your superagent its address, or run `crucible pull-request <goal> <address>`. Crucible finds it by itself only when it comes from the one branch in `origin` that holds the delivery. If you no longer want one, run `crucible pull-request <goal> --none`. This changes only what the dashboard shows. Crucible never opens, merges or closes a pull request by itself. [How it is followed](REFERENCE.md#pull-requests)
+
 ## Deliver follow-ups to one pull request
 
 Keep `target` as it is. Configure `"deliveryBranches": ["feature/*"]` and use `--delivery-branch feature/json` on each fresh `intake` or `submit` for that pull request. The branch stays local. [Branch rules and start grants](REFERENCE.md#feature-branch-delivery)

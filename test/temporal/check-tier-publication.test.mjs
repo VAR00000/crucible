@@ -132,6 +132,20 @@ test('a dirty target releases publication and the same reviewed candidate can de
   assert.equal(await first.target(),first.candidate);
 });
 
+test('a rebase of the target holds the delivery with its own words, and the same reviewed candidate lands after Re-check (#1436)',async t=>{
+  const run=await fixture(t,'fast'),git=(...args)=>run.git.command(run.repo,...args),admin=join(run.repo,'.git','rebase-merge');
+  await git('switch','-q','--detach');
+  mkdirSync(admin);writeFileSync(join(admin,'head-name'),'refs/heads/'+run.project.target+'\n');
+  const held=await run.deliver();
+  assert.equal(held.status,'dirty-target');
+  assert.match(held.finding,/^A Git rebase of .+ is under way in .+\. Finish or abort it there\./);
+  assert.deepEqual([held.resumeCondition,held.retryPublication],['Once the rebase has ended, choose Re-check to deliver.',true]);
+  assert.equal(await run.target(),run.base);
+  rmSync(admin,{recursive:true});
+  assert.equal((await run.deliver({publicationRetry:1})).status,'delivered');
+  assert.equal(await run.target(),run.candidate);
+});
+
 test('settings that crucible setup saved do not stop a delivery of other files, and where they do the words name their cause',async t=>{
   const run=await fixture(t,'fast'),git=new GitDelivery(),file=join(run.repo,'tracked.txt'),save=()=>writeFileSync(file,'saved settings');
   assert.equal(await git.saveSettings(file,'saved settings',save),true);

@@ -3,12 +3,24 @@ import {join} from 'node:path';
 import {openReadOnlyDatabase} from './sqlite-read-only.ts';
 
 const hidden='[credential redacted]';
+/** What ends in a letter or digit but is no part of the word behind it: an escape in JSON (\n, \u001b), one in an address (%3D) and a colour's code. */
+export const afterEscape=String.raw`(?<=\\[bfnrt]|\\u[\dA-Fa-f]{4}|%[\dA-Fa-f]{2}|\[[\d;]{0,12}m)`;
+/** The same without the last separator of a Windows path in JSON, for a shape that a long file name also has. */
+const afterOwnEscape=String.raw`(?<=(?<!\\)(?:\\\\)*\\(?:[bfnrt]|u[\dA-Fa-f]{4})|%[\dA-Fa-f]{2}|\[[\d;]{0,12}m)`;
+/** The start of a word. A plain \b misses a credential that begins a line inside JSON. */
+export const wordStart=String.raw`(?:\b|${afterEscape})`;
 // The name of a dashboard's runtime folder has the length of an owner token.
-const tokenShape=/sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|glpat-|GOCSPX-|xox[baprs]-)[A-Za-z0-9_-]{20,}|\b[A-Za-z0-9]{70,80}AZDO[A-Za-z0-9]{4}\b|\b[a-z2-7]{52}\b|\bnpm_[A-Za-z0-9]{36}\b|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bhf_(?:oauth_[\w.-]{20,}|[A-Za-z0-9]{30,})|\beyJ[\w-]{1,5000}(?:\.[\w-]+){1,2}|(?<![A-Za-z0-9_-])(?!crucible-dashboard-[\da-f]{24}(?![\w-]))[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g;
+const tokenShape=new RegExp(String.raw`sa_[A-Za-z0-9_-]{43}|(?:sk[-_]|github_pat_|gh[pousr]_|glpat-|GOCSPX-|xox[baprs]-)[A-Za-z0-9_-]{20,}|${wordStart}[A-Za-z0-9]{70,80}AZDO[A-Za-z0-9]{4}\b|${wordStart}[a-z2-7]{52}\b|${wordStart}npm_[A-Za-z0-9]{36}\b|${wordStart}(?:AKIA|ASIA)[A-Z0-9]{16}\b|${wordStart}hf_(?:oauth_[\w.-]{20,}|[A-Za-z0-9]{30,})|${wordStart}eyJ[\w-]{1,5000}(?:\.[\w-]+){1,2}|(?:(?<![A-Za-z0-9_-])|${afterOwnEscape})(?!crucible-dashboard-[\da-f]{24}(?![\w-]))[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])`,'g');
 const secretFields=new Set(['token','ownerToken','tokenHash','token_hash','credential','bootstrap']);
 /** The password of an address with a sign-in, as in postgres://app:password@host. A port, a drive or an image's tag is no password. */
 const addressPassword=/(:\/\/[^/\s:@"'<>\\[]*:)(?!\/|\d+[/?#]|[^@\s]{1,100}@sha256:)(?:[^/\s"'<>\\?#]{1,500}|[^\s@"'<>\\]{1,500})@/g;
-export const redactCredentials=(text:string)=>text.replace(addressPassword,`$1${hidden}@`).replace(tokenShape,hidden);
+export const redactCredentials=(text:string)=>text.replace(addressPassword,`$1${hidden}@`).replace(tokenShape,(found,at:number,whole:string)=>{
+  // A shape without a fixed beginning also fits from the letter of an escape on. Without that letter the JSON could no longer be read.
+  const escape=/^(?:[bfnrt]|u[\dA-Fa-f]{4})/.exec(found)?.[0];
+  let slashes=0;
+  if(escape)while(whole[at-1-slashes]==='\\')slashes++;
+  return (slashes%2?escape:'')+hidden;
+});
 
 export function nativeOwnerTokens(state:string,copiedState=false){
   const file=join(state,'factory.sqlite');

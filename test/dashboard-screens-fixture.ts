@@ -33,6 +33,8 @@ export const readerFaults = (page:Page) => page.evaluate(most=>{
     if (text.length>most||node.getBoundingClientRect().height>48||node.scrollWidth>node.clientWidth+1||node.getBoundingClientRect().right>room+1) faults.push('pill: '+text);
   }
   const text = document.body.innerText, now = new Date();
+  // An element or a record written out as text, and money with more than two decimals (#1325).
+  for (const [line] of text.matchAll(/[^\n]*(?:\[object \w+\]|\$\d+\.\d{3})[^\n]*/g)) faults.push('not meant for a reader: '+line);
   for (const [line] of text.matchAll(/\b(\w{4,}):? \1\b[^\n]*/gi)) faults.push('said twice: '+line);
   for (const [line,hours,minutes] of text.matchAll(/(?:resumes|next try) ~?(\d\d):(\d\d)/g)) {
     if ((Number(hours)*60+Number(minutes)-now.getHours()*60-now.getMinutes()+1440)%1440>720) faults.push('has passed: '+line);

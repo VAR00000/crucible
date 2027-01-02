@@ -174,7 +174,7 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
     }
   }catch(error){
     watcherReadError={path:watcher??join(state,'watcher','queue.sqlite'),error};
-    unavailable.push('Could not read the watcher state.');
+    unavailable.push(`Could not read the watcher state: ${(error as Error).message}`);
   }
 
   const reports=retainedTicketReports(state);
@@ -220,7 +220,7 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
               const commit=await publishedCommit(client,recorded.execution,receipt);
               if(commit)publications.set(receipt.key,commit);
             }
-          }catch{unavailable.push(`Could not read the delivery receipts for goal ${intake.id}.`);}
+          }catch(error){unavailable.push(`Could not read the delivery receipts for goal ${intake.id}: ${(error as Error).message}`);}
           return recorded.execution.status.name;
         });
         if(planning?!isClosed(status):!displayedRunning||
@@ -306,11 +306,11 @@ export async function auditStateConsistency(state:string,store:FactoryStore|unde
       line:`Delivery ${key} for goal ${intake.id} is unconfirmed on the target branch or main for commit ${commit}: it may have been squash-merged `+
         `together with other changes. If its change is on the target, record it with crucible land ${intake.id} <base>..<tip> --outcome ${key} `+
         '(<base>..<tip> is the target range that holds the change).'});
-  }catch{unavailable.push(`Could not verify the target branch or main for delivery ${key} on goal ${intake.id}.`);}
+  }catch(error){unavailable.push(`Could not verify the target branch or main for delivery ${key} on goal ${intake.id}: ${(error as Error).message}`);}
   if(store)for(const repository of ciRepositories(store))try{
     const lock=endedCiExportLock(repository,env);
     if(lock)findings.push({kind:'lock-ended',line:`The CI export lock on ${repository} is still held after the worker for ${lock.ticket} ended.`,
       repair:lock.release});
-  }catch{unavailable.push(`Could not verify the CI export lock on ${repository}.`);}
+  }catch(error){unavailable.push(`Could not verify the CI export lock on ${repository}: ${(error as Error).message}`);}
   return {findings,unavailable,watcherReadError};
 }

@@ -142,13 +142,21 @@ test('the digest names the branch a goal was delivered to and asks for the rest 
   store.registerProject(project);
   const goal=(branch?:string)=>store.createIntake('shop','Empty the cart',branch?{project:{...project,target:branch,delivery:{branch,integration:'main',base:'a',head:'a',policyFiles:[]}}}:{}).id;
   const branched=goal('feature/empty-cart'),plain=goal();
+  // Both asked for a pull request, but the second one's work changed nothing.
+  for(const id of [branched,plain])store.recordPullRequest(id,{wanted:{at:new Date(start).toISOString(),by:'owner'}});
+  for(const [id,extra] of [[branched,{}],[plain,{unchanged:true}]] as const){
+    const binding={intake:id,outcome:'a',title:'a'} as Parameters<FactoryStore['saveTicket']>[0];
+    store.claimTicket(binding);
+    store.saveTicket({...binding,settlement:{outcome:'Delivered',commit:'abc1234',at:new Date(start).toISOString(),...extra} as never});
+  }
   store.close();
   const digest=await completeResumeDigest(state,{...queue.resumeDigest('lookout',start+hour),ended:[branched,plain].map((id,index)=>
     ({event:'event-'+index,goal:id,project:'shop',state:'delivered',time:new Date(start).toISOString()}))});
   assert.deepEqual(digest.ended.map(item=>item.branch),['feature/empty-cart',undefined]);
   const {renderResume}=await import('../src/superagent/superagent-resume.ts'),text=renderResume(digest);
   assert.match(text,/ended on a branch may ask for more, such as a pull request\. Read its request with crucible conversation <goal> --as lookout/);
-  assert.ok(text.includes(`event-0 ${branched} on feature/empty-cart`),text);
+  assert.ok(text.includes(`event-0 ${branched} abc1234 on feature/empty-cart (pull request still to open)`),text);
+  assert.deepEqual(digest.ended.map(item=>item.pullRequest?.state),['wanted',undefined]);
   assert.doesNotMatch(renderResume({...digest,ended:digest.ended.slice(1)}),/pull request/);
 });
 

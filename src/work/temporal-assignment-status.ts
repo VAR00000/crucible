@@ -1,3 +1,4 @@
+import {maskCredentials} from '../checks/ci-log.ts';
 import {requestCostRecheck} from '../runtime/invocation-cost.ts';
 import {costRecheckSignal} from '../contracts/temporal-evidence-signatures.ts';
 import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateFailedError, WorkflowUpdateStage,
@@ -165,6 +166,19 @@ function completedOutcomeReceipts(result:CompletedGoal) {
 
 function cancelledPendingOutcome(result:CompletedGoal|undefined,key:string) {
   return result&&completedOutcomeReceipts(result).some(receipt=>receipt.key===key&&receipt.status==='Cancelled'&&!receipt.workflowId);
+}
+
+/** The innermost cause of a failed run: Temporal's outer errors only say that the workflow or an activity failed. */
+async function runFailure(handle:{result():Promise<unknown>}):Promise<string|undefined>{
+  try{await handle.result();}
+  catch(error){
+    // A lost connection is no reason of the run: the caller reads the run again later.
+    if((error as {name?:unknown}|undefined)?.name!=='WorkflowFailedError')throw error;
+    let cause=error as {message?:unknown;cause?:unknown}|undefined;
+    for(let next=cause?.cause;next;next=cause?.cause)cause=next as typeof cause;
+    const text=typeof cause?.message==='string'?cause.message.replace(/\s+/g,' ').trim():'';
+    return text?maskCredentials(text,process.env).slice(0,600):undefined;
+  }
 }
 
 async function completedGoalResult(node:Awaited<ReturnType<typeof recordedTemporalAssignment>>):Promise<CompletedGoal|undefined>{
@@ -765,7 +779,8 @@ export async function inspectTemporalGoalReports(store:FactoryStore,intake:strin
       return {runId,status:status.name,receipts,...await observeProgress(receipts),...review,
         ...(finding?{aggregateFinding:finding}:{}),...timing};
     }
-    if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing};
+    if(status.name!=='RUNNING')return {runId,status:status.name,receipts:[],...timing,
+      ...(status.name==='FAILED'?{failure:await runFailure(goal.handle)}:{})};
     const [failing,receipts,outcomes,control,invocations]=await settleAll([
       mode==='dashboard'?readFailingSteps(client,goal.execution):[],
       goal.handle.query<GoalOutcomeReceipt[]>('outcomeReceipts'),
@@ -941,7 +956,7 @@ async function discoverTemporalEvidence(store:FactoryStore,project:string,addres
 
 type AssignmentControl = ({ kind: 'pause'|'resume'; updateId: string; expectedRevision: number } |
   { kind: 'amend'; updateId: string; expectedRevision: number; instruction: string } |
-  { kind: 'cancel'; dependents?: DependentsChoice; /** `owner`, or the superagent that cancels. */by?: string }) & { outcome?: string };
+  { kind: 'cancel'; dependents?: DependentsChoice; /** `owner`, or the superagent that cancels. */by?: string; /** The reason they gave, shown on the ticket's page. */why?: string }) & { outcome?: string };
 
 function closedOutcome(intake:string,key:string):Error {
   return Error(`This ticket has already ended, so nothing was changed (outcome ${key} in goal ${intake} is closed). To run it again, start a new intake with crucible intake <project.json> <message.txt> and name the existing ticket.`);
@@ -1044,10 +1059,10 @@ async function executeControlUpdate<T>(handle:Awaited<ReturnType<typeof recorded
   return temporalReadbackRpc(`Temporal PollWorkflowExecutionUpdate (${name})`,()=>update.result());
 }
 
-async function settleCancelledTickets(store:FactoryStore,intake:string,by?:string,outcome?:string,reason='the human cancelled it') {
+async function settleCancelledTickets(store:FactoryStore,intake:string,by?:string,outcome?:string,reason='the human cancelled it',why?:string) {
   const name=()=>{
     if(by)for(const ticket of store.tickets(intake))if(ticket.settlement?.outcome==='Cancelled'&&!ticket.settlement.by&&(!outcome||ticket.outcome===outcome))
-      store.saveTicket({...ticket,settlement:{...ticket.settlement,by}});
+      store.saveTicket({...ticket,settlement:{...ticket.settlement,by,...why?{why}:{}}});
   };
   // The watcher can have settled it first, without knowing who cancelled.
   name();
@@ -1062,10 +1077,10 @@ async function settleCancelledTickets(store:FactoryStore,intake:string,by?:strin
  * Ends a request that nothing was started for: one still being planned, or a plan that waits (portal faults 138 and 147). It is marked first,
  * so the planner that is stopped after it is never read as planning that failed, and nobody is asked about it.
  */
-async function withdrawUnstarted(store:FactoryStore,intake:string,address:string,by='owner'){
+async function withdrawUnstarted(store:FactoryStore,intake:string,address:string,by='owner',why?:string){
   const current=store.intake(intake),{pending,temporalTurn:turn,revision,job,jobs}=current,at=new Date().toISOString(),kept=pending&&isKeptRequest(current);
   if(job||jobs?.length)throw Error('This request belongs to the engine before Temporal and cannot be cancelled here.');
-  store.updateIntake(intake,revision,{withdrawn:{at,by},dashboardDismissedAt:at,pending:false,ready:false,start:false,
+  store.updateIntake(intake,revision,{withdrawn:{at,by,...why?{why}:{}},dashboardDismissedAt:at,pending:false,ready:false,start:false,
     // A turn that a pause kept and nothing issued: the worker that recorded it can no longer claim its start.
     ...(kept?{temporalTurn:undefined,temporalTurnInvocation:undefined,temporalTurnIssue:undefined}:{})});
   const cancelled={status:'cancelled' as const,reason:'The request is cancelled. Nothing was built.'};
@@ -1073,7 +1088,7 @@ async function withdrawUnstarted(store:FactoryStore,intake:string,address:string
   try{
     await withTemporalIntake(store,intake,address,async client=>(await recordedTemporalAssignment(client,store,intake,'temporalTurn')).handle.cancel(),'temporalTurn');
     return cancelled;
-  }catch{return {...cancelled,note:'The planning agent could not be told to stop. It ends by itself, and its answer is ignored.'};}
+  }catch(error){return {...cancelled,note:`The planning agent could not be told to stop (${maskCredentials(error instanceof Error?error.message:String(error),process.env)}). It ends by itself, and its answer is ignored.`};}
 }
 
 export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void,
@@ -1109,17 +1124,17 @@ export async function requestTemporalControl(store: FactoryStore, intake: string
   try {
     if(command.kind==='cancel'&&!command.outcome&&!store.intake(intake).temporalAdmission){
       assertCurrent?.();
-      return await withdrawUnstarted(store,intake,address,command.by);
+      return await withdrawUnstarted(store,intake,address,command.by,command.why);
     }
     const result = await withTemporalIntake(store, intake, address, client => controlRoutedAssignment(client, store, intake, command, assertCurrent));
     if(command.kind==='cancel'&&!(result&&typeof result==='object'&&'status' in result&&result.status==='already-ended'))
     {
       await cancelled?.();
-      await settleCancelledTickets(store,intake,command.by,command.outcome);
+      await settleCancelledTickets(store,intake,command.by,command.outcome,undefined,command.why);
       const left=result&&typeof result==='object'&&'dependents' in result?result.dependents as CancelledDependents:undefined;
       const own=store.tickets(intake).find(item=>item.outcome===command.outcome)?.ticket;
       if(left?.choice==='cancel')for(const outcome of left.outcomes)
-        await settleCancelledTickets(store,intake,command.by,outcome,`the human cancelled it with ${own?ticketLabel(own):command.outcome}, which it waited for`);
+        await settleCancelledTickets(store,intake,command.by,outcome,`the human cancelled it with ${own?ticketLabel(own):command.outcome}, which it waited for`,command.why);
     }
     return result;
   } catch (error) {

@@ -44,6 +44,7 @@ const guestErrors={
   missing:'CLI is not installed or is not on PATH.',
   interrupted:'was interrupted.',
   signedOut:'is not signed in.',
+  connection:'could not reach its service. Check the network connection and the proxy settings of this chat.',
   model:'is unavailable for this account. No other model was requested.',
   overflow:'answer refused because the output exceeded the capture limit.',
 };

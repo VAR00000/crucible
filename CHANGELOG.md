@@ -1,5 +1,62 @@
 # Changelog
 
+## 1.8.3
+
+### What changed
+
+- **In short:** Deliveries, setup and project removal stay correct when two things happen at the same moment or a step fails halfway. Failures say why, and the dashboard shows the pull request you asked for.
+- **When something fails, Crucible says why.** `crucible update` and `setup` now print what `npm`, Git or Docker said when a step stops, and not only advice such as "check registry access". Credentials in that text stay hidden. The same goes for about fifty other messages that hid their cause, among them a broken settings file (now with its line), start at boot, the tray icon, an unreadable ticket, a hosted build on GitHub or Azure DevOps whose job list is missing, doctor's consistency checks and the Invariants section. An update runs with the installed release's code, so the new messages show from the first update after this one.
+- **The dashboard shows the pull request you asked for.** When your request says to open a pull request after the delivery, the ticket and **Now** say that it is still to come, and then link it and show whether it is open, a draft, merged or closed, on GitHub and on Azure DevOps. `crucible pull-request` records one that Crucible does not find by itself.
+- **A delivery no longer disappears when you abort a rebase.** While a rebase of the target branch is under way in any worktree, Crucible waits, names the folder and delivers once you choose Re-check (#1436).
+- **A delivery changes your folder completely or not at all.** When Git can't delete or change a file there, Crucible puts the other files back, keeps what you saved meanwhile and says which file is the problem. Before, a deleted file could stay, or half of the change (#1439).
+- **Two setup commands at the same moment both keep their change,** and so does a manual edit of `crucible.json` that you save while one runs (#1450).
+- **A cancelled ticket is no longer built by another ticket of the same request.** The other tickets are told what you cancelled. Those that already run hear it at their next review or repair, and a criterion that names the cancelled work counts without it.
+- A token at the start of a line (npm, AWS, Azure DevOps and others) is now hidden in the dashboard's data and in saved check reports too, not only in plain logs. A name of 42 letters at the start of a line no longer makes that data unreadable.
+- **The dashboard uses one word for one thing.** A goal header counts its tickets with the words of its graph, such as "Needs you", a ticket that never started says "Not started", a ticket whose pause still takes hold says "Pausing", and repairs are named by their cause, such as "2 after a Verifier rejection".
+- **An agent that finished but hangs while closing no longer looks busy until its time limit.** Crucible takes its written result after 15 seconds and stops the leftover process. Node can hang this way on Windows.
+- **A GitHub run that waits for your own runner says when none is online,** and names the labels it waits for, as on Azure DevOps. It needs a token that may read the repository's runners.
+- `crucible cancel` takes `--reason <text>`, and the page of the cancelled work shows it.
+- When you say "later" to a question that was already passed on to you, your superagent with owner authority can now set it aside, and the escalation closes with it.
+- The warning that a model has no price no longer escalates to you as if it waited for an answer.
+- When the command that starts a plan is stopped before it finishes, the page now says that Crucible starts the plan by itself after 5 minutes.
+- When the planner leaves out a required field, Crucible now shows it the whole form it has to return.
+- A delivered ticket whose acceptance boxes stayed open now says why on its dashboard page, under **Acceptance boxes**, in the words of its comment. When GitHub or Azure DevOps refuses the tick, the comment and the page give that reason too.
+- A "delivered" message to the chat speaks of a waiting ticket only when a ticket of the project really waits.
+- When a run fails, its page and your superagent now say why.
+- When you remove `costBudgets` instead of raising a limit, the budget stop ends with it.
+- A request stopped by the budget of one role, or by a budget of an earlier day, is no longer overtaken by other requests when its next ticket can start.
+- A ticket whose hosted build was cancelled and waits for you no longer takes a place, so the next ticket starts.
+- After **Not now** on a plan that had been passed on to you, the chat no longer says that the question is still open.
+- Your superagent no longer takes `az account show` as proof that you are not signed in to Azure DevOps.
+- **Money shows two decimals,** and "<$0.01" for less than a cent. A total that is only partly known reads "≥ $1.50".
+- **Pages that contradicted each other now agree.** Filters keep the rows they name, the numbers on the project page count the same seven calendar days, filtered counts say out of how many, and "No worker output recorded" no longer stands above a working agent.
+- **Many small faults are fixed,** among them the graph key and the header that a graph covered, ticket names on usage runs, dates and times on Usage, and a few layouts on narrow screens.
+- Crucible now treats Temporal's "something went wrong, please retry", which it answers while its database is away, as a short outage: it starts its stopped local Temporal services again, and no longer records a planning reply as lost because of it.
+- **A request whose planning never started no longer advises a command that refuses.** The dashboard says that it settles by itself after about five minutes, and then asks you to reply again or discard it.
+- **A delivery spread over two branches no longer counts as confirmed.** The dashboard says "Delivered" only when one branch holds all of its commits.
+- **Two identical requests sent at the same moment no longer both start.** The second one is refused like any other repeat.
+- **A failed message to a Claude chat no longer makes the chat count as lost.** Only an answer that the session does not exist does.
+- **After a delivery, the superagent's brief also holds what you wrote after your first message,** such as a pull request you asked for later.
+- **Retries of a tracker update keep their waiting time after a restart,** and a ticket that fails later gets its own waiting time.
+- **The Invariants page no longer shows an old pass for a check whose command you changed.** The check has no result until it runs again.
+- Starting a drafted plan by hand is no longer refused with "The running factory uses a different native launch environment" only because the worker has the dashboard's settings `CRUCIBLE_DASHBOARD_STATE` and `HERDR_TEMPORAL_UI` and your shell does not.
+- When Crucible cannot assign a ticket to you, the goal's **Ticket filed** step on the dashboard says which one and why. This includes a GitHub issue that someone else was assigned to in the same moment Crucible filed it.
+- **A project that is being removed takes no new work.** A request that arrived during the removal could be deleted without a backup (#1441).
+- **Cleanup keeps a Git repository inside a dependency or cache folder** such as `.tools` when it has commits that no branch of its remotes is known to have. Plain clones still go (#1434).
+- **A coverage baseline that Git can't read now fails the check.** Before, it counted as missing and any coverage passed (#1428).
+- **The coverage baseline that Crucible suggests works as it is,** also for reports without branches, such as Go profiles (#1430).
+- **A coverage of exactly the minimum passes.** 69 of 100 lines no longer counted as less than 69% (#1429).
+- **Two goals paused, or two projects archived, at the same moment are both recorded.**
+- **A project removal that stopped while it deleted a worktree finishes when you run it again.** Before, it refused because Git still listed the deleted folder.
+- A Council guest that cannot reach its service now says so and names the connection and the proxy settings as the thing to check.
+- When a delivered ticket could not be closed on GitHub or Azure DevOps, the worker log now says why.
+- The README no longer describes the big test runs. Their reports stay in `docs/test-runs/` and are linked from the list of all documents.
+
+### What to do after updating
+
+- Nothing. Reload a dashboard page that was open during the update.
+- Only if your GitHub checks run on your own runners: let Crucible's GitHub token read the repository's runners, so that it can tell you when none is online.
+
 ## 1.8.2
 
 ### What changed

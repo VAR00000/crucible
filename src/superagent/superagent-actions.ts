@@ -136,7 +136,7 @@ export function recordOwnerHold(state:string,goal:string,outcome:string|undefine
         else if(by!=='owner'||queue.superagents.hasSuperagents())
           queue.superagents.record({superagent:by,action,decision,reason,goal,outcome,result:'ok',...by==='owner'?{}:{authority:'owner' as const}});
       });
-    }catch{console.error('Could not record the owner’s action in the watcher queue.');}
+    }catch(error){console.error('Could not record the owner’s action in the watcher queue: '+(error as Error).message);}
   };
 }
 

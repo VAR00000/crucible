@@ -9,12 +9,14 @@ import {randomUUID} from 'node:crypto';
 import {costLedgerFile,CostLedger} from '../checks/cost-budget.ts';
 import {goalProject} from '../work/dependent-tickets.ts';
 import {deliveryState} from '../project/delivery-start.ts';
+import {fileLocked,projectRemovalLock,withFileLock} from '../platform/file-lock.ts';
+import {isLocked} from '../platform/repository-lock.ts';
 import {GitDelivery,KeepWorktreeError,UncommittedChangesError} from '../project/git.ts';
 import {canonicalPath,insidePath,samePath} from '../platform/path-identity.ts';
 import {removeOwnedDirectory} from '../platform/remove-owned-directory.ts';
 import {releaseBackupDirectory} from '../platform/release.ts';
 import {openReadOnlyDatabase} from '../platform/sqlite-read-only.ts';
-import {unansweredPlannerChat,type FactoryStore,type Intake,type Job} from '../store.ts';
+import {ProjectWorkAdded,unansweredPlannerChat,type FactoryStore,type Intake,type Job} from '../store.ts';
 import {ticketLedgerName} from '../work/ticket-verdict.ts';
 
 const settledPhases=['Delivered','Completed','Contributed','Cancelled'];
@@ -465,7 +467,14 @@ export async function removeProject(state:string,store:FactoryStore,id:string,op
   const key=resolve(state)+'\0'+id;
   if(removing.has(key))throw new RemovalRefused(`Removal of project ${id} is already running. Wait for it to finish.`);
   removing.add(key);
-  try{return await removeRegisteredProject(state,store,id,options);}finally{removing.delete(key);}
+  try{
+    // Other processes accept no new work for the project from here on, so the survey, the backup and the deletion see the same goals.
+    return await withFileLock(projectRemovalLock(state,id),()=>removeRegisteredProject(state,store,id,options),2000);
+  }catch(error){
+    if(error instanceof ProjectWorkAdded)throw new RemovalRefused(error.message);
+    if(isLocked(error)&&fileLocked(projectRemovalLock(state,id)))throw new RemovalRefused(`Removal of project ${id} is already running in another process. Wait for it to finish.`);
+    throw error;
+  }finally{removing.delete(key);}
 }
 /** The projects being removed right now in this process, by state folder and ID. */
 const removing=new Set<string>();
@@ -476,6 +485,7 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
     throw new RemovalRefused(`Project ${id} is not registered.`);
   }
   // One survey serves both the checks and the removal: the folders are measured once.
+  const work=store.projectWork(id);
   const git=new GitDelivery(),found=await survey(state,store,id,options,git),preview=await previewFrom(state,id,found);
   if(preview.blocking.length)
     throw new RemovalRefused(`Project ${id} has goals that are not finished, so it is not removed. End them first:\n`+
@@ -513,6 +523,10 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
   await snapshot(join(state,'factory.sqlite'),paths.factory);backups.push(paths.factory);
   if(existsSync(join(state,'watcher','queue.sqlite'))){await snapshot(join(state,'watcher','queue.sqlite'),paths.watcher);backups.push(paths.watcher);}
 
+  // An older Crucible process knows nothing of the lock. Refuse before the first deletion when it added work that this survey or backup lacks.
+  const added=store.projectWork(id).filter(item=>!work.includes(item));
+  if(added.length)throw new ProjectWorkAdded(id,added);
+
   // 2. The journal names what is left to delete on disk, so a run after an interruption finishes it.
   const runs=found.intakes.flatMap(intake=>[intake.temporalAdmission?.runId,intake.temporalTurn?.runId,
     ...(intake.temporalTurnHistory??[]).map(turn=>turn.runId)].filter((run):run is string=>!!run));
@@ -527,7 +541,7 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
   // 3. Worktrees, then branches: the guarded removal, never a raw delete.
   const removedWorktrees:string[]=[],removedBranches:string[]=[];
   for(const worktree of found.worktrees){
-    if(!existsSync(worktree.path)&&!lstatSync(worktree.path,{throwIfNoEntry:false}))continue;
+    // Also when the folder is gone: an earlier removal can have stopped before Git forgot it, and then Git keeps the branch.
     const repo=worktree.repo;
     try{
       // --discard-unlanded: the guarded removal discards changes and leftover files itself, after its ownership checks and under its lock.
@@ -581,7 +595,7 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
   }
 
   // 7. The registration and every record of it.
-  const records=store.removeProjectRecords(id,goals);
+  const records=store.removeProjectRecords(id,goals,work);
   rmSync(journalFile(state,id),{force:true});
   return {project:id,backups,goals:goals.length,branches:removedBranches,worktrees:removedWorktrees,directories:done.directories,identitiesRemoved,identitiesKept,records};
 }

@@ -2,6 +2,7 @@
 // Recorded beside the dashboard's project registry; archiving never deletes anything.
 import {mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {withFileLockSync} from '../platform/file-lock.ts';
 
 const archiveFile = (state:string) => join(state,'dashboard','archived.json');
 
@@ -15,6 +16,9 @@ export function archivedProjects(state:string):string[] {
 
 /** Archives or restores one project; returns whether anything changed. */
 export function setArchived(state:string,project:string,archived:boolean):boolean {
+  return withFileLockSync(join(state,'locks','archived'),()=>changeArchived(state,project,archived));
+}
+function changeArchived(state:string,project:string,archived:boolean):boolean {
   const current = archivedProjects(state);
   if (current.includes(project)===archived) return false;
   const next = archived ? [...current,project] : current.filter(item=>item!==project);

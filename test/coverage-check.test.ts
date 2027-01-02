@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {test,type TestContext} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
+import {forAll} from './properties.ts';
 import {evaluateCoverage,findCoverageReport,parseCoverageReport} from '../src/checks/coverage-check.ts';
 import type {Invocation} from '../src/agents/herdr.ts';
 import {loadProject,parseProjectChecks} from '../src/project/project.ts';
@@ -108,9 +109,79 @@ test('the ratchet reads its baseline from the target branch, so a candidate cann
   const missing=evaluateCoverage(repo,{...spec,baseline:'none.json'},[],{base});
   assert.equal(missing.failure,undefined);
   assert.deepEqual(missing.summary!.baseline,{missing:`none.json on the target branch (${base.slice(0,12)})`});
-  assert.match(missing.summary!.note!,/No baseline at none\.json on the target branch .* yet; commit \{"lines":75,"branches":null\} there/);
+  assert.match(missing.summary!.note!,/No baseline at none\.json on the target branch .* yet; commit \{"lines":75\} there/);
   writeFileSync(join(repo,'broken.json'),'not json');
   assert.match(evaluateCoverage(repo,{...spec,baseline:'broken.json'},[]).failure!,/^The coverage baseline broken\.json is not JSON\./);
+});
+
+test('a committed baseline that cannot be read fails the check instead of counting as missing (#1428)',t=>{
+  const {repo,git}=repository(t);
+  const commit=(text:string)=>{writeFileSync(join(repo,'base.json'),text);git('add','-A');git('commit','-qm','baseline');return git('rev-parse','HEAD');};
+  const large=commit(JSON.stringify({lines:99,details:'x'.repeat(1_100_000)})),huge=commit(JSON.stringify({lines:99,details:'x'.repeat(5_000_000)}));
+  writeFileSync(join(repo,'lcov.info'),lcov([['src/a.js',[0],[]]]));
+  const spec={report:'lcov.info',baseline:'base.json'},check=(base:string)=>evaluateCoverage(repo,spec,[],{base}).failure;
+  assert.match(check(large)!,/lines coverage 0% is more than 0\.5 points below the baseline 99%/);
+  assert.match(check(huge)!,/^The coverage baseline base\.json on the target branch \(.*\) exceeds 4 MiB\./);
+  assert.match(check('0'.repeat(40))!,/^Git could not read the coverage baseline base\.json on the target branch \(000000000000\): fatal: /);
+  // The commit names the file, but its content is gone from the repository.
+  const blob=git('rev-parse',large+':base.json');
+  rmSync(join(repo,'.git','objects',blob.slice(0,2),blob.slice(2)),{force:true});
+  assert.match(check(large)!,/^Git could not read the coverage baseline/);
+  // A folder in place of the file, on disk.
+  mkdirSync(join(repo,'folder.json'));
+  assert.match(evaluateCoverage(repo,{...spec,baseline:'folder.json'},[]).failure!,/^The coverage baseline folder\.json cannot be read: /);
+});
+
+test('the suggested baseline of every kind of report is accepted and enforced (#1430)',t=>{
+  const {repo,git}=repository(t);
+  const line=(hits:number)=>`<line number="1" hits="${hits}"/>`;
+  // Each report as it is with all lines covered and with none: no branches, Windows line ends, a byte order mark, odd file names.
+  const reports:Record<string,(hits:number)=>string>={
+    'lcov without branches':hits=>`SF:a.js\nDA:1,${hits}\nend_of_record\n`,
+    'lcov with Windows line ends':hits=>`TN:\r\nSF:src\\a b\\ü.js\r\nDA:1,${hits}\r\nBRDA:1,0,0,${hits||'-'}\r\nend_of_record\r\n`,
+    'lcov with a byte order mark':hits=>`\ufeffSF:a.js\nDA:1,${hits}\nend_of_record\n`,
+    'lcov with files that have no lines':hits=>`SF:empty.js\nend_of_record\nSF:a.js\nDA:1,${hits}\nend_of_record\n`,
+    'Go profile':hits=>`mode: atomic\nexample.com/m/a.go:1.1,2.2 1 ${hits}\n`,
+    'Cobertura':hits=>`<?xml version="1.0"?>\n<coverage><packages><package name="p"><classes><class filename="a.py"><lines>${line(hits)}</lines></class></classes></package></packages></coverage>`,
+  };
+  for(const [name,report] of Object.entries(reports)){
+    rmSync(join(repo,'baseline.json'),{force:true});
+    writeFileSync(join(repo,'report'),report(1));
+    const spec={report:'report',baseline:'baseline.json'},note=evaluateCoverage(repo,spec,[]).summary?.note;
+    const suggested=/commit (\{.*?\}) there/.exec(note??'')?.[1];
+    assert.ok(suggested,`${name}: ${note}`);
+    writeFileSync(join(repo,'baseline.json'),suggested);git('add','-A');git('commit','-qm',name);
+    const base=git('rev-parse','HEAD');
+    assert.equal(evaluateCoverage(repo,spec,[]).failure,undefined,name);
+    assert.equal(evaluateCoverage(repo,spec,[],{base}).failure,undefined,name);
+    writeFileSync(join(repo,'report'),report(0));
+    assert.match(evaluateCoverage(repo,spec,[],{base}).failure!,/lines coverage 0% is more than 0\.5 points below the baseline 100%/,name);
+  }
+});
+
+test('random reports: the check passes exactly when the covered share reaches the minimum and the baseline, and its own suggestion holds (#1429, #1430)',t=>{
+  const repo=scratch(t,'hf-coverage-random-'),spec={report:'report',baseline:'baseline.json'};
+  forAll('coverage',1430,400,(random,label)=>{
+    const end=random.pick(['\n','\r\n']),files=Array.from({length:1+random.int(4)},(_,index)=>({name:random.pick(['a.js','src/ü b.js','src\\c.js','-d.js',join(repo,'e.js')])+index,
+      lines:Array.from({length:random.int(60)},()=>random.int(3)),branches:random.int(2)?Array.from({length:random.int(6)},()=>random.int(2)):[]}));
+    files[0]!.lines.push(random.int(2));
+    const text=files.map(({name,lines,branches})=>['SF:'+name,...lines.map((hits,index)=>`DA:${index+1},${hits}`),...branches.map((hits,index)=>`BRDA:1,0,${index},${hits||random.pick(['0','-'])}`),'end_of_record'].join(end)).join(end)+random.pick(['',end]);
+    writeFileSync(join(repo,'report'),random.pick(['','TN:'+end])+text);
+    const all=files.flatMap(file=>file.lines),total=all.length,covered=all.filter(Boolean).length;
+    const allBranches=files.flatMap(file=>file.branches),coveredBranches=allBranches.filter(Boolean).length;
+    // Whole numbers decide, so that rounding in the check can't hide behind the same rounding here. The minimum is often the exact share.
+    const exact=Math.floor(covered*10000/total),hundredths=random.pick([exact,Math.min(10000,exact+1),random.int(10001),random.int(101)*100]);
+    const judged=evaluateCoverage(repo,{report:'report',minLines:hundredths/100},[]);
+    assert.deepEqual(judged.summary!.total.lines,{covered,total,percent:exact/100},label);
+    assert.equal(judged.summary!.total.branches.covered,coveredBranches,label);
+    assert.equal(judged.failure===undefined,covered*10000>=hundredths*total,`${label}: ${covered} of ${total} at ${hundredths/100}%: ${judged.failure}`);
+    rmSync(join(repo,'baseline.json'),{force:true});
+    const suggested=/commit (\{.*?\}) there/.exec(evaluateCoverage(repo,spec,[]).summary!.note!)![1]!;
+    writeFileSync(join(repo,'baseline.json'),suggested);
+    assert.equal(evaluateCoverage(repo,spec,[]).failure,undefined,`${label}: ${suggested}`);
+    writeFileSync(join(repo,'baseline.json'),JSON.stringify({lines:exact/100+0.6}));
+    assert.match(evaluateCoverage(repo,spec,[]).failure??'passed',/below the baseline/,label);
+  });
 });
 
 test('the top-level coverage object becomes a check that receives the changed paths',async t=>{

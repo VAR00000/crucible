@@ -44,7 +44,7 @@ export function listenerStory({name,project,goal,events=[],method,superagent,rea
 }
 /** What an action of the log is called once it is done, and while it was only tried. A command is logged with or without its `superagent` in front. */
 const actionWords={answer:['Answered a question','answer a question'],recheck:['Asked for a new check','ask for a new check'],submit:['Started new work','start new work'],
-  intake:['Started new work','start new work'],delegate:['Started planned work','start planned work'],run:['Restarted Crucible','restart Crucible'],land:['Landed finished work','land finished work'],
+  intake:['Started new work','start new work'],delegate:['Started planned work','start planned work'],run:['Restarted Crucible','restart Crucible'],land:['Landed finished work','land finished work'],'pull-request':['Recorded a pull request','record a pull request'],
   reply:['Answered the Orchestrator','answer the Orchestrator'],send:['Wrote to the Orchestrator','write to the Orchestrator'],start:['Started planned work','start planned work'],
   'dispatch-as-is':['Started planned work as it was','start planned work as it was'],amend:['Changed what a ticket must do','change what a ticket must do'],
   narrow:['Made a ticket smaller','make a ticket smaller'],revoke:['Took a decision back','take a decision back'],override:['Took a decision back','take a decision back'],
@@ -67,7 +67,7 @@ const actionWords={answer:['Answered a question','answer a question'],recheck:['
   'carry start grant':['Kept its start grant for a moved project','keep its start grant for a moved project'],
   'project archive':['Archived a project','archive a project'],'project unarchive':['Brought a project back','bring a project back'],'project remove':['Removed a project','remove a project'],
   'act as owner':['Ran a command with your authority','run a command with your authority']};
-const actionTitle=({action,result})=>{
+export const actionTitle=({action,result})=>{
   const name=action.replace(/^superagent /,'');
   const [done,verb]=actionWords[action]??actionWords[name]??(name.startsWith('council ')?actionWords.council:undefined)??[`Ran the command “${action}”`,`run the command “${action}”`];
   return result==='requested'?'Asked to '+verb:['refused','failed','already-claimed','already-handled'].includes(result)?'Tried to '+verb:done;
@@ -192,7 +192,7 @@ const signIns={claude:'claude auth login',codex:'codex login',copilot:'copilot l
 const signInTodo=clis=>`Run ${sentenceList(clis.map(cli=>'`'+signIns[cli]+'`'))} on the computer that runs Crucible. Everything then goes on by itself within about 5 minutes.`;
 /** The CLI whose missing sign-in keeps Crucible's messages from a chat (src/superagent/superagent-chat.ts). */
 const chatSignedOut=failure=>Object.keys(backends).find(cli=>failure?.startsWith(backends[cli]+' is signed out'));
-const ownerScope=projects=>projects.map(project=>project==='*'?'all projects':project).join(', ')||'none';
+const ownerScope=projects=>projects.map(project=>project==='*'?'all projects':project).join(', ')||'none (only its permissions apply)';
 /**
  * The Superagent panel (#978), read from what the superagent records already hold: each identity's reach, chat, backend, last contact
  * (its heartbeat, which every command under `--as` records), permissions, owner authority and last actions. `down` is the panel's own line
@@ -670,7 +670,7 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
       ...(event.relatedEvent?[['Related event',h('a',{href:'/superagent?event='+encodeURIComponent(event.relatedEvent)},event.relatedEvent)]]:[]),
       ...(about.name?[['Request',h('code',null,event.goal)]]:[]),
       ...(names.length?[['Listeners',names.join(', ')]]:[])])),
-    claim?h('p',null,'Claimed by '+claim.name,' since ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
+    claim?h('p',null,'Claimed by '+claim.name,' · claim taken or last renewed ',date(h,claim.since),' · lease until ',date(h,claim.until)):null,
     // A question waits for the owner, whoever else looked at it: its deadline is no fault.
     escalatedAt&&!(event.kind==='needs-owner'&&missedWords[escalation])?h('p',{class:'superagent-escalated'},(missedWords[escalation]??escalation)+' Escalated ',date(h,escalatedAt)):null,
     // What a superagent wrote when it passed the event on stands on the event itself: its escalation is not listed beside it.
@@ -689,10 +689,12 @@ export function renderSuperagentPage(page,snapshot,owner,selection,deps){
   for(const row of log)if(row.event&&!outcomes.has(row.event)&&row.action!=='claim')outcomes.set(row.event,row.result);
   const handledRow=row=>{
     const {event}=row,result=outcomes.get(event.id);
+    // When it was settled, not when it was seen; where the log no longer says, the time is called by its name.
+    const settled=row.handledAt??log.find(entry=>entry.event===event.id&&!/claim$/.test(entry.action)&&entry.result!=='requested')?.time;
     return h('li',{id:'superagent-event-'+event.id,class:'superagent-handled-event'},
       kept('superagent-event:'+event.id,null,h('summary',null,
         [eventLabel(row),eventStory(row,deps.view).name??event.project,'Handled'+(row.handledBy?' by '+row.handledBy:result&&result!=='handled'?' ('+result+')':'')].filter(Boolean).join(' · ')+' · ',
-        date(h,row.handledAt??event.time)),eventBody(row)));
+        settled?null:'detected ',date(h,settled??event.time)),eventBody(row)));
   };
   // A details element whose open state is kept in this browser.
   const fold=(attributes,field,...children)=>{

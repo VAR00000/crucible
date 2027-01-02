@@ -75,7 +75,7 @@ test('the page knows every feature in docs/FEATURES.md, so a new one is never fo
     'Codebase Memory':'codebase-memory','Hosted Developers':'hosted-developers','Your own checks':'checks','Property tests':'property-tests','Lean 4 proofs':'lean','Hosted CI':'hosted-ci',
     'Real environments':'environments','Running-app check':'app-evidence','Final review':undefined,'Dashboard':undefined,'Needs you':undefined,'Project map':undefined,'Knowledge graph':undefined,
     'Recommendations':undefined,'Chosen for you':undefined,'Usage report':undefined,'Phone app and notifications':'phone','Agents in Herdr':'reopen','Project invariants':undefined,'Survives restarts':undefined,
-    'Budgets and capacity':'budgets','Feature branch delivery':'feature-branches','Stable and canary releases':undefined,'Health check':undefined,'Standard Windows accounts':undefined};
+    'Budgets and capacity':'budgets','Feature branch delivery':'feature-branches','Pull request on request':undefined,'Stable and canary releases':undefined,'Health check':undefined,'Standard Windows accounts':undefined};
   const listed=[...readFileSync(join(import.meta.dirname,'..','docs','FEATURES.md'),'utf8').matchAll(/^- \*\*\[([^\]]+)\]/gm)].map(([,name])=>name!);
   assert.deepEqual(listed.filter(name=>!(name in known)),[],'add the new feature to src/project/recommendations.ts when it is optional, and name it here');
   assert.deepEqual(Object.keys(known).filter(name=>!listed.includes(name)),[]);

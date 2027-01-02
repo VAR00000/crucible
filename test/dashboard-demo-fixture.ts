@@ -1,4 +1,5 @@
 // The dashboard with superagents, for the README's pictures, and the whole example that the static demo shows (scripts/dashboard-demo).
+import {pullRequestWords,type PullRequestView} from '../src/contracts/pull-request.ts';
 import type {DashboardView,GoalView,StepView} from '../src/dashboard/dashboard-model.ts';
 import {withSuperagentDashboard} from '../src/dashboard/dashboard-superagent.ts';
 import {windowLog} from '../src/superagent/superagent-log-page.ts';
@@ -195,6 +196,9 @@ export function demoState(now:number){
     {chose:'A new month starts with its full budget',rejected:'Carry what is left over into the next month',undo:'easy'}],
     h2:[{chose:'With an even number of expenses, the median is rounded up to the next cent',rejected:'Round it down',undo:'easy'}]};
   for(const goal of goals)if(chosen[goal.id])goal.choices=chosen[goal.id];
+  // Three requests asked for a pull request: it comes after the delivery, it is still missing after one, and it is merged.
+  const pulls:Record<string,PullRequestView>={m1:{state:'wanted'},h1:{state:'wanted'},h2:{state:'merged',number:'17',url:'https://github.com/example/expense-report/pull/17'}};
+  for(const goal of goals){const pull=pulls[goal.id];if(pull)goal.pullRequest={...pull,...pullRequestWords(pull,!goal.active)};}
   // Hand-made tickets started with their first step, and were filed before it.
   for(const {outcomes} of goals)for(const outcome of outcomes)outcome.dispatchedAt??=outcome.pipeline.find(step=>step.at)?.at;
   for(const {event} of events)event.goal=about[event.id]!.goal;

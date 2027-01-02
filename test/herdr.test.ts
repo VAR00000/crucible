@@ -2,7 +2,7 @@ import './require-harness.ts';
 import {captureInstructions} from '../src/contracts/engineering-skills.ts';
 import assert from 'node:assert/strict';
 import {herdrCoreSkip} from './fixture-prerequisites.ts';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -348,6 +348,21 @@ test('native completion rechecks a transient membership miss between readiness a
   assert.deepEqual(await adapter.observe({id:f.id,address:`retained:${f.id}`,directory:f.directory}),{state:'completed',exitCode:0});
   assert.ok(queries>=3,'Cleanup requires a fresh successful ownership observation');
   assert.notEqual(processIdentity(f.child.pid!),f.identity);assert.equal(inspectWorkerJob(f.id),-1);
+ }finally{await f.cleanup();}
+});
+
+test('a worker that hangs in its exit after it wrote its result counts as finished and is stopped (#1232)',async()=>{
+ const f=await ownedStartupFixture(),adapter=new HerdrAdapter();f.publish();
+ const handle={id:f.id,address:`retained:${f.id}`,directory:f.directory},result=join(f.directory,'result.json');
+ lookupAdapter(adapter,async args=>{assert.equal(args[0],'ls');return {terminals:[]};});
+ try{
+  assert.deepEqual(await adapter.observe(handle),{state:'running'});
+  writeFileSync(result,JSON.stringify({id:f.id,exitCode:0}));
+  assert.deepEqual(await adapter.observe(handle),{state:'running'},'a worker gets a moment to end by itself');
+  assert.equal(processIdentity(f.child.pid!),f.identity);
+  const earlier=new Date(Date.now()-20_000);utimesSync(result,earlier,earlier);
+  assert.deepEqual(await adapter.observe(handle),{state:'completed',exitCode:0});
+  assert.notEqual(processIdentity(f.child.pid!),f.identity,'the hung worker is stopped');
  }finally{await f.cleanup();}
 });
 

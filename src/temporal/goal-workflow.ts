@@ -609,7 +609,7 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         const workflowId=`${workflowInfo().workflowId}/ticket-satisfaction/${item.key}`;
         try{
           const args=await ticketCheckActivities.prepareGoalOutcome(manifest,item,uuid4(),{developer:uuid4(),verifier:uuid4()},check,
-            undefined,without.size?[...without]:undefined);
+            undefined,cancelledWork().length?cancelledWork():undefined);
           if(preflightChanged())return stopped();
           const review=args[2];
           if(!review?.targetSatisfaction){
@@ -723,9 +723,15 @@ async function runGoal(manifest:GoalManifest,observePublication:(retained?:true)
         finally{settlingTickets.delete(item.key);}
         await unchecked(proposal,'The confirmed supersession could not be recorded.');
       };
+      // A ticket can also check or use work it does not wait for, so it hears of every cancelled ticket, not only of its prerequisites (#1366).
+      const cancelledWork=()=>[...new Set([...without,...planned.flatMap(({key})=>{
+        const receipt=receipts.get(key);
+        return receipt&&(receipt.status==='Cancelled'||receipt.status==='Blocked'&&receipt.cancelled)?[key]:[];
+      })])];
       const prepareOutcome=(identity:string,roles:GoalRoleInvocationIds,check?:TicketNeedCheck)=>{
+        const without=cancelledWork();
         const setupCommit=setup&&evidence.get(setup.key)?.candidate;
-        if(without.size)return goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit||undefined,[...without]);
+        if(without.length)return goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit||undefined,without);
         return setupCommit?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check,setupCommit):
           check?goalPreparation.prepareGoalOutcome(manifest,item,identity,roles,check):
             goalPreparation.prepareGoalOutcome(manifest,item,identity,roles);

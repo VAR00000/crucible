@@ -2,6 +2,8 @@
 // the target branch's tip; their history from that branch's commits to the invariant files. Commit-keyed reads never change, so
 // they are kept; the whole view is kept for a few seconds like the dashboard's spend sums. Every Git read but the tip lookup
 // runs in the background, one call per turn of the event loop, so a first read never holds up the dashboard's requests.
+import {checkFingerprint} from '../checks/check-fingerprint.ts';
+import {commandFailure} from '../checks/command-failure.ts';
 import {win32} from 'node:path';
 import {leanCli,type LeanSpec} from '../checks/lean.ts';
 import {committedRules,scopeInvariants} from '../checks/architecture.ts';
@@ -68,7 +70,7 @@ export function ruleChecks(project:Pick<Project,'checks'|'ciChecks'>):RuleCheckF
       }
     }catch{kind=check.environment?'environment check':kind;}
     const scriptName=check.kind==='test'?packageScript(check.executable,check.args):undefined;
-    return {name:check.name,kind,tier:check.tier??'fast',tool,...(scriptName?{scriptName}:{}),
+    return {name:check.name,kind,tier:check.tier??'fast',tool,command:checkFingerprint(check.executable,check.args),...(scriptName?{scriptName}:{}),
       ...(check.coverage?{coverage:{...(check.coverage.minLines!==undefined?{minLines:check.coverage.minLines}:{})}}:{}),
       ...(check.mutation?{mutation:{maxSurvivors:check.mutation.maxSurvivors}}:{})} satisfies RuleCheckFact;
   });
@@ -171,6 +173,7 @@ const tipCache=new Map<string,TipFacts|{problem:string}>();
 const preparing=new Map<string,Promise<void>>();
 export const RULES_PENDING='Reading the invariants…';
 
+const unreadable=(error:unknown)=>commandFailure('The invariants could not be read from the repository.',{error:(error as Error).message});
 /** Reads what the invariant files at a tip say, yielding between Git calls; the result lands in the tip cache. */
 function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
   const key=`${repo}\0${commit}`;
@@ -180,7 +183,7 @@ function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
     await turn();
     let set;
     try{set=rulesAt(repo,commit);}
-    catch{tipCache.set(key,{problem:'The invariants could not be read from the repository.'});return;}
+    catch(error){tipCache.set(key,{problem:unreadable(error)});return;}
     const rules=set.invariants,warnings=set.warnings;
     await turn();
     let log:string[]=[];
@@ -198,7 +201,7 @@ function prepareTip(repo:string,git:Git,commit:string):Promise<void>{
     const scripts=scriptsAt(git,repo,commit);
     if(tipCache.size>200)tipCache.clear();
     tipCache.set(key,{rules,warnings,areas,checkLines:lines,scopeTypos:typos,changes,...(scripts?{scripts}:{})});
-  })().catch(()=>{tipCache.set(key,{problem:'The invariants could not be read from the repository.'});}).finally(()=>preparing.delete(key));
+  })().catch((error:unknown)=>{tipCache.set(key,{problem:unreadable(error)});}).finally(()=>preparing.delete(key));
   preparing.set(key,work);
   return work;
 }
@@ -222,7 +225,12 @@ export function readProjectRules({project,view,contract,now=Date.now()}:RulesInp
   try{
     git=counted(repositoryGit(project.repo,installedGit(project.repo)));
     commit=git(['rev-parse','--verify','--quiet',`${project.target}^{commit}`]).trim();
-  }catch{return {problem:`The invariants could not be read: the target branch ${project.target} was not found in the repository.`};}
+  }catch(error){
+    // Git ends with 1 when it looked and found no such branch. Anything else is another fault, such as a folder it refuses to read.
+    return {problem:(error as {status?:number}).status===1
+      ?`The invariants could not be read: the target branch ${project.target} was not found in the repository.`
+      :unreadable(error)};
+  }
   const tip=tipCache.get(`${project.repo}\0${commit}`);
   if(!tip){void prepareTip(project.repo,git,commit);return {problem:RULES_PENDING,pending:true};}
   if('problem' in tip)return tip;

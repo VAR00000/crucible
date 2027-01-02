@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {join,posix} from 'node:path';
 import {test} from 'node:test';
 import {closedCaseBlock} from '../src/contracts/case-blocks.ts';
+import {lostCauses} from './lost-causes.ts';
 
 // The rules (AREA-001 and so on, kept with the development docs) about how the source is written, rather than how it behaves.
 const {sourceFiles}=await import(new URL('../scripts/module-boundaries.mjs',import.meta.url).href) as {sourceFiles:()=>string[]};
@@ -137,4 +138,48 @@ test('a record that running work reads is flushed before it can be found (TEMPOR
   assert.deepEqual(open.filter(({file})=>!reasons.has(file)).map(({file,line,call})=>`src/${file}:${line} ${call.slice(0,140)}`),[],
     'after a loss of power the file exists and is empty: use publishInvocationArtifact or pass flush:true');
   assert.deepEqual([...reasons.keys()].filter(file=>!open.some(item=>item.file===file)),[],'an exemption that nothing needs any more');
+});
+
+test('a failure is never reported without its cause (PLATFORM-009)',()=>{
+  // What this cannot see is left to review; `lostCauses` names it.
+  const scripts=['scripts/activate.mjs','scripts/link-cli.mjs','scripts/update.mjs','deploy/temporal/compose-service.mjs'];
+  const places=[...files.map(file=>'src/'+file),...scripts].flatMap(file=>lostCauses(read(file),file.endsWith('.ts')).map(({line,text})=>`${file}:${line} ${text}`));
+  assert.deepEqual(places,[],'hand on what was caught or what the command said (commandFailure does), or say why not in a comment: Cause left out: <why>');
+});
+
+test('the search for lost causes sees each way to lose one, and accepts each way to keep it (PLATFORM-009)',()=>{
+  const lost=(text:string)=>lostCauses(`async function report(){\n${text}\n}`).length;
+  for(const text of [
+    "if(!system.run('npm',args).ok)throw Error('Check registry access.');",
+    "const result=run();if(!result.ok)throw Error('The build failed.');",
+    "const result=run();if(!result.ok)throw Error(`The build failed. ${result.text}`);",
+    "const result=spawnSync('git',[]);if(result.error||result.status!==0){tidy();throw Error('Git failed.');}",
+    "const read=await ticket();if(!read.ok)return {finding:'The ticket could not be read.'};",
+    "try{await connect();}catch{throw Error('No connection.');}",
+    "try{await connect();}catch(error){await close();throw Error('No connection.');}",
+    "try{await connect();}catch{return {ok:false,reason:`No connection to ${host}.`};}",
+    "try{await jobs();}catch{gaps.push('The job list is missing.');}",
+    "try{await jobs();}catch{cache.set(key,{problem:'Unreadable.'});}",
+    "if(result.ok){use(result);}else throw Error('The build failed.');",
+    "return result.ok?{ok:true}:{ok:false,reason:'The build failed.'};",
+    "const result=run();if(result.status)throw Error('The build failed.');",
+    "await connect().catch(()=>{throw Error('No connection.');});",
+    "try{JSON.parse(await read());}catch{throw Error('Not JSON.');}",
+  ])assert.equal(lost(text),1,text);
+  for(const text of [
+    "const result=run();if(!result.ok)throw Error(commandFailure('The build failed.',result));",
+    "const result=run();if(!result.ok)throw Error('The build failed. '+result.error);",
+    "const answer=await fetch(url);if(!answer.ok)throw Error(`The server answered ${answer.status}.`);",
+    "try{await connect();}catch(error){throw Error('No connection.',{cause:error});}",
+    "try{await connect();}catch(error){const why=String(error);throw Error('No connection: '+why);}",
+    "try{await connect();}catch(error){if(error.code==='EEXIST')throw Error('Another one runs.');throw error;}",
+    "try{await connect();}catch(error){if(signal.aborted)throw Error('Interrupted.');throw error;}",
+    "try{await jobs();}catch(error){gaps.push('The job list is missing: '+error.message);}",
+    "try{await jobs();}catch(error){log(error);answer('The page is unavailable for now.');}",
+    "return result.ok?{ok:true}:{ok:false,reason:result.error};",
+    "await connect().catch(error=>{throw Error('No connection: '+error.message);});",
+    "try{value=JSON.parse(text);}catch{throw Error('The file is not JSON.');}",
+    "// Cause left out: it holds a password.\ntry{await connect();}catch{throw Error('No connection.');}",
+  ])assert.equal(lost(text),0,text);
+  assert.equal(lost("// Cause left out:\ntry{await connect();}catch{throw Error('No connection.');}"),1,'the comment needs a reason');
 });

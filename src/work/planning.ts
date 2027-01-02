@@ -80,7 +80,8 @@ export function keepPlannedSizes(before:Pick<Intake,'brief'|'plan'|'deliveryStar
 
 export function validateIntakeReply(result:Record<string,unknown>,active:boolean,{version=3,security:securityRequired=false}:{version?:1|2|3;security?:boolean}={}):IntakeReply{
   if(typeof result.message!=='string'||!result.message.trim()||typeof result.notes!=='string'||typeof result.ready!=='boolean')
-    throw Error('Intake needs a message, retained notes and readiness');
+    throw Error('Intake needs a message, retained notes and readiness. Every reply is one JSON object with all three, such as '+
+      '{"message":"what starts and what you assumed","notes":"what you understood and decided","ready":false}.');
   const {message,notes,ready}=result;
   const owner={...(typeof result.ownerPending==='boolean'?{ownerPending:result.ownerPending}:{}),...(result.planOnly===true?{planOnly:true as const}:{})};
   const choices=readChoices(result.choices);
@@ -104,7 +105,8 @@ export function validateIntakeReply(result:Record<string,unknown>,active:boolean
   if((ready||caseQuestion)&&(!brief||typeof brief.outcome!=='string'||!brief.outcome.trim()
     ||!Array.isArray(brief.acceptance)||!brief.acceptance.length||brief.acceptance.some(item=>typeof item!=='string'||!item.trim())
     ||!Array.isArray(brief.dependencies)||brief.dependencies.some(item=>typeof item!=='string')))
-    throw Error('Settled intake needs an outcome, acceptance and dependencies');
+    throw Error('Settled intake needs an outcome, acceptance and dependencies. Add all three to brief, also when you return a plan: '+
+      '"brief":{"outcome":"what the request delivers","acceptance":["one behaviour to observe"],"dependencies":[]}.');
   // A planner told to record the security pass must record it on a settled brief (#576).
   const missing=ready&&securityRequired&&!security?securityShape:'';
   // A plan's tickets carry their own prototype flag; a brief-level one would be ignored and its code delivered.
@@ -295,8 +297,8 @@ function validTicket(value:unknown):TicketSpec|undefined{
   return ticket as TicketSpec;
 }
 
-/** Tells the Developer and the Verifier which planned work never comes, so neither waits for it nor builds it (#1246). */
+/** Tells the Developer and the Verifier which planned work never comes, so neither waits for it nor builds it (#1246, #1366). */
 export function builtWithoutText(outcomes: string[]): string {
-  return outcomes.length ? ['The owner cancelled this work, which the ticket was planned to build on:', ...outcomes.map(outcome => '- ' + withoutCaseBlocks(outcome)),
-    'Build the ticket on the current target without it. Do not build the cancelled work; where a criterion needs it, use the smallest thing that meets the criterion and say so in your report.'].join('\n') : '';
+  return outcomes.length ? ['The owner cancelled this work, which belongs to other tickets of the same request:', ...outcomes.map(outcome => '- ' + withoutCaseBlocks(outcome)),
+    'Build the ticket on the current target without it. Do not build the cancelled work. Where a criterion names or needs it, meet the rest of that criterion, with the smallest stand-in if the ticket cannot work otherwise, and say so in your report.'].join('\n') : '';
 }

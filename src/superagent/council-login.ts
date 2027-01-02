@@ -17,6 +17,7 @@ export function copyCodexLogin(owner:string,guest:string,save=saveWindowsRefresh
       const updated=readFileSync(guest);
       if(!updated.length||updated.equals(original)||!lstatSync(owner,{throwIfNoEntry:false})?.isFile())return;
       if(readFileSync(owner).equals(original))save(owner,original,updated);
+    // Cause left out: what failed handled the owner's sign-in, so a fixed sentence stands for it.
     }catch{throw new GuestFailure('loginSave');}
   };
 }
@@ -53,5 +54,6 @@ try {
       env:windowsPowerShellEnvironment({SystemRoot:process.env.SystemRoot,COUNCIL_LOGIN:owner,
         COUNCIL_LOCK:join(dirname(owner),'auth.lock'),COUNCIL_SIZE:String(updated.length),
         COUNCIL_EXPECTED:createHash('sha256').update(original).digest('base64')})});
+  // Cause left out: what failed handled the owner's sign-in, so a fixed sentence stands for it.
   if(result.status!==0)throw new GuestFailure('loginSave');
 }
