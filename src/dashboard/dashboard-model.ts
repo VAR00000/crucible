@@ -33,12 +33,13 @@ import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
 import {addProjectCheckStep,missingProjectCheckStep} from '../checks/project-check-step.ts';
 import {joinChoices,type Choice} from '../contracts/choices.ts';
+import {pullRequestWords,type PullRequestView,type PullRequestWords} from '../contracts/pull-request.ts';
 import type {TicketNeedCheck} from '../contracts/ticket-need.ts';
 import type {TicketIntegrationStep} from '../temporal/ticket-integration.ts';
 import {deliveryNotStartedYet} from '../project/delivery-start.ts';
 import {startedByItself,stopWords} from '../state/intake-question.ts';
 
-export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
+export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string; /** Why Crucible could not assign it to the owner. */ unassigned?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
   /** The item a request named that no ticket binding carries: shown, but neither a filed ticket nor one that can run again. */ requested?:true}
 /** The goal's ticket bindings, without a requested item that only links. */
 const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=>!ticket.requested);
@@ -63,7 +64,7 @@ export interface TimedEvent {
   ci?:import('../work/temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('../checks/ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure};
+  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure;command?:string};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; droppedFollowUps?:number; details:string[];
@@ -119,7 +120,7 @@ export interface OutcomeFacts {
   stale?:true;
   cancelled?:true;
   /** Who cancelled it (`owner`, or the name of the superagent that did it) and when. */
-  cancellation?:{by?:string;at?:string};
+  cancellation?:{by?:string;at?:string;why?:string};
   deliveryCi?:TimedEvent[];
   retainedCi?:TimedEvent[];
   earlierCi?:TimedEvent[];
@@ -127,6 +128,8 @@ export interface OutcomeFacts {
   relatedSteps?:StepView[];
   needChecks?:TicketNeedCheck[];
   trackerCloseFailure?:{reason:string;at:string;nextTry?:string};
+  /** Why the ticket's acceptance boxes stayed open at delivery. */
+  openBoxes?:{reason:string;at:string};
   /** Whether the live report has a worker for this ticket. */
   workerActive?:boolean;
   workerOutput?:WorkerOutput[];
@@ -178,6 +181,8 @@ export interface GoalFacts {
   asked?:string;
   release?:string;
   continuationOf?:string;
+  /** The pull request its owner asked for, or the one that exists. */
+  pullRequest?:PullRequestView;
   /** The plan came back because a teammate has a ticket of it (#1113). A submitted brief has no planning turn that would show it. */
   ticketsTaken?:boolean;
   dependentContinuation?:import('../work/dependent-tickets.ts').DependentOfferSummary;
@@ -193,11 +198,13 @@ export interface GoalFacts {
   caseOverrides?:CaseOverride[];
   turns:{at?:string; end?:string}[]; ticketsAt?:string; tickets:TicketLink[];
   ciChecks?:string[];
-  admitted:boolean; status?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
+  admitted:boolean; status?:string; /** Why a failed run ended. */failure?:string; startedAt?:string; closedAt?:string; paused?:'user'|'pausing'|'paused';
   /** Who paused it and since when; `crucible`: by the pause of the whole installation. */
   pause?:{by:string;since?:string;crucible?:true};
   /** Accepted during an installation-wide pause: it is planned or started after `crucible resume`. */
   waitsForResume?:true;
+  /** Nothing issued the planning turn of the last message yet, so no worker can take it up (#1344). */
+  turnUnissued?:true;
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
   /** The planning agent of this turn has not started yet: it waits for a free place or for the budget. */
@@ -221,7 +228,7 @@ export interface GoalFacts {
   /** The owner dismissed it: a draft is discarded, a stopped goal leaves Needs you. */
   dismissed?:boolean;
   /** Called off before any work began. */
-  withdrawn?:{at:string;by?:string};
+  withdrawn?:{at:string;by?:string;why?:string};
   /** The Orchestrator settled the brief; the owner has not said go yet. */
   ready?:boolean; revision?:number;
   /** The owner asked for the settled plan to be built: delegation is under way. */
@@ -263,6 +270,8 @@ export interface CheckRunView {
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
   /** What a coverage or mutation check measured, read from its retained report (#989). */
   measured?:CheckMeasure;
+  /** The fingerprint of the command that ran, when its record is still there (#1359). */
+  command?:string;
 }
 /** A coverage check's line percentage (null when the report has no line data), minimum and report format; a mutation check's survivors. */
 export interface CheckMeasure {coverage?:{lines:number|null;minimum?:number;format?:string};mutation?:{survivors:number}}
@@ -283,7 +292,7 @@ export interface StepView {name:string; state:StepState; at?:string; end?:string
   stopReason?:string;
   ciEnded?:{service:string;at?:string;url:string;noMachineTook?:{pool?:string}};
   /** The build waits because no agent of its pool is online. */
-  noMachine?:{pool:string;since:string};
+  noMachine?:{pool:string;labels?:true;since:string};
   /** Why the repository host refuses the push that starts this build. */
   pushRefused?:string;
   /** What comes next while no build has started, or no machine has taken it. */
@@ -339,6 +348,8 @@ export interface OutcomeView {
   ciFailed?:true;
   /** Facts the watcher acts on, so no event depends on how `step` words them (#1011). */
   superseded?:true;
+  /** It was delivered without a change, because the target had everything already. */
+  unchanged?:true;
   cancelled?:true;
   /** Who cancelled it (`owner`, or a superagent's name) and when, as far as recorded. */
   cancelledBy?:string; cancelledAt?:string;
@@ -431,6 +442,8 @@ export type GoalResult = 'delivered'|'completed'|'superseded'|'blocked'|'cancell
 export interface GoalView {
   /** The branch the work is delivered to. */
   target?:string;
+  /** The pull request its owner asked for, or the one that exists, and the sentence that says how it stands (#1270). */
+  pullRequest?:PullRequestView&PullRequestWords;
   superagentAnswer?:SuperagentAction;
   /** Recorded agent spend of the whole goal, planning turns included (#619). */
   spend?:SpendTotal;
@@ -456,6 +469,7 @@ export interface GoalView {
   dependentContinuation?:GoalFacts['dependentContinuation'];
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
   workerRecoveryNeedsOwner?:true;
+  turnUnissued?:true;
   /** What it waits for now is a pause. */
   paused?:true;
   /** Its only ticket stopped because Crucible itself refused an operation. */
@@ -589,6 +603,8 @@ const QUESTION_WINDOW = 2*3600_000;
 const BLOCKED_WINDOW = 7*86400_000;
 const valid = (value?:string):value is string => typeof value==='string' && Number.isFinite(Date.parse(value));
 const questionAge = (at:string|undefined,now:number) => valid(at) ? now-Date.parse(at) : 0;
+
+const cancelledBecause=(why?:string)=>why?` The reason given: ${why.replace(/[.\s]+$/,'')}.`:'';
 
 /** When the same facts can next produce different owner attention or draft visibility. */
 export function goalViewExpiry(goal:GoalFacts,now:number):number {
@@ -810,7 +826,9 @@ const noBuildMachine="No build machine has taken it yet. It starts by itself whe
 
 /** Minutes without a build machine before the owner hears of it: a computer that restarts is back sooner. */
 const machineGraceMs=5*60_000;
-const noMachineOnline=(pool:string)=>`No build machine of the pool ${pool} is online, so nothing takes this build.`;
+/** Azure DevOps groups machines in pools; a GitHub job names the labels that its runner must have. */
+const ofMachines=({pool,labels}:{pool:string;labels?:true})=>labels?`with the ${pool.includes(', ')?'labels':'label'} ${pool}`:`of the pool ${pool}`;
+const noMachineOnline=(machines:{pool:string;labels?:true})=>`No build machine ${ofMachines(machines)} is online, so nothing takes this build.`;
 
 function ciLabel(status:string,conclusion?:string,url?:string):string {
   if (status==='queued'||status==='waiting') return queuedLabel(url);
@@ -961,7 +979,7 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
     const repeat=onOldVersion(last)?'on the old version':/-fresh-[\da-f-]+$/.test(last.directory)?'in a fresh checkout':again?'run again':undefined;
     return {name,...(check.property?{property:true as const}:{}),phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
       ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{}),
-      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{})};
+      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{}),...(check.command?{command:check.command}:{})};
   });
 }
 
@@ -1359,6 +1377,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   }
   const scope=ticketCheckStep(facts);
   if(scope)pipeline.unshift(scope);
+  if(facts.openBoxes)pipeline.push({name:'Acceptance boxes',state:'done',at:facts.openBoxes.at,note:facts.openBoxes.reason});
   const closeFailure=facts.trackerCloseFailure;
   // Plain words for the lists; the tracker's own words stay on the step, below them.
   const closeFailed=closeFailure&&trackerStillOpen(facts.ticket?.url,closeFailure.reason,closeFailure.nextTry);
@@ -1488,11 +1507,11 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       +(branch?` ${branch.main} is unchanged.`:'')
       +(nothingChanged||facts.landing?.pushed===undefined?'':facts.landing.pushed?' Pushed to origin.':' It is on this computer, not pushed yet.')
       +(closeFailed?' '+closeFailed:'');
-    return {...base,state:'delivered',step:verifiedTarget||nothingChanged?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(narrowed?{narrowed}:{})};
+    return {...base,state:'delivered',step:verifiedTarget||nothingChanged?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(verifiedTarget||nothingChanged?{unchanged:true}:{}),...(narrowed?{narrowed}:{})};
   }
   if(facts.cancelled){
-    const {by,at}=facts.cancellation??{},change=facts.events.findLast(event=>event.candidate&&event.candidate!==event.base)?.candidate;
-    const headline=`Cancelled${calledOffBy(by)}${moment(at,readAt)}. Nothing was merged.`+
+    const {by,at,why}=facts.cancellation??{},change=facts.events.findLast(event=>event.candidate&&event.candidate!==event.base)?.candidate;
+    const headline=`Cancelled${calledOffBy(by)}${moment(at,readAt)}. Nothing was merged.`+cancelledBecause(why)+
       (facts.ticket?` ${facts.ticket.label} is left open on ${trackerName(facts.ticket.url)}.`:'')+(change?` The unfinished change is commit ${change.slice(0,8)}.`:'');
     return {...base,state:'stopped',step:'Cancelled',cancelled:true,...(by?{cancelledBy:by}:{}),...(at?{cancelledAt:at}:{}),since:at??last?.at,pipeline,headline};
   }
@@ -1605,10 +1624,10 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
   if(activeCi?.pushRefused)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,ciEnded:`push@${leaf(last!.directory)}`,
     reason:activeCi.pushRefused,next:activeCi.next};
   if (activeCi?.noMachine) {
-    const {pool,since}=activeCi.noMachine, next="It starts when one is on again. At the check's time limit you are asked.";
+    const {since}=activeCi.noMachine,says=noMachineOnline(activeCi.noMachine),next="It starts when one is on again. At the check's time limit you are asked.";
     if(readAt-Date.parse(since)>=machineGraceMs)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,
-      ciEnded:`machine@${activeCi.runUrl}@${since}`,reason:noMachineOnline(pool),next:'Switch one on. The build then starts by itself, and there is nothing to answer here.'};
-    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:noMachineOnline(pool)+' '+next,next:noMachineOnline(pool)+' '+next};
+      ciEnded:`machine@${activeCi.runUrl}@${since}`,reason:says,next:'Switch one on. The build then starts by itself, and there is nothing to answer here.'};
+    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:says+' '+next,next:says+' '+next};
   }
   if (activeCi) {
     const next=activeCi.note===queuedLabel(activeCi.runUrl)?noBuildMachine:activeCi.next;
@@ -1671,7 +1690,11 @@ function planningStep(goal:GoalFacts):StepView {
 function ticketStep(goal:GoalFacts):StepView {
   const tickets = boundTickets(goal);
   const name = tickets.length>1 ? 'Tickets filed' : 'Ticket filed';
-  if (tickets.length) return {name,state:'done',at:goal.ticketsAt,note:tickets.map(ticket=>ticket.label).join(' ')};
+  // The first line is what shows before the step is opened.
+  const unassigned=tickets.filter(ticket=>ticket.unassigned);
+  if (tickets.length) return {name,state:'done',at:goal.ticketsAt,note:[tickets.map(ticket=>ticket.label).join(' ')+
+    (unassigned.length?' · not assigned to you: '+unassigned.map(ticket=>ticket.label).join(' '):''),
+    ...unassigned.map(ticket=>`Crucible could not assign ${ticket.label} to you: ${ticket.unassigned}`)].join('\n')};
   // A request made from a ticket has that ticket since before it was made.
   const from=goal.tickets.find(ticket=>ticket.requested&&!ticket.external);
   if (from) return {name,state:'done',note:`${from.label}, which the request was made from`};
@@ -1679,7 +1702,18 @@ function ticketStep(goal:GoalFacts):StepView {
   return {name,state:'todo'};
 }
 
+/**
+ * A wish for a pull request shows while the work goes on and once something was delivered; work that ended without a change,
+ * or that somebody landed by hand, has none to come.
+ */
 export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
+  const view=viewOf(goal,now),{pullRequest}=goal,byHand=new Set(goal.outcomes.filter(({manualLanding})=>manualLanding?.commit).map(({key})=>key));
+  const delivered=view.outcomes.some(({key,state,unchanged,superseded})=>state==='delivered'&&!superseded&&!unchanged&&!byHand.has(key));
+  const ended=!!view.result||!!view.endedAt;
+  return pullRequest&&(pullRequest.url||!ended||delivered)?{...view,pullRequest:{...pullRequest,...pullRequestWords(pullRequest,ended)}}:view;
+}
+
+function viewOf(goal:GoalFacts, now:number):GoalView {
   const aggregateHold=goal.aggregateHold&&ownerQuestion(goal.aggregateHold);
   if(!goal.admitted){
     const landed=goal.outcomes.flatMap(outcome=>outcome.manualLanding?.commit?[outcome.manualLanding.at]:[]);
@@ -1755,10 +1789,10 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
   const turn = goal.turns.at(-1);
   const end = turn?.end;
   if(!goal.admitted&&goal.withdrawn){
-    const {by,at}=goal.withdrawn;
+    const {by,at,why}=goal.withdrawn;
     return {...base,state:'stopped',result:'cancelled',step:'Cancelled',cancelledBy:by,since:at,endedAt:at,rounds:0,
       pipeline:front.map((step,index)=>index===0&&step.state!=='done'||step.state==='current'||step.state==='waiting'?{...step,state:'stopped' as const,end:step.end??at,note:undefined}:step),
-      active:false,needsYou:false,actions:[],headline:`Cancelled${calledOffBy(by)}${moment(at,now)}, before any work began. Nothing was built.`+
+      active:false,needsYou:false,actions:[],headline:`Cancelled${calledOffBy(by)}${moment(at,now)}, before any work began. Nothing was built.`+cancelledBecause(why)+
         (goal.tickets.length?` ${goal.tickets.map(ticket=>ticket.label).join(' and ')} is left as it was.`:'')};
   }
   if(!goal.admitted&&goal.waitsForResume&&!goal.dismissed)return {...base,state:'waiting',step:'Waits for crucible resume',rounds:0,pipeline:front,
@@ -1780,6 +1814,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       if (goal.plannerWait) return {...base,state:'waiting',step:capital(providerWaitStep(goal.plannerWait)),since:goal.plannerWait.at,rounds:0,pipeline:front,
         active:true,needsYou:false,...providerWaitWords(goal.plannerWait),actions:[]};
       if (goal.plannerSlot) return {...base,state:'waiting',step:SLOT_WAIT_STEP,since:goal.plannerSlot.since,rounds:0,pipeline:front,active:true,needsYou:false,...slotWaitWords(goal.plannerSlot),actions:[]};
+      // A worker could not take it up, so the page never advises to start one for it (#1344).
+      if (goal.turnUnissued) return {...base,state:'planning',step:'Planning has not started yet',since:latest(turn?.at),rounds:0,pipeline:front,active:true,needsYou:false,
+        turnUnissued:true,next:'Nothing to do. If it still has not started in about 5 minutes, Crucible asks you here to reply again or discard the request.',actions:[]};
       return {...base,state:'planning',step:goal.plannerWaits?plannerWaits:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
         ...(goal.plannerWaits?{next:'Nothing to do; planning begins as soon as the agent has a free place.'}:{}),
         since:latest(turn?.at,goal.plannerStartedAt),rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
@@ -1793,7 +1830,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     if (goal.ready && goal.starting) return {...base,state:'planning',
       step:goal.deliveryStartUnissued?deliveryNotStartedYet:'Starting delivery: creating tickets',since:end,
       ...(goal.startProblem?{reason:`The last try to start it failed: ${goal.startProblem}`,
-        next:'Crucible tries again by itself every 5 minutes. If it still cannot start it, it asks you here.'}:{}),
+        next:'Crucible tries again by itself every 5 minutes. If it still cannot start it, it asks you here.'}
+        // A command that was killed leaves no note, so the page says what the wait is for.
+        :goal.deliveryStartUnissued?{next:'The command that asked for the start has not finished it. If it stopped, Crucible starts the plan by itself, 5 minutes after it was asked.'}:{}),
       rounds:0,pipeline:[{...front[0]!,state:'done'},goal.deliveryStartUnissued?front[1]!:{...front[1]!,state:'current'},...front.slice(2)],
       active:true,needsYou:false,actions:['cancel']};
     if (ask) {
@@ -1965,7 +2004,7 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
     const stopped:Record<string,[GoalResult,string]> = {CANCELLED:['cancelled','Cancelled'],TERMINATED:['terminated','Terminated'],
       FAILED:['failed','Run failed'],TIMED_OUT:['timed-out','Run timed out']};
     const [result,step]=stopped[goal.status]??[undefined,goal.status];
-    return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],...(single?.cancelled&&single.headline?{headline:single.headline}:{})};
+    return {...base,state:'stopped',result,step,since:ended,endedAt:ended,rounds,pipeline,active:false,needsYou:false,actions:[],...(goal.failure?{reason:'The run failed: '+goal.failure}:{}),...(single?.cancelled&&single.headline?{headline:single.headline}:{})};
   }
   // An admitted goal with no readable workflow is unknown, never 'Starting', and says why it could not be read.
   const unreadable = goal.unavailable || goal.unavailableReason;
@@ -2393,7 +2432,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     delete goal.need; delete goal.planningQuestion; goal.needs=[];
   }
   const banners:string[] = [...(context.budgetBanners??[])];
-  const activity = all.some(goal=>goal.active);
+  const activity = all.find(goal=>goal.active&&!goal.turnUnissued);
   if (context.health.source) banners.push(context.health.source);
   if (context.health.longPathWarning) banners.push(context.health.longPathWarning);
   if (context.health.watcherWarning) banners.push(context.health.watcherWarning);
@@ -2401,7 +2440,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const {worker,workerRecovery,lastWorkerExit} = context.health;
   let workerDown:DashboardView['workerDown'];
   if (worker==='down' && (activity||workerRecovery)) {
-    const command=`crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}"`,advice=workerRecovery??`To start it, run ${command}.`;
+    const command=`crucible run --intake ${activity?.id??'<id>'} --state "${context.state}"`,advice=workerRecovery??`To start it, run ${command}.`;
     workerDown=context.health.workerStart??(workerRecovery?{reason:workerRecovery}:{command});
     const explanation=lastWorkerExit && !advice.includes(lastWorkerExit) ? ' '+lastWorkerExit : '';
     banners.push('No Crucible worker is running for this state. '+advice+explanation);

@@ -8,7 +8,7 @@ const MARKS = {
   held:{sym:'✓',label:'Held',hint:'the invariant applied and passed',word:'held'},
   'sent-back':{sym:'↺',label:'Sent back, then fixed',hint:'it failed once and the Developer repaired it',word:'sent back, fixed'},
   changed:{sym:'Δ',label:'Changed by your decision',hint:'this delivery rewrote the invariant',word:'changed'},
-  'not-touched':{sym:'',label:'Not touched',hint:'the change was outside this invariant’s paths, so it did not apply',word:'not touched'},
+  'not-touched':{sym:'·',label:'Not touched',hint:'the change was outside this invariant’s paths, so it did not apply',word:'not touched'},
   'not-recorded':{sym:'–',label:'Not reviewed',hint:'no review of this delivery reported the invariant',word:'not reviewed'},
 };
 const bindingResult = item => item.lastRun?.result??item.result;
@@ -182,7 +182,7 @@ h('p',{class:'rules-text'},row.text),
       h('p',null,'The Verifier must report on it for every change it applies to. A violation or a missing answer sends the change back to the Developer.'),
       row.bindings.map(item=>h('div',{class:'rules-binding'},
         h('p',null,item.tag?'Tests tagged ':'Check ',h('strong',null,item.tag??item.name),' '+resultText(item)+
-          (item.lastRun?.at?', '+day(item.lastRun.at)+' '+clock(item.lastRun.at):'')+(item.lastRun?.runMs!==undefined?', in '+duration(item.lastRun.runMs):'')+'.'),
+          (item.lastRun?.at?', '+clock(item.lastRun.at):'')+(item.lastRun?.runMs!==undefined?', in '+duration(item.lastRun.runMs):'')+'.'),
         item.tool?h('p',{class:'muted'},'Runs ',toolLine(h,item)):null,
         item.tag?h('p',{class:'muted'},'The result is that of the project’s newest request.'):null)),
       row.notes.length?h('div',{class:'rules-binding'},h('p',null,'Its text names '+(row.notes.length===1?'this test or check':'these tests or checks')+':'),
@@ -190,7 +190,8 @@ h('p',{class:'rules-text'},row.text),
         row.bindings.length?null:h('p',{class:'muted'},'If one of the project’s checks runs '+(row.notes.length===1?'it':'them')+', a failure sends the change back. To see the result here, ask your superagent for a check named '+row.name+'.')):null,
       row.bindings.length||row.notes.length?null:h('p',{class:'muted'},'As far as Crucible knows, only the Verifier guards it. To add a check, ask your superagent for a check named '+row.name+'.')),
     h('section',{'aria-label':'Recent deliveries'},h('h4',null,'Recent deliveries'),
-      h('p',{class:'muted'},'Last '+view.windowDays+' days: it applied to '+plural(row.applied,'delivery','deliveries')+' and sent '+row.sentBack+' back'),
+      h('p',{class:'muted'},'Last '+view.windowDays+' days: it applied to '+plural(row.applied,'delivery','deliveries')+' and sent '+row.sentBack+' back'+
+        (row.cells.length?'. Listed here: the newest '+plural(row.cells.length,'delivery','deliveries')+'.':'')),
       row.cells.length?h('ul',{class:'rules-history'},row.cells.map(cell=>{
         const delivery = deliveries.get(cell.delivery), mark = MARKS[cell.mark];
         return h('li',{'aria-current':state.delivery===cell.delivery?'true':undefined},
@@ -254,7 +255,8 @@ function healthTab(h,view,select) {
     h('div',{class:'rules-cards'},
       h('section',{class:'rules-card','aria-label':'Work sent back by invariants'},h('h4',null,'Work sent back by invariants'),
         h('p',{class:'rules-big'},String(health.sentBack),h('span',{class:'muted'},' '+(health.sentBack===1?'time':'times'))),
-        bars(h,'Sent back per week',health.weeks,maxWeek,week=>week.sentBack,week=>day(week.from))),
+        bars(h,'Sent back per week',health.weeks,maxWeek,week=>week.sentBack,week=>day(week.from)),
+        h('p',{class:'muted'},'Each bar is the week from its date on; the first can be shorter.')),
       h('section',{class:'rules-card','aria-label':'Who caught it'},h('h4',null,'Who caught it'),
         caught?h('div',{class:'rules-split',role:'img','aria-label':'Checks caught '+health.caughtBy.checks+', the Verifier caught '+health.caughtBy.verifier},
           health.caughtBy.checks?sized(h('span',{class:'rules-split-checks'},String(health.caughtBy.checks)),'flexGrow',String(health.caughtBy.checks)):null,
@@ -287,6 +289,7 @@ function healthTab(h,view,select) {
           h('p',{class:'muted'},'Mutants in changed files that the tests did not catch. Recorded per changed file, so never shown per invariant.')),
         propertyCard(h,health.checks.filter(check=>check.kind==='property test'),view.windowDays))),
     h('section',{class:'rules-card','aria-label':'Each invariant'},h('h4',null,'Each invariant: how often it applied, and how often it sent work back'),
+      h('p',{class:'muted'},'An invariant that applied to no delivery is not listed here; see Not tested lately.'),
       health.bars.length?h('ul',{class:'rules-rule-bars'},health.bars.map(bar=>h('li',null,h('button',{type:'button','data-desk-focus':'bar:'+bar.id,onclick:pick(bar.id),
         title:bar.name+': applied '+bar.applied+', sent back '+bar.sentBack},
         h('code',null,bar.name),

@@ -13,7 +13,9 @@ const workKey = ({goal,outcome}) => JSON.stringify([goal.id,outcome?.key]);
 const reviewRounds = ({outcome}) => outcome.reviewRounds??(outcome.reviews?.length?outcome.reviews.filter(row=>row.by==='Verifier'&&!row.contribution).length:undefined);
 
 export function projectStats(snapshot, project, days, now=Date.parse(snapshot.at)) {
-  const inWindow = date => Date.parse(date)>now-days*day && Date.parse(date)<=now;
+  // Calendar days in UTC, today included, as Usage counts them and the spend below.
+  const from = (Math.floor(now/day)-days+1)*day;
+  const inWindow = date => Date.parse(date)>=from && Date.parse(date)<=now;
   const tickets = dashboardTickets(snapshot).filter(({goal})=>goal.project===project)
     .map(ticket=>({...ticket,status:queueRow(ticket.goal,ticket.outcome).status}));
   // What happened to a ticket stays when it runs again: deliveries and reviews come from all its runs, and each ticket is listed once.

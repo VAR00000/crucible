@@ -219,7 +219,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
   context.rulings=(ticketDecisions(stateLocation(route.state),binding!.ticket!.url)??[]).filter(item=>item.by==='orchestrator').length;
   const current=await tracker.read(ref);
-  if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
+  if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read: '+current.reason};
   const body=current.value.body;
   const refs=new Map<string,typeof ref>();
   for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
@@ -412,7 +412,7 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
     throw ApplicationFailure.nonRetryable('Goal closed during admission');
   }
   return acquireSourceSlot(project,route,owner,async(granted,queued)=>{
-    const waits=budgetWaits(route?.state),stopped=(goal:string)=>waits.some(workflow=>workflow.startsWith(goal+'/'));
+    const waits=budgetWaits(route?.state),stops=budgetWaits(route?.state,true),stopped=(goal:string)=>stops.some(workflow=>workflow.startsWith(goal+'/'));
     // A goal's own budget wait mostly stops its next ticket too, so that one gets no place for it and the queue goes on past it.
     const held=await heldTickets(client,project.repo,granted.filter(slot=>slot.address===address&&slot.namespace===namespace),
       stopped(workflowExecution.workflowId)?[]:waits);
@@ -427,8 +427,8 @@ export async function admitGoalSlot(project:Project,route:GoalInput['route']|und
 }
 
 /** The workflows that wait for a budget. The wait sits inside the turn, so the ticket's workflow reports no need for it. */
-function budgetWaits(state?:string):string[]{
-  try{return state?costHeldWorkflows(stateLocation(state)):[];}catch{return [];} // Unreadable: they count as running.
+function budgetWaits(state?:string,ofNextTicket?:boolean):string[]{
+  try{return state?costHeldWorkflows(stateLocation(state),ofNextTicket):[];}catch{return [];} // Unreadable: they count as running.
 }
 
 /**
@@ -446,7 +446,12 @@ async function heldTickets(client:Context['client'],repo:string,granted:SourceSl
     if(here&&!here.has(ticket)&&waits.some(workflow=>workflow===ticket||workflow.startsWith(ticket+'/')))return true;
     const ask=<T>(workflow:string,query:string)=>client.withDeadline(Date.now()+5_000,()=>client.workflow.getHandle(workflow).query<T>(query));
     const paused=async(workflow:string)=>(await ask<{phase?:string}|undefined>(workflow,'controlState'))?.phase==='Paused';
-    try{return !!(await ask<{needs?:unknown}|undefined>(ticket,'workflowReports'))?.needs||await paused(ticket);}
+    try{
+      const report=await ask<{needs?:unknown;events?:{stage:string;ci?:{state?:string}}[]}|undefined>(ticket,'workflowReports');
+      // A hosted build that ended without a result waits for a person to run it again, and nothing of the ticket runs (#1276).
+      const ended=report?.events?.at(-1)?.stage==='Waiting for CI'&&report.events.findLast(event=>event.ci?.state)?.ci?.state==='ended';
+      return !!report?.needs||ended||await paused(ticket);
+    }
     // A goal paused before it launched the ticket's own workflow.
     catch{return paused(workflowId).catch(()=>false);}
   }));
@@ -523,6 +528,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
         ...(project.remoteWriters.repository?{repository:project.remoteWriters.repository}:{})};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket, livePatches: livePatchIds,
+      ...((goal.intake.plan?.length??1)>1?{siblings:true as const}:{}),
       ...(initialLedgerView?{initialLedgerView}:{}),
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,

@@ -49,7 +49,7 @@ export type ReopenRecord={process:string;shell:string;options?:string[];refused?
 /** `process` is the chat's own CLI process; `connectedBy` holds every chat CLI above the command that connected it. */
 export type ConnectedChat={name:string;tool:SuperagentTool;session:string;terminal?:string;process?:string;connectedBy:string[];reopen?:ReopenRecord};
 export type ChatClaim={name:string;tool:SuperagentTool;session:string;sessionId?:string|null;generation:string;lease:string;attempt:number}&
-  ({seq:number;event:WatchEvent}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string}|{reminders:{event:string;goal:string|null}[];/** The missed-deadline notices this one message replaces. */escalations?:{seq:number;id:string}[];eventId:string}|
+  ({seq:number;event:WatchEvent;/** A ticket of the event's project waits with a hold, as it is when the message is sent. */held?:boolean}|{replacement:number;eventId:string}|{summary:ChatSummary;eventId:string}|{reminders:{event:string;goal:string|null}[];/** The missed-deadline notices this one message replaces. */escalations?:{seq:number;id:string}[];eventId:string}|
   /** Holds and questions the chat heard of that were answered or went away elsewhere, told in one message. */{over:{seq:number;event:string;goal:string|null}[];eventId:string});
 /** The queued backlog of a chat, sent as one message when several events wait at once (public #50). */
 export type ChatSummary={events:{seq:number;id:string;kind:WatchKind;goal:string|null}[];digest:ResumeDigest};
@@ -2114,8 +2114,10 @@ export class WatchQueue {
       const missed=this.missedDeadlines(name);
       if(missed.length>1&&missed.some(item=>item.seq===Number(event!.seq)))return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,
         reminders:missed.map(({event})=>({event:event.relatedEvent!,goal:event.goal})),escalations:missed.map(({seq,event})=>({seq,id:event.id})),eventId:'chat-escalations-'+missed[0]!.event.id};
-      return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,
-        event:JSON.parse(this.output.text(event!.body)) as WatchEvent};
+      const sent=JSON.parse(this.output.text(event!.body)) as WatchEvent;
+      const held=sent.kind==='goal-ended'&&sent.state==='delivered'&&!!this.db.prepare(`SELECT 1 FROM watch_open_holds h JOIN watch_events e USING(seq)
+        WHERE e.kind='needs-owner' AND e.hold_type='ticket' AND json_extract(e.body,'$.project')=? LIMIT 1`).get(sent.project);
+      return {...claim,attempt:chat.attempts+1,session:chat.session,sessionId:chat.session_id,seq:event!.seq,event:sent,...held?{held}:{}};
     });
   }
 

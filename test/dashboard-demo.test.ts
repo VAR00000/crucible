@@ -209,7 +209,7 @@ test('the demo shows every page from static files below a folder, with nothing m
       await afternoon.goto(base+'usage?period=Today');
       await afternoon.getByText('>999%').first().waitFor();
       assert.doesNotMatch(await afternoon.locator('main:visible').innerText(),/\+\d{4,}/);
-      if(mobile)assert.match(await afternoon.locator('.ur-consumption .ur-read').innerText(),/^Top line is the total/);
+      if(mobile)assert.match(await afternoon.locator('.ur-consumption .ur-read').innerText(),/^Stacked: the upper edge is the total/);
       await afternoon.close();
       await page.goto('about:blank');
       await page.goto(base+'usage?period=All+time');

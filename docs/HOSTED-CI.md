@@ -44,6 +44,7 @@ A public repository on GitHub needs none.
 
 - **Actions:** read-only, to read the result of the run.
 - **Contents** and **Issues:** read and write. GitHub CLI uses this token too, in place of your own sign-in, as soon as it is set. Crucible needs these to push the temporary branch and to update your issues.
+- **Administration:** read-only, only if your repository has its own runners and you want to read that none of them is online. It works without this too.
 - **Workflows:** read and write, only if tickets may change files in `.github/workflows`.
 
 **Azure DevOps:** open **User settings** > **Personal access tokens** in your organization and make a token for that organization with these scopes:
@@ -137,7 +138,7 @@ When the run fails, the Developer gets the failed jobs and the end of their logs
 | The run took longer than allowed | Ask your superagent to re-check the ticket, or raise `timeoutMs`, commit it, then cancel and start the request again. Crucible doesn't send this to the Developer. |
 | No hosted parallelism has been purchased or granted | The Azure DevOps organization has no Microsoft-hosted agent. [Ask for the free grant](https://aka.ms/azpipelines-parallelism-request) or register an agent of your own. Crucible doesn't send this to the Developer. |
 | **Queued on GitHub** or **Queued on Azure Pipelines** for long | No build machine has taken the run. Open it. The pipeline may need a one-time permission for its agent pool, or no agent is online. |
-| **No build machine of the pool … is online** (Azure DevOps) | After five minutes it stands under **Needs you**. Switch a machine of that pool on. The build then starts by itself and the line goes away. Crucible sees this only when the token may also read agent pools; otherwise the line above stays. |
+| **No build machine of the pool … is online** (Azure DevOps), **No build machine with the labels … is online** (GitHub) | After five minutes it stands under **Needs you**. Switch such a machine on. The build then starts by itself and the line goes away. Crucible sees this only when the token may also read agent pools, or on GitHub the repository's runners (Administration). In a repository of a GitHub organization it never says so, because the organization can have more runners. Otherwise the line above stays. |
 | **No build machine took it, so Azure DevOps gave up** | After a while Azure DevOps ends a build that no machine took. Start a machine of the pool that the line names, then run the build again there. |
 | Branches stay behind | `crucible doctor --offline` names them and the right that is missing. |
 

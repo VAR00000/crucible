@@ -176,14 +176,21 @@ test('the threads stand still with reduced motion and rest while the page is hid
     const canvases=[page.locator('.loom-count').first(),page.locator('.loom-timeline')];
     const shown=()=>Promise.all(canvases.map(picture));
     const rests=async(why:string)=>{await page.clock.runFor(200);const before=await shown();await page.clock.runFor(1_200);assert.deepEqual(await shown(),before,why);};
-    const moves=async(why:string)=>{const before=await shown();await page.clock.runFor(1_200);const after=await shown();before.forEach((text,index)=>assert.notEqual(after[index],text,why));};
+    // Whether a picture is in view reaches the page in real time, not on the test's clock: the fake time can be over before it does
+    // (#1401). So measure again until every picture has changed within one stretch.
+    const moves=async(why:string)=>{
+      for(const deadline=Date.now()+8_000;;){
+        const before=await shown();await page.clock.runFor(1_200);const after=await shown();
+        if(before.every((text,index)=>after[index]!==text))return;
+        assert.ok(Date.now()<deadline,why);
+      }
+    };
     await moves('they move');
     await page.locator('.now-board .desk-ticket').first().click();
     await page.locator('#sheet:not([hidden])').waitFor();
     await rests('a sheet covers them');
     await page.keyboard.press('Escape');
     await page.locator('#sheet').waitFor({state:'hidden'});
-    await page.clock.runFor(500);
     await moves('they move again');
     await page.emulateMedia({reducedMotion:'reduce'});
     await rests('reduced motion');
@@ -328,7 +335,7 @@ test('the Layout panel moves sections and columns, and Reset layout touches noth
       assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')),active);
       await page.keyboard.press('Escape');await panel.waitFor({state:'hidden'});
       assert.equal(await page.evaluate(()=>(document.activeElement as HTMLElement).dataset.deskFocus),'layout');
-      assert.deepEqual((await page.locator('.desk-metric').allInnerTexts()).map(text=>text.replace(/\s+\d+$/,'')),
+      assert.deepEqual((await page.locator('.desk-metric').allInnerTexts()).map(text=>text.replace(/\s+\d+(\s+of \d+)?$/,'')),
         ['Needs you','Work in progress','Up next','Delivered in the last 24 hours'],'the counts keep their order');
       await page.reload();await page.locator('.now-board').waitFor();
       assert.equal((await sections(page))[0],'now-running');

@@ -18,7 +18,7 @@ const step=(name:string,task:string|null,order:number,result='failed')=>({id:'st
   state:'completed',result,task:task&&{name:task},log:{id:order},issues:[{type:'error',message:'Exited with code 1.'}]});
 
 function service({builds=[build] as object[],records=[] as object[],log='old noise\nAssertionError: got x\n',yaml='/build/ci.yml',paths=[] as string[],
-  pool=undefined as object|undefined,agents=undefined as object[]|undefined}={}) {
+  pool=undefined as object|undefined,agents=undefined as object[]|undefined,jobList=200}={}) {
   const fetcher=async (input:string|URL|Request,init?:RequestInit)=>{
     const url=new URL(String(input)),path=url.pathname.replace('/acme/My%20shop/_apis/build','').replace('/acme/My%20shop/_apis','');
     paths.push(path);
@@ -34,7 +34,7 @@ function service({builds=[build] as object[],records=[] as object[],log='old noi
     if(path==='/distributedtask/queues/9'&&pool)return Response.json({id:9,pool});
     // The service knows pools under the organization only: the project's address answers 404.
     if(/^\/acme\/_apis\/distributedtask\/pools\/\d+\/agents$/.test(path)&&agents)return Response.json({count:agents.length,value:agents});
-    if(path==='/builds/42/timeline')return Response.json({records});
+    if(path==='/builds/42/timeline')return jobList===200?Response.json({records}):Response.json({message:'private'},{status:jobList});
     if(/^\/builds\/42\/logs\/\d+$/.test(path))return new Headers(init?.headers).get('accept')==='text/plain'?new Response(log):
       Response.json({count:2,value:log.split('\n')});
     return Response.json({message:'The requested build could not be found.'},{status:404});
@@ -251,4 +251,9 @@ test('the stall watch sees whether an Azure run exists',async()=>{
   assert.equal(await activity([build]),'active');
   assert.equal(await activity([]),'absent');
   assert.equal(await activity([{...build,sourceBranch:'refs/heads/main'}]),undefined);
+});
+
+test('a build whose job list Azure DevOps refuses says with which status (PLATFORM-009)',async()=>{
+  const seen=await service({builds:[{...build,status:'completed',result:'failed'}],jobList:403}).inspect(query,undefined,signal);
+  assert.match('reason' in seen?seen.reason??'':'',/Azure Pipelines did not return the full job list \(HTTP 403\)\./);
 });

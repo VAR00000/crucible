@@ -160,7 +160,7 @@ test('without a connection a link to another page keeps the page, and Usage read
     await page.unroute('**/api/**');
     await page.clock.runFor(6000);
     await page.locator('.usage-report').getByRole('alert').waitFor({state:'detached'});
-    assert.match(await page.locator('.ur-foot, .usage-report').first().innerText(),/Jan 15, 2026/);
+    assert.match(await page.locator('.ur-foot, .usage-report').first().innerText(),/15 Jan 2026/);
   } finally {await page.close();}
 });
 

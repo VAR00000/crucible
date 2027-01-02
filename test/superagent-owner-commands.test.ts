@@ -107,9 +107,10 @@ test('a cancel the owner gave in the chat says so in its output, and is logged a
   store.close();
   queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
   await queue.requirePrivateSuperagentQueue();
-  const done=run(['cancel','--intake',goal.id,'--json'],'lookout');
+  const done=run(['cancel','--intake',goal.id,'--reason','We buy it\ninstead','--json'],'lookout');
   assert.equal(done.status,0,done.stderr+done.stdout);
   assert.equal(JSON.parse(done.stdout).message,'Cancelled by you, passed on by lookout.');
+  assert.equal(JSON.parse(run(['status','--intake',goal.id],'lookout').stdout).reason,'We buy it instead');
   assert.match(JSON.parse(run(['status','--intake',goal.id],'lookout').stdout).result,/^Cancelled by you, passed on by lookout at .*, before any work began\. Nothing was built\.$/);
   const calls=queue.superagents.log('lookout').filter(row=>row.action==='cancel'&&row.result==='ok');
   assert.deepEqual(calls.map(row=>[row.authority,row.goal,row.decision]),[['owner',goal.id,'Cancelled “Hold a ticket”.']]);
@@ -346,8 +347,10 @@ async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kep
         .map(word=>word==='decision.json'?answers:word==='<time>'?new Date(Date.now()+3_600_000).toISOString():word.startsWith('<')?'Evidence.':word);
       const result=run(own,'lookout');
       assert.equal(result.status,0,`${line}\n${result.stderr}`);
+      output=result.stdout;
     };
-    return {brief,accepted,state,queue,goal:goal.id,answers,run,event};
+    let output='';
+    return {said:()=>output,brief,accepted,state,queue,goal:goal.id,answers,run,event};
   };
   const {brief,accepted}=await raise(),claim=brief.commands.find(line=>line.includes(' claim '))!;
   // A new request and the end of another goal need a file and a goal that this fixture has not.
@@ -383,6 +386,7 @@ async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kep
       }else superagents.release(asked.event,actor);
       asked.accepted(claim.replace(/claim \S+/,'claim '+asked.event));
       asked.accepted(asked.brief.commands.find(line=>line.includes(' answer '))!);
+      assert.match(asked.said(),/Its escalation is closed with it/,'or the chat says that it is still open (#1276)');
       const parked=view('needs-owner')[0]!;
       assert.ok(parked.deferred&&!parked.escalatedAt);
       assert.deepEqual(view('escalation').filter(item=>item.status==='unhandled'),[]);
@@ -401,6 +405,24 @@ async function followed(t:Parameters<typeof fixture>[0],kind:'a question'|'a kep
     again.accepted(again.brief.cancel![way]!);
   }
 }
+
+test('the owner’s "later" defers a hold that was already escalated (#1273)',async t=>{
+  const {queue,goal,run}=setup(t);
+  await queue.requirePrivateSuperagentQueue();
+  const event=hold(queue,goal.id),actor={name:'lookout',run:randomUUID()};
+  queue.superagents.claim(event,actor);
+  queue.escalateSuperagent(event,actor,'The owner decides.');
+  const later=['superagent','defer',event,'--reason','The owner said: later.','--until',new Date(Date.now()+86_400_000).toISOString()];
+  assert.equal(run(['superagent','claim',event],'lookout').status,0);
+  const refused=run(later,'lookout');
+  assert.equal(refused.status,1);
+  assert.match(refused.stderr,/already escalated to the owner.*superagent permissions lookout --grant owner --project sample/s);
+  queue.superagents.permissions('lookout',['owner'],[],{project:'sample'});
+  const done=run(later,'lookout');
+  assert.equal(done.status,0,done.stderr);
+  assert.match(done.stdout,/Its escalation is closed with it/);
+  assert.deepEqual(queue.superagents.snapshot().events.filter(item=>item.event.kind==='escalation'&&item.status==='unhandled'),[]);
+});
 
 test('a ruling reaches the ticket with every word, and its reason is kept in the log (portal fault 220)',async t=>{
   const {state,queue,goal,run}=setup(t,{},`async(...args)=>{const {writeFileSync}=await import('node:fs');writeFileSync(process.env.LOCALAPPDATA+'/ruling.txt',JSON.stringify([args[3],args[4],args[6]]));}`);
@@ -526,6 +548,18 @@ test('status gives the delivered commit\'s subject and the troubles the page sho
   assert.deepEqual([delivery.request,delivery.delivered[0].folder,delivery.delivered[0].branch,delivery.delivered[0].pushed],['Hold a ticket.',repo,'main',true]);
   assert.deepEqual(delivery.chosenForYou,[{chose:'Totals round up',undo:'easy'}],'the delivery message can name what nobody was asked about');
   assert.match(delivery.note,/Name every choice under chosenForYou/);
+  // The dashboard shows the pull request only when its address is recorded, so the brief hands over the command (#1270).
+  assert.match(delivery.recordPullRequest,new RegExp(`^crucible pull-request ${goal.id} <address> --as `));
+  assert.equal(delivery.pullRequest,undefined);
+
+  assert.equal(delivery.laterMessages,undefined);
+  const talk=new FactoryStore(join(state,'factory.sqlite')),current=talk.intake(goal.id);
+  talk.updateIntake(goal.id,current.revision,{messages:[...current.messages,{role:'assistant',content:'Anything else?'},{role:'user',content:'Open a pull request for it.'},
+    {role:'user',content:'A superagent said this.',superagentDecision:'k'}]});
+  talk.close();
+  const later=run(['superagent','brief',ended,'--json'],'lookout');
+  assert.equal(later.status,0,later.stderr);
+  assert.deepEqual(JSON.parse(later.stdout).delivery.laterMessages,['Open a pull request for it.'],'what the owner added later is in the brief (#1359)');
 
   const since=new Date(Date.now()-60_000).toISOString();
   const waiting={banners:['Cost budget [day/x] Goal secret budget reached 80% of its limit.','Temporal is not reachable.'],

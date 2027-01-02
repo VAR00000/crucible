@@ -1,3 +1,4 @@
+import type {SiblingTickets} from './invocation-types.ts';
 import {holdTakesRuling,offeredAnswersOnly} from '../work/hold-ruling.ts';
 import {admissionStopped} from './admission-activity-options.ts';
 import {costAdmission,executeWithCostRecheck,waitForCostRecheck} from './cost-admission.ts';
@@ -807,12 +808,16 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
     const {nextReview,renewed,repairInstructions,repairOwner}=
       prepareRepair(run,outcome,verification,repairReview,repairVerification,next,kind,briefRevision,run.attemptPolicy,run.attemptChecks,
         run.passedReview,run.sourceRejection,run.sourceApproved,verifierRejection,classNote,ladder);
+    const siblings=siblingTickets(run.review);
     if(repairVerification.verdictSha256||repairVerification.verdictReferences?.length){
-      const prepared=await assessment.prepareSourceRepair(repairOwner,repairInstructions,outcome);
+      const prepared=await assessment.prepareSourceRepair(repairOwner,repairInstructions,outcome,siblings);
       if('finding' in prepared)return {...outcome,verification:{...repairVerification,status:'unavailable',findings:[prepared.finding]},
         ...completedRepairHistory(run)};
       run.owner=prepared;
-    }else run.owner={...repairOwner,stdin:(run.invocation.stdin??'')+repairInstructions+(run.reviewNotes?repairEvidence(outcome):JSON.stringify(outcome))};
+    }else{
+      const cancelled=siblings?await assessment.readCancelledWork(siblings):undefined;
+      run.owner={...repairOwner,stdin:(run.invocation.stdin??'')+(cancelled?'\n\n'+cancelled:'')+repairInstructions+(run.reviewNotes?repairEvidence(outcome):JSON.stringify(outcome))};
+    }
     finishRepairPreparation(run,nextReview,renewed,next);
   }
 }
@@ -820,6 +825,13 @@ async function runTicket(run:TicketRun):Promise<InvocationOutcome>{
 export function runAssignmentChild(workflowId:string,args:Parameters<typeof invocationProof>,startChildWithPause?:StartAssignmentChild){
   return startChildWithPause?startChildWithPause(workflowId,args)
     :executeChild(invocationProof,{workflowId,args,cancellationType:'WAIT_CANCELLATION_COMPLETED'});
+}
+
+/** Set only by the preparing Activity, as `reviewGuide`: a history from before it has no `siblings` and replays the old path. */
+function siblingTickets(review?:Review):SiblingTickets|undefined{
+  const parent=workflowInfo().parent;
+  return review?.siblings&&review.ticket&&review.temporalRoute&&parent
+    ?{state:review.temporalRoute.state,...review.ticket,goal:parent.workflowId}:undefined;
 }
 
 async function invocationAttempt(invocation:Invocation,loop:LoopController|undefined,awaitFinalReviewEvidence:AwaitDeliveryEvidence,children:Contribution[],review?:Review,retained:InvocationOutcome[]=[],observation?:InvocationOutcome,retainedKeys:string[]=[],boundary?:()=>Promise<void>,
@@ -1450,8 +1462,9 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
         if(lead.head!==review.base)continue;
       }
       // Set only by the preparing Activity, so it is recorded input: histories from before it lack the field and replay the old path (as livePatches, #920).
-      const guided=!!review.reviewGuide;
-      const guide=guided?{reviewGuide:true as const}:{};
+      const siblings=siblingTickets(review);
+      const guided=!!review.reviewGuide||!!siblings;
+      const guide={...(review.reviewGuide?{reviewGuide:true as const}:{}),...(siblings?{siblings}:{})};
       const prepared=retainedReview?.verifier??(review.contributionLead&&(!bindMvp||sourceMvp)
         ?await assessment.prepareSourceVerification(review.invocation,{...context,contributions,...guide},sourceMvp,true)
         :bindMvp
@@ -1908,7 +1921,7 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
             publishing=undefined;
             const reason=delivery.finding!;
             if(review.integrationMembers)retiredPatch('joint-publication-target-hold');
-            const resumeCondition='Once the target worktree is clean, choose Re-check to retry publication.';
+            const resumeCondition=delivery.resumeCondition??'Once the target worktree is clean, choose Re-check to retry publication.';
             const group=review.integrationGroup,parent=workflowInfo().parent;
             const goal=group?.pausableDeadline&&parent?getExternalWorkflowHandle(parent.workflowId,parent.runId):undefined;
             const heldAt=Date.now();

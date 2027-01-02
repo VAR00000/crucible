@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,statSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {dirname,join} from 'node:path';
-import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,hasCostLimits,type CostScope,type CostWake} from '../checks/cost-budget.ts';
+import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,hasCostLimits,utcDay,type CostScope,type CostWake} from '../checks/cost-budget.ts';
 import {budgetRaise,costProjectFile,globalFile,goalCostPolicy,invocationScope,policyFor} from '../checks/planning-budget.ts';
 export {goalCostPolicy,planningBudgetLine} from '../checks/planning-budget.ts';
 import {canonicalPath} from '../platform/path-identity.ts';
@@ -38,7 +38,11 @@ export function invocationCost(store:FactoryStore,execution:Omit<CostWake,'invoc
  const id=costInvocationId(invocation),state=dirname(store.filename);
  const policy=policyFor(projectFile);
  const binding:UsageBinding={id,state,projectFile,scope};
- if(!hasCostLimits(policy))return {admitted:true,binding};
+ if(!hasCostLimits(policy)){
+  // The owner took the limits away instead of raising them: the stop of this turn is over, not only its wait.
+  clearInvocationCost(state,invocation);
+  return {admitted:true,binding};
+ }
  const ledger=new CostLedger(costLedgerFile(state));
  try{
   const decision=ledger.admit(id,scope,provider,policy,undefined,true,{...execution,invocationId:invocation.id});
@@ -91,9 +95,13 @@ export function hasCostHold(store:FactoryStore,goal:string,workflowId:string){
  return readCostLedger(state,ledger=>ledger.holds(normalizedCostState(state),goal).some(hold=>hold.wake?.workflowId===workflowId))??false;
 }
 
-/** The workflows of which a turn waits for a budget until the owner re-checks it. */
-export const costHeldWorkflows=(state:string):string[]=>readCostLedger(state,ledger=>
- ledger.holds(normalizedCostState(state)).flatMap(hold=>hold.wake&&!hold.recheck?[hold.wake.workflowId]:[]))??[];
+/**
+ * The workflows of which a turn waits for a budget until the owner re-checks it. `ofNextTicket`: only waits that stop the goal's next
+ * ticket too, which starts with its Developer: not another role's share, and not a day's budget of an earlier day.
+ */
+export const costHeldWorkflows=(state:string,ofNextTicket=false,at=new Date().toISOString()):string[]=>readCostLedger(state,ledger=>
+ ledger.holds(normalizedCostState(state)).flatMap(hold=>hold.wake&&!hold.recheck&&(!ofNextTicket||hold.budgets.some(budget=>
+  budget==='goal'||(budget==='role'?hold.scope.role==='developer':hold.day===utcDay(at))))?[hold.wake.workflowId]:[]))??[];
 
 /** Why this planning turn waits for a budget, until the owner re-checks it. */
 export function planningCostHold(store:FactoryStore,intake:Intake):string|undefined{

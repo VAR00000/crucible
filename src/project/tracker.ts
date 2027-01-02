@@ -1,5 +1,5 @@
 import type {Intake,TicketSpec} from '../store.ts';
-import {maskedLog} from '../checks/ci-log.ts';
+import {maskCredentials,maskedLog} from '../checks/ci-log.ts';
 import {redactCredentials} from '../platform/report-output.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {execFileSync,spawn} from 'node:child_process';
@@ -303,7 +303,7 @@ function originRemote(repo:string):string|undefined{
 interface Run {code:number|null;stdout:string;stderr:string;missing?:boolean;timedOut?:true}
 /** The default limit on one tracker CLI call; setup status uses a shorter one so it never waits a minute per call. */
 export const TRACKER_CALL_TIMEOUT_MS=60_000;
-function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,stdin='',timeoutMs=TRACKER_CALL_TIMEOUT_MS):Promise<Run>{
+function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,stdin='',timeoutMs=TRACKER_CALL_TIMEOUT_MS,signal?:AbortSignal):Promise<Run>{
   const launch=commandLaunch(executable,args,cwd,env);
   // A configured path to an absent .cmd fails with EINVAL rather than ENOENT.
   const absent=(error:unknown)=>['ENOENT','EINVAL'].includes((error as NodeJS.ErrnoException).code!)&&(!/[\\/]/.test(executable)||!existsSync(executable));
@@ -312,16 +312,19 @@ function run(executable:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,st
     let settled=false,expired=false,timer:NodeJS.Timeout|undefined;
     const finish=(code:number|null,error?:unknown,timedOut=false)=>{
       if(settled)return;
-      settled=true;clearTimeout(timer);
+      settled=true;clearTimeout(timer);signal?.removeEventListener('abort',stop);
       resolve({code,stdout:Buffer.concat(stdout).toString('utf8'),stderr:Buffer.concat(stderr).toString('utf8')||(error?String(error):timedOut?`timed out after ${timeoutMs/1000} s`:''),
         ...(error?{missing:absent(error)}:{}),...(timedOut?{timedOut:true as const}:{})});
     };
+    let stop=()=>{};
+    if(signal?.aborted)return finish(null,undefined,true);
     try{
       const child=spawn(launch.executable,launch.args,{cwd,env:{...env,GH_PROMPT_DISABLED:'1'},windowsHide:true,
         windowsVerbatimArguments:launch.windowsVerbatimArguments});
       // The result does not wait for the pipes to close: on Windows a CLI under cmd.exe can keep them open after cmd.exe is stopped.
       // On Windows az.cmd runs under cmd.exe: end the whole tree, so no CLI outlives the timeout holding its folder or temp files.
-      timer=setTimeout(()=>{expired=true;void killTree(child.pid,child).then(()=>finish(null,undefined,true));},timeoutMs);
+      stop=()=>{if(expired)return;expired=true;void killTree(child.pid,child).then(()=>finish(null,undefined,true));};
+      timer=setTimeout(stop,timeoutMs);signal?.addEventListener('abort',stop,{once:true});
       child.stdout.on('data',(data:Buffer)=>stdout.push(data));child.stderr.on('data',(data:Buffer)=>stderr.push(data));
       // Once the timeout fires, the tree kill's own exit is not the CLI's answer: the result says it timed out.
       child.on('error',error=>{if(!expired)finish(null,error);});
@@ -336,10 +339,11 @@ const lastLine=(value:string,env:NodeJS.ProcessEnv)=>maskedLog(value,env).trim()
 /** Batch shims cannot be found by spawn; report them as missing the same way as an absent executable. */
 const missingCmd=(result:Run)=>result.code!==0&&/is not recognized as an internal or external command|The system cannot find the path specified/i.test(result.stderr);
 
-function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}):Tracker{
+/** Runs `gh` and reads what it printed. */
+export function githubCli(cwd:string,env:NodeJS.ProcessEnv,{timeoutMs,signal}:TrackerOptions={}){
   const executable=env.GH_EXECUTABLE??'gh';
-  const gh=async(args:string[],stdin?:string):Promise<TrackerResult<string>>=>{
-    const result=await run(executable,args,cwd,env,stdin,timeoutMs);
+  return async(args:string[],stdin?:string):Promise<TrackerResult<string>>=>{
+    const result=await run(executable,args,cwd,env,stdin,timeoutMs,signal);
     if(result.missing||missingCmd(result))return {ok:false,reason:'GitHub CLI (gh) is not installed or not on PATH.'};
     if(result.code===0)return {ok:true,value:result.stdout};
     if(serviceUnreachable(result.stderr))
@@ -348,6 +352,10 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       return {ok:false,reason:'GitHub CLI is not signed in; run gh auth login.'};
     return {ok:false,reason:`gh ${args.slice(0,2).join(' ')} failed: ${lastLine(result.stderr||result.stdout,env)}`};
   };
+}
+
+function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}):Tracker{
+  const gh=githubCli(cwd,env,{timeoutMs});
   const issueUrl=(id:string)=>config.repo?`https://github.com/${config.repo}/issues/${id}`:undefined;
   const parseRef=(value:string):TicketRef|undefined=>{
     const trimmed=value.trim(),url=githubIssueUrl.exec(trimmed);
@@ -492,7 +500,7 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
           }
           if(issues.length<size)return {ok:true,value:undefined};
         }
-      }catch{return {ok:false,reason:'GitHub ticket lookup returned invalid JSON.'};}
+      }catch(error){return {ok:false,reason:error instanceof SyntaxError?'GitHub ticket lookup returned invalid JSON.':'GitHub ticket lookup failed: '+maskCredentials((error as Error).message,process.env)};}
     },
     async findCommentByBodyMarker(ref,marker,legacyText){
       const repo=githubIssueUrl.exec(ref.url)?.[1];
@@ -548,10 +556,9 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const repo=githubIssueUrl.exec(ref.url)?.[1],{name,color,description}=githubMarks[kind];
       const read=await gh(['api',`repos/${repo}/issues/${ref.id}`,'--hostname','github.com','--method','GET']);if(!read.ok)return read;
       const has=(labels:unknown)=>Array.isArray(labels)&&labels.some(label=>sameName(String(label?.name??label),name));
-      try{
-        const issue=JSON.parse(read.value);
-        if(String(issue?.state).toLowerCase()==='closed'||has(issue?.labels))return {ok:true,value:null};
-      }catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+      let issue;
+      try{issue=JSON.parse(read.value);}catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+      if(String(issue?.state).toLowerCase()==='closed'||has(issue?.labels))return {ok:true,value:null};
       // A repository that has the label keeps its color; one that refuses a new label says so at the next call.
       await gh(['api',`repos/${repo}/labels`,'--hostname','github.com','--method','POST','-f','name='+name,'-f','color='+color,'-f','description='+description]);
       planned?.({to:name});
@@ -586,17 +593,18 @@ function azureHtml(value:string):string{
 }
 
 /** Options of a tracker opened for a bounded check (setup status) rather than a goal. */
-export interface TrackerOptions {timeoutMs?:number}
+/** `signal`: ends a call that is under way, as at its time limit. */
+export interface TrackerOptions {timeoutMs?:number;signal?:AbortSignal}
 /** Words of a sign-in problem; only a definite one (az's own login prompt, TF400813, an AADSTS code) is about the binding, and only on a retry. */
 const signInWords=/az login|az devops login|AADSTS\d+|TF400813|not authorized|authentication/i,signedOut=/az login|az devops login|AADSTS\d+|TF400813/i;
 
 /** Runs `az` against the tracker's organization and reads its JSON output. */
-export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}){
+export function azureCli(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs,signal}:TrackerOptions={}){
   const executable=env.AZ_EXECUTABLE??'az',scope=['--org',config.organization,...azureJsonOutput];
   return async(args:string[],label?:string):Promise<TrackerResult<any>>=>{
-    let result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
+    let result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs,signal);
     // A token refresh can fail once; a second failure is a sign-in the owner has to fix.
-    if(result.code!==0&&!result.timedOut&&!serviceUnreachable(result.stderr)&&signInWords.test(result.stderr))result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs);
+    if(result.code!==0&&!result.timedOut&&!serviceUnreachable(result.stderr)&&signInWords.test(result.stderr))result=await run(executable,[...args,...scope],cwd,env,'',timeoutMs,signal);
     const query=args[0]==='boards'&&args[1]==='query';
     const command=label??'az '+args.slice(0,args[0]==='boards'&&!query?3:2).join(' ');
     if(result.timedOut)return {ok:false,reason:`${command} timed out after ${Math.round((timeoutMs??TRACKER_CALL_TIMEOUT_MS)/1000)} s.`};

@@ -10,6 +10,7 @@ import {GitDelivery} from '../project/git.ts';
 import {declineAliases,features} from '../project/recommendations.ts';
 import {selectProject} from '../project/project-selection.ts';
 import {samePath} from '../platform/path-identity.ts';
+import {withFileLock} from '../platform/file-lock.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
 import {projectFromFile,syncProjectRecord} from '../project/project-sync.ts';
 import {localProjectGit} from '../project/project-setup-findings.ts';
@@ -41,7 +42,24 @@ async function assertPricedRoles(repo:string,file:string,registered:Parameters<t
     'Use a token limit, or add the model to costBudgets.prices in the global config.');
 }
 
-export async function writeSetupSettings(state:string,selector:string|undefined,command:string,args:string[],
+/** The project file changed after this command read it. */
+class SettingsMoved extends Error{}
+
+/**
+ * Applies one setup command to the project file as it is now. When another command or the owner saves the file meanwhile, the command starts
+ * again from that newer text, so neither change is lost.
+ */
+export async function writeSetupSettings(...command:Parameters<typeof applySetup>):ReturnType<typeof applySetup>{
+  for(let attempt=1;;attempt++){
+    try{return await applySetup(...command);}
+    catch(error){
+      if(!(error instanceof SettingsMoved))throw error;
+      if(attempt===10)throw Error('The project settings kept changing during setup, so this command saved nothing. Wait until the other changes are done, then run it again.');
+    }
+  }
+}
+
+async function applySetup(state:string,selector:string|undefined,command:string,args:string[],
   options:ReadonlyMap<string,string>,checkCommand:string[]=[]){
   const {repo,file,registered,taken}=selectProject(state,registeredProjects(state),selector);
   if(!file||basename(file)!==PROJECT_FILE||!samePath(dirname(file),repo)||!lstatSync(file).isFile())
@@ -119,23 +137,28 @@ export async function writeSetupSettings(state:string,selector:string|undefined,
   if(decline.size||config.setup?.declined!==undefined)config.setup={...config.setup,declined:[...decline]};
   const after=JSON.stringify(config,null,2)+'\n';
   loadProject(file,after,state);
-  let kept=false;
-  if(before!==after){
-    const pending=join(dirname(file),'.'+PROJECT_FILE+'.'+randomUUID()+'.tmp');
-    try{
-      writeFileSync(pending,after,{flag:'wx',mode:lstatSync(file).mode});
-      if(readFileSync(file,'utf8')!==before)throw Error('Project settings changed during setup. Read setup status and retry.');
-      kept=await new GitDelivery().saveSettings(file,after,()=>renameSync(pending,file));
-    }finally{rmSync(pending,{force:true});}
-  }
-  // The dashboard, the tracker queue and the next goal read the stored record, so it follows the file (#78).
-  // The file is saved: a record that cannot follow it is a warning with the fix, never a failed command.
-  let synced:string[]|undefined,warning:string|undefined;
-  if(registered&&config.id===registered.id){
-    try{synced=syncProjectRecord(state,file,registered.id).fields;}
-    catch(error){warning='Warning: the stored project record was not refreshed. '+(error as Error).message;}
-  }else if(taken&&!sameRepository(taken.repo,repo))warning='Warning: '+new ProjectFolderMismatch(taken,{id:taken.id,repo}).message;
-  return {file,note,synced,warning,kept};
+  // One setup command at a time writes the file, its note in the Git directory and the stored record, also across processes.
+  return withFileLock(join(state,'locks','setup-settings'),async()=>{
+    const unchanged=()=>{if(readFileSync(file,'utf8')!==before)throw new SettingsMoved();};
+    unchanged();
+    let kept=false;
+    if(before!==after){
+      const pending=join(dirname(file),'.'+PROJECT_FILE+'.'+randomUUID()+'.tmp');
+      try{
+        writeFileSync(pending,after,{flag:'wx',mode:lstatSync(file).mode});
+        // Saving asks Git several things first, and the owner can save the file in that time.
+        kept=await new GitDelivery().saveSettings(file,after,()=>{unchanged();renameSync(pending,file);});
+      }finally{rmSync(pending,{force:true});}
+    }
+    // The dashboard, the tracker queue and the next goal read the stored record, so it follows the file (#78).
+    // The file is saved: a record that cannot follow it is a warning with the fix, never a failed command.
+    let synced:string[]|undefined,warning:string|undefined;
+    if(registered&&config.id===registered.id){
+      try{synced=syncProjectRecord(state,file,registered.id).fields;}
+      catch(error){warning='Warning: the stored project record was not refreshed. '+(error as Error).message;}
+    }else if(taken&&!sameRepository(taken.repo,repo))warning='Warning: '+new ProjectFolderMismatch(taken,{id:taken.id,repo}).message;
+    return {file,note,synced,warning,kept};
+  });
 }
 
 /** `crucible setup sync`: writes the project file's settings into the stored project record, and moves the record after its folder. */
@@ -147,7 +170,9 @@ export async function syncSetupRecord(state:string,selector:string|undefined):Pr
   if(file&&taken&&(!missing||taken.id===selected.registered!.id))return {file,fields:[],moved:await moveProjectFolder(state,file,taken)};
   if(missing)throw Error(missing);
   if(!file||!registered)throw Error('This project is not registered. Run crucible init to register it; the project file is already current.');
-  return {file,fields:syncProjectRecord(state,file,registered.id).fields,warnings:unknownSettingWarnings(parseConfigurationJson(file,readFileSync(file,'utf8')))};
+  // Under the lock of the setup commands, or the record could end up older than the file.
+  const {fields}=await withFileLock(join(state,'locks','setup-settings'),async()=>syncProjectRecord(state,file,registered.id));
+  return {file,fields,warnings:unknownSettingWarnings(parseConfigurationJson(file,readFileSync(file,'utf8')))};
 }
 
 /**

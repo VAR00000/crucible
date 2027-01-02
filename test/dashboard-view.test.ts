@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {PILL,lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,goalGraph,graphLayout,isLong,linkCurves,liveRows,phaseOf,projectBlocks,projectGraph,projectTickets,queueRow,richText,since,splitProgress,staleness,stepDuration,summary,ticketFindings,ticketStage,workerOutput} from '../tools/dashboard/view.js';
+import {PILL,lastKnown,pageLines,ownerWaits,stillLanes,stilled,resumeWay,activitySummary,ago,checkResults,clock,dotReason,duration,figure,filtered,goalStatus,goalGraph,graphLayout,isLong,linkCurves,liveRows,phaseOf,projectBlocks,projectGraph,projectTickets,queueRow,richText,since,splitProgress,stagesOf,staleness,stepDuration,summary,ticketFindings,ticketStage,workerOutput} from '../tools/dashboard/view.js';
 import {dashboardView,goalView,type Approval,type DashboardView,type GoalFacts,type GoalView,type Need,type NeedKind,type OutcomeFacts,type OutcomeView} from '../src/dashboard/dashboard-model.ts';
 import type {SuperagentAction} from '../src/superagent/superagent-queue.ts';
 import {commandAuthority} from '../src/superagent/superagent-authority.ts';
@@ -302,6 +302,7 @@ test('while a pause takes hold, the row and the ticket name who is still at work
   const at=(label:string,fields:Partial<OutcomeFacts>={})=>worked(label,{workerActive:true,...fields});
   const pausing=shown({paused:'pausing',outcomes:[at('AB#412')]});
   assert.deepEqual([pausing.row().currentStep,pausing.row().who],['Pausing','Developer · claude-haiku-5-5']);
+  assert.equal(goalStatus(pausing.goal).label,'Pausing','the pill does not say Paused beside it (#1276)');
   assert.match(pausing.next,/^The Developer finishes its step, then nothing more starts\. You paused this at /);
   assert.equal(pausing.goal.outcomes[0]!.pipeline.find(step=>step.name==='Developer')!.state,'current');
   assert.equal(pausing.row(true).who,'Nobody: work stands still','without the worker nobody works on it');
@@ -783,6 +784,37 @@ function drawingProblems(graph:ReturnType<typeof projectGraph>,layout:ReturnType
   return [...new Set(problems)];
 }
 
+test('Up next names only what still holds a ticket back: not a cancelled ticket, nor one that ended with a report (#1325)',()=>{
+  const next=(fields:Partial<OutcomeFacts>)=>{
+    const goal=goalView(pauseFacts({outcomes:[worked('AB#1',{events:[],...fields}),worked('AB#2',{events:[],dependencies:['AB#1']})]}),pauseNow);
+    const view=dashboardView([goal],{...context,projects:[]});
+    return nowBoard(view,projectBlocks(view,pauseNow),new Map(),pauseNow).find(section=>section.id==='queued')!.rows.find(row=>row.outcome?.key==='AB#2')!.wants;
+  };
+  assert.equal(next({}),'Waits for AB#1');
+  assert.equal(next({cancelled:true,receipt:{status:'Blocked'}}),undefined);
+  assert.equal(next({receipt:{status:'Completed'}}),undefined);
+});
+
+test('the ring follows the order of the current attempt, and never goes back (#1325)',()=>{
+  const step=(name:string,state:'done'|'current'|'todo'|'failed',minute?:number)=>({name,state,...(minute===undefined?{}:{at:stamp(minute)})});
+  const shown=(...pipeline:ReturnType<typeof step>[])=>[stagesOf({pipeline}).join(' '),ticketStage({pipeline})];
+  const usual='Planned Developer Verifier Checks Merged', checksAhead='Planned Developer Checks Verifier Merged';
+  const developer=step('Developer','done',1), passed=step('Verifier','done',2);
+  // The review passed and an integration check runs, which its own review may follow.
+  assert.deepEqual(shown(developer,passed,step('Checks','current',3),step('Verifier','todo'),step('Merged','todo')),[usual,3]);
+  // A repair of a check that failed after its review keeps the usual order.
+  assert.deepEqual(shown(developer,passed,step('Checks','failed',3),step('Repair 1','current',4),step('Verifier','todo'),step('Checks','todo')),[usual,1]);
+  // Checks that run ahead of the review: the ring goes on from them to the review, and on.
+  const ring=[
+    shown(developer,step('Checks','current',2),step('Verifier','todo')),
+    shown(developer,step('Checks','done',2),step('Verifier','todo')),
+    shown(developer,step('Verifier','current',3),step('Checks','done',2)),
+    shown(developer,step('Verifier','done',3),step('Checks','done',2),step('Merged','todo')),
+  ];
+  assert.deepEqual(ring.slice(0,3),[[checksAhead,2],[checksAhead,2],[checksAhead,3]]);
+  assert.deepEqual(ring[3],[usual,4]);
+});
+
 test('the ring round a ticket counts its steps: Developer, Verifier, Checks, Merged, and a repair starts again',()=>{
   const step = (name:string,state:'done'|'current'|'todo'|'failed',owner=false) => ({name,state,...(owner?{owner}:{})});
   const stage = (...pipeline:ReturnType<typeof step>[]) => ticketStage({pipeline});
@@ -994,7 +1026,7 @@ test('a split request never counts a superseded ticket as delivered, and a repai
   const item = (key:string,extra:Partial<OutcomeView>):OutcomeView => ({key,title:key,state:'delivered',step:'Superseded',rounds:0,pipeline:[],repairs:[],...extra});
   const view = (outcomes:OutcomeView[],extra:object={}) => ({id:'g',state:'finished',actions:[],rounds:0,outcomes,...extra}) as unknown as GoalView;
   assert.equal(splitProgress(view([item('a',{}),item('b',{})])),'0 delivered, 2 superseded');
-  assert.equal(splitProgress(view([item('a',{}),item('b',{step:'Delivered'}),item('c',{state:'blocked',step:'Blocked'})])),'1 delivered, 1 superseded · 1 blocked');
+  assert.equal(splitProgress(view([item('a',{}),item('b',{step:'Delivered'}),item('c',{state:'blocked',step:'Blocked'})])),'1 delivered, 1 superseded · 1 needs you');
   assert.equal(splitProgress(view([item('a',{step:'Delivered'}),item('b',{state:'running',step:'Working'})])),'1 of 2 delivered · 1 running');
   const repairing = item('a',{state:'running',phase:'repairing',step:'Developer repairing (repair 2)',rounds:2});
   assert.equal(figure(view([repairing],{state:'running'}),now),'repairing (repair 2)');
@@ -1020,7 +1052,7 @@ test('the main page reads one row per live ticket, one figure per request and on
   // #677: a goal whose tickets all wait for a slot says so with the count.
   const queued = goal('q','ledger-lab',{state:'waiting',active:true,step:'Queued: machine limit',
     outcomes:['a','b','c'].map(key=>outcome(key,{state:'queued',phase:'not-started',step:'Queued: machine limit'}))});
-  assert.equal(figure(queued,now),'0 of 3 delivered · 3 queued');
+  assert.equal(figure(queued,now),'0 of 3 delivered · 3 not started');
   assert.equal(figure(goal('d','x',{rounds:2,outcomes:[outcome('o',{state:'delivered',rounds:2})],endedAt:before(5)}),now),'after 2 repairs · 5 min ago');
   assert.equal(figure(goal('b','x',{state:'blocked',outcomes:[outcome('o',{state:'blocked',rounds:3})]}),now),'blocked after 3 repairs');
   assert.equal(figure(goal('q','x',{state:'question',actions:['reply']}),now),'waits for your answer');
@@ -1123,7 +1155,7 @@ test('work in progress has one row per running goal with its stage, who works on
   };
   const at = (minutes:number) => new Date(now-minutes*60_000).toISOString();
   assert.deepEqual(row('r1'),{ticket:'#8',stage:'Developer working',who:'Developer · claude-haiku-5-5',since:at(5.5),spend:'$0.42'});
-  assert.deepEqual(row('r2'),{ticket:'#17',stage:'Developer repairing (repair 1)',who:'Developer',since:at(3.8),spend:'$1.50+'});
+  assert.deepEqual(row('r2'),{ticket:'#17',stage:'Developer repairing (repair 1)',who:'Developer',since:at(3.8),spend:'≥ $1.50'});
   // m1 has several tickets and one live: the row names the goal, the ticket goes with its stage (#974).
   assert.deepEqual(row('m1'),{ticket:'Goal',stage:'#21 Check 2 of 3 running',who:'#21 Runner',since:at(1.2),spend:'None recorded'});
   assert.equal(row('w1').who,'Nobody: it waits');
@@ -1136,6 +1168,7 @@ test('work in progress has one row per running goal with its stage, who works on
   assert.match(row('w1').stage??'',/^Waiting for provider limit, resumes/);
   assert.equal(row('p1').who,'Orchestrator');
   assert.equal(spendShort(spent(0,{costStatus:'unknown',usageStatus:'unknown'})),'Unknown');
+  assert.equal(spendShort(spent(0.001)),'<$0.01','less than a cent is not shown as nothing (#1325)');
   assert.equal(spendShort(spent(0.3,{costStatus:'unknown'})),'30,000 tokens');
   // A goal with two live tickets is still one row: each ticket's stage and who, the first one's time.
   const split = structuredClone(fixtureStates(now)['phone-run']!);
@@ -1278,7 +1311,7 @@ test('since you last looked lists deliveries, failures and owner-authority decis
   assert.deepEqual(feed.items.map((item:{kind:string;title:string})=>[item.kind,item.title]),[
     ['decided','crucible pause h1'],
     ['decided','Add --format json to the report'],
-    ['failed','Add --format json to the report'],
+    ['yours','Add --format json to the report'], // it still waits for the owner, so it is not called failed
     ['delivered','Add --quiet option to suppress skipped-row warnings'],
   ]);
   const decided=feed.items[1]!;
@@ -1286,7 +1319,7 @@ test('since you last looked lists deliveries, failures and owner-authority decis
   assert.equal(decided.text,'Run Developer again');
   assert.equal(decided.goal,'b1');
   assert.equal(feed.items[2]!.goal,'b1');
-  assert.deepEqual(feed.counts,{delivered:1,unchanged:0,cancelled:0,ended:0,failed:1,said:0,decided:2});
+  assert.deepEqual(feed.counts,{delivered:1,unchanged:0,cancelled:0,ended:0,failed:0,yours:1,said:0,decided:2});
   // Portal faults 126, 137 and 171: what the owner said is no decision for them, a refused command decided nothing, and each row names its request.
   view.superagent.log.unshift(row(9,1,{authority:'owner',action:'submit',result:'refused'}),row(8,2,{authority:'owner',event:'e1',decision:'Start delivery of the settled plan.',
     reason:'The owner said: start the delivery as planned.'}),row(7,3,{authority:'owner',action:'discard',goal:'gone',result:'ok',decision:'Discarded “Add modulo” before it started. Nothing was built.'}));

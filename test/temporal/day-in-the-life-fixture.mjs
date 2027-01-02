@@ -308,7 +308,9 @@ export async function day(t){
     const random=()=>{state=(state+0x6D2B79F5)>>>0;let x=state;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
     const pick=items=>items[Math.floor(random()*items.length)];
     let retiring=(seed^0x5eed1e55)>>>0;
-    let removals=0;
+    let removals=0,cuts=0;
+    // Goals whose tickets were all cancelled: finished, with nothing delivered.
+    const withdrawn=new Set();
     const retire=()=>{retiring=(retiring+0x6D2B79F5)>>>0;let x=retiring;x=Math.imul(x^x>>>15,x|1);x^=x+Math.imul(x^x>>>7,x|61);return ((x^x>>>14)>>>0)/4294967296;};
     // The owner's clicks from a terminal (#76) draw from a generator of their own too, so a seed's other draws stay as they were.
     let clicking=(seed^0xc11c4ed5)>>>0;
@@ -487,17 +489,34 @@ export async function day(t){
       }
       return undefined;
     };
-    // The owner cancels the first ticket of a running split. The second waits for it, so the cancel names it and asks (#1246).
+    // The owner cancels the first ticket of a running split. The second waits for it, so the cancel names it and asks (#1246), and
+    // the owner has it built without the first, or cancels it too.
     const cancelPart=async bySuperagent=>{
       const root=live().find(item=>goals.get(item).split&&admitted(item)&&!finish.has(admitted(item))&&!cut.has(admitted(item)));
       if(!root||meet()<0.5)return undefined;
       const id=admitted(root),first=['cancel','--intake',id,'first'],asked=await asOwner(bySuperagent,first,'sample');
       if(asked.status===0||!/second.*nothing was cancelled yet|nothing was cancelled yet.*second/s.test(asked.stderr))
         findings.push(`${at('walk '+seed)}: a cancel of ${id}/first did not name the ticket that waits for it: ${asked.status} ${asked.stderr.trim().slice(0,300)}`);
-      const done=await asOwner(bySuperagent,[...first,'--dependents','build'],'sample');
-      if(done.status!==0)findings.push(`${at('walk '+seed)}: cancelling ${id}/first with --dependents build was refused: ${done.stderr.trim().slice(0,300)}`);
-      cut.add(id);
-      return `cancels the first ticket of ${id} and has the second built without it`;
+      // Its own sequence, as for the removals. A goal that another request waits for keeps a ticket to deliver.
+      const both=((Math.imul(seed+2,0x9E3779B1)^++cuts)>>>0)%2===1&&![...goals.values()].some(item=>item.waitsOn===root);
+      const choice=both?'cancel':'build';
+      const done=await asOwner(bySuperagent,[...first,'--dependents',choice],'sample');
+      if(done.status!==0)findings.push(`${at('walk '+seed)}: cancelling ${id}/first with --dependents ${choice} was refused: ${done.stderr.trim().slice(0,300)}`);
+      if(!both||done.status!==0){
+        cut.add(id);
+        return `cancels the first ticket of ${id} and has the second built without it`;
+      }
+      // Nothing is left to build: the goal ends, and neither ticket asks the owner for anything.
+      const ended=await waitFor(`the cancelled goal ${id} to end`,async()=>{
+        const view=await tick(),item=view.history.find(goal=>goal.id===id);
+        return item&&![...view.needsYou,...view.running].some(goal=>goal.id===id)?item:undefined;
+      });
+      const left=(ended.outcomes??[]).filter(outcome=>!outcome.cancelled);
+      if(ended.result!=='cancelled'||ended.outcomes?.length!==2||left.length)
+        findings.push(`${at('walk '+seed)}: ${id} with both tickets cancelled shows as ${ended.state} ${ended.result}: ${JSON.stringify((ended.outcomes??[]).map(outcome=>[outcome.key,outcome.state,outcome.step,!!outcome.cancelled]))}`);
+      withdrawn.add(id);
+      goals.delete(root);
+      return `cancels the first ticket of ${id} and the second with it`;
     };
     const actions={
       open:async()=>{
@@ -663,7 +682,7 @@ export async function day(t){
       // dashboard or the consistency audit reports refers to it afterwards, and the next request registers the same ID as a new project.
       // Or the owner asks the superagent, which removes it under owner authority (#929) and leaves the owner a notice.
       remove:async()=>{
-        const open=s.store.intakes().filter(item=>!item.dashboardDismissedAt&&!delivered.has(item.id));
+        const open=s.store.intakes().filter(item=>!item.dashboardDismissedAt&&!delivered.has(item.id)&&!withdrawn.has(item.id));
         if(live().length||!s.store.intakes().length||open.length)return 'goals are still open: not removing the project';
         const removed=s.store.intakes().map(item=>item.id),jobs=s.store.list('sample').map(job=>job.id);
         // Its own sequence, so the retire draws and recorded seeds stay as they were.

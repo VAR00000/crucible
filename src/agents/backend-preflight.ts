@@ -35,7 +35,7 @@ export function validateCodexStartup(catalog:BackendCatalog,cwd:string):void{
   try{
    const canonical=(path:string)=>{const value=realpathSync.native(path);return process.platform==='win32'?value.toLowerCase():value;};
    if(canonical(startup.cwd)!==canonical(cwd))throw Error('Foreign directory');
-  }catch{throw Error('Codex startup hook scope does not match the selected repository');}
+  }catch(error){throw Error('Codex startup hook scope does not match the selected repository: '+(error as Error).message);}
   if(startup.hookErrors!==0)throw Error('Codex startup hook inventory is unavailable');
   if(startup.hookReviews!==0)throw Error('Codex startup hooks require ordinary provider review');
 }

@@ -1,6 +1,6 @@
 // The shared map for Projects and goal sheets: draws what projectGraph and graphLayout in view.js describe. The threads and dots are
 // one canvas; names, requests and lines are real buttons over it that move with the camera, so they read, focus and click as such.
-import {attemptLabel,clock,dotReason,DOTS,graphLayout,linkCurves,repairLabel,STAGES,twoLines} from '/view.js';
+import {attemptLabel,clock,dotReason,DOTS,graphLayout,linkCurves,repairLabel,stagesOf,twoLines} from '/view.js';
 
 const NAMED = .74; // from this zoom on the tickets show their names, in full; further away they could not be read
 const COLOURS = {needs:'--attention',repairing:'--attention',running:'--live',progress:'--waiting',wait:'--waiting',paused:'--waiting',
@@ -20,6 +20,8 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
   const note = h('p',{class:'map-note muted',role:'status',hidden:true}), title = h('strong',{class:'map-title'});
   const button = (text, attributes, click) => h('button',{type:'button',class:'secondary',onclick:click,...attributes},text);
   const scope = embedded ? 'Whole goal' : 'Whole project';
+  // A dot and its word wrap together.
+  const key = (kind,word=kind) => h('span',null,h('i',{class:kind}),word);
   const whole = button(scope,{class:'secondary map-whole'},()=>{open();if (narrow) arrange(!far); else goHome(layout.scale.all);});
   const root = h('section',{class:'project-graph','aria-label':embedded?'Goal graph':'Project graph'},
     h('div',{class:'map-bar'},title,counts,
@@ -28,12 +30,13 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
         embedded?null:button([h('span',null,'Full screen'),h('span',{'aria-hidden':'true'},'⤢')],{id:'graph-full','aria-label':'Full screen'},enterFull)),
       embedded?null:button('Exit',{id:'graph-exit',class:'primary'},exitFull)),note,
     h('div',{class:'map-space'},stage,
-      h('div',{class:'map-key','aria-hidden':'true'},h('i',{class:'done'}),'done',h('i',{class:'thread'}),h('i',{class:'now'}),'now',h('i',{class:'thread later'}),h('i',{class:'next'}),'next',h('i',{class:'needs'}),'needs you'),
+      h('div',{class:'map-key','aria-hidden':'true'},key('done'),h('i',{class:'thread'}),key('now'),h('i',{class:'thread later'}),key('next'),key('wait','waiting'),key('needs','needs you')),
       empty,card));
 
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   let graph, layout, project, shape, colours, font;
   let width = 0, height = 0, narrow = false, strip = 0, all = 0; // `all` is the height that shows the whole graph at reading size
+  let windowed, leaving;         // the view before the full screen, and the one to bring back when it ends
   let upright, side;             // the view before the phone was turned on its side, and the one it had there; it returns unless the owner moved the map
   let far = false;               // an upright phone shows the whole project (Fit), in a layout of its own; else it reads at full width
   let camera, target;            // {x,y,s}: the point of the graph in the middle of the stage, and the zoom
@@ -100,7 +103,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     const related = (name, nodes) => nodes.length ? h('div',{class:'map-related'},h('span',{class:'muted'},name),
       nodes.map(other=>button([h('i',{class:'map-dot '+other.kind}),other.name],{'data-related':other.key,'data-desk-focus':'card:'+other.key},()=>open({ticket:other.key})))) : null;
     return [heading(node.kind,node.word,node.name),
-      node.active&&!node.request ? h('ol',{class:'map-steps '+node.kind},STAGES.map((name,stage)=>h('li',{class:stage<node.stage?'done':stage===node.stage?'current':'',
+      node.active&&!node.request ? h('ol',{class:'map-steps '+node.kind},stagesOf(outcome).map((name,stage)=>h('li',{class:stage<node.stage?'done':stage===node.stage?'current':'',
         'aria-current':stage===node.stage?'step':undefined},name))) : null,
       text ? h('p',{class:'map-text'},text) : null,
       repairs ? h('p',{class:'muted'},'Repairs: '+repairs+'.') : null,
@@ -153,7 +156,7 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
 
   // ---------- the page's elements ----------
   const said = node => [node.name,node.word,node.entry.outcome.rounds&&node.active?'repair round '+node.entry.outcome.rounds:'',
-    node.active&&node.stage?'step '+STAGES[node.stage]:'',node.before.length?(node.kind==='done'?'waited for ':'waits for ')+node.before.map(other=>other.label).join(', '):'',
+    node.active&&node.stage?'step '+stagesOf(node.entry.outcome)[node.stage]:'',node.before.length?(node.kind==='done'?'waited for ':'waits for ')+node.before.map(other=>other.label).join(', '):'',
     node.after.length?(node.kind==='done'?'held up ':'holds up ')+node.after.map(other=>other.label).join(', '):'','from the goal '+node.block.name].filter(Boolean).join(', ');
   function build() {
     counts.replaceChildren(...graph.counts.map(({kind,word,count,hint})=>h('button',{type:'button',title:hint,'data-kind':kind,'data-desk-focus':'count:'+kind,
@@ -186,6 +189,10 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     }
     title.textContent = name;
     note.textContent = next.note??'';note.hidden = !next.note;
+    // The zoom of the full screen stays there: leaving it brings back what the page showed before.
+    const full = root.classList.contains('full');
+    if (next.full&&!full) windowed = {hold:layout&&anchor(),far};
+    else if (!next.full&&full) leaving = windowed;
     root.classList.toggle('full',next.full);
     empty.hidden = !!next.graph.nodes.length;
     root.classList.toggle('no-tickets',!empty.hidden);
@@ -259,9 +266,10 @@ export function projectGraphPanel({h,external,openSheet,attemptItems,enterFull,e
     if (!w || !tall) {width = 0;layout = undefined;return;} // out of sight: laid out again once it has a size
     if (layout && !changed && !fresh && !lettered && w===width && tall===height && canvas.width===Math.round(w*ratio)) return;
     if (!changed) hold ??= anchor();
-    const started = !fresh && target;
+    let started = !fresh && target;
     const before = layout && narrow, rested = side && target && ['x','y','s'].every(axis=>side[axis]===target[axis]);
     lettered = false;
+    if (leaving) {hold = leaving.hold;far = leaving.far;started &&= !!hold;leaving = undefined;}
     width = w;height = tall;narrow = width<620;
     if (before && !narrow) upright = far ? {} : {hold};
     else if (narrow && !before && upright && rested) hold = upright.hold;

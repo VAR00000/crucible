@@ -51,7 +51,7 @@ export function verifyLinkedCommands(prefix, root, where = whereCommand, platfor
     }
     const shim = join(prefix, name + '.cmd');
     let text = '';
-    try { text = readFileSync(shim, 'utf8'); } catch { problems.push(`${shim} is missing`); continue; }
+    try { text = readFileSync(shim, 'utf8'); } catch (error) { problems.push(error.code === 'ENOENT' ? `${shim} is missing` : `${shim} cannot be read (${error.code})`); continue; }
     const target = text.replaceAll('/', '\\').toLowerCase();
     if (!target.includes(`node_modules\\crucible\\scripts\\${name}.mjs`) &&
         !target.includes(`node_modules\\crucible\\dist\\src\\${entry}`.toLowerCase()))

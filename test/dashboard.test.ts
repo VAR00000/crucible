@@ -2923,7 +2923,7 @@ test('contribution verdicts and an owner hold appear across dashboard views',t=>
   assert.deepEqual([implicitHold.phase,implicitHold.step],['needs-owner','Waiting for your decision']);
   const teamOnly = goalView(goal({outcomes:[{...owner,events:[events[0]!,events.at(-1)!]}]}),now);
   assert.equal(teamOnly.outcomes[0]!.rounds,0);
-  assert.equal(repairLabel(teamOnly.outcomes[0]!),'rejected by Verifier 3');
+  assert.equal(repairLabel(teamOnly.outcomes[0]!),'3 after a Verifier rejection');
   const directReason='Contribution dashboard-projections: The original RED evidence is unavailable.';
   const direct=goalView(goal({outcomes:[{...owner,needs:{id:'H1',kind:'decision',reason:directReason},
     events:[events[0]!,{...events.at(-1)!,detail:directReason}]}]}),now);
@@ -3325,4 +3325,22 @@ test('completed issue intake turns apply recorded results or expose a discardabl
   }
   await data.refresh();
   assert.equal(store.intake(recovered!.id).sources?.length,1);
+});
+
+test('a delivered ticket whose acceptance boxes stayed open says why on its page (#1274)',async()=>{
+  const state=mkdtempSync(join(tmpdir(),'hf-dashboard-boxes-')),{env}=fakeTrackerTools(state);
+  const store=new FactoryStore(join(state,'factory.sqlite'));
+  try{
+    store.registerProject({id:'reports',repo:state,target:'main',checks:[],tracker:{type:'github',repo:'acme/widgets'}});
+    const intake=store.createIntake('reports','Export reports',{brief:{outcome:'Export reports',acceptance:['CSV includes a header'],dependencies:[]}});
+    await openTickets(store,intake.id,{env});
+    await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',met:[true,true]},{env});
+    const why="The final passing review's criteria could not be matched to the planned acceptance.";
+    const ready=store.updateIntake(intake.id,store.intake(intake.id).revision,{pending:false,ready:true,
+      temporalAdmission:{workflowId:'goal',runId:'run',taskQueue:'fixture',fingerprint:'fixture',namespace:'default',revision:0}});
+    const data=new DashboardData(state,'http://localhost:8233/');
+    data.reports.set('run',{value:{runId:'run',status:'COMPLETED',closedAt:at(1),receipts:[{key:'outcome',status:'Delivered'}]}});
+    const view=goalView(await data.goalFacts(store,ready,'fixture'),NOW).outcomes[0]!;
+    assert.deepEqual(view.pipeline.filter(step=>step.name==='Acceptance boxes').map(step=>[step.state,step.note]),[['done',why]]);
+  }finally{store.close();rmSync(state,{recursive:true,force:true});}
 });

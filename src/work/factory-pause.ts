@@ -1,3 +1,4 @@
+import {withFileLockSync} from '../platform/file-lock.ts';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -55,14 +56,16 @@ export function readGoalPauses(state:string):Record<string,GoalPauseNote> {
 }
 /** Keeps the first pause of a goal; `undefined` forgets it on resume. */
 export function noteGoalPause(state:string,intake:string,by:string|undefined,now=new Date()):void {
-  const notes=readGoalPauses(state);
-  if(by===undefined)delete notes[intake];
-  else notes[intake]??={by,at:now.toISOString()};
   const temp=`${goalPauseFile(state)}.${process.pid}.tmp`;
   // Only the page's words: the goal is paused or resumed by now, so a full disk or a locked file does not report that as failed.
   try{
-    writeFileSync(temp,JSON.stringify(notes,null,2)+'\n',{flush:true});
-    renameSync(temp,goalPauseFile(state));
+    withFileLockSync(join(state,'locks','goal-pauses'),()=>{
+      const notes=readGoalPauses(state);
+      if(by===undefined)delete notes[intake];
+      else notes[intake]??={by,at:now.toISOString()};
+      writeFileSync(temp,JSON.stringify(notes,null,2)+'\n',{flush:true});
+      renameSync(temp,goalPauseFile(state));
+    });
   }catch(error){console.warn(`Could not record who paused ${intake}: ${(error as Error).message}`);}
 }
 

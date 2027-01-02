@@ -28,8 +28,11 @@ export async function temporalRpc<T>(operation: string, use: () => Promise<T>): 
 export function readbackUnavailable(error: unknown): boolean {
   if (isGrpcDeadlineError(error)) return true;
   for (let current = error; current instanceof Error; current = current.cause) {
+    if (!isGrpcServiceError(current)) continue;
     // UNAVAILABLE, or CANCELLED: Temporal 1.32 answers a readback whose persistence call outlived the deadline this way.
-    if (isGrpcServiceError(current) && (current.code === 14 || current.code === 1)) return true;
+    if (current.code === 14 || current.code === 1) return true;
+    // UNKNOWN with this text: Temporal 1.33 answers so while its database is away, and hides the cause behind a hash.
+    if (current.code === 2 && current.details.startsWith('something went wrong, please retry')) return true;
   }
   return false;
 }

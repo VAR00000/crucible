@@ -1,7 +1,8 @@
 import {parse} from 'yaml';
+import type {GitHubRunStatus} from '../contracts/ci.ts';
 import {switchedOffCi,type CiInspection,type CiJobEvidence,type CiRun} from './ci-check.ts';
 import type {CiProvider, CiRunQuery} from './remote-ci.ts';
-import {logTail,maskedLog} from './ci-log.ts';
+import {logTail,maskCredentials,maskedLog} from './ci-log.ts';
 
 const api = 'https://api.github.com';
 const requestTimeout = 12_000;
@@ -12,7 +13,11 @@ const runnerConclusions = ['startup_failure','stale','cancelled'];
 const workflowFile=/^[\w][\w.-]{0,119}\.ya?ml$/;
 
 interface GitHubStep {name?:string;number?:number;conclusion?:string;status?:string}
-interface GitHubJob {id?:number;name?:string;conclusion?:string;steps?:GitHubStep[]}
+interface GitHubJob {id?:number;name?:string;status?:string;conclusion?:string;steps?:GitHubStep[];labels?:unknown}
+/** How long an answer about the runners counts, so that a long wait costs few requests. */
+const runnersEvery=60_000;
+/** GitHub starts its own machines on demand, so their labels name nothing that can be offline. */
+const hostedLabel=/^(?:ubuntu|windows|macos)-/i;
 type FailureKind='setup'|'gate'|'project';
 type WorkflowJobs=Record<string,unknown>;
 
@@ -99,6 +104,15 @@ function githubRepository(url:string):string|undefined {
 }
 
 export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env) {
+  /** Per waiting run: the labels its jobs ask for, and whether a machine with them is online. */
+  const waits=new Map<string,{at:number;offline:string|false|undefined}>();
+  const runnerLabels=(jobs:GitHubJob[]):string[]|undefined=>{
+    const sets=new Map(jobs.flatMap(job=>Array.isArray(job.labels)&&job.labels.length&&job.labels.every(label=>typeof label==='string')
+      ?[[JSON.stringify(job.labels),job.labels as string[]] as const]:[]));
+    const [labels]=sets.values();
+    return sets.size===1&&!labels!.some(label=>hostedLabel.test(label))?labels:undefined;
+  };
+  const labelNames=(labels:string[])=>maskedLog(labels.join(', '),env).replace(/\s+/g,' ').trim().slice(0,100);
   const token=()=>env.GH_TOKEN?.trim()||env.GITHUB_TOKEN?.trim();
   const read=async(repository:string,path:string,signal:AbortSignal)=>{
     const bearer=token();
@@ -147,6 +161,41 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
     const get=(path:string)=>read(repository,path,signal);
     const unavailable=(reason:string,run=known):Extract<CiInspection,{status:'unavailable'}>=>
       ({status:'unavailable',reason,...(run?{run}:{})});
+    /**
+     * The labels that a queued run's jobs wait for, when every runner that has them is offline. False when GitHub says otherwise or cannot know,
+     * for example because an organization can have more runners. Undefined when it did not answer, or the token may not read the runners.
+     */
+    const offlineLabels=async (run:CiRun,row:{repository?:{owner?:{type?:string}}}):Promise<string|false|undefined>=>{
+      if(!token()||row.repository?.owner?.type!=='User')return false;
+      const key=run.id+'/'+run.attempt,seen=waits.get(key);
+      if(seen&&Date.now()-seen.at<runnersEvery)return seen.offline;
+      const ask=async (path:string,field:string)=>{
+        const response=await get(path);
+        if(!response.ok){await response.body?.cancel();return;}
+        const body=await response.json(),items=body?.[field];
+        return Array.isArray(items)?items:undefined;
+      };
+      const look=async ():Promise<string|false|undefined>=>{
+        const jobs=await ask(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100`,'jobs');
+        if(!jobs)return;
+        const labels=runnerLabels(jobs.filter(job=>job?.status==='queued'));
+        if(!labels)return false;
+        const runners=await ask('/runners?per_page=100','runners');
+        if(!runners)return;
+        const fitting=runners.filter(runner=>labels.every(label=>runner?.labels?.some((own:{name?:string})=>own?.name?.toLowerCase()===label.toLowerCase())));
+        return fitting.length>0&&runners.length<100&&!fitting.some(runner=>runner.status==='online')&&labelNames(labels);
+      };
+      const offline=await look().catch(()=>{cancel.throwIfAborted();return undefined;});
+      waits.set(key,{at:Date.now(),offline});
+      return offline;
+    };
+    const queued=async (run:CiRun&{github?:GitHubRunStatus},row:object):Promise<CiInspection>=>{
+      const pool=run.github?.status==='queued'?await offlineLabels(run,row):false,before=known?.attempt===run.attempt?known.github?.noMachine:undefined;
+      const noMachine=pool===undefined?before:pool===false?undefined:
+        {pool,labels:true as const,since:before?.pool===pool?before.since:new Date().toISOString()};
+      if(noMachine)run.github!.noMachine=noMachine;
+      return {status:'pending',run,queued:true};
+    };
     /** Whether no job of the run has started. An answer that does not list every job says nothing. */
     const allJobsWait=async (run:CiRun)=>{
       try {
@@ -177,9 +226,11 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       // GitHub too can call a run "in_progress" while every job still waits, for example after a skipped job. Asked only until one has started.
       if(row.status==='in_progress'&&!(known?.attempt===run.attempt&&known?.github?.status==='in_progress')&&await allJobsWait(run)){
         run.github={status:'queued'};
-        return {status:'pending',run,queued:true};
+        return await queued(run,row);
       }
-      if (row.status!=='completed') return {status:'pending',run,...(row.status==='in_progress'?{}:{queued:true})};
+      if (row.status!=='completed'&&row.status!=='in_progress') return await queued(run,row);
+      waits.delete(run.id+'/'+run.attempt);
+      if (row.status!=='completed') return {status:'pending',run};
       const conclusion=row.conclusion;
       if (conclusion==='success') return {status:'passed',conclusion,run};
       const completedUnavailable=(reason:string):Extract<CiInspection,{status:'unavailable'}>=>
@@ -190,9 +241,9 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       try {
         for (let page=1; page<=5; page++) {
           const listed=await get(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100&page=${page}`);
-          if (!listed.ok) { await listed.body?.cancel(); throw Error('Job list unavailable'); }
+          if (!listed.ok) { await listed.body?.cancel(); throw Error(`HTTP ${listed.status}`); }
           const {jobs:items}=await listed.json();
-          if (!Array.isArray(items)) throw Error('Job list unavailable');
+          if (!Array.isArray(items)) throw Error('no list in the answer');
           failedJobs.push(...items.filter(job=>failedConclusions.includes(job?.conclusion)));
           if (items.length<100) break;
           if (page===5) {
@@ -200,9 +251,9 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
             gaps.push('Job evidence was limited to the first 500 jobs.');
           }
         }
-      } catch {
+      } catch(error) {
         complete=false;
-        gaps.push('GitHub Actions did not return the full job list.');
+        gaps.push(`GitHub Actions did not return the full job list (${maskCredentials((error as Error).message,process.env)}).`);
       }
       if(!failedJobs.length)gaps.push('Failed job details unavailable.');
       const exportCheck=!!query.readWorkflow;

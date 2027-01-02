@@ -2117,7 +2117,8 @@ export class SuperagentQueue {
   defer(id:string,actor:SuperagentActor,input:{reason:string;goal?:string;until?:number;notNow?:true},now=Date.now()){
     return this.withWork(id,actor,now,({seq,event,work})=>{
       if(!ownerNotice(event.kind)||work?.handled!=null)throw Error('Choose an open owner hold to defer.');
-      if(work?.escalated!=null&&!input.notNow)throw Error('This hold was already escalated to the owner. The owner decides it.');
+      if(work?.escalated!=null&&!input.notNow)throw Error('This hold was already escalated to the owner. The owner decides it. When they say to leave it for later, '+
+        `owner authority for the project lets you defer it: crucible superagent permissions ${actor.name} --grant owner --project ${event.project??'<id>'}.`);
       this.requireClaim(work,actor,now);
       if(work?.attempt)throw Error('Wait for the submitted decision before deferring this hold.');
       if((input.goal===undefined)===(input.until===undefined))throw Error('Choose a goal to wait for or a time, not both.');

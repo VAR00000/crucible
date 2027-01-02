@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs';
-import {isAbsolute,join,relative,resolve,win32} from 'node:path';
+import {isAbsolute,join,posix,relative,resolve,win32} from 'node:path';
 import type {CoverageSpec} from '../contracts/invocation.ts';
 export type {CoverageSpec} from '../contracts/invocation.ts';
 
@@ -11,8 +11,9 @@ const metrics:Metric[]=['lines','branches'];
 /** A drop of more than this many percentage points below the baseline fails the ratchet, as in Crucible's own CI. */
 export const ratchetTolerance=0.5;
 const maxReportBytes=64*1024*1024;
+const maxBaselineBytes=4*1024*1024;
 
-const percent=({covered,total}:Count)=>total?Math.floor(covered/total*10000)/100:null;
+const percent=({covered,total}:Count)=>total?Math.floor(covered*10000/total)/100:null;
 const add=(left:Count,right:Count):Count=>({covered:left.covered+right.covered,total:left.total+right.total});
 const zero=():Count=>({covered:0,total:0});
 const portable=(path:string)=>path.replace(/\\/g,'/');
@@ -161,12 +162,23 @@ function readBaseline(cwd:string,path:string,base?:string):Baseline|{missing:str
   let text:string|undefined,source:string;
   if(base){
     source=`${path} on the target branch (${base.slice(0,12)})`;
-    const shown=spawnSync('git',['show',`${base}:${portable(path)}`],{cwd,encoding:'utf8',windowsHide:true});
-    if(shown.status===0)text=shown.stdout;
+    const git=(...args:string[])=>{
+      const result=spawnSync('git',args,{cwd,encoding:'utf8',windowsHide:true,maxBuffer:maxBaselineBytes});
+      if((result.error as NodeJS.ErrnoException|undefined)?.code==='ENOBUFS')throw Error(`The coverage baseline ${source} exceeds ${maxBaselineBytes/1024/1024} MiB.`);
+      if(result.error||result.status!==0)
+        throw Error(`Git could not read the coverage baseline ${source}: ${result.error?.message??(result.stderr.trim()||`exit ${result.status}`)}`);
+      return result.stdout;
+    };
+    // Only a commit that is readable and doesn't have the file skips the comparison. `git show` fails alike for a missing file and a broken repository.
+    const name=posix.normalize(portable(path));
+    if(git('--literal-pathspecs','ls-tree','-z','--full-tree',base,'--',name))text=git('show',`${base}:${name}`);
   }else{
     source=path;
     const file=join(cwd,path);
-    if(existsSync(file))text=readFileSync(file,'utf8');
+    try{text=readFileSync(file,'utf8');}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=='ENOENT')throw Error(`The coverage baseline ${source} cannot be read: ${(error as Error).message}`);
+    }
   }
   if(text===undefined)return {missing:source};
   let value:unknown;
@@ -240,5 +252,5 @@ export function coverageLine(summary:CoverageSummary):string{
   return `Coverage: lines ${show(summary.total.lines)}, branches ${show(summary.total.branches)}; `+
     `changed files (${summary.changed.files.length}): lines ${show(summary.changed.lines)}, branches ${show(summary.changed.branches)}.`+
     (summary.baseline&&'missing' in summary.baseline?` No baseline at ${summary.baseline.missing} yet; commit `+
-      JSON.stringify({lines:summary.total.lines.percent,branches:summary.total.branches.percent})+' there to start the ratchet.':'');
+      JSON.stringify(Object.fromEntries(metrics.flatMap(metric=>summary.total[metric].percent===null?[]:[[metric,summary.total[metric].percent]])))+' there to start the ratchet.':'');
 }

@@ -615,6 +615,55 @@ test('cleanup removes delivered work whose only leftovers are build output that 
  assert.equal(second.draft?.reason,'has files that exist nowhere else (1)');
 });
 
+test('a Git repository inside a dependency or cache folder keeps its worktree, and only an owner who discards it loses it (#1434)',async t=>{
+ const {repo,state,assignment}=fixture(t);
+ writeFileSync(join(repo,'.gitignore'),'build/\nnode_modules/\n.tools/\n.factory/cache/\n');git(repo,'add','.');git(repo,'commit','-qm','ignore');
+ const places:Record<string,string>={tools:'.tools/local',build:'build/.tools/local',modules:'packages/a/node_modules/@x/y',bare:'.venv/mirror.git',root:'node_modules',cache:'.factory/cache/tool'};
+ const delivery=new GitDelivery(),works:Record<string,{work:string;commit:string}>={};
+ for(const [id,place] of Object.entries(places)){
+  const work=assignment(id),inner=join(work,place);
+  git(repo,'merge','-q','--no-edit','factory/'+id);
+  mkdirSync(inner,{recursive:true});
+  git(inner,'init','-q','-b','main',...id==='bare'?['--bare']:[]);
+  const tree=git(inner,'write-tree').trim();
+  const commit=git(inner,'-c','user.name=F','-c','user.email=f@example.invalid','commit-tree',tree,'-m','only here').trim();
+  git(inner,'update-ref','refs/heads/main',commit);
+  works[id]={work,commit};
+ }
+ // Ordinary dependencies, also with names and files that look like a part of a repository.
+ const plain=assignment('plain');git(repo,'merge','-q','--no-edit','factory/plain');
+ for(const file of ['node_modules/x/HEAD','node_modules/x/refs/a.js','node_modules/git/objects/a.js','node_modules/y/.gitignore','.tools/bin/tool'])
+  {mkdirSync(dirname(join(plain,file)),{recursive:true});writeFileSync(join(plain,file),'x');}
+ // A clone as `pip install -e git+…` makes it can be made again, until somebody commits in it.
+ const cloned=assignment('cloned'),changed=assignment('changed'),tagged=assignment('tagged');
+ for(const work of [cloned,changed,tagged]){git(repo,'merge','-q','--no-edit','factory/'+work.split(/[\\/]/).at(-2));mkdirSync(join(work,'.venv/src'),{recursive:true});git(work,'clone','-q',repo,'.venv/src/pkg');}
+ for(const work of [changed,tagged])git(join(work,'.venv/src/pkg'),'commit','-q','--allow-empty','-m','mine');
+ git(join(tagged,'.venv/src/pkg'),'tag','keep');git(join(tagged,'.venv/src/pkg'),'reset','-q','--hard','origin/HEAD');
+ mkdirSync(join(works.build!.work,'node_modules/w'),{recursive:true});writeFileSync(join(works.build!.work,'node_modules/w/a.js'),'x');
+ // With another file that keeps the worktree, the sweep removes only folders without a repository.
+ const mixed=works.tools!.work;writeFileSync(join(mixed,'notes.txt'),'mine');mkdirSync(join(mixed,'node_modules/z'),{recursive:true});writeFileSync(join(mixed,'node_modules/z/a.js'),'x');
+ const sweep=async()=>Object.fromEntries((await cleanupFactoryWorktrees({repo,state,target:'main',
+  goal:async()=>({active:false,cancelled:false,settledAt:0,delivered:true})})).map(item=>[item.id,item]));
+ const first=await sweep();
+ assert.equal(first.plain?.status,'removed',first.plain?.reason);
+ assert.equal(first.cloned?.status,'removed',first.cloned?.reason);
+ assert.equal(first.changed?.status,'kept',first.changed?.reason);
+ assert.equal(first.tagged?.status,'kept',first.tagged?.reason);
+ assert.equal(existsSync(join(mixed,'node_modules')),false);
+ for(const [id,{work,commit}] of Object.entries(works)){
+  const place=places[id]!,inner=join(work,place);
+  assert.equal(first[id]?.status,'kept',`${id}: ${first[id]?.reason}`);
+  if(id!=='tools')assert.match(first[id]?.reason??'',/^has a Git repository of its own in ".+", with commits that can exist nowhere else/);
+  assert.equal(git(inner,'log','-1','--format=%s',commit).trim(),'only here',id);
+  assert.ok((await delivery.inspectAssignmentWorktree(repo,work)).leftovers.includes(place+'/'),id);
+ }
+ // The kept repository alone does not hold on to the other dependencies.
+ assert.equal(existsSync(join(works.build!.work,'node_modules')),false);
+ const {work}=works.build!;
+ await delivery.removeWorktree(repo,work,state,'factory/build',git(work,'rev-parse','HEAD').trim(),undefined,undefined,true);
+ assert.equal(existsSync(work),false);
+});
+
 test('a dependency folder that cannot be removed leaves the reason and the other folders alone',{skip:process.platform==='win32'&&'Uses POSIX folder rights'||process.getuid?.()===0&&'root ignores folder rights'},async t=>{
  const {repo,state,assignment}=fixture(t);
  writeFileSync(join(repo,'.gitignore'),'node_modules/\n');git(repo,'add','.');git(repo,'commit','-qm','ignore');

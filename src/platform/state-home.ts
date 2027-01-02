@@ -29,7 +29,7 @@ export function assertSameHome(current:string,legacy:string,old:Stats|undefined=
  if(!old.isSymbolicLink())throw new StateHomeConflict(`Both ${current} and ${legacy} exist as separate Crucible homes; `+
   'keep the one that holds your work, move the other aside, then start again.');
  let target:string;
- try{target=canonical(legacy);}catch{throw new StateHomeConflict(`${legacy} is a link whose target is missing; remove it or point it at ${current}.`);}
+ try{target=canonical(legacy);}catch(error){throw new StateHomeConflict(`${legacy} is a link whose target ${(error as NodeJS.ErrnoException).code==='ENOENT'?'is missing':`cannot be read (${(error as NodeJS.ErrnoException).code})`}; remove it or point it at ${current}.`);}
  if(target!==canonical(current))throw new StateHomeConflict(`${legacy} links to ${realpathSync.native(legacy)}, not to ${current}; `+
   'keep the home that holds your work and point the link at it.');
 }

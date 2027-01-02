@@ -1,6 +1,6 @@
 import {attachWorkerJob} from './platform/windows-job.ts';
 import {processIdentity} from './platform/process-identity.ts';
-import {collectCodexCatalog} from './agents/codex-catalog.ts';
+import {CodexSkillsError,collectCodexCatalog} from './agents/codex-catalog.ts';
 import {collectCopilotCatalog} from './agents/copilot-catalog.ts';
 import {collectClaudeCatalog} from './agents/claude-catalog.ts';
 import type {BackendInspectionRequest} from './agents/backend-inspection.ts';
@@ -21,6 +21,6 @@ try{
  process.exit(0);
 }catch(error){
  const invalid=error instanceof Error&&/^Invalid (Codex|Copilot|Claude) (account metadata|authentication metadata|model catalog(?: page| entry)?|catalog protocol response)$/.test(error.message);
- const skills=error instanceof Error&&error.message==='Captured native skill preflight failed';
+ const skills=error instanceof CodexSkillsError;
  process.stdout.write(JSON.stringify({error:{code:skills?'invalid-skills':invalid?'invalid-catalog':'unavailable'}}),()=>process.exit(1));
 }

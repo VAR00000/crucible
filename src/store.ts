@@ -7,6 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {Workspace} from './contracts/record-types.ts';
 import {canonicalPath,insidePath,samePath} from './platform/path-identity.ts';
 import { processIdentity } from './platform/process-identity.ts';
+import {fileLocked,projectRemovalLock} from './platform/file-lock.ts';
 import type {BackendBinding} from './contracts/record-types.ts';
 import type {IssueRequest,IssueSource,RetainedIssue} from './contracts/record-types.ts';
 import type {InstructionSnapshot} from './contracts/engineering-skills.ts';
@@ -167,7 +168,7 @@ export interface Intake {
   /** The owner discarded this draft or dismissed this finished goal. */
   dashboardDismissedAt?: string;
   /** Called off before any work began: when, and by whom (`owner`, or the superagent that passed it on). */
-  withdrawn?: {at:string;by?:string};
+  withdrawn?: {at:string;by?:string;why?:string};
   temporalBackend?: import('./contracts/backend-selection.ts').BackendSelection | null;
   temporalTurn?: TemporalAdmission;
   temporalTurnHistory?: TemporalAdmission[];
@@ -212,6 +213,8 @@ export interface Intake {
   planOnly?: boolean|'answered';
   /** The work started with the reply to the request itself, without another word from anyone. */
   selfStarted?: true;
+  /** The pull request the owner asked for, and the one that exists (#1270). */
+  pullRequest?: import('./contracts/pull-request.ts').RequestedPullRequest;
   /** What planning chose without asking, for the owner. */
   choices?: import('./contracts/choices.ts').Choice[];
   /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
@@ -410,6 +413,13 @@ class SelectionChanged extends Error {
   constructor(){super('Another request came in at the same moment. Nothing was changed by this one. Try again.');}
 }
 
+/** Work came in for a project while it was being removed, from a process that does not know about the removal. */
+export class ProjectWorkAdded extends Error{
+  constructor(project:string,added:string[]){
+    super(`New work came in for project ${project} during its removal: ${added.join(', ')}. That work and the project's records stay. End it, then run the removal again.`);
+  }
+}
+
 /** The refusal names the command that does call the work off, because a request under way is cancelled, not discarded. */
 export const notDiscarded=(id:string)=>`Only an unanswered plan or a settled conversation can be discarded. To call off a request that is being planned or built: crucible cancel --intake ${id}`;
 
@@ -488,6 +498,7 @@ export class FactoryStore {
     using admission = this.legacyAdmission();
     this.database.exec('BEGIN IMMEDIATE');
     try {
+      this.assertNotRemoving(job.project);
       admission.insert(job);
       this.database.prepare('INSERT INTO events (job_id, type, recorded_at) VALUES (?, ?, ?)')
         .run(job.id, 'accepted', new Date().toISOString());
@@ -499,33 +510,63 @@ export class FactoryStore {
     return job;
   }
 
+  /** Call inside the transaction that adds work: removal takes its lock first, then waits for the transactions that were under way. */
+  private assertNotRemoving(project:string):void{
+    if(fileLocked(projectRemovalLock(this.state,project)))
+      throw Error(`Project ${project} is being removed right now, so it takes no new work. Wait until the removal ends. To keep using the project, register it again with crucible init.`);
+  }
+
+  /** The work recorded for a project: its goals and assignments. Waits for transactions that were under way. */
+  projectWork(project:string):string[]{
+    return this.atomically(()=>this.recordedWork(project));
+  }
+  private recordedWork(project:string):string[]{
+    return [...this.intakes(project),...this.list(project)].map(item=>item.id).sort();
+  }
+
+  /** Reads and writes that no other process may come between. */
+  private atomically<T>(run:()=>T):T{
+    if(this.database.isTransaction)return run();
+    this.database.exec('BEGIN IMMEDIATE');
+    try{const value=run();this.database.exec('COMMIT');return value;}
+    catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
     planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent']; requestedIssue?: Intake['requestedIssue'];
-    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> },retainedDelivery?:Project['delivery']): Intake {
+    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'>;
+    /** Throws when the same request was stored meanwhile; runs in the transaction that stores this one (#1359). */ stillNew?:()=>void },retainedDelivery?:Project['delivery']): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
-    const explicit=temporal?.project;
-    if(explicit){
-      if(explicit.id!==project)throw Error('Submission project does not match its registered repository and target');
-      if(!explicit.delivery)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
-      this.assertTemporalProject(project, explicit, retainedDelivery);
-    }else this.project(project);
-    const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
-    const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
-      notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
-      ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
-      ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
-      ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
-      ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
-      ...(temporal?.requestedIssue?{requestedIssue:temporal.requestedIssue}:{}),
-      ...(projectConfigFile?{projectConfigFile}:{}),
-      ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
-    return this.insertIntake(intake);
+    return this.atomically(()=>{
+      this.assertNotRemoving(project);
+      const explicit=temporal?.project;
+      if(explicit){
+        if(explicit.id!==project)throw Error('Submission project does not match its registered repository and target');
+        if(!explicit.delivery)this.database.prepare('INSERT OR IGNORE INTO projects VALUES (?, ?)').run(project, JSON.stringify(explicit));
+        this.assertTemporalProject(project, explicit, retainedDelivery);
+      }else this.project(project);
+      const projectConfigFile=temporal?.projectConfigFile??explicit?.configFile;
+      const intake: Intake = { id: randomUUID(), project, revision: 0, messages: [{ role: 'user', content: message }],
+        notes: '', pending: !temporal?.brief, ready: !!temporal?.brief,
+        ...(temporal?.retryFrom?{retryFrom:temporal.retryFrom}:{}),
+        ...(temporal?.instructions?{instructions:temporal.instructions}:{}),
+        ...(temporal?.planningArchitectureRules?{planningArchitectureRules:temporal.planningArchitectureRules}:{}),
+        ...(temporal?.superagent?{superagent:temporal.superagent}:{}),
+        ...(temporal?.requestedIssue?{requestedIssue:temporal.requestedIssue}:{}),
+        ...(projectConfigFile?{projectConfigFile}:{}),
+        ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
+      temporal?.stillNew?.();
+      return this.insertIntake(intake);
+    });
   }
 
   private insertIntake(intake:Intake):Intake{
     const release=activeRelease(this.state)?.id;
-    const record=release?{...intake,release}:intake;
+    // A goal that goes on with another one's request still owes the pull request that was asked for there.
+    const source=intake.retryFrom?.intake??intake.continuedDependantsOf??intake.continuationOf;
+    const wanted=source===undefined?undefined:this.pullRequest(source)?.wanted;
+    const record={...intake,...(release?{release}:{}),...(wanted?{pullRequest:{wanted}}:{})};
     this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(record.id,JSON.stringify(record));
     return record;
   }
@@ -828,6 +869,30 @@ export class FactoryStore {
     const row = this.database.prepare('SELECT document FROM intakes WHERE id = ?').get(id);
     if (!row) throw new Error(`Unknown intake: ${id}`);
     return JSON.parse(String(row.document)) as Intake;
+  }
+
+  /** The pull request recorded for a goal; undefined also for a goal that is not there. */
+  pullRequest(id:string):Intake['pullRequest']{
+    const row=this.database.prepare("SELECT json_extract(document,'$.pullRequest') AS record FROM intakes WHERE id=?").get(id);
+    return row?.record?JSON.parse(String(row.record)):undefined;
+  }
+
+  /**
+   * Records a goal's pull request without advancing its revision, because the work itself does not change. With `seen` it writes only
+   * while the record still says that, so what the worker read from the host never undoes what a person recorded meanwhile.
+   */
+  recordPullRequest(id:string,record:Intake['pullRequest'],seen?:{record:Intake['pullRequest']}):boolean{
+    return this.atomically(()=>{
+      if(seen&&!isDeepStrictEqual(this.pullRequest(id),seen.record))return false;
+      return this.database.prepare(`UPDATE intakes SET document=${record?"json_set(document,'$.pullRequest',json(?))":"json_remove(document,'$.pullRequest')"} WHERE id=?`)
+        .run(...(record?[JSON.stringify(record)]:[]),id).changes>0;
+    });
+  }
+
+  /** The goals with a pull request that is asked for or not merged yet. */
+  awaitedPullRequests():Intake[]{
+    return this.database.prepare(`SELECT document FROM intakes WHERE json_extract(document,'$.pullRequest') IS NOT NULL
+      AND json_extract(document,'$.pullRequest.state') IS NOT 'merged' ORDER BY rowid`).all().map(row=>JSON.parse(String(row.document)));
   }
 
   /** Every intake id, read without parsing a document. */
@@ -1138,12 +1203,13 @@ export class FactoryStore {
   /**
    * Deletes every record of one project in a single transaction: its goals, assignments with their events, tickets, landings,
    * glassbox reviews, backfill claims and the registration itself, and clears a selection that names it. Records of other
-   * projects, also those on the same repository, stay. Safe to run again.
+   * projects, also those on the same repository, stay. Safe to run again. With `work`, nothing is deleted when other work than that was added.
    */
-  removeProjectRecords(project:string,intakeIds:string[]):{intakes:number;jobs:number;events:number;tickets:number;landings:number}{
+  removeProjectRecords(project:string,intakeIds:string[],work?:string[]):{intakes:number;jobs:number;events:number;tickets:number;landings:number}{
     const ids=JSON.stringify(intakeIds),exists=(table:string)=>!!this.database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
     this.database.exec('BEGIN IMMEDIATE');
     try{
+      if(work){const added=this.recordedWork(project).filter(id=>!work.includes(id));if(added.length)throw new ProjectWorkAdded(project,added);}
       const owned="SELECT id FROM jobs WHERE json_extract(document,'$.project')=? OR id IN (SELECT value FROM json_each(?))";
       const jobIds=this.database.prepare('SELECT jobs.id FROM jobs WHERE jobs.id IN ('+owned+')').all(project,
         JSON.stringify(this.intakes(project).flatMap(intake=>[intake.job,...intake.jobs??[],...intake.previousJobs??[]].filter((id):id is string=>!!id))));

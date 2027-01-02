@@ -423,7 +423,16 @@ test('the owner chooses what happens to the tickets that wait for a cancelled on
   };
   const first=await run(commands,'first');
   const dependent=await run(first.commands,'dependent');
-  assert.deepEqual(decode(dependent.prepare.arguments[6]),['removed']);
+  assert.deepEqual(decode(dependent.prepare.arguments[6]),['removed','other'],'it hears of every cancelled ticket (#1366)');
+});
+
+test('a ticket that waits for nothing still hears which other tickets the owner cancelled (#1366)',async t=>{
+  const workflow=await execution(t);
+  const commands=await begin(workflow,plan('sum','product','range'),1);
+  const admission=scheduled(commands,'acquireGoalSlot');
+  await workflow.activate([controlOutcome('cancel-product',{key:'product',kind:'cancel'})]);
+  const prepare=scheduled(await workflow.activate([resolveActivity(admission.seq,true)]),'prepareGoalOutcome');
+  assert.deepEqual(decode(prepare.arguments[6]),['product']);
 });
 
 test('the review of a goal accepts a ticket that was built without its cancelled prerequisite (#1246)',async t=>{

@@ -1342,6 +1342,41 @@ test('GitHub Actions distinguishes a queued run from an executing run',async()=>
   }
 });
 
+test('a queued GitHub run names its labels when no runner with them is online, and says nothing it cannot know (#1272)',async()=>{
+  const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
+  const see=async(jobs:object[],runners:object[]|undefined,{owner='User',token='t',attempt=1,known}:{owner?:string;token?:string;attempt?:number;
+    known?:Parameters<ReturnType<typeof githubActionsCi>['inspect']>[1]}={})=>{
+    const paths:string[]=[],row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:attempt,status:'queued',repository:{owner:{type:owner}}};
+    const provider=githubActionsCi(async input=>{
+      const path=new URL(String(input)).pathname;paths.push(path);
+      if(path.endsWith('/jobs'))return Response.json({total_count:jobs.length,jobs});
+      if(path.endsWith('/runners'))return runners?Response.json({total_count:runners.length,runners}):new Response(null,{status:403});
+      return Response.json(known?row:{workflow_runs:[row]});
+    },{GH_TOKEN:token});
+    const inspect=()=>provider.inspect({repository,workflow:'ci.yml',candidate,branch},known,new AbortController().signal);
+    return {found:await inspect(),inspect,paths};
+  };
+  const job={status:'queued',labels:['self-hosted','Build']},runner=(status:string,...labels:string[])=>({status,labels:labels.map(name=>({name}))});
+  const off=[runner('offline','self-hosted','build'),runner('online','self-hosted','other')];
+  const {found,inspect,paths}=await see([job],off),noMachine=found.run?.github?.noMachine;
+  assert.deepEqual([noMachine?.pool,noMachine?.labels,Number.isFinite(Date.parse(noMachine?.since??''))],['self-hosted, Build',true,true]);
+  const asked=paths.length;
+  await inspect();
+  assert.equal(paths.length,asked+1,'a long wait does not ask for the runners each time');
+  const none=async(...args:Parameters<typeof see>)=>(await see(...args)).found.run?.github?.noMachine;
+  assert.equal(await none([job],[...off,runner('online','self-hosted','build')]),undefined);
+  assert.equal(await none([job],undefined),undefined,'the token may not read the runners');
+  assert.equal(await none([job],[]),undefined,'nobody knows a runner with these labels');
+  assert.equal(await none([job],off,{owner:'Organization'}),undefined,'the organization can have more runners');
+  assert.equal(await none([{status:'queued',labels:['ubuntu-latest']}],off),undefined);
+  const known={id:10,attempt:1,url:'u',github:{status:'queued',noMachine:{pool:'self-hosted, Build',labels:true as const,since:'2026-12-25T13:00:00.000Z'}}};
+  assert.deepEqual(await none([job],off,{known}),known.github.noMachine,'it keeps since when');
+  assert.deepEqual(await none([job],undefined,{known}),known.github.noMachine,'a missing answer changes nothing');
+  assert.equal(await none([job],[],{known}),undefined,'the runner was removed');
+  assert.equal(await none([job],undefined,{known,attempt:2}),undefined,'a new attempt starts anew');
+  assert.equal((await see([job],off,{token:''})).paths.length,1,'without a token nothing more is asked');
+});
+
 test('a GitHub run counts as queued while every job of it still waits',async()=>{
   const candidate='b'.repeat(40),branch='ci/one',repository='fixture/repo';
   const row={head_sha:candidate,head_branch:branch,event:'push',id:10,run_attempt:1,status:'in_progress',run_started_at:'2026-12-25T13:17:28Z'};

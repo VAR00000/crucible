@@ -1,5 +1,8 @@
 import {setTimeout as delay} from 'node:timers/promises';
 
+/** SQLite's busy and locked errors: another holder has the lock. */
+export const isLocked=(error:unknown)=>[5,6].includes(((error as {errcode?:number}|undefined)?.errcode??0)&255);
+
 /**
  * Retry an operation that found a SQLite lock taken, letting the event loop run between attempts. A delivery holds the
  * repository lock across awaits in the worker process, so a synchronous wait there blocks its holder and always fails
@@ -11,8 +14,8 @@ export async function retryLocked<T>(operation:()=>T,signal?:AbortSignal,waitMs=
     signal?.throwIfAborted();
     try{return operation();}
     catch(error){
-      const code=((error as {errcode?:number}|undefined)?.errcode??0)&255,remaining=deadline-Date.now();
-      if(code!==5&&code!==6||remaining<=0)throw error;
+      const remaining=deadline-Date.now();
+      if(!isLocked(error)||remaining<=0)throw error;
       await delay(Math.min(backoff,remaining),undefined,{signal});
     }
   }

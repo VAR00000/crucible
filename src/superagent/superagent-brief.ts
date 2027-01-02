@@ -7,7 +7,7 @@ import {ownerRoundOf,planningAnswers} from '../state/planning-question.ts';
 import {LESSONS_FILE} from '../checks/lessons.ts';
 import type {SuperagentActor,SuperagentQueue} from './superagent-queue.ts';
 import {FactoryStore,type Intake} from '../store.ts';
-import {deliveredSubjects} from '../work/delivered-subjects.ts';
+import {deliveredSubjects,shownPullRequest} from '../work/delivered-subjects.ts';
 import {chosenForYou} from '../contracts/choices.ts';
 import {againAnswer,answersTo,reviewCondition} from '../contracts/owner-question.ts';
 import {holdsAdmittingStartGrant,ownsProject,passesOwnerDecision,planOnlyRefusal} from './superagent-start.ts';
@@ -18,9 +18,16 @@ import {goalOrchestrator} from '../work/goal-orchestrator.ts';
 import {projectFile} from '../dashboard/dashboard-actions.ts';
 import {isOwnerWay} from './owner-ways.ts';
 
+/** The request, and what the owner added in the planning conversation: what comes after the delivery is often said only there (#1359). */
+const ownerMessages=(intake:Intake)=>{
+  const [request,...later]=intake.messages.filter(message=>message.role==='user'&&!message.superagentDecision&&!message.superagentStart).map(message=>message.content);
+  return {request,...(later.length?{laterMessages:later}:{})};
+};
+
 /** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
-const deliveryFacts=(store:FactoryStore,intake:Intake,chosen=chosenForYou(intake,store.tickets(intake.id)))=>({delivered:deliveredSubjects(store,intake),...(chosen.length?{chosenForYou:chosen}:{}),request:intake.messages.find(message=>message.role==='user')?.content,
-  note:'The request is what the owner wrote, from Crucible\'s own record. If it asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
+const deliveryFacts=(store:FactoryStore,intake:Intake,record:string|undefined,chosen=chosenForYou(intake,store.tickets(intake.id)),asked=shownPullRequest(store,intake,true))=>({delivered:deliveredSubjects(store,intake),...(asked?{pullRequest:asked}:{}),...(record?{recordPullRequest:record}:{}),...(chosen.length?{chosenForYou:chosen}:{}),...ownerMessages(intake),
+  note:'The request and laterMessages are what the owner wrote, from Crucible\'s own record. If one asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(asked?.url?' The pull request under pullRequest exists already: open no second one.':'')+
+    (record?' Once a pull request is open, or one exists already, run the command under recordPullRequest with its address, so that the dashboard shows it.':'')+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';
@@ -86,7 +93,7 @@ export function buildSuperagentBrief(superagents:SuperagentQueue,id:string,actor
   const suffix=`${actor?' --as '+quote(actor.name):''} --state ${quote(view.state)}`;
   const commands:string[]=[];
   if(actor&&permissions?.includes('watch')&&work&&actionable)commands.push(`crucible superagent claim ${id}${suffix}`);
-  if(actor&&permissions?.includes('watch')&&work&&actionable&&ownerNotice(event.kind)&&work.escalated==null)
+  if(actor&&permissions?.includes('watch')&&work&&actionable&&ownerNotice(event.kind)&&(work.escalated==null||asOwner))
     commands.push(`crucible superagent defer ${id} --reason "<reason>" --until-goal <goal-id>${suffix}`,`crucible superagent defer ${id} --reason "<reason>" --until <time>${suffix}`);
   // A goal ticket refuses a superagent's free-form ruling, which could cut scope past the reviewed narrowing path (public #45).
   // The owner's own ruling applies, and so does one under owner authority the owner delegated over the project.
@@ -190,7 +197,11 @@ export async function superagentBrief(state:string,superagents:SuperagentQueue,i
   try{
     const intake=event.goal?store.intakes(event.project).find(item=>item.id===event.goal):undefined;
     started=!intake||!!intake.temporalAdmission;
-    if(intake&&event.kind==='goal-ended'&&event.state==='delivered')delivery=deliveryFacts(store,intake);
+    if(intake&&event.kind==='goal-ended'&&event.state==='delivered'){
+      // Only a command that this identity may run is named (SUPERAGENT-011).
+      const may=!actor||superagents.get(actor.name).permissions.includes('watch')||ownsProject(superagents,actor.name,intake.project);
+      delivery=deliveryFacts(store,intake,may?`crucible pull-request ${intake.id} <address>${actor?' --as '+quote(actor.name):''} --state ${quote(state)}`:undefined);
+    }
     if(intake?.ready&&!intake.temporalAdmission)planOnly=planOnlyRefusal(store,actor,intake,owned=!!actor&&ownsProject(superagents,actor.name,intake.project));
     // A settled plan waits for its go-ahead, which the start grant that admitted the request may give (#824), unless the owner kept it (#1125).
     mayStart=!!intake&&!!actor&&(!planOnly||owned)&&(holdsAdmittingStartGrant(store,superagents.get(actor.name).startGrants,actor,intake,scope)||ownsProject(superagents,actor.name,intake.project));

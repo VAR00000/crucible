@@ -72,12 +72,16 @@ if(args.includes('create')&&process.env.FAKE_TRACKER_CRASH_BEFORE_CREATE){proces
 const createdFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.created';
 const createdItems=()=>existsSync(createdFile)?JSON.parse(readFileSync(createdFile,'utf8')):[];
 const commentsFile=process.env.FAKE_TRACKER_LOG+'.'+tool+'.comments';
-const comments=()=>existsSync(commentsFile)?JSON.parse(readFileSync(commentsFile,'utf8')):{};
-function retainComment(id,text){
-  const saved=comments();
-  (saved[id]??=[]).push(text);
-  writeFileSync(commentsFile,JSON.stringify(saved));
-}
+// Tickets of one delivery are commented by processes that run at the same time: each comment is appended, never read and rewritten (#1278).
+const comments=()=>{
+  const saved=existsSync(commentsFile)?JSON.parse(readFileSync(commentsFile,'utf8')):{};
+  if(existsSync(commentsFile+'.added'))for(const line of readFileSync(commentsFile+'.added','utf8').split('\\n').slice(0,-1)){
+    const [id,text]=JSON.parse(line);
+    (saved[id]??=[]).push(text);
+  }
+  return saved;
+};
+const retainComment=(id,text)=>appendFileSync(commentsFile+'.added',JSON.stringify([id,text])+'\\n');
 const filingAccount='crucible';
 const author=process.env.FAKE_TRACKER_AUTHOR??filingAccount;
 // Who has which ticket (#1113): FAKE_TRACKER_ASSIGNED={"12":["bob"]} is the state before the first assignment by Crucible.
@@ -97,6 +101,25 @@ if(tool==='az'&&args[0]==='repos'&&['create','show'].includes(args[1])){
   const name=option(args[1]==='create'?'--name':'--repository'),size=process.env.FAKE_AZ_REPO_SIZE;
   if(args[1]==='create'&&size!==undefined){process.stderr.write('ERROR: TF400948: A Git repository with the name '+name+' already exists.');process.exit(1);}
   process.stdout.write(JSON.stringify({name,size:Number(size??0),webUrl:'https://dev.azure.com/acme/'+option('--project')+'/_git/'+name}));process.exit(0);
+}
+// FAKE_PULLS_FILE holds the pull requests of both hosts: [{number,branch,state:'open'|'draft'|'merged'|'closed',ended,repository}].
+if(process.env.FAKE_PULLS_FILE&&(tool==='az'?args[0]==='repos'&&args[1]==='pr':args[0]==='api'&&/^repos\\/acme\\/widgets\\/pulls(\\/|$)/.test(args[1]))){
+  const all=JSON.parse(readFileSync(process.env.FAKE_PULLS_FILE,'utf8')).toReversed(),ended=pull=>pull.ended??null;
+  if(tool==='gh'&&option('--method')!=='GET'){process.stderr.write('fake pulls: only GET reads');process.exit(2);}
+  const shape=pull=>tool==='gh'?{number:pull.number,state:['open','draft'].includes(pull.state)?'open':'closed',draft:pull.state==='draft',
+    merged_at:pull.state==='merged'?ended(pull):null,closed_at:ended(pull),head:{ref:pull.branch}}:
+    {pullRequestId:pull.number,status:{open:'active',draft:'active',merged:'completed',closed:'abandoned'}[pull.state],isDraft:pull.state==='draft',
+      closedDate:ended(pull),sourceRefName:'refs/heads/'+pull.branch,repository:{name:pull.repository??'widgets',project:{name:'Shop'}},...(pull.fork?{forkSource:{name:pull.branch}}:{})};
+  const field=name=>args.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
+  const one=tool==='gh'?args[1].split('/')[4]:args[2]==='show'?option('--id'):undefined;
+  if(one){
+    const pull=all.find(item=>item.number===Number(one));
+    if(!pull){process.stderr.write(tool==='gh'?'gh: Not Found (HTTP 404)':'ERROR: TF401180: The requested pull request was not found.');process.exit(1);}
+    process.stdout.write(JSON.stringify(shape(pull)));process.exit(0);
+  }
+  // Without the word all, both hosts list only the open ones.
+  const every=(tool==='gh'?field('state'):option('--status'))==='all',branch=tool==='gh'?field('head')?.slice('acme:'.length):option('--source-branch');
+  process.stdout.write(JSON.stringify(all.filter(pull=>pull.branch===branch&&(every||['open','draft'].includes(pull.state))).map(shape)));process.exit(0);
 }
 if(tool==='gh'){
   const action=args[1];

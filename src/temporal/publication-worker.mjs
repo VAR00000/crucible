@@ -1,6 +1,6 @@
 // Execute the Git effect inside the existing retained native invocation boundary.
 import {DatabaseSync} from 'node:sqlite';
-import {GitDelivery,TargetCollision,TargetWorktreeDirty} from '../project/git.ts';
+import {GitDelivery,TargetCollision,TargetObstructed,TargetWorktreeDirty} from '../project/git.ts';
 import {jointPublicationExpired} from './publication-ownership.mjs';
 
 const {database,invocation,publication,project,candidate,base}=JSON.parse(process.argv[2]);
@@ -20,5 +20,7 @@ try{
 }catch(error){
   if(error instanceof TargetWorktreeDirty||error instanceof TargetCollision)
     console.log(JSON.stringify({candidate,base,publication,dirtyPaths:error.paths}));
+  else if(error instanceof TargetObstructed)
+    console.log(JSON.stringify({candidate,base,publication,dirtyPaths:error.paths,finding:error.message,resumeCondition:error.resume}));
   throw error;
 }finally{if(lock.isTransaction)lock.exec('ROLLBACK');lock.close();}

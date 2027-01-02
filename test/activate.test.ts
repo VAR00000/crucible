@@ -4,6 +4,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {copyFileSync,cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {delimiter,dirname,join} from 'node:path';
@@ -368,7 +369,12 @@ function writeRestartRelease(root: string, release: string, {entry = true, failu
 
 function restartFixtureCleanup(t: TestContext) {
   const cleanup: (() => void | Promise<void>)[] = [];
-  t.after(async () => {for (const stop of cleanup) await stop();});
+  t.after(async () => {
+    // The process inventory and the clock are real again while the fixture's processes end.
+    t.mock.reset();
+    syncBuiltinESMExports();
+    for (const stop of cleanup) await stop();
+  });
   return cleanup;
 }
 
@@ -398,6 +404,7 @@ async function originalRestartWorker(cleanup: ReturnType<typeof restartFixtureCl
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
   });
+  cleanup.push(() => stateReleased(state));
   const result = await Promise.race([once(child.stdout!, 'data'), closed]);
   assert.match(String(result[0]), /claimed/);
   assert.ok(child.pid);
@@ -409,6 +416,19 @@ async function originalRestartWorker(cleanup: ReturnType<typeof restartFixtureCl
   const recordedEnvironment = claimed.runnerOwner()?.launchEnvironment;
   claimed.close();
   return {child, closed, codexHome, claudeConfig, copilotHome, path, localAppData, row, intake, diagnostic, recordedEnvironment};
+}
+
+/**
+ * A restarted worker has an exit observer, and under Crucible's own startup a supervisor. Both write into the state after the worker has ended,
+ * and both name the state on their command line, so the folder can only go once no such process is left (#1338).
+ */
+async function stateReleased(state: string) {
+  for (const deadline = Date.now() + 15_000;;) {
+    const left = inspectProcesses(undefined, true).filter(row => row.commandLine?.includes(state));
+    if (!left.length) return;
+    assert.ok(Date.now() < deadline, 'Still running for ' + state + ':\n' + left.map(row => row.commandLine).join('\n'));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
 }
 
 function stopRestartFixture(state: string) {

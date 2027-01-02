@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkFingerprint} from '../src/checks/check-fingerprint.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
 import {caseOutcome} from './case-fixture.ts';
@@ -24,7 +25,7 @@ import {costHoldNow,withCostHolds} from '../src/dashboard/cost-hold-view.ts';
 import type {Intake} from '../src/store.ts';
 import {requestedIssueLine} from '../src/project/tracker.ts';
 import {BUDGET_WAIT_STAGE,requestTitle} from '../src/work/ticket-status.ts';
-import {DashboardData,measuredChecks,openCostHolds,workItemTitle} from '../src/dashboard/dashboard-data.ts';
+import {DashboardData,measuredChecks,openCostHolds,workItemTitle,ticketLink} from '../src/dashboard/dashboard-data.ts';
 import {readProjectTrackerQueue} from '../src/dashboard/dashboard-tracker.ts';
 import {performAction} from '../src/dashboard/dashboard-actions.ts';
 import {rulesFacts,rulesFixture} from './dashboard-rules-fixture.ts';
@@ -1401,6 +1402,15 @@ test('a goal shows the existing item its request named, as a link, with and with
   assert.deepEqual(merged.tickets.map(item=>item.label),['AB#123']);
 });
 
+test('the ticket step says which ticket Crucible could not assign, and why (#1367)',()=>{
+  const filed=ticketLink({intake:'i',outcome:'o',title:'Fix totals',unassigned:'TF401027: you need the Edit work items permission',
+    ticket:{tracker:'azure-devops',id:'42',url:'https://dev.azure.com/acme/Shop/_workitems/edit/42'}})!;
+  const other={...filed,label:'AB#43',unassigned:undefined};
+  const view=goalView(goal({tickets:[filed,other],outcomes:[outcome({ticket:filed,title:filed.title})]}),NOW);
+  assert.equal(view.pipeline.find(step=>step.name==='Tickets filed')!.note,
+    'AB#42 AB#43 · not assigned to you: AB#42\nCrucible could not assign AB#42 to you: TF401027: you need the Edit work items permission');
+});
+
 test('a link-only requested item is not a filed ticket and offers no Run again (public #47)',()=>{
   const link={label:'#123',url:'https://dev.azure.com/acme/Shop/_workitems/edit/123',title:'Requested item (link only)',external:true as const,requested:true as const};
   const blocked=goalView(goal({tickets:[link],ticketsAt:undefined,status:'COMPLETED',closedAt:at(0),outcomes:[outcome({receipt:{status:'Blocked'},stop:{failure:'Error: stopped'}})]}),NOW);
@@ -2068,6 +2078,7 @@ test('finished coverage and mutation checks carry what they measured into the ti
   writeFileSync(join(coverage,'coverage.json'),JSON.stringify({format:'lcov',total:{lines:{percent:84.5}},minimums:{lines:80}}));
   writeFileSync(join(mutation,'stdout.log'),JSON.stringify(['src/a.ts:3 survived']));
   writeFileSync(join(broken,'stdout.log'),'not json');
+  writeFileSync(join(mutation,'invocation.json'),JSON.stringify({executable:'npx',args:['stryker','run']}));
   const check=(name:string,extra:object)=>({phase:'candidate' as const,name,position:1,total:1,...extra});
   const events:TimedEvent[]=[
     {stage:'CheckPassed',directory:coverage,check:check('coverage',{coverage:true})},
@@ -2080,6 +2091,7 @@ test('finished coverage and mutation checks carry what they measured into the ti
   const view=outcomeView(outcome({events:measured}),{status:'COMPLETED',target:'main'},new Map(),new Set());
   const runs=view.pipeline.flatMap(step=>step.checkRuns??[]);
   assert.deepEqual(runs.map(run=>run.measured),[{coverage:{lines:84.5,minimum:80,format:'lcov'}},{mutation:{survivors:1}},undefined,undefined]);
+  assert.deepEqual(runs.map(run=>run.command),[undefined,checkFingerprint('npx',['stryker','run']),undefined,undefined]);
 });
 
 test('since you last looked reads ended goals and owner-authority decisions from the snapshot the dashboard serves (#980)',async t=>{
@@ -2100,7 +2112,7 @@ test('since you last looked reads ended goals and owner-authority decisions from
   const feed=sinceLastLooked(dashboard,new Date(at(120)).toISOString(),projectBlocks(dashboard,start));
   assert.deepEqual(feed.items.map((item:{kind:string;title:string})=>[item.kind,item.title]),[
     ['decided','crucible pause b1'],
-    ['failed','Add --format json to the report'],
+    ['yours','Add --format json to the report'],
     ['delivered','Add --quiet option to suppress skipped-row warnings']]);
   assert.equal(feed.items[0].superagent,'lookout');
 });
@@ -2344,7 +2356,7 @@ test('the dashboard confirms every delivery commit across the target and a separ
   }
   await git.command(install,'fetch','--no-tags',repo,candidate);
   await git.command(install,'update-ref','refs/heads/main',first,base);
-  assert.match((await read()).ticket.outcome.headline!,/landed by hand/,'each commit can match on a different branch');
+  assert.equal((await read()).goal.step,'Delivery not confirmed','parts on two branches are on no branch together (#1359)');
   report('Delivered');
   assert.equal((await read()).goal.step,'Delivery not confirmed','a receipt without a commit list cannot confirm the range');
   await git.command(install,'update-ref','refs/heads/main',base,first);
@@ -2617,6 +2629,25 @@ test('a linked check fails only by a delivery: work still open and flaky failure
   assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun?.result],['pending','failed']);
   newest.outcomes[0]!.checkTime!.flaky.push('LEDGER-001 append test');
   assert.equal(ledger().bindings[0]!.lastRun?.result,'passed');
+});
+
+test('a pass of an earlier command is no result of the check as it is now (#1359)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z')),name='LEDGER-001 append test';
+  const ledger=()=>rulesView(facts).areas.flatMap(area=>area.rules).find(row=>row.id==='LEDGER-001')!;
+  const check=facts.checks.find(item=>item.name===name)!;
+  const run=facts.view.history![0]!.outcomes[0]!.pipeline!.flatMap(step=>step.checkRuns??[]).filter(item=>item.name===name).at(-1)!;
+  check.command=checkFingerprint('npx',['vitest','run','new.test.ts']);
+  assert.equal(ledger().enforcement,'check','a run without a recorded command counts as before');
+  run.command=checkFingerprint('npx',['vitest','run','old.test.ts']);
+  assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun,ledger().bindings[0]!.result],['pending',undefined,undefined]);
+  facts.contract=[{id:name,status:'proven'},...facts.contract??[]];
+  assert.equal(ledger().enforcement,'pending');
+  run.command=check.command;
+  assert.equal(ledger().enforcement,'check');
+  const wrapped=(root:string,command:string)=>checkFingerprint(root+'node',[root+'affected-check-cli.js',
+    JSON.stringify({command:{executable:root+'node',args:[root+'environment-check-cli.js',command]}})]);
+  assert.equal(wrapped('/opt/one/','lint'),wrapped('/srv/two/','lint'),'an update of Crucible or Node is no change of the check');
+  assert.notEqual(wrapped('/opt/one/','lint'),wrapped('/opt/one/','test'));
 });
 
 test('a delivery without a tracker item goes by its title, never by its internal key',()=>{

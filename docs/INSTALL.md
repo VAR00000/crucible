@@ -11,7 +11,7 @@ To let your coding agent do it, give it this prompt: "Install Crucible on this c
    The command is the same in PowerShell on Windows and in a shell on Linux ([requirements](#linux)). Linux needs 1.5.0 or later.
 
    ```powershell
-   npx "github:VAR00000/crucible#v1.8.2" setup
+   npx "github:VAR00000/crucible#v1.8.3" setup
    ```
 2. Answer the questions. Each comes with an explanation, its current default and the accepted forms. If setup detects an existing installation, choose an update or a separate installation. `setup --separate` installs a second Crucible with its own folder, state and ports, and prints its own command path. Q14 defaults to copying the skill for the selected tool and registering the local `superagent` identity. Q16 asks whether that superagent may act as the owner for every project; a connected chat cannot grant this to itself later, so decide it now. Its default `ask` leaves the decision to each project's setup. Setup ends with **Setup decisions**, listing each answer and its source (asked, answers file, kept, stopped setup or default); read the defaults line and rerun setup for any you want to change. [Question list](install-questions.yaml)
 3. Expect the release, checkout, state, command and dashboard address at hand-over. Set `$CrucibleCommand`, `$CrucibleInstall` and `$CrucibleState` (in a Linux shell `CrucibleCommand=<path>` and so on) to the full paths printed by setup. Run `& $CrucibleCommand doctor --install $CrucibleInstall`, on Linux `"$CrucibleCommand" doctor --install "$CrucibleInstall"`. Expect exit 0 and PASS for required rows. Apply the printed fixes and rerun. `doctor` reads the worker's ownership record and the dashboard's health endpoint. It verifies normalized paths and reports the installed version, last worker exit, listeners and detector health. Use `--fix` to start a missing worker for a state that already has an intake route. `--deep` sends one small prompt per configured role.
@@ -244,6 +244,7 @@ Linux:
 
 | Result | Next step |
 | --- | --- |
+| Setup or update stopped at `npm` | Below its advice, Crucible prints what `npm` or the compiler said, without credentials. Act on that text first, for example `ENOSPC` (the disk is full), `E401` (the registry refused the sign-in) or `ECONNRESET` (the connection broke; run it again). A failed update keeps the previous release. |
 | Docker start at boot warning (Windows) | Docker Desktop starts only when someone signs in, so bundled Temporal and the dashboard stay down after an unattended reboot. Run [Docker Engine in WSL2](#docker-engine-in-wsl2) as a service that starts at boot, or run `temporal server start-dev` as a service and select it as an existing Temporal server in Q3. |
 | Docker engine unavailable | Windows: start Docker Desktop on a supported client or [Docker Engine in WSL2](#docker-engine-in-wsl2). Linux: `sudo systemctl start docker`. Check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>` (Linux: `ss -ltnp "sport = :<port>"`). Identify the owning PID before discussing shutdown. Choose another port for an independent install. |

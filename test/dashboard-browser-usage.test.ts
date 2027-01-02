@@ -39,8 +39,8 @@ test('Usage filters every view from a chart, a legend, a row or a date, and its 
     await stream.focus();await page.keyboard.press('Enter');
     await page.locator('.ur-chips').getByText('Activity: Verification').waitFor();
     // One date: the chart then shows its hours.
-    await page.locator('.ur-panel:not(.ur-cache) .ur-timeline').getByRole('button',{name:'Show Jan 11'}).click();
-    await page.locator('.ur-sub').getByText('Jan 11, 2026').waitFor();
+    await page.locator('.ur-panel:not(.ur-cache) .ur-timeline').getByRole('button',{name:'Show 11 Jan'}).click();
+    await page.locator('.ur-sub').getByText('11 Jan 2026').waitFor();
     assert.match(await page.locator('.ur-panel:not(.ur-cache) .ur-timeline').innerHTML(),/12:00/);
     const chosen=await card(page,'Total tokens');
     assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),{role:'verifier',activity:'Verification',period:'Custom',from:'2026-01-11',through:'2026-01-11'});
@@ -147,7 +147,7 @@ test('Usage marks every partly measured figure and never gives an unknown use as
     await drawn(page);
     for(const bar of await page.locator('.ur-bars b').allInnerTexts())assert.match(bar,/^\d+m$/,'agent time, not tokens');
     await page.locator('.ur-export > summary').click();
-    const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'This table (CSV)'}).click()]);
+    const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Projects table (CSV)'}).click()]);
     const [head,first]=readFileSync((await download.path())!,'utf8').split('\r\n').map(line=>line.slice(1,-1).split('","'));
     assert.equal(first![head!.indexOf('Tokens incomplete')],'yes');
     assert.equal(first![head!.indexOf('Est. cost incomplete')],'yes');
@@ -177,17 +177,17 @@ test('a typed date applies on Enter or on leaving the field, and a picked one at
     assert.deepEqual([await from.inputValue(),dates()[0]],['2025-12-05','2025-12-01'],'typed, not yet applied');
     const field=(await from.elementHandle())!;
     await page.keyboard.press('Enter');
-    await page.locator('.ur-sub').getByText(/^Dec 5, 2025 to/).waitFor();
+    await page.locator('.ur-sub').getByText(/^5 Dec 2025 to/).waitFor();
     assert.equal(await field.evaluate(node=>node===document.activeElement),true,'the same field, not drawn again');
     assert.deepEqual(dates(),['2025-12-05','2026-01-14']);
     await through.focus();
     for(const key of '01102026')await page.keyboard.press(key);
     await page.getByRole('button',{name:'Filters',exact:true}).focus();
-    await page.locator('.ur-sub').getByText(/to Jan 10/).waitFor();
+    await page.locator('.ur-sub').getByText(/to 10 Jan/).waitFor();
     assert.deepEqual(dates(),['2025-12-05','2026-01-10']);
     // A choice from the calendar comes as a change without a key.
     await from.evaluate(node=>{(node as HTMLInputElement).value='2025-12-20';node.dispatchEvent(new Event('change',{bubbles:true}));});
-    await page.locator('.ur-sub').getByText(/^Dec 20, 2025 to/).waitFor();
+    await page.locator('.ur-sub').getByText(/^20 Dec 2025 to/).waitFor();
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
@@ -219,7 +219,7 @@ test('a drag over the area chart takes the days its guide shows, and a single da
     await page.goto(page.url().replace(/\?.*/,'?period=Custom&from=2026-01-12&through=2026-01-14'));
     await drawn(page);
     const few=await page.locator('.ur-panel:not(.ur-cache) .ur-timeline text[role=button]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('aria-label')!));
-    assert.deepEqual(few,['Show Jan 12','Show Jan 13','Show Jan 14']);
+    assert.deepEqual(few,['Show 12 Jan','Show 13 Jan','Show 14 Jan']);
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 });
@@ -229,13 +229,13 @@ test('the keyboard reads the values of the Usage charts',async t=>{
   const errors:string[]=[],page=await usage({width:1440,height:1000,errors});
   try{
     const tip=page.locator('.usage-report ~ .ur-tip');
-    const area=page.locator('.ur-panel:not(.ur-cache) .ur-timeline').getByRole('button',{name:/^Developer: Jan 9 .+, Jan 15 /});
+    const area=page.locator('.ur-panel:not(.ur-cache) .ur-timeline').getByRole('button',{name:/^Developer: 9 Jan .+, 15 Jan /});
     await page.locator('.ur-panel:not(.ur-cache) .ur-seg button').first().focus();
     await page.keyboard.press('Tab');
     for(let tabs=0;tabs<20&&!await area.evaluate(node=>node===document.activeElement);tabs++)await page.keyboard.press('Tab');
-    assert.match(await tip.innerText(),/^Developer · .+\nJan 15/);
+    assert.match(await tip.innerText(),/^Developer · .+\n15 Jan/);
     await page.keyboard.press('ArrowLeft');
-    assert.match(await tip.innerText(),/^Developer · .+\nJan 14\nTotal /);
+    assert.match(await tip.innerText(),/^Developer · .+\n14 Jan\nTotal /);
     await page.locator('.ur-ring svg [role=button]').first().focus();
     await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
     assert.match(await tip.innerText(),/^Developer\n.+ · [\d.]+%$/);
@@ -541,7 +541,7 @@ test('an upright phone has one consumption panel for tokens and cost, read by a 
       }
       await finger('touchEnd');
       assert.ok(seen.size>=3,'the date and the values follow the finger: '+[...seen].join(' | '));
-      assert.match(await read.innerText(),/^\w{3} \d+.* · /);
+      assert.match(await read.innerText(),/^\d+ \w{3}.* · /);
       assert.notEqual(await read.innerText(),hint);
       assert.notDeepEqual(await amounts.allInnerTexts(),sums);
       // The same values in words.
@@ -580,7 +580,7 @@ test('Usage shows cached tokens over time with their share, on a phone and a des
       const box=(await panel.locator('.ur-timeline').boundingBox())!,spot={x:box.width*.55,y:box.height/2};
       if(width<600)await panel.locator('.ur-timeline').tap({position:spot});else await panel.locator('.ur-timeline').hover({position:spot});
       await page.waitForFunction(before=>document.querySelector('.ur-cache .ur-read')!.textContent!==before,whole);
-      assert.match(await read.innerText(),/^\w{3} \d+ · /);
+      assert.match(await read.innerText(),/^\d+ \w{3} · /);
       await panel.getByText('The same as a table').click();
       assert.equal(await panel.locator('tbody tr').count(),7);
       assert.ok(await wide(page)<=0);

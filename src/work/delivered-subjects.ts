@@ -2,6 +2,7 @@ import {execFileSync} from 'node:child_process';
 import {installedGit} from '../platform/windows-long-paths.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import type {FactoryStore,Intake} from '../store.ts';
+import {pullRequestView,type PullRequestView} from '../contracts/pull-request.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 
 /**
@@ -58,7 +59,7 @@ function readSubjects(repo:string,commits:string[]):[string,string][]{
 }
 
 /** What this request itself put on its target. A ticket that was already satisfied delivered nothing of its own. */
-function delivered(store:FactoryStore,intake:Intake,receipts:readonly GoalOutcomeReceipt[]=[],outcome?:string):DeliveredSubject[]{
+export function delivered(store:FactoryStore,intake:Intake,receipts:readonly GoalOutcomeReceipt[]=[],outcome?:string):DeliveredSubject[]{
   const tickets=store.tickets(intake.id);
   const keys=new Set([...receipts.map(receipt=>receipt.key),...tickets.map(binding=>binding.outcome)]);
   return [...keys].filter(key=>outcome===undefined||key===outcome).flatMap(key=>{
@@ -97,3 +98,9 @@ export function deliveredSubjectsOf(store:FactoryStore,goals:{intake:Intake;rece
 
 export const deliveredSubjects=(store:FactoryStore,intake:Intake,receipts?:readonly GoalOutcomeReceipt[],outcome?:string)=>
   deliveredSubjectsOf(store,[{intake,receipts,outcome}]).get(intake.id)??[];
+
+/** The pull request of a goal as a command or a message shows it. Work that ended without a change of its own has none to come (#1270). */
+export function shownPullRequest(store:FactoryStore,intake:Intake,ended:boolean,receipts?:readonly GoalOutcomeReceipt[]):PullRequestView|undefined{
+  const view=pullRequestView(intake.pullRequest);
+  return view&&!view.url&&ended&&!delivered(store,intake,receipts).length?undefined:view;
+}
