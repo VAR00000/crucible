@@ -1,11 +1,10 @@
 import {checkRecordDirectory} from './checks/check-records.ts';
 import {spawn} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {closeSync,existsSync,lstatSync,readlinkSync,mkdirSync,openSync,readFileSync,readdirSync,renameSync,rmdirSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
-import {hostname} from 'node:os';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {attachJob,defaultLinuxJobDirectory,inJobDirectory,inspectJob,jobMembers,jobMembership,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
+import {attachJob,defaultLinuxJobDirectory,inJobDirectory,inspectJob,jobMembers,jobMembership,jobScope,keepJob,kernelName,linuxJobDirectory,lockAnyUntilExit,
   markJob,processExited,unlock,waitForExit,type ProcessRef} from './platform/linux-job.ts';
 import {linuxProcessEnded,linuxProcessStartedAt,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess} from './platform/linux-process-identity.ts';
 
@@ -42,12 +41,6 @@ function stopOwned(pid:number,identity:string):'absent'|'foreign'|'stopped' {
   try{process.kill(pid,'SIGKILL');}catch(error){if((error as NodeJS.ErrnoException).code!=='ESRCH')throw error;}
   if(waitForExit({pid,identity},5000))return 'stopped';
   throw Error('The recorded process did not stop');
-}
-
-function scope():string {
-  let machine='';
-  for(const path of ['/etc/machine-id','/var/lib/dbus/machine-id'])try{machine=readFileSync(path,'utf8').trim();break;}catch{/* Next source. */}
-  return createHash('sha256').update(`${machine||hostname()}|${process.getuid!()}`).digest('hex');
 }
 
 const readArgs=(pid:number)=>{
@@ -545,7 +538,7 @@ export function linuxJobCommand(args:string[]):string {
   const [command]=args;
   switch(command){
     case 'identity':case 'live-identity':return linuxProcessIdentity(Number(args[1]))??'absent';
-    case 'scope':return scope();
+    case 'scope':return jobScope();
     case 'attach':attachJob(Number(args[1]),args[2]!,args[3]!);return '';
     case 'inspect':return String(inspectJob(args[1]!,args[2]==='true'));
     case 'member':

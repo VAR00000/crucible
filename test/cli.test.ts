@@ -138,7 +138,7 @@ const operands: Record<string, string[]> = {
   'architecture knowledge': ['project'],
   'architecture copies': ['project'],
   chat: ['project.json', 'goal'],
-  init: ['project','--dry-run','--json'],
+  init: ['project','--dry-run'],
   intake: ['project.json', 'request.txt', 'goal'],
   send: ['goal', 'session', 'request', 'message.txt'],
   conversation: ['goal'],

@@ -99,7 +99,7 @@ The name is what links the check and its results to the invariant on the dashboa
 
 Break the code on purpose once and watch the test fail. A test that can't fail guards nothing.
 
-One example guards one case. When the promise is about amounts, permissions, states or the order of events, ask for a [property test](PROPERTY-TESTS.md) too: it tries hundreds of random cases, and the dashboard shows its result beside the invariant.
+One example guards one case. When the promise is about amounts, permissions, states or the order of events, ask for a [property test](PROPERTY-TESTS.md) too: it tries hundreds of random cases, and the dashboard shows its result beside the invariant. Your superagent [recommends one](PROPERTY-TESTS.md#set-it-up) when a new invariant needs it.
 
 Some promises can't be tested, such as "every change in how the shop works updates its help pages". Write down why only a review can judge it, and keep these rare.
 

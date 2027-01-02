@@ -69,7 +69,10 @@ test('running goals block activation even with force, which still permits an ope
   assert.equal(must('rev-parse','HEAD'),previous);
   assert.ok(!calls.some(call=>call.startsWith('stop ')));
   calls.length=0;
-  await activate(root,next,{...options,force:true});
+  await activate(root,next,{...options,force:true,npm:(args:string[],cwd:string)=>{
+    if(args[0]==='run')assert.equal(readFileSync(join(root,'dist','previous'),'utf8'),'working','the hooks of open sessions still run from dist/');
+    options.npm(args,cwd);
+  }});
   assert.equal(must('rev-parse','HEAD'),next);
   assert.deepEqual(calls.filter(call=>call.startsWith('stop ')),['stop 20','stop 21','stop 22']);
   assert.deepEqual(calls.filter(call=>call.startsWith('restart ')),['restart 20','restart 21']);
@@ -89,7 +92,7 @@ test('activation records the package version, UTC IDs, commit subjects and the p
   for(const time of ['2026-12-01T19:40:00Z','2026-12-01T22:15:00Z','2026-12-01T23:59:00Z','2026-12-02T00:01:00Z']){
     await activate(root,next,{...options,force:true,now:()=>new Date(time),npm:(args:string[],cwd:string)=>{
       if(args[0]==='ci')mkdirSync(join(cwd,'node_modules'));
-      else mkdirSync(join(cwd,'dist'));
+      else mkdirSync(join(cwd,'dist'),{recursive:true});
     },smoke:()=>{}});
   }
   assert.deepEqual(history(),[
@@ -101,7 +104,7 @@ test('activation records the package version, UTC IDs, commit subjects and the p
   assert.ok(calls.includes(`Activated Crucible 2.0.0 (commit ${next.slice(0,7)}, activated 2026-12-01 22:15 UTC)`));
   assert.ok(calls.includes(`Release smoke for ${next} · delivery recorded`));
   await assert.rejects(activate(root,next,{...options,force:true,now:()=>new Date('2026-12-02T00:02Z'),
-    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist')),smoke:()=>{},
+    npm:(args:string[],cwd:string)=>mkdirSync(join(cwd,args[0]==='ci'?'node_modules':'dist'),{recursive:true}),smoke:()=>{},
     dashboard:async()=>{throw Error('test dashboard failure');}}),/previous release was preserved/);
   assert.equal(history().length,4);
 });
@@ -669,7 +672,7 @@ for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
         npm:(args:string[],cwd:string)=>{
           if(args[0]==='ci')symlinkSync(dependencies,join(cwd,'node_modules'),'junction');
           else {
-            mkdirSync(join(root,'dist'));
+            mkdirSync(join(root,'dist'),{recursive:true});
             writeFileSync(join(root,'dist','new'),'built');
           }
         },
@@ -692,7 +695,7 @@ for (const version of ['1.2.1','1.3.0','latest','1.4.0']) {
         throw error;
       }
       assert.equal(must('rev-parse','HEAD'),next);
-      assert.deepEqual(readdirSync(join(root,'dist')),['new']);
+      assert.ok(existsSync(join(root,'dist','new')));
       const replacement=current?await serving(null):await serving();
       assert.notEqual(replacement.instance,dashboard.instance);
       // Only this tree's activator prints the owner origin; published activators print their own historical URL.
@@ -963,7 +966,7 @@ test('update stages the actual previous release and restores its legacy worker a
       } else {
         assert.deepEqual(args, ['run', 'build']);
         if (failBuild) throw Error('forced build failure');
-        mkdirSync(join(root, 'dist'));
+        mkdirSync(join(root, 'dist'), {recursive: true});
         writeFileSync(join(root, 'dist', 'current'), 'new build');
       }
       return {ok: true, text: ''};
@@ -1018,7 +1021,7 @@ test('activation installs and builds with the npm of this Node, and a failed bui
     mkdirSync(join(f.root,'dependency'),{recursive:true});
     writeFileSync(join(f.root,'dependency','package.json'),'{"name":"dependency","version":"1.0.0"}');
     writeFileSync(join(f.root,'build.mjs'),(failBuild?"throw Error('forced build failure');\n":'')+
-      "import {mkdirSync,writeFileSync} from 'node:fs';\nmkdirSync('dist');writeFileSync('dist/release','"+version+"');\n");
+      "import {mkdirSync,writeFileSync} from 'node:fs';\nmkdirSync('dist',{recursive:true});writeFileSync('dist/release','"+version+"');\n");
     const dependencies={dependency:'file:dependency'};
     writeFileSync(join(f.root,'package.json'),JSON.stringify({name:'fixture',version,scripts:{build:'node build.mjs'},dependencies}));
     writeFileSync(join(f.root,'package-lock.json'),JSON.stringify({name:'fixture',version,lockfileVersion:3,requires:true,

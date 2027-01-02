@@ -103,9 +103,9 @@ test('only the CI provider interface opens a CI service (GLOBAL-008)',()=>{
   assert.deepEqual(calling.filter(file=>!/^checks\/(?:github-actions|azure-pipelines)-ci\.ts$/.test(file)),[],'the provider makes the calls');
 });
 
-test('only init and the project label read a name from a project folder (PROJECT-005)',()=>{
+test('only the project identity reads a name from a project folder (PROJECT-005)',()=>{
   const named=files.filter(file=>/\bbasename\([^()]*\brepo\)/.test(read('src/'+file)));
-  assert.deepEqual(named.sort(),['init.ts','state/project-identity.ts']);
+  assert.deepEqual(named.sort(),['state/project-identity.ts']);
 });
 
 test('a damaged or repeated case block never reads as absent (CONTRACTS-001)',()=>{

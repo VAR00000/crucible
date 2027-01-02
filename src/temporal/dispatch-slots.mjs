@@ -14,7 +14,7 @@ const lockWaitMs=2000;
 const writeSlots=(database,operation)=>retryPublicationLock(database,operation,undefined,lockWaitMs);
 
 async function dispatchDatabase(repo){
-  const common=realpathSync.native(await new GitDelivery().command(repo,'rev-parse','--path-format=absolute','--git-common-dir'));
+  const common=realpathSync.native(await new GitDelivery().commonDirectory(repo));
   const database=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   try{
     database.exec(`PRAGMA busy_timeout=${lockWaitMs};

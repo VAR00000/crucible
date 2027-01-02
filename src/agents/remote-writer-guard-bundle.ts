@@ -8,7 +8,7 @@ const modules = [
   'platform/project-git-environment', 'platform/windows-long-paths', 'platform/helper-executable',
   'contracts/engineering-skills', 'platform/remove-owned-directory', 'platform/windows-job',
   'checks/check-environment', 'platform/temporal-fixture-path', 'guard/workspace-tools', 'checks/affected-checks',
-  'platform/linux-job', 'platform/linux-process-identity',
+  'platform/linux-job', 'platform/linux-process-identity', 'platform/program-file', 'platform/installation-profile',
 ];
 const decisionModules = ['decision', 'contracts', 'delegation-state', 'control-protocol'];
 

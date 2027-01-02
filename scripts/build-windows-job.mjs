@@ -57,8 +57,9 @@ function normalizeFrameworkImage(image) {
   typeGuid?.write(guidString(Buffer.from(mvid)), 'ascii');
 }
 
-function buildWindowsJob(root) {
-  const dist = join(root, 'dist'), output = join(dist, 'src');
+/** `dist` is the folder the compiler wrote into. */
+export function buildWindowsJob(root, dist = join(root, 'dist')) {
+  const output = join(dist, 'src');
   for (const directory of [dist, output]) {
     mkdirSync(directory, {recursive: true});
     if (!lstatSync(directory).isDirectory()) throw Error(`Expected '${directory}' to be a plain build directory.`);

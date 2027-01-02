@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import {commonDirectoryOnDisk} from '../platform/git-common-directory.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -25,6 +26,8 @@ function canonicalPath(path: string): string {
 function commonDirectory(repo: string): string;
 function commonDirectory(repo: string, allowUninitialized: true): string | undefined;
 function commonDirectory(repo: string, allowUninitialized = false): string | undefined {
+  const known = commonDirectoryOnDisk(repo);
+  if (known) return canonicalPath(known);
   try {
     return canonicalPath(execFileSync(installedGit(repo), ['rev-parse', '--path-format=absolute', '--git-common-dir'],
       { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'], env: projectGitEnvironment(process.env,{LC_ALL:'C'}) }).trim());

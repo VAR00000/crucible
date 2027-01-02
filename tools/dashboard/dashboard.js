@@ -1141,15 +1141,26 @@ async function fetchLog(params) {
   return response.json();
 }
 let pollSequence = 0, appliedPoll = 0;
+/** The pieces of the last snapshot. The server sends a piece again only when it changed. */
+let pieces;
+function joinPieces({core,history,live}) {
+  const kept = (piece,old)=>'value' in piece ? piece : old?.tag===piece.tag ? old : undefined;
+  const next = {core:kept(core,pieces?.core),history:kept(history,pieces?.history)};
+  pieces = next.core && next.history ? next : undefined;
+  if (!pieces) return;
+  const {value} = pieces.core;
+  return {...value,history:pieces.history.value,...(live ? {superagent:{...value.superagent,...live}} : {})};
+}
 async function poll(once=false) {
   const sequence = ++pollSequence;
   try {
-    const response = await fetch('/api/dashboard',{headers:ownerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+    const response = await fetch('/api/dashboard',{headers:{...ownerHeaders(),'X-Have':pieces ? pieces.core.tag+','+pieces.history.tag : ''},cache:'no-store',signal:AbortSignal.timeout(15000)});
     const text = await response.text();
     if (sequence<appliedPoll) return;
     appliedPoll = sequence;
     if (text!==lastBody || (response.ok && refreshing())) {
       const result = JSON.parse(text);
+      if (result.parts) result.snapshot = joinPieces(result.parts);
       if (result.signedOut || response.ok) {
         signedOut(result.signedOut ? result : undefined);
         for (const node of signOuts) node.hidden = result.signedIn!=='session';
@@ -1167,7 +1178,8 @@ async function poll(once=false) {
         render();
         if (booting() || refreshing()) booted();
       }
-      lastBody = text;
+      // Without its pieces the next request asks for all of it.
+      lastBody = result.parts && !pieces ? '' : text;
     }
     offline = '';
     if (response.ok || (response.status===401 && !$('signedout').hidden)) failedSince = undefined;

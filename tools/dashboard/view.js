@@ -1211,8 +1211,9 @@ export function figure(goal, now=Date.now(), ticketsShown=false) {
 
 /** Each ticket's current run, an open one or else the newest, and its dependencies from that run's plan. */
 export function projectTickets(view, project, trackerQueue) {
+  const seen = new Set();
   const goals = [...list(view.needsYou),...list(view.running),...list(view.history)].filter(goal=>goal.project===project&&Array.isArray(goal.outcomes)&&goal.outcomes.length)
-    .filter((goal,index,all)=>all.findIndex(item=>item.id===goal.id)===index).sort(currentRunFirst);
+    .filter(goal=>!seen.has(goal.id)&&seen.add(goal.id)).sort(currentRunFirst);
   const identityIn = (goal,outcome) => trackerIdentityOf(outcome) || goal.id+':'+outcome.key;
   const byIdentity = new Map(), byKey = new Map();
   const add = (identity,outcome,goal) => {
@@ -1235,8 +1236,8 @@ export function projectTickets(view, project, trackerQueue) {
     const target = dependency && byIdentity.get(identityIn(entry.goal,dependency));
     return target?[target.key]:[];
   });
-  const requests = [...new Set(retained.map(entry=>entry.goal))].sort((a,b)=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
-    .map((goal,index)=>({goal,tag:'R'+(index+1),tickets:retained.filter(entry=>entry.goal===goal)}));
+  const requests = [...Map.groupBy(retained,entry=>entry.goal)].sort(([a],[b])=>Date.parse(a.startedAt??'')-Date.parse(b.startedAt??''))
+    .map(([goal,tickets],index)=>({goal,tag:'R'+(index+1),tickets}));
   for (const request of requests) for (const entry of request.tickets) entry.request = request.tag;
   for (const {dependencies,...issue} of list(trackerQueue?.issues)) {
     const entry = byIdentity.get(issue.identity);

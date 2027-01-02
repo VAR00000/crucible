@@ -16,19 +16,11 @@ import {parseCodebaseMemoryLimits,resolveCodebaseMemoryLimits} from '../memory/c
 import {DEFAULT_OWNER_TIMEOUT_HOURS,parseHoldSettings,type HoldSettings} from '../contracts/owner-hold.ts';
 import type {CliBackend,BackendBinding} from '../contracts/record-types.ts';
 export type {CliBackend,BackendBinding} from '../contracts/record-types.ts';
-/** What the owner calls each CLI, and the command that signs it in. */
-export const cliSignIn:Record<CliBackend,{name:string;command:string}>={claude:{name:'Claude',command:'claude auth login'},
- codex:{name:'Codex',command:'codex login'},copilot:{name:'Copilot',command:'copilot login'}};
 import type {FactoryRole,DecisionRole,BackendConfiguration} from '../contracts/backend-selection.ts';
 export type {FactoryRole,DecisionRole,BackendConfiguration,BackendSelection} from '../contracts/backend-selection.ts';
 import {CLI_BACKENDS,ROLES,DECISION_FALLBACKS,DECISION_ROLES,BACKEND_ROLES} from '../contracts/backend-selection.ts';
-export {CLI_BACKENDS,BACKEND_ROLES,sameBackendCommand,sameBackendSelection} from '../contracts/backend-selection.ts';
+export {CLI_BACKENDS,BACKEND_ROLES,cliSignIn,sameBackendBinding,sameBackendCommand,sameBackendSelection,triageBindings} from '../contracts/backend-selection.ts';
 
-
-/** The triage turn's and the ruling review's backends: configured, or the orchestrator's and the verifier's. */
-export function triageBindings(configuration:BackendConfiguration):Record<DecisionRole,BackendBinding>{
- return {triage:configuration.roles.triage??configuration.roles.orchestrator,rulingReview:configuration.roles.rulingReview??configuration.roles.verifier};
-}
 
 /**
  * A model family is its provider and model line: `codex:astra` for gpt-6.2-astra and gpt-6.3-astra alike, `claude:opus` for
@@ -41,12 +33,6 @@ export function modelFamily(binding:Pick<BackendBinding,'cli'|'model'>&Partial<B
   :model.replace(/^(gpt|o)-?[\d.]+-?/,'').replace(/-?\d[\d.-]*$/,'')||model;
  return `${binding.cli}:${line}`;
 }
-
-export function sameBackendBinding(a:BackendBinding|undefined,b:BackendBinding|undefined):boolean{
- return a?.cli===b?.cli&&a?.model===b?.model&&a?.reasoning===b?.reasoning;
-}
-
-
 
 /** One configuration level: a partial default and partial role settings. */
 export interface BackendLayer {default:Partial<BackendBinding>;roles:Partial<Record<FactoryRole|DecisionRole,Partial<BackendBinding>>>;costBudgets?:CostPolicy}

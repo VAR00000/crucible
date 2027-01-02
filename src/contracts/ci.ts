@@ -39,6 +39,8 @@ export interface CiRequest {
   directory: string;
   state?: string;
   ticket?: string;
+  /** The message of a public export's commit, which is the title of its CI run. By default it names only the candidate. */
+  title?: string;
 }
 export interface CiDestination {url:string; repository:string; candidate?:string}
 export interface CiReceipt {

@@ -694,16 +694,16 @@ test('install resolves the selected native launcher to a fixed executable before
   assert.deepEqual(f.entries(),[]);
 });
 
-test('every skill install or watcher registration example preserves the selected project',t=>{
+test('every skill install or watcher registration example preserves the selected project, or says when to name one',t=>{
   const f=fixture(t),project='chosen-project';
   registerProject(f.state,project);
   const directory=fileURLToPath(new URL('../skills/superagent/',import.meta.url));
   const env=discoverable(t,f.state);
   const examples=readdirSync(directory,{recursive:true,withFileTypes:true}).filter(file=>file.name.endsWith('.md')).flatMap(file=>
-    [...readFileSync(join(file.parentPath,file.name),'utf8').matchAll(/crucible (superagent install|watch register) ([^\r\n`]+)/g)]
-      .map(match=>[match[1]!,match[2]!] as const));
+    [...readFileSync(join(file.parentPath,file.name),'utf8').matchAll(/crucible (superagent install|watch register) ([^\r\n`]+)([^\r\n]*)/g)]
+      .map(match=>[match[1]!,match[2]!,match[3]!] as const));
   assert.ok(examples.length>=3);
-  for(const [index,[command,example]] of examples.entries()){
+  for(const [index,[command,example,after]] of examples.entries()){
     const name='skill-example-'+index;
     const args=Array.from(example.matchAll(/'([^']*)'|"([^"]*)"|(<[^>]+>|\S+)/g),match=>
       (match[1]??match[2]??match[3]!).replace(/^<?(?:lookout|name|superagent)>?$/,name)
@@ -714,7 +714,9 @@ test('every skill install or watcher registration example preserves the selected
     if(flags.includes('--state'))flags.splice(flags.indexOf('--state'),2);
     const result=f.run([...command.split(' '),...flags],tail,env);
     assert.equal(result.status,0,result.stderr);
-    assert.equal(f.queue.list().find(row=>row.name===name)?.project,project,command+' '+example);
+    // The owner's own chat looks after every project, so that it can set up the next one. The same line says how to limit it.
+    const everywhere=!example.includes('--project')&&after.includes("Add `--project '<project id>'` only when the owner wants");
+    assert.equal(f.queue.list().find(row=>row.name===name)?.project,everywhere?undefined:project,command+' '+example);
   }
 });
 

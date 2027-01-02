@@ -10,7 +10,7 @@ const drivePath=/^[a-z]:[\\/]/i;
 const deviceName=/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?:\s*\.|$)/i;
 // All of src/ (or dist/src/), the folder above this module's.
 const localToolDirectory=dirname(dirname(fileURLToPath(import.meta.url)));
-const installedReadDirectories=['src/temporal',rolePromptsDirectory,'skills/worker','skills/superagent','skills/third-party'];
+const installedReadDirectories=['src',rolePromptsDirectory,'skills/worker','skills/superagent','skills/third-party'];
 
 export class ReadScopeError extends Error {
  readonly path:string|undefined;

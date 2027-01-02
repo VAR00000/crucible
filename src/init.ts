@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
-import {basename,dirname,join,resolve} from 'node:path';
+import {dirname,join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSetupFiles,type ProjectSetupFinding} from './project/project-setup-findings.ts';
 import {describeBackendConfiguration,parseBackendLayer} from './agents/backend-config.ts';
@@ -21,7 +21,7 @@ import {resolvePermissions} from './guard/permissions.ts';
 import {factoryHome,globalConfigFile} from './platform/state-home.ts';
 import {samePath} from './platform/path-identity.ts';
 import {registeredProjects} from './dashboard/dashboard-project.ts';
-import {assertProjectFolder,freeProjectId} from './state/project-identity.ts';
+import {assertProjectFolder,freeProjectId,suggestedProjectId} from './state/project-identity.ts';
 import type {ProjectDefaults} from './platform/installation-profile.ts';
 
 export interface InitOptions {
@@ -221,7 +221,7 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   const suggestions=listing.files&&existingCode?suggestQualityChecks(repo,listing.files):[];
   // The ID stays with the project when its file is rewritten. The folder's name only suggests one, and another folder may have used it (#1045).
   const kept = options.id ?? existingId(existing) ?? projects.find(project=>samePath(project.repo,repo)&&project.target===target.out&&project.targetSource!=='checkout')?.id;
-  const suggested = basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
+  const suggested = suggestedProjectId(repo);
   const id = kept ?? freeProjectId(suggested,projects);
   assertProjectFolder(projects.find(project=>project.id===id),{id,repo});
   if (!kept && id !== suggested) messages.push(`The project ID is ${id}, because ${suggested} already belongs to ${projects.find(project=>project.id===suggested)?.repo}. Choose another with --id.`);
@@ -389,15 +389,20 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
       backend};
     const next=`describe a goal in your superagent chat, or run crucible intake "${result.file}" <message.txt>.`;
     const findings=result.findings;
+    // A repository that came with its settings, such as a colleague's clone, still has to be registered on this computer.
+    const joined=!result.changed,known=joined&&registeredProjects(state).some(item=>item.id===project.id);
     const lines=new Set(findings.map(finding=>finding.line));
     const messages=result.messages.filter(message=>!lines.has(message));
     const draftable=!!project.bootstrap||project.checks.length>0;
+    if(joined&&!known&&draftable)messages.splice(0,1,`Registered project ${project.id} on this computer. Its settings came with the repository, so nothing was changed or committed.`+
+      (resolvePermissions(localAppData,result.file).yolo?' Workers run without approval prompts here, as those settings say.':''));
+    else if(!draftable)messages.push(`Project ${project.id} is not registered yet: ${result.file} names no checks. Add one with crucible setup checks add <name> -- <command>, then run crucible init again.`);
     if(draftable){
       const {registerSetupProject}=await import('./work/project-setup-drafts.ts');
       registerSetupProject(state,project);
     }
     if(json){
-      print(JSON.stringify({...summary,changed:result.changed,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,
+      print(JSON.stringify({...summary,changed:result.changed,registered:draftable,messages:messages.filter(message=>!warnings.includes(message)),warnings,findings,
         suggestions:result.suggestions??[],next},null,2));
       return;
     }

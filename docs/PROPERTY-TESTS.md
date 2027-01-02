@@ -26,6 +26,8 @@ Each property test is a check of its own, like lint and coverage. You see its re
 
 You don't have to ask. When a request touches an [invariant](WRITING-INVARIANTS.md) that examples can't cover well, the plan can ask for a property test itself. You see it in the ticket's acceptance criteria.
 
+Your superagent also recommends one when an invariant is added, if random inputs could find a break that examples miss. It does so when it proposes or records an invariant for you, and after a delivery for invariants that came in since the delivery before it, also ones you wrote by hand. It says which input examples would miss, and no work waits for your answer. If you say no, it notes that in the invariant's text, and nobody offers or plans one for it again.
+
 `crucible setup status` suggests property tests, with the library for your stack, until the project has one.
 
 ## Or set it up yourself

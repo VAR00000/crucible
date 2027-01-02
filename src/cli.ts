@@ -43,7 +43,7 @@ import {applyInstallationEnvironment, distributionRoot, readInstallation, regist
   type Installation} from './platform/installation-profile.ts';
 
 import {watchCommand,type WatchCommand} from './superagent/watch-cli.ts';
-import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,superagentInstalled,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
+import {connectedChatBlocking,drainOwnerWakes,isConnectedSuperagentChat,readRemoteWriterRequests,superagentInstalled,superagentOfToken,WatchQueue,type ChatMatch} from './superagent/watch-queue.ts';
 import {calledOffBy} from './contracts/ticket-binding.ts';
 import type {RemoteWriterReport} from './agents/remote-writer.ts';
 import type {SuperagentInvocation} from './superagent/superagent-cli.ts';
@@ -231,7 +231,7 @@ function showUsage(command?: string, error?: string, as=process.env.CRUCIBLE_SUP
     command==='superagent reopen'?'\nOne switch for all superagents, now and later. When you open Herdr after a restart of the computer or of Herdr, each connected chat that was lost opens again in its tab.':
     command==='superagent resume'?'\nWithout a name it only lists what waits: it answers, claims and changes no request. With a name it lets that paused listener go on.':
     command==='superagent open'?'\nOpens the superagent’s connected chat in this terminal, as the same conversation with the options it was started with.':
-    command==='setup status'?'\nUse --verify-checks in the owner context after saving approved local checks.':
+    command==='setup status'?'\nUse --verify-checks after saving approved local checks.':
     command==='intake'?'\nIn a superagent chat, use --as <name> to dispatch with the identity’s project grant.':'';
   writeFileSync(error?2:1, (error ? error+'\n' : '')+usage+direct+'\n');
   process.exit(error?1:0);
@@ -304,7 +304,6 @@ function parseCommandLine(input: string[]) {
     if (found.length>1) fail('Choose one of '+found.map(flag => '--'+flag).join(', ')+'.');
   }
   if (spec.requires&&!options.has(spec.requires)) fail('--'+spec.requires+' is required.');
-  if (name==='setup status'&&options.has('verify-checks')&&options.has('as')) fail('--verify-checks requires the owner context.');
   if (name==='remote-run started'&&!options.has('session')) fail('--session is required.');
   if (name==='remote-run failed'&&!options.has('reason')) fail('--reason is required.');
   if (name==='schedule add'&&!options.has('cron')&&!options.has('at')) fail('Choose --cron or --at.');
@@ -423,8 +422,15 @@ function refuseWorkerOf(selected:string){
 }
 refuseWorkerOf(resolve(options.get('state')??stateOverride()??process.env.CRUCIBLE_DEFAULT_STATE??factoryHome(process.env.LOCALAPPDATA??'.')));
 const asSuperagent=options.get('as'),superagentToken=process.env.CRUCIBLE_SUPERAGENT_TOKEN,superagentRun=process.env.CRUCIBLE_SUPERAGENT_RUN;
-/** The refused command as the person can run it at once: the same words, under the identity of this chat (portal fault 71). */
-const sameCommandAs=(name:string|undefined)=>name&&/^[\w.-]+$/.test(name)?`\nRun it as this chat's identity: crucible ${redactCredentials(input.map(word=>/^[\w./:@=-]+$/.test(word)?word:JSON.stringify(word)).join(' '))} --as ${name}`:'';
+/** The refused command as the person can run it at once (a backslash stays single in Bash and PowerShell): the same words, under the identity of this chat (portal fault 71). */
+const sameCommandAs=(name:string|undefined)=>name&&!asSuperagent&&/^[\w.-]+$/.test(name)?`\nRun it as this chat's identity: crucible ${redactCredentials((input.includes('--')?input.toSpliced(input.indexOf('--'),0,'--as',name):[...input,'--as',name]).map(word=>/^[\w./:@=-]+$/.test(word)?word:word.includes('\\')&&!word.includes("'")?`'${word}'`:JSON.stringify(word)).join(' '))}`:'';
+/** The identity this shell's token belongs to, so the refusal gives the command that works instead of sending the person to a terminal. */
+const setupWithoutIdentity='crucible setup takes no superagent identity. Run it in a shell that has not loaded the superagent token.';
+const tokenIdentity=()=>{
+  if(!superagentToken)return;
+  try{return superagentOfToken(resolve(options.get('state')??stateOverride()??process.env.CRUCIBLE_DEFAULT_STATE??factoryHome(process.env.LOCALAPPDATA??'.')),superagentToken);}
+  catch{return undefined;}
+};
 const missingIntakeIdentity='Intake without --as would act as owner. Use --as <name> for the scoped superagent identity or ask the owner to run this command.';
 /** Owner commands that a connected superagent chat may not run without --as: goal and hold control and permission changes. */
 const ownerControlCommands=new Set(['intake','submit','delegate','amend','pause','resume','cancel','retry','narrow','recheck','run','discard','dismiss','land','pull-request',
@@ -462,10 +468,14 @@ if(!asSuperagent||commandName==='superagent connect'&&superagentToken===undefine
     if(commandName!=='doctor')printError(`Could not check superagent wake membership. ${errorText(error)} Run crucible doctor for details.`);
   }
   if(!asSuperagent&&protectedWake){
-    printError((startupCommand==='intake'?missingIntakeIdentity:
-      'Use --as <name> in a superagent session or ask the owner to run this command.')+sameCommandAs(process.env.CRUCIBLE_SUPERAGENT_NAME));
+    printError(commandName==='setup'&&process.env.CRUCIBLE_SUPERAGENT_WAKE===undefined?setupWithoutIdentity:(startupCommand==='intake'?missingIntakeIdentity:
+      'Use --as <name> in a superagent session or ask the owner to run this command.')+sameCommandAs(process.env.CRUCIBLE_SUPERAGENT_NAME??tokenIdentity()));
     process.exit(1);
   }
+}
+if(asSuperagent&&commandName==='setup'){
+  printError(setupWithoutIdentity);
+  process.exit(1);
 }
 if(asSuperagent){
   delete process.env.CRUCIBLE_SUPERAGENT_TOKEN;
@@ -473,6 +483,9 @@ if(asSuperagent){
 }
 // Installation-wide pause, resume and stop-only under --as run as the owner's, with owner authority for all projects (#929); checked once the state is known.
 const installationControl=asSuperagent!==undefined&&(factoryWide||commandName==='uninstall'&&options.has('stop-only'));
+// Doctor and update run from the owner's chat with and without its identity; the identity gains nothing by them. Setup also answers who may act as
+// owner, so it has no such route.
+const installationSetup=asSuperagent!==undefined&&!!spec.installer&&!!commandAuthority[commandName]?.setup;
 if (spec.installer&&!asSuperagent) {
   const {installer} = await import('./install/installer.ts');
   const code=await installer(input);
@@ -513,17 +526,17 @@ try{
 }catch(error){printError(errorText(error));process.exit(1);}
 // The installation or the repository can name another state than the environment did.
 refuseWorkerOf(state);
-if(installationControl){
+if(installationControl||installationSetup){
   try{
     const {authorizeSuperagent,recordOwnerAct}=await import('./superagent/superagent-cli.ts');
-    const context=await authorizeSuperagent(state,`installation ${commandName}`,asSuperagent!,superagentToken,superagentRun,options,[],input,false,[]);
-    if(context.owner!=='*')throw Error(`Installation-wide ${commandName} needs owner authority for all projects.`);
+    const context=await authorizeSuperagent(state,installationControl?`installation ${commandName}`:commandName,asSuperagent!,superagentToken,superagentRun,options,[],input,false,[]);
+    if(installationControl&&context.owner!=='*')throw Error(`Installation-wide ${commandName} needs owner authority for all projects.`);
     const {installer}=await import('./install/installer.ts');
     // The installer reads the owner's own command line; the identity was authorized above.
     const owned=input.filter((arg,index)=>!(arg==='--as'||arg.startsWith('--as=')||input[index-1]==='--as'));
-    const code=await installer(owned,{delegatedOwner:asSuperagent});
+    const code=await installer(owned,installationControl?{delegatedOwner:asSuperagent}:{});
     await new Promise<void>((resolve,reject)=>process.stdout.write('',error=>error?reject(error):resolve()));
-    if(code===0)recordOwnerAct(state,context,commandName,[],options);
+    if(code===0&&context.owner)recordOwnerAct(state,context,commandName,[],options);
     process.exit(code);
   }catch(error){
     printError(errorText(error));
@@ -660,7 +673,7 @@ async function ownerWakeExit(code:number,retryState?:string){
 }
 if(asSuperagent||watcherCommand){
   try{
-    if(explicitState===undefined&&(watcherCommand||commandName==='setup status'||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land','pull-request','continue-dependants'].includes(startupCommand)))
+    if(explicitState===undefined&&(watcherCommand||commandName.startsWith('setup ')||commandName.startsWith('env ')||options.has('intake')||['status','conversation','discard','dismiss','notify','land','pull-request','continue-dependants'].includes(startupCommand)))
       state=await repositoryState(process.cwd(),state);
       refuseWorkerOf(state);
     if(asSuperagent){
@@ -748,10 +761,10 @@ if(commandName==='setup status'){
     const scope=superagentContext?.scope.project;
     if(scope&&args[2]&&args[2]!==scope)throw Error('Use the project ID assigned to this superagent.');
     const selector=args[2]??scope;
-    if(explicitState===undefined&&!superagentContext)state=await repositoryState(selector&&existsSync(selector)
+    if(explicitState===undefined&&!asSuperagent)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
     refuseWorkerOf(state);
-    const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!superagentContext,
+    const status=await readSetupStatus(state,selector,{identity:superagentContext?.actor.name,registeredOnly:!!scope,
       verifyChecks:options.has('verify-checks'),sessionIds:chatSessionIds(),marked:chatMarked(),ancestors:statusAncestors()});
     if(jsonOutput&&status.repository.registered&&status.dashboard.projectPath){
       const {ensureDashboard}=await import('./dashboard-launch.ts');
@@ -776,7 +789,8 @@ if(commandName==='setup status'){
 if(commandName.startsWith('setup ')){
   try{
     const selector=options.get('project');
-    if(explicitState===undefined)state=await repositoryState(selector&&existsSync(selector)
+    // An identity was authorized in one state, so the project it names is looked up there and nowhere else.
+    if(explicitState===undefined&&!asSuperagent)state=await repositoryState(selector&&existsSync(selector)
       ?resolve(/\.json$/i.test(selector)?join(selector,'..'):selector):process.cwd(),state);
     refuseWorkerOf(state);
     const {writeSetupSettings,syncSetupRecord}=await import('./install/setup-settings.ts');
@@ -784,13 +798,13 @@ if(commandName.startsWith('setup ')){
       ' The stored project record already matched it.';
     if(commandName==='setup sync'){
       const {file,fields,moved,warnings=[]}=await syncSetupRecord(state,selector);
-      writeFileSync(1,output().text(moved?`Moved project ${moved.id} from ${moved.from} to ${moved.to}. Its goals and settings came along. `+
+      sayDone((moved?`Moved project ${moved.id} from ${moved.from} to ${moved.to}. Its goals and settings came along. `+
         'If a superagent may start work for it, approve that again: crucible setup status names the command.':fields.length?'Updated the stored project record from '+file+' ('+fields.join(', ')+').':
-        'The stored project record already matches '+file+'.')+warnings.map(warning=>' Warning: '+warning).join('')+'\n');
+        'The stored project record already matches '+file+'.')+warnings.map(warning=>' Warning: '+warning).join(''));
     }else{
-      const {file,synced,note,warning,kept}=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs);
+      const {file,synced,note,warning,kept,personal}=await writeSetupSettings(state,selector,commandName,args.slice(commandName.split(' ').length),options,commandArgs,superagentContext?.firstLimit);
       // Unlike init, setup commands leave the edit uncommitted, so the owner reviews it with their other changes (#864).
-      sayDone((note?note+' ':'')+'Saved project setup in '+file+'. The change is not committed; commit it once you approve it.'+
+      sayDone(personal?note!:(note?note+' ':'')+'Saved project setup in '+file+'. The change is not committed; commit it once you approve it.'+
         (kept?' Until then it stops no delivery that leaves this file alone.':'')+recorded(synced)+(warning?' '+warning:''));
     }
   }catch(error){
@@ -885,7 +899,7 @@ try{
   }
   if(startupCommand==='init'){
     const {initCommand}=await import('./init.ts');
-    const initFlags=flags.filter(({name})=>name!=='state'&&name!=='json'&&!permissions.includes(name))
+    const initFlags=flags.filter(({name})=>name!=='state'&&name!=='json'&&name!=='as'&&!permissions.includes(name))
       .flatMap(({name,value})=>value===undefined?['--'+name]:['--'+name,value]);
     await initCommand([...args.slice(1).map(directory=>resolve(directory)),...initFlags],process.env.LOCALAPPDATA!,yoloFlag,jsonOutput,state);
     process.exit(0);

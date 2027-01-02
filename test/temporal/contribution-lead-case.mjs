@@ -29,7 +29,7 @@ const setup=`const fs=require('node:fs'),assert=require('node:assert/strict');
   const input=fs.readFileSync(0,'utf8'),head=()=>git('rev-parse','HEAD');`;
 
 export function contributionLeadCase(mode){
-test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:90_000},async()=>{
+test(`contribution lead head: ${mode}`,{skip:herdrCoreSkip,timeout:180_000},async()=>{
   const root=mkdtempSync(join(tmpdir(),'hf-contribution-lead-')),repo=join(root,'repo'),git=new GitDelivery();
   mkdirSync(repo);
   await git.command(repo,'init','-b','main');

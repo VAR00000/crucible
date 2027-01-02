@@ -1470,8 +1470,8 @@ test('a recent decision says what, on which question, by whom and why, and never
 
 test('every command that changes something has its own words among the recent decisions (#1234)',()=>{
   const row={id:1,time:'2026-12-26T07:00:00.000Z',superagent:'lookout',event:null,decision:null,reason:null,result:'ok'};
-  // Reads, and work on this computer that only the owner's terminal does.
-  const plain=/^(status|conversation|tray|uninstall|(setup|env|remote-run|watch) .*|schedule list|superagent (brief|log|list|heartbeat|install|limits|reset-session|remove))$/;
+  // Reads, and work on this computer and its setup, which the command's own name says.
+  const plain=/^(status|(--)?version|whatsnew|config|contract check|notify test|conversation|tray|uninstall|init|dashboard|doctor|update|(setup|env|remote-run|watch) .*|schedule list|superagent (brief|log|list|heartbeat|install|limits|reset-session|remove))$/;
   for(const action of Object.keys(commandAuthority).filter(name=>!plain.test(name)))
     assert.doesNotMatch(decisionStory({...row,action}).title,/^Ran the command “/,action);
   assert.equal(decisionStory({...row,action:'uninstall'}).title,'Ran the command “uninstall”');

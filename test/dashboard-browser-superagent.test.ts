@@ -370,7 +370,7 @@ test('the action log asks the server for each page and filter instead of holding
   try{
     const shipped=page.waitForResponse(response=>response.url().endsWith('/api/dashboard')&&response.ok());
     await page.goto(base+'/superagent');
-    const body=JSON.parse(await (await shipped).text()).snapshot.superagent;
+    const body=JSON.parse(await (await shipped).text()).parts.core.value.superagent;
     assert.equal(body.log.length,50,'a poll carries only the newest rows of the 500');
     assert.equal(body.logTotal,500);
     const log=page.locator('.superagent-log');

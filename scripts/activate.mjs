@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +18,7 @@ import { installedGit } from '../src/platform/windows-long-paths.ts';
 import { bundledNpmCli } from '../src/platform/npm-cli.ts';
 import { quotedArgument } from '../src/platform/shell-quote.ts';
 import { factoryHome, stateOverride } from '../src/platform/state-home.ts';
+import { restoreFiles } from '../src/platform/replace-files.ts';
 import { refreshCouncilView } from '../src/superagent/council-view.ts';
 import { refreshInstalledSuperagentSkills } from '../src/superagent/superagent-install.ts';
 import { recordMissingWorkerExit, workerLogger } from '../src/runtime/worker-log.ts';
@@ -339,10 +340,11 @@ export async function activate(root, target, {
   const backups = [], databaseScratch = [], stoppedDashboards = new Map(), stoppedWorkers = [];
   let scratch, step, mergeAttempted = false, keepBackups = false, keepLock = false, address, installed, failure, knownStates, databaseBackup;
   const recoveryPaths = () => [scratch,...databaseScratch].join('\n');
-  const save = (path, backup) => {
+  const save = (path, backup, copy = false) => {
     const existed = existsSync(path);
-    if (existed) renameSync(path, backup);
-    backups.push({path,backup,existed});
+    if (existed && copy) cpSync(path, backup, {recursive: true, preserveTimestamps: true});
+    else if (existed) renameSync(path, backup);
+    backups.push({path,backup,existed,copy});
   };
   try {
     // Close the admission race between the initial inventory and the activation marker.
@@ -456,7 +458,8 @@ export async function activate(root, target, {
     save(join(root,'node_modules'),join(scratch,'node_modules'));
     renameSync(join(staging, 'node_modules'), join(root, 'node_modules'));
     step = 'npm run build';
-    save(join(root,'dist'),join(scratch,'dist'));
+    // The hooks of agents that are still at work run from dist/, so it stays there while the new one is built.
+    save(join(root,'dist'),join(scratch,'dist'),true);
     npm(['run', 'build'], root);
     step = 'smoke test';
     smoke();
@@ -476,7 +479,8 @@ export async function activate(root, target, {
         }
         if (cleanRelease(git) !== previous) throw Error('The previous release could not be verified.');
       }
-      for (const { path, backup, existed } of backups.reverse()) {
+      for (const { path, backup, existed, copy } of backups.reverse()) {
+        if (existed && copy) { restoreFiles(backup, path, join(path, '.replaced')); continue; }
         if (existsSync(path)) renameSync(path, backup + '.failed');
         if (existed) renameSync(backup, path);
       }

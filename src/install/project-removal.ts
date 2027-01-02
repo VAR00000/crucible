@@ -1,6 +1,7 @@
 // Removing a project completely (public #69): preview what goes and what stays, then remove it in ordered, repeatable steps.
 // The repository folder, its files, other branches, remote, pull requests and tracker items are never touched, and neither is
 // anything another project uses, also one registered on the same repository.
+import {forgetPersonalChoices} from '../project/personal-choices.ts';
 import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {lstat,readdir} from 'node:fs/promises';
 import {basename,join,resolve} from 'node:path';
@@ -596,6 +597,7 @@ async function removeRegisteredProject(state:string,store:FactoryStore,id:string
 
   // 7. The registration and every record of it.
   const records=store.removeProjectRecords(id,goals,work);
+  await forgetPersonalChoices(state,id);
   rmSync(journalFile(state,id),{force:true});
   return {project:id,backups,goals:goals.length,branches:removedBranches,worktrees:removedWorktrees,directories:done.directories,identitiesRemoved,identitiesKept,records};
 }

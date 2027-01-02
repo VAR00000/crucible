@@ -19,6 +19,7 @@ import {DEFAULT_MAX_REPAIR_ROUNDS} from '../work/loop-controller.ts';
 import {checkBudget,loadProject,missingChecks,parseProjectChecks,parseProjectOptions,type Project} from '../project/project.ts';
 import {hasProjectCode,localProjectGit,projectSetupFiles,projectSetupFindings} from '../project/project-setup-findings.ts';
 import {suggestQualityChecks,type QualitySuggestion} from '../checks/quality-suggestions.ts';
+import {personalDeclines} from '../project/personal-choices.ts';
 import {declinedFeature,lintMissing,projectRecommendations,type Installation,type Recommendations} from '../project/recommendations.ts';
 import {inspectOwnerNotifications} from '../superagent/owner-notifications.ts';
 import {readSuperagentUse} from '../superagent/watch-queue.ts';
@@ -165,8 +166,10 @@ export async function readProjectSetup(repo:string,file:string|undefined,registe
   // A setting that could not be read would look unused, so then there is no list. A project without checks still gets one: that is the first advice.
   const ready=(kind:string)=>readiness.some(finding=>finding.kind===kind&&finding.ready),project=registered?.id??identity?.id;
   const indexed=!!state&&await Promise.resolve().then(()=>smallRepositoryReason(repo,resolveCodebaseMemoryLimits(localAppData).minTrackedFiles)).then(small=>!small,()=>false);
+  const personal=state&&project?personalDeclines(state,project):[],shared=config??registered;
+  const answered=personal.length&&shared?{...shared,setup:{...config?.setup,declined:[...(Array.isArray(config?.setup?.declined)?config.setup.declined:[]),...personal]}}:shared;
   const recommendations:Recommendations|undefined=settingsProblem||!listing.files||!configured?undefined:
-    projectRecommendations({config:config??registered,checks:configured.checks,ciChecks:configured.ciChecks??[],suggestions:unused,files:listing.files,read,tracker:tracker.type,budgets,
+    projectRecommendations({config:answered,checks:configured.checks,ciChecks:configured.ciChecks??[],suggestions:unused,files:listing.files,read,tracker:tracker.type,budgets,
       hostedDevelopers:remoteWriters?.enabled===true,invariants:ready('architecture'),indexed,decisions:ready('decisions'),
       models:Object.fromEntries(roles.map(({role,backend,model})=>[role,{backend,model}])),
       ...(state&&project?{installation:readInstallation(state,project,localAppData,copiedState,devices)}:{})});

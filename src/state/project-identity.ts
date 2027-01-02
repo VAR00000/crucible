@@ -15,6 +15,9 @@ type Bound=Pick<Project,'id'|'repo'|'targetSource'>;
  */
 export const projectLabel=(project:Bound):string=>project.targetSource==='checkout'?`${basename(project.repo)} (${project.id})`:project.id;
 
+/** The ID that a folder's name suggests. */
+export const suggestedProjectId=(repo:string):string=>basename(repo).toLowerCase().replace(/[^a-z0-9._-]+/g,'-').replace(/^-+|-+$/g,'')||'project';
+
 /** `wanted`, or `wanted-2`, `wanted-3` and so on when another project has it. */
 export function freeProjectId(wanted:string,projects:readonly Pick<Project,'id'>[]):string{
   const taken=new Set(projects.map(project=>project.id));

@@ -299,7 +299,7 @@ export async function revokeTicketDecision(location,decision){
 // as before, rather than failing admission or release on every retry and holding the ticket forever.
 async function dispatchRepository(invocation){
   try{
-    return realpathSync.native(await new GitDelivery().command(invocation.cwd,'rev-parse','--path-format=absolute','--git-common-dir'));
+    return realpathSync.native(await new GitDelivery().commonDirectory(invocation.cwd));
   }catch{return undefined;}
 }
 

@@ -14,7 +14,7 @@ import {createSuiteScratch,finishSuiteScratch,reportBytes} from './suite-scratch
 import {writeSuiteAtomicFile} from './suite-atomic-file.ts';
 import {checkLocalDependencies} from './verification-setup.ts';
 import {prepareHerdrCore} from '../src/agents/herdr-core-fixture.ts';
-import {isTemporalScenario,parseSuiteShard,runFullSuite,suiteFiles} from './full-suite.ts';
+import {isTemporalScenario,parseSuiteShard,repeatedShardFiles,runFullSuite,suiteFiles} from './full-suite.ts';
 import {verificationSlotPreload} from './verification-slot-fixture.ts';
 
 if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scratch containment requires native Windows or Linux');
@@ -23,6 +23,9 @@ if(process.platform!=='win32'&&process.platform!=='linux')throw Error('Test scra
 if(process.platform==='linux')process.env.CRUCIBLE_LINUX_JOB_DIRECTORY??=join('/tmp',`crucible-test-jobs-${process.getuid!()}`);
 // An agent that runs the tests is a worker of another state than the ones the tests make.
 delete process.env.CRUCIBLE_WORKER_INVOCATION;
+// Only for this shard, never for a suite that one of its tests starts.
+const shardFileList=process.env.CRUCIBLE_CI_SHARD_FILES;
+delete process.env.CRUCIBLE_CI_SHARD_FILES;
 const options=process.argv.slice(2),fast=options.includes('--fast'),affected=options[0]==='--affected';
 const args=(affected?options.slice(1):options).filter(arg=>arg!=='--fast');
 const root=realpathSync.native(fileURLToPath(new URL('../',import.meta.url)));
@@ -69,7 +72,7 @@ if(options[0]==='--reap'){
    const reclaimed=await reap();
    if(reclaimed.removed.length)console.log(formatScratchCleanup(reclaimed));
    if(affected||full)return runFullSuite(root,{fast,passThrough:affected?[]:args,selectedFiles:affected?files:undefined,
-    shard,retryFailed:retryFailed||undefined});
+    shard,repeatedFiles:shard&&repeatedShardFiles(shardFileList,shard),retryFailed:retryFailed||undefined});
    const focusedFiles=files.length?files.map(file=>relative(root,resolve(file)).replaceAll('\\','/')):suiteFiles(root,true);
    const managedTemporal=process.env.HERDR_FACTORY_TEST_SUITE_CHILD!=='1'&&focusedFiles.some(isTemporalScenario);
    if(retryFailed||managedTemporal){

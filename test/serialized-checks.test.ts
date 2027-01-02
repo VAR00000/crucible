@@ -14,7 +14,7 @@ import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {configuredCheckCommand,serializedCheck,serializedCheckShell,checkWorkspaceKey} from '../src/checks/serialized-check.ts';
 import {inspectWorkerJob} from '../src/platform/windows-job.ts';
 import {processIdentity} from '../src/platform/process-identity.ts';
-import {exclusiveCheckKey} from '../src/project/project.ts';
+import {exclusiveCheckKey} from '../src/contracts/exclusive-check-key.ts';
 import {observeSharedCheck} from '../src/runtime/shared-check.ts';
 
 

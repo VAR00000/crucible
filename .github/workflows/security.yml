@@ -1,5 +1,7 @@
 name: Security
 
+run-name: "Security scan: ${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.title || github.event.head_commit.message || format('branch {0}', github.ref_name) }}"
+
 on:
   pull_request:
   push:
