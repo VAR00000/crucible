@@ -2,8 +2,8 @@
 // run skips its test jobs and points to that pass. A release goes through several commits with the same files (the CI
 // export, `next`, the release pull request, `main`), and tests its files once. Tests repeat when a
 // public release came out since that pass or the pass is over 24 hours old. When the lookup itself fails, the tests run.
-// When only test files that nothing else uses differ from an earlier run, only the shards that hold them and the jobs that
-// failed there run again; the others keep the earlier result.
+// When only test files that nothing else uses differ from an earlier run, only those files and what failed there run again;
+// everything else keeps the earlier result.
 // It lives in .github/ because a CI export takes that folder from its base: a candidate never decides whether it is tested.
 import {execFileSync} from 'node:child_process';
 import {appendFileSync} from 'node:fs';
@@ -21,6 +21,8 @@ const markedBranches = ['next', 'main', 'canary'];
 const carriedArtifact = 'carried-from-';
 const testFile = /^test\/(?:temporal\/(?:deploy\/)?)?[^/]+\.test\.(?:ts|mjs)$/;
 const shardJob = /^(suite|linux) \((\d+)\)$/;
+const pythonFile = 'test/test_preserved_tests.py';
+const leanStep = /^Require Lean verification/, suiteStep = /^Run full suite shard/, leanFiles = ['test/lean.test.ts', 'test/temporal/lean-delivery.test.mjs'];
 // They name test files without reading them, or belong to the type check, which always runs.
 const listings = [':!*.json', ':!*.md', ':!test/full-suite*', ':!*test-changed*'];
 
@@ -93,9 +95,32 @@ export function passedRun({git, github, commit, now = Date.now()}) {
 }
 
 /**
+ * The final status of every file in the log of a shard, from the table at its end. Undefined when the shard stopped before
+ * that, or when something besides a test file failed it.
+ */
+export function shardResults(log) {
+  const text = log.replaceAll('\r', ''), start = /^\S+Z full suite shard \d+\/\d+: (\d+) files/m.exec(text);
+  if (!start || / Tests changed the repository manifest /.test(text)) return;
+  const table = text.slice(text.lastIndexOf('Status      Tests'));
+  const rows = [...table.matchAll(/^\S+Z (ok|skip|FLAKY|FAIL|TIMEOUT) +\d+ +\d+ +\d+ +\d+ +[\d.]+  (test\/\S+)$/gm)];
+  const total = /^\S+Z Total: (\d+)\/(\d+) files, .* (\d+) failing files, /m.exec(table);
+  const failed = rows.filter(row => row[1] === 'FAIL' || row[1] === 'TIMEOUT').map(row => row[2]);
+  if (!total || [rows.length, Number(total[1]), Number(total[2])].some(count => count !== Number(start[1])) || failed.length !== Number(total[3])) return;
+  return {files: rows.map(row => row[2]), failed};
+}
+
+/** What an earlier shard has to repeat: the changed files in it and the files that failed there. Null means the whole shard. */
+function repeatedFiles(job, results, changed) {
+  const passed = job.conclusion === 'success';
+  const others = (job.steps ?? []).some(step => step.conclusion !== 'success' && step.conclusion !== 'skipped' && !suiteStep.test(step.name));
+  if (!results || !passed && (job.conclusion !== 'failure' || others || !results.failed.length) || results.failed.includes(pythonFile)) return null;
+  return results.files.filter(file => changed.includes(file) || results.failed.includes(file)).sort();
+}
+
+/**
  * What an earlier run already answers when only test files differ from it: its ID, the shards that have to run on each
- * platform, and the other jobs that need not. Undefined means a full run. Everything else must be identical, so the
- * shards hold the same files, and no other code may use a changed one. Failed shards of the earlier run run again.
+ * platform with the files each of them repeats (a shard without files runs whole), and the other parts that need not. Undefined means a full run. Everything else must be identical, so the
+ * shards hold the same files, and no other code may use a changed one. What failed in the earlier run runs again.
  * The one test that reads all test files, harness-guard, runs in `check`, which always runs.
  */
 export function carriedRun({git, github, log, commit, now = Date.now()}) {
@@ -130,8 +155,10 @@ export function carriedRun({git, github, log, commit, now = Date.now()}) {
     const upgrade = passed.find(job => job.name === 'upgrade');
     for (const {job, platform, shard} of shards) if (!passed.includes(job)) again[platform].add(shard);
     // The logs say which shard ran a file. A shard that stopped before it does not, and then runs again as a failed one.
-    const logs = shards.map(item => ({...item, log: log(item.job.id)}));
-    const ranIn = (platform, path) => logs.filter(item => item.platform === platform && item.log.includes(' '+path+'  ')).map(item => item.shard);
+    const logs = shards.map(item => ({...item, log: log(item.job.id)})).map(item => ({...item, results: shardResults(item.log)}));
+    // The Lean step of the first shard also names its files, so the table of the shard itself counts where there is one.
+    const ranIn = (platform, path) => logs.filter(item => item.platform === platform &&
+      (item.results ? item.results.files.includes(path) : item.log.includes(' '+path+'  '))).map(item => item.shard);
     const complete = platform => {
       const own = logs.filter(item => item.platform === platform);
       return own.some(({log}) => Number(/ shard \d+\/(\d+):/.exec(log)?.[1]) === own.length);
@@ -142,8 +169,14 @@ export function carriedRun({git, github, log, commit, now = Date.now()}) {
       return found.length === 1;
     }))) continue;
     const kept = [upgrade && !legFailed(artifacts, upgrade) && 'upgrade', passed.some(job => job.name === 'linux-install') && 'linux-install'].filter(Boolean);
-    const list = platform => [...again[platform]].sort((a, b) => a - b);
-    return {run, changed, suite: list('suite'), linux: list('linux'), kept};
+    const list = platform => [...again[platform]].sort((a, b) => a - b), files = {suite: {}, linux: {}};
+    for (const {job, platform, shard, results} of logs) {
+      const repeated = again[platform].has(shard) ? repeatedFiles(job, results, changed) : null;
+      if (repeated) files[platform][shard] = repeated;
+      // The first shard that runs also proves Lean, which the earlier run did on these same files.
+      if (!changed.some(path => leanFiles.includes(path)) && job.steps?.some(step => leanStep.test(step.name) && step.conclusion === 'success')) kept.push('lean-'+platform);
+    }
+    return {run, changed, suite: list('suite'), linux: list('linux'), files, kept};
   }
 }
 
@@ -171,13 +204,14 @@ function cli() {
   }
   const note = run ? `Tests skipped: [CI run ${run.id}](${run.html_url}) passed all of them on the same files.` :
     carried ? `Only these test files differ from [CI run ${carried.run.id}](${carried.run.html_url}): ${carried.changed.join(', ')}. `+
-      `Windows shards ${carried.suite.join(', ')} and Linux shards ${carried.linux.join(', ')} run again; the others keep that run's result.`+
+      `These run again: ${[['Windows', 'suite'], ['Linux', 'linux']].map(([name, platform]) => carried[platform].map(shard =>
+        `${name} shard ${shard} (${carried.files[platform][shard]?.join(', ') ?? 'all files'})`).join(', ')).join(', ')}. Everything else keeps that run's result.`+
       (carried.kept.length ? ` So do: ${carried.kept.join(', ')}.` : '') :
     'No usable earlier pass on the same files, so every test runs.';
   console.log(note);
   if (summary) appendFileSync(summary, note+'\n');
   if (run) appendFileSync(output, 'run='+run.id+'\n');
-  if (carried) appendFileSync(output, `from=${carried.run.id}\nsuite=${JSON.stringify(carried.suite)}\nlinux=${JSON.stringify(carried.linux)}\nkept=${JSON.stringify(carried.kept)}\n`);
+  if (carried) appendFileSync(output, `from=${carried.run.id}\nsuite=${JSON.stringify(carried.suite)}\nlinux=${JSON.stringify(carried.linux)}\nfiles=${JSON.stringify(carried.files)}\nkept=${JSON.stringify(carried.kept)}\n`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) cli();

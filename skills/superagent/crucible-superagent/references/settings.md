@@ -46,7 +46,7 @@ Requests already started keep the project settings they were approved with. Thre
 | `cleanup` | 3 | `retainDays`: how long the worktree of a Blocked or Cancelled ticket stays. |
 | `stall` | 20, 30 and 45 | Minutes without progress before a stall warning: `ciMinutes`, `resourceMinutes`, `activityMinutes`. Raise one that warns too early. |
 | `codebaseMemory` | on | Codebase Memory indexes symbols and calls for agents. `false` turns it off. |
-| `setup` | written by Crucible | `declined` remembers the setup steps and recommended features the owner said no to. Use `crucible setup decline`. |
+| `setup` | written by Crucible | `declined` remembers the setup steps and recommended features the owner said no to. Use `crucible setup decline`. A person's own no to registering, owner authority or the chat stays on their computer instead. |
 
 ## One check
 

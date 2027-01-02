@@ -229,6 +229,24 @@ for(const {fast,shard,stem,timings} of [
   assert.ok(output.mock.calls.some(call=>call.arguments[0]==='Failing file output: '+failure));
 });
 
+test('a shard repeats only the files the lookup names, and refuses one that it does not hold',async t=>{
+  const list=JSON.stringify({suite:{3:['test/a.test.ts']},linux:{1:['test/b.test.ts']}}),at=(index:number)=>({index,count:6});
+  assert.deepEqual(suite.repeatedShardFiles(list,at(3),'win32'),['test/a.test.ts']);
+  assert.deepEqual(suite.repeatedShardFiles(list,at(1),'linux'),['test/b.test.ts']);
+  for(const none of [suite.repeatedShardFiles(list,at(2),'linux'),suite.repeatedShardFiles('',at(3)),suite.repeatedShardFiles(undefined,at(3))])assert.equal(none,undefined);
+  const directory=mkdtempSync(join(tmpdir(),'hf-repeat-'));
+  t.after(()=>{rmSync(directory,{recursive:true,force:true});});
+  mkdirSync(join(directory,'test','temporal','deploy'),{recursive:true});
+  for(const name of ['a','b'])writeFileSync(join(directory,'test',name+'.test.ts'),'');
+  writeFileSync(join(directory,'test','run-tests.ts'),"console.log('ok 1 - fixture');");
+  useTemporary(t,directory);
+  const output=t.mock.method(console,'log',()=>{}),shard={index:1,count:1};
+  assert.equal(await suite.runFullSuite(directory,{shard,repeatedFiles:['test/b.test.ts'],retryFailed:false}),0);
+  const lines=output.mock.calls.map(call=>String(call.arguments[0]));
+  assert.ok(lines.some(line=>/^ok +test\/b\.test\.ts /.test(line))&&!lines.some(line=>line.includes('test/a.test.ts')),lines.join('\n'));
+  for(const repeatedFiles of [['test/gone.test.ts'],[]])await assert.rejects(suite.runFullSuite(directory,{shard,repeatedFiles}),/not in this shard/);
+});
+
 test('the timing refresh reads the passed attempts from job logs and takes the median run', () => {
   const log = (a: string, b: string) => [
     `2026-12-25T00:08:06.2617949Z ok      test/a.test.ts  1/1 pass, 0 fail, 0 skip, ${a} s`,

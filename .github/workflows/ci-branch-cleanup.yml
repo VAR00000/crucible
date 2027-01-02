@@ -1,5 +1,7 @@
 name: CI branch cleanup
 
+run-name: "Cleanup: ${{ github.event_name == 'workflow_run' && 'delete temporary test branch' || 'daily sweep of old test branches' }}"
+
 # Temporary CI branches (crucible/ci/**) carry exported candidates. The exporter
 # sweeps them after each run, but it cannot always delete refs from where it
 # runs. This workflow removes them without a person: once their CI run ends,

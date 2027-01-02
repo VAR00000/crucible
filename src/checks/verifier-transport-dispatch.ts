@@ -67,7 +67,7 @@ export async function verifierRevisionMatches(verifier: Pick<Invocation,'cwd'>,
 
 async function verifyStartupRefs(git: GitDelivery,cwd: string,target: GitProject,candidate: string,base: string): Promise<void> {
   const commonDirectory=async (path:string)=>realpathSync.native(
-    await git.command(path,'rev-parse','--path-format=absolute','--git-common-dir'));
+    await git.commonDirectory(path));
   if(await commonDirectory(cwd)!==await commonDirectory(target.repo))
     throw Error('Verifier worktree does not belong to the target repository');
   // Prepare compares both refs under Git's locks. Abort releases them without

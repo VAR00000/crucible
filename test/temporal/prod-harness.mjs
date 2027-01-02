@@ -82,6 +82,8 @@ export async function scenario(t,{tool='codex',modules={}}={}){
 
   // Scripted Orchestrator replies, one per planning turn (or a function that returns one, or an invocation failure); delivery roles wait until the scenario ends.
   const replies=[],prompts=[],roles=[],deliver=[];
+  // For a wait that runs out: when each role and check began, so that a slow machine and a stalled step look different.
+  const opened=Date.now(),begun=[];
   const executeInvocation=async invocation=>{
     const context=Context.current();
     mkdirSync(invocation.directory,{recursive:true});
@@ -95,6 +97,7 @@ export async function scenario(t,{tool='codex',modules={}}={}){
       return {state:'completed',directory:invocation.directory,exitCode:0};
     }
     roles.push(invocation);
+    begun.push(`${invocation.agent?.role??invocation.checkName??'command'} ${((Date.now()-opened)/1000).toFixed(0)} s`);
     // The worker keeps each role's input beside its receipts, where the dashboard reads repair evidence.
     if(invocation.stdin!==undefined)writeFileSync(join(invocation.directory,'stdin.txt'),invocation.stdin);
     // A scenario can finish a delivery role itself; the others wait until the scenario ends.
@@ -146,7 +149,7 @@ export async function scenario(t,{tool='codex',modules={}}={}){
     for(;;){
       const value=await check();
       if(value)return value;
-      if(Date.now()>deadline)assert.fail('Timed out waiting for '+label+admissionNote());
+      if(Date.now()>deadline)assert.fail(`Timed out waiting for ${label} after ${((Date.now()-opened)/1000).toFixed(0)} s. Began: ${begun.join(', ')}`+admissionNote());
       await delay(250);
     }
   };

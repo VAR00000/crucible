@@ -40,6 +40,7 @@ import {prototypeFindings} from '../project/prototype-delivery.ts';
 import {exceedsInlineSourceVerdict,namesCandidate,readRetainedSourceVerdict,retainedSourceEvidence,retainedSourceFindings,sourceVerdict} from '../checks/source-verdict.ts';
 import {processIdentity} from '../platform/process-identity.ts';
 import {isPublicationReservationOwner,isTemporalPublicationDirectoryAbsent,temporalPublicationProcess} from '../state/repository-ownership.ts';
+import {InvocationChanges} from '../agents/invocation-changes.ts';
 import {inspectWorkerJob,readWorkerJobScope} from '../platform/windows-job.ts';
 import {preparePolicy as capturePolicy} from './policy.mjs';
 import {readAssignments as admitAssignments} from './assignments.mjs';
@@ -636,7 +637,7 @@ export async function stopPublication(owner,review,candidate){
   const context=Context.current(),heartbeat=globalThis.setInterval(()=>context.heartbeat({stoppingPublication:owner.id}),1000);
   try{
   context.heartbeat({stoppingPublication:owner.id});
-  const directory=foldCase(realpathSync.native(await new GitDelivery().command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
+  const directory=foldCase(realpathSync.native(await new GitDelivery().commonDirectory(review.project.repo)));
   const database=join(directory,'herdr-factory-owner.sqlite');
   const lock=existsSync(database)?openReadOnlyDatabase(database):undefined;
   let reservation;
@@ -671,7 +672,7 @@ export async function reconcileAmendedPublication(owner,review){
   const heartbeat=globalThis.setInterval(()=>context.heartbeat({reconcilingPublication:owner.id}),1000);
   try{
     context.cancellationSignal.throwIfAborted();
-    const directory=foldCase(realpathSync.native(await git.command(review.project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
+    const directory=foldCase(realpathSync.native(await git.commonDirectory(review.project.repo)));
     const database=join(directory,'herdr-factory-owner.sqlite'),path=join(owner.directory,'publication-amendment-reconciliation.json');
     if(!existsSync(database)){publicationOwnership(null,review.temporalRoute);return {base:review.base};}
     lock=new DatabaseSync(database);lock.exec('PRAGMA busy_timeout=1000');
@@ -831,7 +832,7 @@ export async function settleIntegrationPublication({manifest,identity,group,memb
   try{goal=readGoal(manifest);}catch(error){throw Error(error.message,{cause:error});}
   const {project,route,intake,directory:goalDirectory}=goal,git=new GitDelivery();
   const directory=group.settlementDirectory??join(goalDirectory,identity,'developer');
-  const common=foldCase(realpathSync.native(await git.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
+  const common=foldCase(realpathSync.native(await git.commonDirectory(project.repo)));
   using lock=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   lock.exec('PRAGMA busy_timeout=1000');
   await beginPublication(lock,undefined,2000);
@@ -895,7 +896,7 @@ async function publicationCommits(git,project,base,candidate){
 
 export async function recordGoalPublicationOutcome(manifest,outcome){
   const {project,route,directory,intake}=readGoal(manifest),execution=Context.current().info.workflowExecution;
-  const common=foldCase(realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir')));
+  const common=foldCase(realpathSync.native(await new GitDelivery().commonDirectory(project.repo)));
   const database=join(common,'herdr-factory-owner.sqlite');
   if(!existsSync(database))return;
   using lock=new DatabaseSync(database);
@@ -920,7 +921,7 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
     if(outcome.failure||outcome.failureCode)throw Error('Delivery requires a successful author invocation');
     const {project,base,integrationGroup:group}=review,candidate=outcome.verification?.candidate,git=new GitDelivery();
     if(!project||!policy?.policyHash||!candidate||outcome.verification?.pass!==true)throw Error('Delivery needs a configured project and independent candidate evidence');
-    const common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
+    const common=async cwd=>foldCase(realpathSync.native(await git.commonDirectory(cwd)));
     const directory=await common(project.repo);
     if(await common(owner.cwd)!==directory||await common(verifier.cwd)!==directory)throw Error('Delivery evidence belongs to another repository');
     const database=join(directory,'herdr-factory-owner.sqlite');
@@ -1199,7 +1200,7 @@ function busyPublication(reservation){
 export async function prepareSourceReconciliation(owner,project,base,identity,contribution){
   if(!/^[a-f0-9]{40,64}$/.test(base))throw Error('Invalid reconciliation base');
   const git=new GitDelivery();
-  const common=cwd=>git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir');
+  const common=cwd=>git.commonDirectory(cwd);
   if(foldCase(realpathSync.native(await common(owner.cwd)))!==foldCase(realpathSync.native(await common(project.repo))))
     throw Error('Reconciliation belongs to another repository');
   return {id:identity,directory:join(owner.directory,'reconcile-'+identity),cwd:owner.cwd,executable:process.execPath,timeoutMs:300000,
@@ -1324,7 +1325,7 @@ export async function currentBackendSelection(invocation){
     if(selection.requested||!selection.backend||!selection.active)return;
     const repo=store.projects().find(item=>item.id===selection.active)?.repo;
     if(!repo)return;
-    const git=new GitDelivery(),common=async cwd=>foldCase(realpathSync.native(await git.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir')));
+    const git=new GitDelivery(),common=async cwd=>foldCase(realpathSync.native(await git.commonDirectory(cwd)));
     try{if(await common(invocation.cwd)!==await common(repo))return;}catch{return;}
     return selection.backend;
   }finally{store.close();}
@@ -1587,6 +1588,7 @@ export async function executeInvocation(scheduled,admission){
       return {state:'interrupted',directory:invocation.directory,failureCode:PROVIDER_WAIT_PAUSED,...execution};
     };
     let nextWaitQuery=0,readyAttempt;
+    using changes=new InvocationChanges(invocation.directory);
     while(true){
       context.cancellationSignal.throwIfAborted();
       if(pauseRecorded())return await settlePause();
@@ -1650,7 +1652,8 @@ export async function executeInvocation(scheduled,admission){
         ...((invocation.agent||invocation.decisionRole||invocation.nativeCopilot)&&
           (observed.state!=='completed'||observed.exitCode!==0||observed.failure)&&verifierStopRecorded(invocation)?{stopRequested:true}:{}),
         ...(invocation.nativeCopilot?{model:observedCopilotModel(invocation)}:{})};
-      await setTimeout(100,undefined,{signal:context.cancellationSignal});
+      // A provider or cost wait has its own clock: a permission to go on expires after two seconds.
+      await changes.next(context.cancellationSignal,costWaiting||Number.isSafeInteger(attempt)&&attempt!==readWait('-ended')?.attempt);
     }
   }finally{globalThis.clearInterval(heartbeat);}
 }

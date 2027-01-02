@@ -1,8 +1,8 @@
 // Hotfix lane for public CI exports from development containers (scripts/cloud-ci-export.ts).
 //
 // A GitHub Free account runs at most 20 Actions jobs at once and one ci.yml run uses most of them,
-// so parallel candidate runs queue behind each other. A hotfix export cancels the other candidate
-// runs before it pushes. A normal export whose run was cancelled for a hotfix waits until no hotfix
+// so ci.yml lets one candidate run start at a time and the others wait in line (its concurrency group). A hotfix export
+// goes past that line: it cancels the other candidate runs, the waiting ones too, before it pushes. A normal export whose run was cancelled for a hotfix waits until no hotfix
 // run is active, then reruns only its cancelled jobs (finished shards keep their results) and
 // follows the run to its end. The full CI gate is unchanged: every job still has to pass.
 //
@@ -12,6 +12,8 @@
 
 export const candidatePrefix='crucible/ci/';
 export const cloudPrefix='crucible/ci/cloud-';
+/** A run of this kind does not wait in line: it repeats a corrected test file. A hotfix still cancels it. */
+export const nowPrefix='crucible/ci/cloud-now-';
 export const hotfixPrefix='crucible/ci/hotfix-';
 /** A hotfix pushes its run this long after it cancels the others at most (scan, export and push). */
 export const hotfixPushWindowMs=15*60_000;
@@ -77,7 +79,9 @@ export function resumeAfterHotfix(api:LaneApi,runId:number,deadline:number,clock
     clock.sleep(pollMs);
   }
   const before=(api('GET',`actions/runs/${runId}`) as LaneRun).run_attempt??1;
-  api('POST',`actions/runs/${runId}/rerun-failed-jobs`);
+  // A run that was cancelled while it waited in line has no job yet to rerun.
+  const {jobs=[]}=api('GET',`actions/runs/${runId}/jobs?per_page=100`) as {jobs?:unknown[]};
+  api('POST',`actions/runs/${runId}/${jobs.length?'rerun-failed-jobs':'rerun'}`);
   log(`Hotfix lane: reran the cancelled jobs of CI run ${runId}.`);
   for(;;){
     const run=api('GET',`actions/runs/${runId}`) as LaneRun;

@@ -165,18 +165,19 @@ export function nativeChildEnvironment(environment:NodeJS.ProcessEnv=process.env
 const retiredEntries=new RegExp(`,"(?:${retiredSettings.join('|')})":(?:null|"(?:[^"\\\\]|\\\\.)*")`,'g');
 
 /** Herdr's service owns process creation; restore caller settings before importing factory code in that same process. */
-export function writeNativeLaunch(file:string,entry:string,args:string[],environment:NodeJS.ProcessEnv=process.env,complete=false):string{
+export function writeNativeLaunch(file:string,entry:string,args:string[],environment:NodeJS.ProcessEnv=process.env,complete=false,
+ /** The files an earlier start of the same program may name. */ entries:readonly string[]=[entry]):string{
  const selected={...(complete?completeNativeLaunchEnvironment(environment):{
   ...nativeLaunchEnvironment(environment),PATHEXT:nativeEnvironmentValue(environment,'PATHEXT')??null,
  }),...linuxJobOverride(environment)};
- const target=resolve(entry),launcher=(captured:Record<string,string|null>)=>`const environment=${JSON.stringify(captured)};
+ const launcher=(captured:Record<string,string|null>,target=resolve(entry))=>`const environment=${JSON.stringify(captured)};
  for(const [name,value] of Object.entries(environment)){if(value===null)delete process.env[name];else process.env[name]=value;}
  process.argv=${JSON.stringify([process.execPath,target,...args])};await import(${JSON.stringify(pathToFileURL(target).href)});
 `;
  const source=launcher(selected);
  if(existsSync(file)){
   // Launchers from 1.5.0 and older may set the retired settings, in either state.
-  const known=(text:string)=>text.replace(retiredEntries,'');
+  const known=(text:string)=>text.replace(retiredEntries,''),names=(captured:Record<string,string|null>)=>entries.map(name=>known(launcher(captured,resolve(name))));
   const retained=known(readFileSync(file,'utf8'));
   const legacy={...selected};delete legacy.PATHEXT;
   const oldest={...legacy};
@@ -185,7 +186,7 @@ export function writeNativeLaunch(file:string,entry:string,args:string[],environ
   // Its check keeps the slot count it inherited from Core; the slot helper still sees every slot that other checks hold.
   const beforeSlots=[selected,legacy,oldest].flatMap(capture=>[[verificationSlotsSetting],[dashboardSetting],hostSettings].map(omitted=>{
    const prior={...capture};for(const name of omitted)delete prior[name];return prior;}));
-  if(retained!==known(source)&&(complete||![legacy,oldest,...beforeSlots].some(capture=>retained===known(launcher(capture)))))
+  if(!names(selected).includes(retained)&&(complete||![legacy,oldest,...beforeSlots].some(capture=>names(capture).includes(retained))))
    throw Error('Retained native launch environment changed; preserve it and create a fresh invocation');
  }else writeFileSync(file,source,{flag:'wx'});
  return file;

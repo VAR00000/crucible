@@ -1821,15 +1821,24 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     ...(answers.Q14 ? ['superagent skill'] : []), ...(answers.Q14 && answers.Q16 === 'all' ? ['owner authority'] : []),
     'doctor', ...(answers.Q13 ? ['first project'] : [])];
   const finished = (step: string) => { const index = remaining.indexOf(step); if (index >= 0) remaining.splice(index, 1); };
+  const fromChat = () => { try { return setupFromConnectedChat(system, profile.state); } catch { return true; } };
   // Records where setup stopped, so the next run resumes there with the answers it never applied (#867).
   const stopped = () => {
+    // A connected chat may not grant itself owner authority, so its request must not wait for the owner's next setup either.
+    // An answer that already waited is the owner's own and stays.
+    const ownerAsked = answers.Q16 === 'all' && remaining.includes('owner authority') && (previous?.unfinished?.ownerAsked || !fromChat());
+    if (answers.Q16 === 'all' && remaining.includes('owner authority') && !ownerAsked) {
+      finished('owner authority');
+      system.print('The next setup does not grant owner authority, because this one ran in a connected superagent chat or Crucible could not rule that out. ' +
+        'To grant it, run crucible superagent permissions superagent --grant owner in your own terminal.');
+    }
     // Only answers whose step has not run, and only real choices: a later default run must not re-apply a finished grant.
     const unapplied = {
       ...(answers.Q13 && remaining.includes('first project') ? {Q13: answers.Q13} : {}),
       ...(answers.Q14 && remaining.includes('superagent skill') ? {Q14: true} : {}),
       ...(answers.Q16 === 'all' && remaining.includes('owner authority') ? {Q14: true, Q16: 'all' as const} : {}),
     };
-    try { saveProfile({...profile, unfinished: {steps: [...remaining], answers: unapplied}}); }
+    try { saveProfile({...profile, unfinished: remaining.length ? {steps: [...remaining], answers: unapplied, ...(ownerAsked ? {ownerAsked} : {})} : undefined}); }
     catch (error) { system.print(`Could not record where setup stopped. ${(error as Error).message}`); }
     summary();
   };
@@ -1922,7 +1931,8 @@ async function setup(system: InstallerSystem, paths: Destination, opts: Options)
     if (remaining.length) {
       // An explicit answer that could not be applied keeps setup unfinished, so the next run applies it (#867).
       stopped();
-      system.print(`Setup stopped before it finished: ${remaining.join(', ')}. Fix the problem above, then run setup again.`);
+      system.print(remaining.length ? `Setup stopped before it finished: ${remaining.join(', ')}. Fix the problem above, then run setup again.` :
+        dashboardFailure ? `Setup finished every other step except the dashboard. ${dashboardFailure}` : 'Setup finished every other step.');
       return 1;
     }
     if (profile.unfinished) { delete profile.unfinished; saveProfile(profile); }

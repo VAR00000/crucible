@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {dashboardActionCli} from '../src/dashboard-action-cli.ts';
 import {authorityTable,authorityTableEnd,authorityTableStart,commandAuthority,commandPermissions,delegableOwnerCommands,noticedOwnerCommands,
-  selfWideningCommands,whoMayRun} from '../src/superagent/superagent-authority.ts';
+  selfWideningCommands,setupCommands,whoMayRun} from '../src/superagent/superagent-authority.ts';
 
 // Public #84: one authority model; every command a superagent can run with --as, and every dashboard action, has superagent skill text.
 const root=join(import.meta.dirname,'..'),skills=join(root,'skills','superagent');
@@ -57,6 +57,9 @@ test('authorization reads its permission, project-owner, self and notice rules f
     'project archive','project remove','project unarchive','pull-request','recheck','resume','retry','revoke','run','setup budget','submit','superagent release'].sort());
   assert.deepEqual([...noticedOwnerCommands].sort(),['pause','project remove','resume','superagent install','superagent limits','superagent permissions','superagent remove',
     'superagent reset-session','superagent scope','uninstall','watch register','watch unregister'].sort());
+  // What an identity without any grant does on the person's word. Nothing here may change who may do what (SUPERAGENT-016).
+  assert.deepEqual([...setupCommands].sort(),['dashboard','doctor','init','notify test','setup checks add','setup coverage','setup decline','setup intake','setup sync',
+    'setup tracker none','setup tracker scope','update']);
   assert.deepEqual([...selfWideningCommands].sort(),['superagent permissions','superagent scope']);
   assert.equal(commandPermissions['superagent pause'],'manage');
   assert.equal(commandPermissions.intake,'start');

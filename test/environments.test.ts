@@ -8,7 +8,8 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {describeEnvironment, environmentCheckCli, environmentsLine, environmentDoctorRows, environmentUnavailableOutput, parseEnvironments, runEnvironmentProbe, type EnvironmentProfile} from '../src/checks/environments.ts';
 import {probeRefusal} from '../src/checks/env-cli.ts';
-import {exclusiveCheckKey, loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project/project.ts';
+import {loadProject, parseProjectChecks, projectCheckInvocations} from '../src/project/project.ts';
+import {exclusiveCheckKey} from '../src/contracts/exclusive-check-key.ts';
 import {checkEnvironment, escapedDefectNote, escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
 import {setupCheckResults} from '../src/checks/setup-checks.ts';
 

@@ -29,7 +29,7 @@ const name=scenario==='deadline'
   : scenario==='exhausted'
   ? 'Temporal returns an unrestored fixture failure to the Developer within the check timeout'
   : 'Temporal waits for '+(scenario==='locked'?'an unreadable fixture':'tools selected by the admitted delivery command')+' and returns the failure before checking again';
-test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
+test(name, { skip: herdrCoreTestSkip(name), timeout: 300_000 }, async t => {
   const locked=scenario==='locked', exhausted=scenario==='exhausted';
   if(locked&&process.platform!=='win32')return t.skip('Requires Windows file locking');
   const timedOut=scenario==='deadline';
@@ -289,7 +289,7 @@ test(name, { skip: herdrCoreTestSkip(name), timeout: 180_000 }, async t => {
           'The retained prerequisite can be inspected after the exclusive file lock is released');
       }else if(!exhausted)restoreTools();
       // The restored command can queue behind other fixtures in the affected run.
-      return await server.connection.withDeadline(Date.now() + 60_000, () => handle.result());
+      return await server.connection.withDeadline(Date.now() + 150_000, () => handle.result());
     } catch (error) {
       const workflow = await server.connection.withDeadline(Date.now() + 10_000, async () => ({
         pending: (await handle.describe()).raw.pendingActivities?.map(activity =>

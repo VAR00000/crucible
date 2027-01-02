@@ -14,6 +14,16 @@ export interface BackendSelection {
  /** A superagent start grant binds the policy before the turn or goal is retained. */
  frozenPermissions?:true;
 }
+/** What the owner calls each CLI, and the command that signs it in. */
+export const cliSignIn:Record<CliBackend,{name:string;command:string}>={claude:{name:'Claude',command:'claude auth login'},
+ codex:{name:'Codex',command:'codex login'},copilot:{name:'Copilot',command:'copilot login'}};
+/** The triage turn's and the ruling review's backends: configured, or the orchestrator's and the verifier's. */
+export function triageBindings(configuration:BackendConfiguration):Record<DecisionRole,BackendBinding>{
+ return {triage:configuration.roles.triage??configuration.roles.orchestrator,rulingReview:configuration.roles.rulingReview??configuration.roles.verifier};
+}
+export function sameBackendBinding(a:BackendBinding|undefined,b:BackendBinding|undefined):boolean{
+ return a?.cli===b?.cli&&a?.model===b?.model&&a?.reasoning===b?.reasoning;
+}
 /** Worker permissions carried on a command, with the defaults an older capture leaves implicit. */
 export function workerPermissionKey(command:import('../platform/cli-runtime.ts').CliCommand|undefined){
  return command?[[...command.network??[]].sort(),command.approvalWaitMinutes??30]:null;

@@ -384,3 +384,33 @@ test('the worker reads the state of a job itself, without starting a program for
   assert.equal(workerJobMembership(id,child.pid!,identity),'absent');
   assert.equal(started.mock.callCount(),0);
 });
+
+// The keeper looks forty times a second. Reading every process each time used 6% of a core for each running job.
+test('a look between two full ones finds what a tree started, without its threads and without other processes',linux,async t=>{
+  const {JobTree}=await import('../src/platform/linux-job.ts');
+  const {linuxProcessIdentity}=await import('../src/platform/linux-process-identity.ts');
+  const {spawn}=await import('node:child_process');
+  const base=mkdtempSync(join(tmpdir(),'hf-job-tree-')),file=join(base,'pids');
+  const script=`const {spawn}=require('node:child_process'),{Worker}=require('node:worker_threads');
+const grandchild=spawn('/bin/sleep',['60'],{detached:true,stdio:'ignore'});
+new Worker('setInterval(()=>{},1000)',{eval:true});
+require('node:fs').writeFileSync(${JSON.stringify(file)},String(grandchild.pid));setInterval(()=>{},1000);`;
+  const other=spawn('/bin/sh',['-c','sleep 60 & echo $!'],{stdio:['ignore','pipe','ignore']});
+  const record={version:1 as const,name:'tree',root:{pid:process.pid,identity:linuxProcessIdentity(process.pid)!},members:[]};
+  const pids=(tree:InstanceType<typeof JobTree>,now=0)=>tree.update(record,now).map(member=>member.pid);
+  const stray=Number(await new Promise<string>(resolve=>other.stdout.once('data',data=>resolve(String(data)))));
+  await new Promise(resolve=>other.once('exit',resolve));
+  const tree=new JobTree();
+  assert.ok(!pids(tree).includes(stray),'an orphan of an earlier program is not in the tree');
+  const child=spawn(process.execPath,['-e',script],{stdio:'ignore'});
+  let grandchild=0;
+  t.after(()=>{for(const pid of [grandchild,stray,child.pid!])try{if(pid)process.kill(pid,'SIGKILL');}catch{/* Already gone. */}rmSync(base,{recursive:true,force:true});});
+  let seen:number[]=[];
+  const until=async(done:()=>boolean)=>{const end=Date.now()+10_000;while(!done()){assert.ok(Date.now()<end,'seen '+seen);await delay(25);seen=pids(tree);}};
+  await until(()=>existsSync(file)&&readFileSync(file,'utf8')!==''&&seen.includes(Number(readFileSync(file,'utf8'))));
+  grandchild=Number(readFileSync(file,'utf8'));
+  await delay(200);
+  assert.deepEqual(pids(tree).toSorted((a,b)=>a-b),[child.pid!,grandchild].toSorted((a,b)=>a-b));
+  const ended=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGKILL');await ended;
+  assert.ok(pids(tree).includes(grandchild),'an orphan stays in the tree it started in');
+});

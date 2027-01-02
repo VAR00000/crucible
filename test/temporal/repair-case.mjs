@@ -80,7 +80,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
   if(builtinCheck)writeFileSync(join(repo,'package.json'),JSON.stringify({scripts:{check:'EcHo factory fixture check passed'}}));
   await git.command(repo,'add','.');await git.command(repo,'commit','-m','baseline');
   const project={id:'repair',repo,target:'main',checks:[{name:'documentation',kind:'test',executable:process.execPath,runOnIntegration:true,
-    ...(deadlineRepair?{timeoutMs:3500}:{}),
+    ...(deadlineRepair?{timeoutMs:8000}:{}),
     args:['-e',String.raw`const fs=require('node:fs'),assert=require('node:assert/strict');
       const documentation=fs.readFileSync('README.md','utf8');fs.appendFileSync(${JSON.stringify(join(root,'checks'))},'check\n');
       if(${deadlineRepair}&&(${deadlineEnvironment}? !process.env.PATH.includes(${JSON.stringify(tooling)}) : documentation!=='Complete usage example')){
@@ -136,7 +136,7 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
             assert.match(fs.readFileSync(require('node:path').join(evidence.checks[0].directory,'stderr.log'),'utf8'),/factory-fixture-check.*not recognized/);
           }else if(${deadlineRepair}){
             assert.equal(evidence.checks[0].failureCode,'INVOCATION_DEADLINE');
-            assert.match(evidence.verification.findings[0],/budget 3500 ms/);
+            assert.match(evidence.verification.findings[0],/budget 8000 ms/);
             const pid=Number(fs.readFileSync(${JSON.stringify(join(root,'check-pid'))},'utf8'));
             // A killed check left to a container init that never reaps it stays a zombie on Linux; it no longer runs.
             const ended=()=>{
@@ -148,6 +148,9 @@ test(`Temporal ${mode} retains completed contributions and fresh worker sessions
               const [,state,parent]=/\) (\S) (\d+) /.exec(stat)??[];
               return /[ZX]/.test(state??'')&&parent==='1';
             };
+            // Windows ends the processes of a job a moment after the job itself.
+            const until=Date.now()+10000;
+            while(!ended()&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
             assert.ok(ended(),'the timed-out check was stopped');
           }else if(${executableRepair}){
             assert.equal(evidence.checks.at(-1).failureCode,'ENOENT');

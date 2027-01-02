@@ -11,7 +11,7 @@ import {NativeConnection} from '@temporalio/worker';
 import {fileURLToPath} from 'node:url';
 import {createFactoryWorker} from '../../src/temporal/create-worker.mjs';
 import {GitDelivery} from '../../src/project/git.ts';
-import {exclusiveCheckKey} from '../../src/project/project.ts';
+import {exclusiveCheckKey} from '../../src/contracts/exclusive-check-key.ts';
 import {FactoryStore} from '../../src/store.ts';
 import {settleObservedDelivery} from '../../src/work/tickets.ts';
 import {ensureTemporalRoute} from '../../src/project/temporal-route.ts';

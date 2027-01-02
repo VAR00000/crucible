@@ -149,7 +149,17 @@ function readUsage(settings:UsageReportSettings,goal?:string){
     return {prepared:prepareUsage(rows,view,Date.now(),statusWord,versionHistory()),machine:today&&{tokens:today.tokens,partial:!!(today.unknown||today.inFlight)}};
   })??{prepared:prepareUsage([],view,Date.now(),statusWord),machine:undefined};
 }
-let body = '';
+let body = '',bodyStatus = '{}';
+/**
+ * The snapshot in the pieces that change apart from each other. An open page names the ones it has and gets the others: finished requests
+ * are nearly all of it and change only when one more ends, while the heartbeat is new every time.
+ */
+const parts={core:{text:'',tag:'',paused:false},history:{text:'',tag:'',paused:false}};
+let partCount=0,liveJson:string|undefined;
+/** The page marks the chats in its copy while Crucible is paused, so every piece is sent again when a pause begins or ends. */
+function setPart(name:keyof typeof parts,text:string,paused:boolean){
+  if(parts[name].text!==text||parts[name].paused!==paused)parts[name]={text,paused,tag:instance.slice(0,8)+'-'+(++partCount)};
+}
 let refreshing:Promise<void>|undefined;
 let refreshingWatcher=false;
 let refreshingDetails=false;
@@ -270,7 +280,12 @@ function pageExtras():PageExtras {
 }
 
 async function serialize(view:DashboardView){
-  if(fixture)return output.json({...view,banners:[...view.banners,...recentLocalSignIns()],at:view.at==='now'?new Date().toISOString():view.at,...view.superagent?{superagent:windowLog({...view.superagent,...view.superagent.reachCheckedAt==='now'?{reachCheckedAt:new Date().toISOString(),reachServedAt:new Date().toISOString()}:{}})}:{}});
+  if(fixture){
+    const {history,...core}=view;
+    setPart('history',output.json(history??[]),!!view.factoryPause);
+    setPart('core',output.json({...core,banners:[...view.banners,...recentLocalSignIns()],at:view.at==='now'?new Date().toISOString():view.at,...view.superagent?{superagent:windowLog({...view.superagent,...view.superagent.reachCheckedAt==='now'?{reachCheckedAt:new Date().toISOString(),reachServedAt:new Date().toISOString()}:{}})}:{}}),!!view.factoryPause);
+    return parts.core.text.slice(0,-1)+',"history":'+parts.history.text+'}';
+  }
   const release=preview?undefined:await availableRelease(view);
   let superagent:DashboardView['superagent'];
   if(watcher||preview)try{
@@ -291,13 +306,15 @@ async function serialize(view:DashboardView){
     if(signInNotices.length)decorated={...decorated,banners:[...decorated.banners,...signInNotices]};
     if(superagent)decorated=withSuperagentDashboard(decorated,superagent);
     const redact=reportOutput(state,{copiedState:preview,ownerTokens});
-    const {superagent:metadata,...core}=withStallNotices(decorated,openStalls);
+    const {superagent:metadata,history,...core}=withStallNotices(decorated,openStalls);
+    setPart('history',redact.json(history),!!view.factoryPause);
     serialized={view,inputs,core:redact.json(core),...(metadata?{superagent:redact.json(agents)}:{})};
   }
-  if(!serialized.superagent)return serialized.core;
   // The watcher heartbeat is live even when the dashboard and all other queue data are unchanged.
-  return serialized.core.slice(0,-1)+',"superagent":'+serialized.superagent.slice(0,-1)+
-    ',"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+',"reachCheckedAt":'+JSON.stringify(reachCheckedAt??null)+'}}';
+  liveJson=serialized.superagent&&'"detectorHeartbeat":'+JSON.stringify(detectorHeartbeat??null)+',"reachCheckedAt":'+JSON.stringify(reachCheckedAt??null);
+  setPart('core',serialized.core.slice(0,-1)+(serialized.superagent?',"superagent":'+serialized.superagent:'')+'}',!!view.factoryPause);
+  return serialized.core.slice(0,-1)+',"history":'+parts.history.text+
+    (serialized.superagent?',"superagent":'+serialized.superagent.slice(0,-1)+','+liveJson+'}':'')+'}';
 }
 
 function update(watchTick=true):Promise<void> {
@@ -334,8 +351,8 @@ function update(watchTick=true):Promise<void> {
       log('poll-error',{stack:errorStack(error)});
     }
     if(details||problem){
-      const status = reportOutput().json({problem,servedAt:new Date().toISOString(),refreshedAt});
-      body = snapshotJson ? '{"snapshot":'+snapshotJson+','+status.slice(1) : status;
+      bodyStatus = reportOutput().json({problem,servedAt:new Date().toISOString(),refreshedAt});
+      body = snapshotJson ? '{"snapshot":'+snapshotJson+','+bodyStatus.slice(1) : bodyStatus;
     }
     if(problem&&watchTick)advanceWatch(undefined,problem);
   })().catch(error=>{log('poll-error',{stack:errorStack(error)});}).finally(()=>{refreshing = undefined;});
@@ -567,7 +584,10 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
     // The time of this response, per response: a snapshot served again after a failed refresh keeps its old reach answer, and the page
     // measures that answer's age against this stamp (#928). In a header, so the cached body and the page's change check are untouched.
     response.writeHead(snapshotJson?200:503,{'Content-Type':'application/json; charset=utf-8',...fixture?{}:{'X-Served-At':new Date().toISOString()}});
-    const text = body || JSON.stringify({problem:'Reading Crucible state…'});
+    const have=request.headers['x-have'],piece=({tag,text}:{tag:string;text:string})=>
+      '{"tag":"'+tag+'"'+(String(have).split(',').includes(tag)?'':',"value":'+text)+'}';
+    const text = have!==undefined&&parts.core.tag ? '{"parts":{"core":'+piece(parts.core)+',"history":'+piece(parts.history)+
+      (liveJson?',"live":{'+liveJson+'}':'')+'},'+bodyStatus.slice(1) : body || JSON.stringify({problem:'Reading Crucible state…'});
     // Who the page is signed in as: a session it can sign out of, a Tailscale login, or a plain loopback read.
     const signedIn = session ? 'session' : tailscale ? 'tailscale' : owner ? 'owner' : 'loopback';
     response.end(request.method==='HEAD' ? undefined : '{"signedIn":"'+signedIn+'","canonicalOrigin":"'+localOwnerOrigin+'","originConfigured":'+config.origins.includes(addressed)+',"localSignIn":'+(!owner&&localSignInPossible())+','+(preview?'"notificationSettings":false,':'')+text.slice(1));

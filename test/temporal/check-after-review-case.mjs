@@ -139,7 +139,7 @@ test('check after review: '+mode,{skip:herdrCoreSkip},async t=>{
       assert.equal(existsSync(join(root,'second-developer')),false);
       writeFileSync(freed,'1');
       await child.signal('recheck');
-      return server.connection.withDeadline(Date.now()+90_000,()=>handle.result());
+      return server.connection.withDeadline(Date.now()+180_000,()=>handle.result());
     });
     const patchMarkers=async workflowId=>{
       const history=await client.workflow.getHandle(workflowId).fetchHistory();

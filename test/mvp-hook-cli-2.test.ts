@@ -11,7 +11,7 @@ import {readCodebaseMemoryUsage} from '../src/memory/codebase-memory-usage.ts';
 import {readMvpHookPolicy} from '../src/guard/mvp-hook.ts';
 import {evaluateMvpHook} from './read-guard-fixture.ts';
 import {outwardCommand} from '../src/guard/outward-commands.ts';
-import {policy,invocation,cli,call,nativeShells,diffReads,developerWorktree,observeCall,strictCall} from './mvp-hook-cli-fixture.ts';
+import {policy,invocation,cli,call,nativeShells,diffReads,developerWorktree,observeCall,strictCall,compiledGuard} from './mvp-hook-cli-fixture.ts';
 
 // Continued from mvp-hook-cli.test.ts, one of the longest files on Windows CI.
 
@@ -390,4 +390,19 @@ test('an rm of package.json counts as a package-file write (#922)',()=>{
  assert.match(strictCall(fixture,'exec_command',{cmd:command}),/deny/);
  const events=readFileSync(join(fixture.directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.ok(events.some(event=>event.observed&&event.reason.includes('earlier package file writes')));
+});
+
+// Agents are given the compiled guard whenever the build matches the source. A coverage run keeps everything else on the source.
+test('the compiled guard decides like the source',{skip:existsSync(compiledGuard)?false:'npm run build has not run'},()=>{
+ const fixture=developerWorktree();
+ try{
+  const decide=(program:string,command:string)=>{
+   const run=launchFixtureSync(process.execPath,[program,'claude',fixture.policy],{cwd:fixture.cwd,
+    input:JSON.stringify({cwd:fixture.cwd,hook_event_name:'PreToolUse',tool_name:'Bash',tool_input:{command}})});
+   assert.ifError(run.error);assert.equal(run.status,0,run.diagnostic);
+   return run.stdout.trim()?JSON.parse(run.stdout).hookSpecificOutput.permissionDecision as string:undefined;
+  };
+  for(const [command,decision] of [['git status',undefined],['git push origin main','deny'],[fixture.check,undefined]] as const)
+   assert.deepEqual([cli,compiledGuard].map(program=>decide(program,command)),[decision,decision],command+'. If the guard changed, run npm run build first.');
+ }finally{rmSync(fixture.root,{recursive:true,force:true});}
 });

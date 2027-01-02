@@ -1949,7 +1949,7 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
     Date.now=()=>now()+offset;
     const stringify=JSON.stringify;
     JSON.stringify=(value,...args)=>{
-      if(value?.state===${JSON.stringify(state)}&&Array.isArray(value.history))serializations++;
+      if(value?.state===${JSON.stringify(state)}&&Array.isArray(value.running))serializations++;
       return stringify(value,...args);
     };
     DashboardData.prototype.observeTemporal=async function(){this.health={value:{runs:new Set()}};};
@@ -2083,6 +2083,27 @@ test('dashboard polling reuses history and snapshots while the watcher observes 
       const failure=await poll();
       assert.equal(readTime(failure),readTime(current));
       assert.match(staleness(readTime(failure),currentTime+35_000),/has not refreshed/);
+    });
+    await t.test('a page that names the pieces it has gets only the live part',async()=>{
+      await command({offset:220_000});await poll();await command();
+      type Piece={tag:string;value?:unknown};
+      const pieces=async(have:string)=>{
+        const response=await fetch('http://127.0.0.1:'+port+'/api/dashboard',{headers:{'X-Have':have},signal:AbortSignal.timeout(10_000)});
+        return (await response.json() as {parts:{core:Piece;history:Piece;live:Record<string,unknown>}}).parts;
+      };
+      const all=await pieces(''),{history,superagent,...core}=(await poll()).snapshot;
+      const {superagent:sent,...sentCore}=all.core.value as DashboardView;
+      assert.deepEqual([sentCore,all.history.value,{...sent,...all.live}],[core,history,superagent],'the pieces make up the same snapshot');
+      const names=all.core.tag+','+all.history.tag;
+      await command();
+      const quiet=await pieces(names);
+      assert.deepEqual([quiet.core,quiet.history],[{tag:all.core.tag},{tag:all.history.tag}]);
+      assert.ok(String(quiet.live.detectorHeartbeat)>=String(all.live.detectorHeartbeat));
+      change('Another planning input');
+      await command();
+      const changed=await pieces(names);
+      assert.notEqual(changed.core.tag,all.core.tag);assert.ok(changed.core.value);
+      assert.deepEqual(changed.history,{tag:all.history.tag},'finished requests are not sent again');
     });
   }finally{
     // Windows terminates the fixture outright. Elsewhere SIGTERM would let the IPC listener keep it alive.

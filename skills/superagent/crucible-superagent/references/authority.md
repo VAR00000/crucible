@@ -5,6 +5,7 @@ Every command you run with `--as <name>` is allowed by one of these, checked in 
 | Grant | Lets you run |
 | --- | --- |
 | A permission (`status`, `reports`, `watch`, `answer`, `recheck`, `restart`, `note`, `amend`, `cancel`, `discard`, `dismiss`, `pause`, `resume`, `manage`, `schedule`) | The commands that name it below, within your listening scope. `manage` pauses and resumes any identity's listener. |
+| None: any identity, when its owner asks in the chat | Setting a project up (`init` and the `setup` commands), `dashboard --ensure`, `notify test`, `doctor` and `update`. They give you no right over the project. An automatic wake runs them only with owner authority for all projects, except `doctor` without `--fix` and `--deep`. |
 | `start` for a project | `intake` and `submit` of fresh requests in that project. |
 | Owner authority for a project | Every command marked "owner authority for its project", for goals, events, notices and the project itself in that project, as the owner. Also your own scope, owner authority and permissions ("on the identity itself"). |
 | Owner authority for all projects (`*`) | Every command, for every project and every identity, as the owner. |
@@ -51,6 +52,11 @@ Owner authority for all projects runs every command, so a row names it only when
 | --- | --- | --- | --- | --- |
 | `crucible status` | Goal and ticket state; `--intake <id> --json` gives `status` and `outcomeReceipts[].deliveredCommit`. | permission `status` | — | [commands](commands.md) |
 | `crucible setup status` | Where a project's setup stands and what is missing. | permission `status` | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible version` | The installed version. | any identity, on itself | — | [less-common-commands](less-common-commands.md) |
+| `crucible --version` | The installed version. | any identity, on itself | — | [less-common-commands](less-common-commands.md) |
+| `crucible whatsnew` | What the installed version changed. | any identity, on itself | — | [operate](../../crucible-operate/SKILL.md) |
+| `crucible config` | The effective backend, model and permission settings of a project. | permission `status` | — | [less-common-commands](less-common-commands.md) |
+| `crucible contract check` | Checks a project's contract file. | permission `status` | — | [less-common-commands](less-common-commands.md) |
 | `crucible env list` | The project's environment profiles. | permission `status` | — | [environments](environments.md) |
 | `crucible env check` | Runs an environment's read-only check. Refused for an ask-first environment, whose check needs the owner's own terminal. | permission `status` | — | [environments](environments.md) |
 | `crucible conversation` | The planning history of a request. | permission `reports` | — | [commands](commands.md) |
@@ -102,7 +108,19 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible discard` | Closes a plan or conversation that nothing was started for. A request under way is called off with `crucible cancel`. | permission `discard`; owner authority for its project | — | [commands](commands.md) |
 | `crucible dismiss` | Dismisses a goal from Needs you. | permission `dismiss`; owner authority for its project | — | [commands](commands.md) |
 | `crucible continue-dependants` | Lets dependent goals continue. | owner authority for its project | — | [commands](commands.md) |
-| `crucible setup budget` | Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check. | owner authority for its project | — | [budgets](budgets.md) |
+| `crucible init` | Registers a repository, writing and committing `crucible.json` when it has none. | any identity, when its owner asks in the chat | An identity limited to a project registers only that one. `--force` and `--yolo` need owner authority for all projects: they replace settings the owner chose. | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup checks add` | Adds a check the owner approved. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup coverage` | Sets the coverage check. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup tracker none` | Keeps tickets local. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup tracker scope` | Sets the part of an Azure DevOps project that is this repository's queue. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup intake` | Sets how a request picks its route. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup decline` | Records that the owner declined a stage or feature. | any identity, when its owner asks in the chat | `registration`, `owner` and `chat` are the person's own answers: they stay on this computer and out of `crucible.json`. | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup sync` | Brings the stored project record up to date with its file or folder. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible dashboard` | With `--ensure`: starts the dashboard if needed and gives its address. Every other option needs owner authority for all projects. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible doctor` | Checks the installation; `--fix` repairs what it can. | any identity, when its owner asks in the chat | An identity limited to a project or goal runs it without `--fix`. An automatic wake runs it without `--fix` and `--deep`. | [less-common-commands](less-common-commands.md) |
+| `crucible update` | Updates Crucible when the owner asks. | any identity, when its owner asks in the chat | Not for an identity limited to a project or goal. | [commands](commands.md) |
+| `crucible notify test` | Sends a test notification to the owner's devices. | any identity, when its owner asks in the chat | — | [watchers](watchers.md) |
+| `crucible setup budget` | Sets the spending limits of a project (`--goal`, `--day`, `--project <id>`). It edits its `crucible.json`; a held ticket goes on after a re-check. Without owner authority it sets only a first limit, where none applies yet. | owner authority for its project | — | [budgets](budgets.md) |
 | `crucible pause` | With `--intake`: pauses a goal. Without: pauses the whole installation (owner authority for all projects). | permission `pause`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
 | `crucible resume` | With `--intake`: resumes a goal. Without: resumes the whole installation (owner authority for all projects). | permission `resume`; owner authority for its project | Under owner authority: an owner notice. | [operate](../../crucible-operate/SKILL.md) |
 | `crucible project archive` | Archives a project. | owner authority for its project | — | [operate](../../crucible-operate/SKILL.md) |

@@ -1,9 +1,10 @@
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {Invocation} from './herdr.ts';
-import {sameBackendBinding,sameBackendCommand,triageBindings,type BackendBinding,type BackendSelection,type CliBackend,type DecisionRole,type FactoryRole} from './backend-config.ts';
+import {sameBackendBinding,sameBackendCommand,triageBindings,type BackendSelection,type DecisionRole,type FactoryRole} from '../contracts/backend-selection.ts';
+import type {BackendBinding,CliBackend} from '../contracts/record-types.ts';
 import type {CliCommand} from '../platform/cli-runtime.ts';
-import {claudeRoleArgs} from './backend-command.ts';
+import {claudeRoleArgs} from './claude-role-args.ts';
 
 /**
  * Durable work (for example a Temporal goal) captures its role invocations when it is planned. When a later

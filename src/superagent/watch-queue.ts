@@ -12,7 +12,7 @@ import {initializeWatchDatabase,initializeWatchSchema} from './watch-schema.ts';
 import {unknownListItem} from '../platform/option-list.ts';
 import {chatMayHaveArrived,chatSenderSlip,chatSessionLost,chatSessionMissing,senderSlipAttempts,chatUnreachableLine,matchesWatchKind,ownerNotice,ownerNoticeKinds,remoteWriterChatKinds,wakeKinds,watchKinds,type WakeKind,type WatchCandidate,type WatchEvent,type WatchKind,type WatchObservation,passingWarningMs} from './watch-events.ts';
 import {checkHookSecurity,checkWatchQueueLocation,createWatchDirectory,hookSecurityWarning,inspectHookSecurity} from './watch-security.ts';
-import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,pickupMissed,unreadBanner,unreadWatchEvent,
+import {allProjects,chatSessionGone,closeHandledWatchWarning,confirmedObservation,containsSuperagentToken,hashSuperagentToken,hasRegisteredSuperagentToken,inspectSuperagents,openDashboardEscalation,openSuperagentEvent,superagentEventOpen,superagentName,SuperagentQueue,deadlineMissed,pickupMissed,unreadBanner,unreadWatchEvent,
   type SuperagentActor,type SuperagentInstall,type SuperagentLauncher,type SuperagentTool,type WakeLimits,type WakeOwner,type WakeResult,type WakeRun} from './superagent-queue.ts';
 import {buildResume,type ResumeDigest} from './superagent-resume.ts';
 import {readWorkerLog,workerLine} from '../runtime/worker-log.ts';
@@ -269,6 +269,12 @@ export function isConnectedSuperagentChat(state:string,sessionIds:string[],marke
 /** Whether the name is an installed superagent in this state: giving one another launcher is the owner's (#1090), installing a new one is not. */
 export function superagentInstalled(state:string,name:string):boolean{
   return !!readSuperagentQueue(state,false,(_queue,legacy,db)=>!legacy&&db.prepare('SELECT 1 FROM watch_superagents WHERE name=?').get(name));
+}
+
+/** The identity a token belongs to. */
+export function superagentOfToken(state:string,token:string):string|undefined{
+  return readSuperagentQueue(state,false,(_queue,legacy,db)=>legacy?undefined:
+    (db.prepare('SELECT name FROM watch_superagents WHERE token_hash=?').get(hashSuperagentToken(token)) as {name:string}|undefined)?.name);
 }
 
 /** The first connected chat identity that makes the owner-only guard refuse this command, with how it matched (#42). */
@@ -962,13 +968,17 @@ export class WatchQueue {
       const open=new Set<string>();
       // Check the stored result before redacting a replacement. Redaction reads the intake
       // credentials, so doing it for every retained ending made each tick quadratic.
-      const priorEvent=`SELECT s.seq,json_extract(e.body,'$.state') AS state
-        FROM watch_seen s LEFT JOIN watch_events e ON e.seq=s.seq`;
-      const seen=this.db.prepare(priorEvent+' WHERE s.key=?');
-      const legacy=this.db.prepare(priorEvent+` WHERE s.seq IS NOT NULL
-        AND s.key IN (SELECT value FROM json_each(?)) ORDER BY s.seq LIMIT 1`);
+      // Every retained ending is looked up, so the reported ones, which are few, are read at once.
+      type Prior={key:string;seq:number|null;state:string|null};
+      const seen=new Map((observation.candidates.some(({stable,legacyKeys})=>stable||legacyKeys)?
+        this.db.prepare(`SELECT s.key,s.seq,CASE e.kind WHEN 'goal-ended' THEN json_extract(e.body,'$.state') END AS state
+          FROM watch_seen s LEFT JOIN watch_events e ON e.seq=s.seq`).all() as Prior[]:[]).map(row=>[row.key,row]));
+      const firstOf=(keys:string[])=>keys.reduce<Prior|undefined>((first,key)=>{
+        const row=seen.get(key);
+        return row?.seq!=null&&!(first&&first.seq!<=row.seq)?row:first;
+      },undefined);
       const mark=this.db.prepare('INSERT OR REPLACE INTO watch_seen(key,seq) VALUES (?,?)');
-      let hasSeen=!!this.db.prepare('SELECT 1 FROM watch_seen LIMIT 1').get();
+      const setSeen=(row:Prior)=>{mark.run(row.key,row.seq);seen.set(row.key,row);};
       for(let candidate of observation.candidates) {
         if(candidate.event.kind==='stalled'&&!currentStalls)continue;
         if(candidate.passing){
@@ -987,15 +997,12 @@ export class WatchQueue {
           holds.delete(candidate.key);
         }
         let fresh=candidate.event.kind==='stalled'?!holds.has(candidate.key):!edges.has(candidate.key)&&!oldEdges.has(candidate.key);
-        let prior=candidate.stable&&hasSeen?seen.get(candidate.key):undefined;
+        let prior=candidate.stable?seen.get(candidate.key):undefined;
         if(!prior&&candidate.legacyKeys){
-          if(hasSeen)prior=legacy.get(JSON.stringify(candidate.legacyKeys));
-          if(prior?.seq!=null)mark.run(candidate.key,prior.seq);
+          prior=firstOf(candidate.legacyKeys);
+          if(prior)setSeen({...prior,key:candidate.key});
           if(candidate.legacyKeys.some(key=>oldEdges.has(key)))fresh=false;
         }
-        // A delivered ending already reported is not reported again when its identity or retained row is gone, as after an
-        // activation. Only a real change of the goal's final state, such as Stopped to Delivered, emits again.
-        if(fresh&&candidate.event.kind==='goal-ended'&&goal&&candidate.event.state&&this.endedState(goal)===candidate.event.state)fresh=false;
         if(candidate.stable) {
           const wasActive=goal&&previous?.active.includes(goal);
           const withinRetention=!candidate.occurredAt||candidate.occurredAt>=cutoff;
@@ -1004,11 +1011,14 @@ export class WatchQueue {
           // A continuously reported event stays deduplicated after its consumed row is removed.
           if(!candidate.history||withinRetention||(goal&&active.has(goal)))edges.set(candidate.key,goal);
         } else edges.set(candidate.key,goal);
+        // A delivered ending already reported is not reported again when its identity or retained row is gone, as after an
+        // activation. Only a real change of the goal's final state, such as Stopped to Delivered, emits again.
+        if(fresh&&candidate.event.kind==='goal-ended'&&goal&&candidate.event.state&&this.endedState(goal)===candidate.event.state)fresh=false;
         if(hold)open.add(candidate.key);
         if(fresh||hold&&!holds.has(candidate.key)) {
           const seq=this.emit(candidate,observation.time,!fresh);
           if(fresh&&candidate.event.kind==='goal-ended'&&goal&&candidate.event.state)this.setMeta(endedPrefix+goal,candidate.event.state);
-          if(candidate.stable){mark.run(candidate.key,seq);hasSeen=true;}
+          if(candidate.stable)setSeen({key:candidate.key,seq,state:candidate.event.state??null});
           if(hold)this.db.prepare('INSERT OR REPLACE INTO watch_open_holds VALUES (?,?)').run(candidate.key,seq);
         }else if(hold&&candidate.holdType)this.db.prepare(`UPDATE watch_events SET hold_type=?,outcome=?,hold=coalesce(hold,?)
           WHERE seq=(SELECT seq FROM watch_open_holds WHERE key=?) AND hold_type IS NULL`)
