@@ -8,7 +8,7 @@ import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {linuxProcessIdentity} from './linux-process-identity.ts';
-import {inspectJob,jobMembership,linuxJobExecutable,markJob} from './linux-job.ts';
+import {attachJob,inspectJob,jobMembership,jobScope,linuxJobExecutable,markJob} from './linux-job.ts';
 
 export const windowsSystem='S-1-5-18',windowsAdministrators='S-1-5-32-544',windowsCreatorOwner='S-1-3-0';
 export const windowsTrustedInstaller='S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464';
@@ -290,6 +290,7 @@ let cachedJobScope: string | undefined;
 export function readWorkerJobScope(): string | undefined {
   if (process.platform !== 'win32' && process.platform !== 'linux') return;
   if (cachedJobScope) return cachedJobScope;
+  if (process.platform === 'linux') return cachedJobScope = jobScope();
   try {
     const scope = invoke(['scope'], {timeout: 2_000});
     if (/^[a-f0-9]{64}$/.test(scope)) cachedJobScope = scope;
@@ -298,6 +299,7 @@ export function readWorkerJobScope(): string | undefined {
 }
 export function attachWorkerJob(id:string,pid:number,identity:string):void{
   if(!Number.isSafeInteger(pid)||pid<=0||!/^\d+$/.test(identity))throw new Error('Invalid worker process identity');
+  if(process.platform==='linux')return attachJob(pid,identity,jobName(id));
   invoke(['attach',String(pid),identity,jobName(id)]);
 }
 /** The attached process names its job in what it starts from now on, so that on Linux a program that detaches itself ends with it (#1069). A Job Object needs no name. */

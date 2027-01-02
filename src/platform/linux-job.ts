@@ -1,10 +1,10 @@
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {chmodSync,linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,readlinkSync,renameSync,unlinkSync,writeFileSync} from 'node:fs';
-import {userInfo} from 'node:os';
+import {hostname,userInfo} from 'node:os';
 import {basename,dirname,isAbsolute,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {linuxProcessEnded,linuxProcessIdentity,listLinuxProcesses,readLinuxProcess,type LinuxProcess} from './linux-process-identity.ts';
+import {programFile} from './program-file.ts';
 
 /*
  * The Linux form of the Windows Job Objects and named mutexes in scripts/windows-job.cs.
@@ -83,10 +83,11 @@ function createComplete(path:string,content:string){
   try{linkSync(staging,path);}finally{try{unlinkSync(staging);}catch{/* Already gone. */}}
 }
 
-function readJob(name:string):JobRecord|undefined {
+const readJob=(name:string)=>readJobFile(jobPath(name));
+function readJobFile(path:string):JobRecord|undefined {
   // Records are replaced by rename, so a parse failure is a damaged file, not a write in progress. Retry briefly.
   for(let attempt=0;;attempt++){
-    try{return JSON.parse(readFileSync(jobPath(name),'utf8')) as JobRecord;}
+    try{return JSON.parse(readFileSync(path,'utf8')) as JobRecord;}
     catch(error){
       if((error as NodeJS.ErrnoException).code==='ENOENT')return;
       if(!(error instanceof SyntaxError)||attempt>=40)throw error;
@@ -217,7 +218,13 @@ export function jobMembership(pid:number,identity:string,name:string):'owned'|'e
   return record&&escaped(table.get(pid),record,table)?'owned':'unowned';
 }
 
-const cli=fileURLToPath(new URL(import.meta.url.endsWith('.ts')?'../linux-job-cli.ts':'../linux-job-cli.js',import.meta.url));
+
+/** The machine and user whose jobs this process sees. */
+export function jobScope():string {
+  let machine='';
+  for(const path of ['/etc/machine-id','/var/lib/dbus/machine-id'])try{machine=readFileSync(path,'utf8').trim();break;}catch{/* Next source. */}
+  return createHash('sha256').update(`${machine||hostname()}|${process.getuid!()}`).digest('hex');
+}
 
 /** Create the named job for a live process and start its keeper. */
 export function attachJob(pid:number,identity:string,name:string):void {
@@ -232,12 +239,12 @@ export function attachJob(pid:number,identity:string,name:string):void {
       if(jobMembers(name))throw Error('Worker job already exists');
     }
   }
-  const keeper=spawn(process.execPath,[cli,'keep-job',record.name],{detached:true,stdio:'ignore',env:process.env});
-  keeper.unref();
-  const deadline=Date.now()+5000;
+  // The shell ends at once, so the keeper is no child of the root: another job around the same root would count and stop it.
+  spawn('/bin/sh',['-c','"$@" &','sh',process.execPath,programFile('linux-job-cli'),'keep-job',record.name],{detached:true,stdio:'ignore',env:process.env}).unref();
+  const deadline=performance.now()+5000;
   while(!readJob(name)?.keeper){
-    if(Date.now()>deadline){
-      try{keeper.kill('SIGKILL');}catch{/* Already gone. */}
+    if(performance.now()>deadline){
+      // A keeper that starts after this finds no record and ends.
       removeJob(name,record);
       throw Error('Linux job keeper did not start');
     }
@@ -245,20 +252,81 @@ export function attachJob(pid:number,identity:string,name:string):void {
   }
 }
 
+const fullScanMs=1000,maxNewPids=1000;
+/** Scans after which a PID that was handed out but never appeared counts as a program that already ended. */
+const unseenScans=8;
+/** The PID the kernel handed out last. While it stands still nothing was started, so no tree can have grown. */
+function lastPid():number|undefined {
+  const value=Number(readFileSync('/proc/loadavg','utf8').trim().split(' ').at(-1));
+  return Number.isSafeInteger(value)&&value>0?value:undefined;
+}
+/** A PID also names a thread. A thread's parent is the one of its process, so it would look like one more child. */
+const isThread=(pid:number)=>{
+  try{return Number(/^Tgid:\s*(\d+)$/m.exec(readFileSync(`/proc/${pid}/status`,'utf8'))?.[1])!==pid;}
+  catch{return true;/* Ended since. */}
+};
+
+/**
+ * The live tree of a job, looked at forty times a second for as long as the job runs. Reading every process each time costs
+ * more the more the machine runs, so only the PIDs handed out since the last look are read, and everything once a second.
+ */
+export class JobTree {
+  private readonly members=new Map<number,ProcessRef>();
+  private seen:number|undefined;
+  private fullAt=-Infinity;
+  private unseen=new Map<number,number>();
+
+  /** The members besides the root. */
+  update(record:JobRecord,now=performance.now()):ProcessRef[] {
+    // Read first: what starts while this looks is new to the next look.
+    const last=lastPid(),from=this.seen;
+    this.seen=last;
+    if(last===undefined||from===undefined||last<from||last-from>maxNewPids||now-this.fullAt>=fullScanMs){
+      this.fullAt=now;this.unseen.clear();this.members.clear();
+      for(const member of closure(record))this.members.set(member.pid,member);
+    }else if(last>from||this.unseen.size)this.grow(record,from,last);
+    return [...this.members.values()].filter(member=>member.pid!==record.root.pid);
+  }
+
+  private grow(record:JobRecord,from:number,last:number):void {
+    const entries:LinuxProcess[]=[],unseen=new Map<number,number>();
+    const read=(pid:number,looks:number)=>{
+      const entry=readLinuxProcess(pid);
+      if(entry)entries.push(entry);
+      // The kernel hands out the PID a moment before the process can be seen.
+      else if(looks<unseenScans)unseen.set(pid,looks+1);
+    };
+    for(const [pid,looks] of this.unseen)read(pid,looks);
+    for(let pid=from+1;pid<=last;pid++)read(pid,0);
+    this.unseen=unseen;
+    for(let grown=true;grown;){
+      grown=false;
+      for(const entry of entries){
+        if(this.members.get(entry.pid)?.identity===entry.identity||linuxProcessEnded(entry)||entry.pid===record.keeper?.pid)continue;
+        const parent=this.members.get(entry.ppid);
+        if(!parent||BigInt(entry.identity)<BigInt(parent.identity)||isThread(entry.pid))continue;
+        this.members.set(entry.pid,{pid:entry.pid,identity:entry.identity});
+        grown=true;
+      }
+    }
+  }
+}
+
 /** Keeper loop: follow the root's tree, then stop every member when the root exits. */
 export function keepJob(name:string):void {
   const identity=linuxProcessIdentity(process.pid)!;
   const self={pid:process.pid,identity};
-  const initial=readJob(name);
+  // Each look at the folder by its name checks the folder again, so the loop keeps the path.
+  const path=jobPath(name),initial=readJobFile(path);
   if(!initial||initial.keeper)return;
   writeJob({...initial,keeper:self});
+  const tree=new JobTree();
   let recorded='';
   for(;;){
-    const record=readJob(name);
+    const record=readJobFile(path);
     if(!record||record.keeper?.pid!==self.pid||record.keeper.identity!==self.identity)return;
-    const table=listLinuxProcesses();
-    if(!alive(record.root,table)){
-      for(let remaining=everyMember(record,table);remaining.length;){
+    if(!alive(record.root)){
+      for(let remaining=everyMember(record);remaining.length;){
         killAll(remaining);
         sleep(scanMs);
         remaining=everyMember({...record,members:remaining.filter(member=>member.pid!==self.pid)});
@@ -266,8 +334,8 @@ export function keepJob(name:string):void {
       removeJob(name,record);
       return;
     }
-    const next=JSON.stringify(closure(record,table).filter(member=>member.pid!==record.root.pid));
-    if(next!==recorded){writeJob({...record,members:JSON.parse(next)});recorded=next;}
+    const members=tree.update(record),next=JSON.stringify(members);
+    if(next!==recorded){writeJob({...record,members});recorded=next;}
     sleep(scanMs);
   }
 }
@@ -366,7 +434,7 @@ export function waitForExit(ref:ProcessRef,timeoutMs=Infinity):boolean {
 
 /** A launcher that runs the Linux helper CLI with this Node, for call sites that spawn the native helper. */
 export function linuxJobExecutable():string {
-  const content=`#!/bin/sh\nexec '${process.execPath.replaceAll("'","'\\''")}' --no-warnings '${cli.replaceAll("'","'\\''")}' "$@"\n`;
+  const content=`#!/bin/sh\nexec '${process.execPath.replaceAll("'","'\\''")}' --no-warnings '${programFile('linux-job-cli').replaceAll("'","'\\''")}' "$@"\n`;
   const path=join(linuxJobDirectory(),`linux-job-${createHash('sha256').update(content).digest('hex').slice(0,16)}`);
   if(readLock(path)!==content){
     const staging=`${path}.${randomUUID()}`;

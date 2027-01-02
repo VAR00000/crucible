@@ -1,0 +1,4 @@
+- **Agents wait less for Crucible.** The check before each tool call takes about a third of the time it took, and a turn starts about 0.3 seconds sooner. Measured on Linux.
+- **Running agents use less of your processor.** Crucible looks at a quiet agent once a second instead of eight times, and follows its processes without reading the whole process list each time. Four quiet agents used half a processor core for this, and now use a seventh.
+- **An open dashboard fetches only what changed.** With 1,000 finished requests it loaded 1.9 MB every two seconds, and now less than 1 kB while nothing changes. Its server does half the work in the background.
+- A delivery starts Git about a quarter less often.

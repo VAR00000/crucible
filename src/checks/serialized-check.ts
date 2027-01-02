@@ -1,9 +1,11 @@
 import {createHash} from 'node:crypto';
 import {realpathSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
-import {exclusiveCheckKey,type CheckCommand} from '../project/project.ts';
+import {programFiles} from '../platform/program-file.ts';
+import {exclusiveCheckKey} from '../contracts/exclusive-check-key.ts';
+import type {CheckCommand} from '../contracts/project-types.ts';
 
-const cli=fileURLToPath(new URL('../serialized-check-cli.'+(import.meta.url.endsWith('.ts')?'ts':'js'),import.meta.url));
+// The command goes into a launch record, which a retry after an update compares word for word, so it always names the same file.
+const cli=programFiles('serialized-check-cli')[import.meta.url.endsWith('.ts')?0:1];
 /** Named project checks share overlap evidence and, when exclusive, the project queue. */
 type AgentCheck=Pick<CheckCommand,'executable'|'args'>&Partial<Pick<CheckCommand,'name'|'exclusive'|'tier'>>;
 export function serializedCheck(workspace:string,check:AgentCheck,repo?:string){
@@ -17,7 +19,8 @@ const shellQuote=(value:string)=>"'"+value.replaceAll("'",escapedQuote)+"'";
 const quoted=windows?/'((?:[^']|'')*)'/g:/'([^']*(?:'\\''[^']*)*)'/g;
 export function serializedCheckShell(workspace:string,check:AgentCheck,repo?:string){const command=serializedCheck(workspace,check,repo);return call+[command.executable,...command.args].map(shellQuote).join(' ');}
 export function isSerializedCheckCommand(checks:string[]|undefined,command:string){
- return checks?.includes(command)===true&&command.startsWith(call+shellQuote(process.execPath)+' '+shellQuote(cli)+' ');
+ return checks?.includes(command)===true&&
+  programFiles('serialized-check-cli').some(cli=>command.startsWith(call+shellQuote(process.execPath)+' '+shellQuote(cli)+' '));
 }
 export function configuredCheckCommand(command:string){
  if(!isSerializedCheckCommand([command],command))return;

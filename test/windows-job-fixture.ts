@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {windowsJobExecutable} from '../src/platform/windows-job.ts';
 
 /** windows-job.ts imports the Linux helper modules on every platform, and on Linux they are the helper itself. */
-const linuxHelperModules=['linux-job.ts','linux-process-identity.ts'];
+const linuxHelperModules=['linux-job.ts','linux-process-identity.ts','program-file.ts','installation-profile.ts'];
 
 /** Put the modules windows-job.ts imports beside a copy of it in directory. */
 export function copyWindowsJobImports(directory:string) {

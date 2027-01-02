@@ -1,0 +1,48 @@
+name: Measure start times on Windows
+on:
+  push:
+    branches: ['crucible/ci/**']
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'VAR00000/crucible'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Enable long paths on the disposable runner
+        run: |
+          Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+          git config --global core.longpaths true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: after
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: main
+          path: before
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '>=24.12.0 <25'
+      - name: Prepare both versions
+        run: |
+          foreach ($side in 'before', 'after') {
+            Push-Location $side
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw 'The build failed' }
+            npm run update -- herdr-core
+            if ($LASTEXITCODE -ne 0) { throw 'Herdr Core could not be prepared' }
+            Pop-Location
+          }
+      - name: Measure
+        run: |
+          foreach ($side in 'before', 'after', 'before', 'after') {
+            Write-Host "== $side"
+            $env:HERDR_CORE_PATH = (Join-Path (Get-Location) "$side/.factory/herdr-core/cli/hc.exe")
+            node after/scripts/measure-starts.mjs $side
+            if ($LASTEXITCODE -ne 0) { throw 'The measurement failed' }
+          }

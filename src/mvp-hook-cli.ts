@@ -3,7 +3,6 @@ import {dirname,join,} from 'node:path';
 import {samePath} from './platform/path-identity.ts';
 import {evaluateMvpHook,mvpHookResponse,readMvpHookPolicy} from './guard/mvp-hook.ts';
 import {guardCommandShape} from './guard/guard-command-corpus.ts';
-import {beginCommitRefresh} from './memory/codebase-memory-refresh.ts';
 import {codebaseMemoryHookUsagePath} from './memory/codebase-memory-usage.ts';
 import {indexedGraphNote,isCodebaseMemoryCommitTool,isCodebaseMemoryGraphTool,nativeHookToolCall,recordCodebaseMemoryUsage,upstreamCodebaseMemoryContext} from './memory/codebase-memory-hooks.ts';
 
@@ -43,6 +42,8 @@ try{
  }else if(event==='PostToolUse'){
   if(memory&&policy.refreshCodebaseMemory&&isCodebaseMemoryCommitTool(payload)){
    // The refresh runs detached and lease-guarded, never inside this hook, so the worker is not held up and no hook timeout limits it.
+   // Loaded here only: every tool call starts this process, and only a commit needs the refresh.
+   const {beginCommitRefresh}=await import('./memory/codebase-memory-refresh.ts');
    const {notice}=await beginCommitRefresh(invocationDirectory,path,memory.workspace);
    if(notice){
     response=provider==='copilot'?{additionalContext:notice}:{hookSpecificOutput:{hookEventName:'PostToolUse',additionalContext:notice}};

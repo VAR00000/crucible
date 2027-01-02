@@ -15,7 +15,6 @@ import { DEFAULT_COMMAND_TIMEOUT_MS } from './platform/timeouts.ts';
 import {checkComparisonBase,checkEnvironment,checkInputFiles,failedCheckInputs} from './checks/check-environment.ts';
 import {CHECK_FIXTURE_PREREQUISITE} from './contracts/temporal-evidence-signatures.ts';
 import {observeSharedCheck,retainedBusyCheckOutput,type CheckContention} from './runtime/shared-check.ts';
-import {runCodexWorker} from './agents/codex-worker.ts';
 import {providerContinuePrompt,ProviderWaits,runClaudeWorker,waitForProvider,waitsForConnection,type ProviderHold} from './agents/claude-worker.ts';
 import {commandLaunch} from './platform/windows-command.ts';
 import {applyBackendRebind} from './agents/backend-rebind.ts';
@@ -227,7 +226,8 @@ const recordWait=(name:string,value:unknown)=>{
   record(name,value);
 };
 if(invocation.backend?.cli==='codex'||invocation.backend?.cli==='claude'){
-  const runNative=invocation.backend.cli==='claude'?runClaudeWorker:runCodexWorker;
+  // Only a Codex role loads the Codex host. It is loaded before the role waits for anything, so an update cannot change it underneath.
+  const runNative=invocation.backend.cli==='claude'?runClaudeWorker:(await import('./agents/codex-worker.ts')).runCodexWorker;
   const ignoreInterrupt=()=>{};process.on('SIGINT',ignoreInterrupt);
   let failure:string|undefined,failureCode:string|undefined;
   try{

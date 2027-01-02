@@ -173,7 +173,7 @@ export class HerdrAdapter {
   }
 
   async checkEnvironment(cwd:string):Promise<string|undefined> {
-    const module=new URL(import.meta.url.endsWith('.ts')?'../checks/check-environment.ts':'../checks/check-environment.js',import.meta.url);
+    const module=pathToFileURL(programFile('checks/check-environment'));
     const code=`import {checkEnvironment} from ${JSON.stringify(module.href)}; console.log(JSON.stringify({digest:checkEnvironment(process.env,JSON.parse(process.argv[1]))}));`;
     try{
       const result=await this.command(['exec','--cwd',cwd,'--timeout','5','--',process.execPath,'--input-type=module','-e',code,
@@ -183,7 +183,7 @@ export class HerdrAdapter {
   }
 
   async checkRetryInputs(spec:Pick<Invocation,'cwd'|'checkLogicalCwd'|'executable'|'args'|'checkAdmission'|'affectedCheck'> & Partial<Pick<Invocation,'id'|'directory'>>):Promise<string|undefined>{
-    const module=new URL(import.meta.url.endsWith('.ts')?'../checks/check-environment.ts':'../checks/check-environment.js',import.meta.url);
+    const module=pathToFileURL(programFile('checks/check-environment'));
     const code=`import {failedCheckInputs} from ${JSON.stringify(module.href)};
       const [spec,overrides]=JSON.parse(process.argv[1]);
       for(const [key,value] of Object.entries(overrides)){
@@ -236,9 +236,8 @@ export class HerdrAdapter {
     const ownershipPath=join(invocation.directory,'containment-required.json');
     if(!existsSync(ownershipPath))publishInvocationArtifact(ownershipPath,JSON.stringify({id:invocation.id,version:2}));
     this.requiresWorkerContainment(invocation);
-    const worker = fileURLToPath(new URL(
-      import.meta.url.endsWith('.ts') ? '../invocation-worker.ts' : '../invocation-worker.js', import.meta.url));
-    const launcher=writeNativeLaunch(join(invocation.directory,'launch.mjs'),worker,[manifest],this.environment);
+    const launcher=writeNativeLaunch(join(invocation.directory,'launch.mjs'),programFile('invocation-worker'),[manifest],this.environment,false,
+      programFiles('invocation-worker'));
     const task=invocation.agent?.task?.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,13);
     const name=retryDispatch ? `verify-${createHash('sha256').update(invocation.id).digest('hex').slice(0,25)}` :
       invocation.agent?[invocation.agent.role,task,invocation.id.slice(0,8)].filter(Boolean).join('-'):undefined;
@@ -645,10 +644,11 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, parse, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import {defaultHerdrCorePath} from './herdr-core-path.ts';
 import {ROLE_PROCESS_KILLED} from './role-process.ts';
+import {programFile,programFiles} from '../platform/program-file.ts';
 import { processIdentity } from '../platform/process-identity.ts';
 import { DEFAULT_COMMAND_TIMEOUT_MS, MAX_TIMEOUT_MS } from '../platform/timeouts.ts';
 import {inspectWorkerJob,readWorkerJobScope,workerJobMembership as inspectWorkerJobMembership} from '../platform/windows-job.ts';

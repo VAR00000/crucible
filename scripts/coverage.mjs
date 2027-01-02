@@ -133,6 +133,8 @@ async function run(testArgs,out){
   if(out===undefined)rmSync(coverage,{recursive:true,force:true});
   else rmSync(raw,{recursive:true,force:true});
   mkdirSync(raw,{recursive:true});
+  // Only code that runs from src/ is counted. Without its stamp, nothing runs from the build.
+  rmSync(join(root,'dist','build.json'),{force:true});
   const compactor=new Compactor();
   const tests=spawn(process.execPath,[join(root,'test','run-tests.ts'),...testArgs],
     {cwd:root,stdio:'inherit',windowsHide:true,env:{...process.env,NODE_V8_COVERAGE:raw}});

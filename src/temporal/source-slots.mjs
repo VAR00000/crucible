@@ -35,7 +35,7 @@ function observeSlot(databasePath,routeKey,execution,isLive){
 }
 
 async function slotDatabase(project){
-  const common=realpathSync.native(await new GitDelivery().command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir'));
+  const common=realpathSync.native(await new GitDelivery().commonDirectory(project.repo));
   const database=new DatabaseSync(join(common,'herdr-factory-owner.sqlite'));
   try{
     database.exec(`PRAGMA busy_timeout=0;

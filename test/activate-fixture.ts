@@ -88,7 +88,7 @@ export function releaseFixture(t: TestContext,writeRelease?:(root:string,phase:'
       }else{
         assert.equal(cwd,root);
         assert.ok(existsSync(join(root,'node_modules','new')));
-        mkdirSync(join(root,'dist'));
+        mkdirSync(join(root,'dist'),{recursive:true});
         writeFileSync(join(root,'dist','new'),'built');
       }
     },
