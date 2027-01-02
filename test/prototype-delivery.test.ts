@@ -119,6 +119,11 @@ test('only a prototype Developer gets its artifact directory as a write target',
   assert.equal(roleInvocationPolicy('developer',{...job,prototype:true},project).mvpArtifactDirectory,job.artifactDirectory);
   assert.equal(roleInvocationPolicy('developer',job,project).mvpArtifactDirectory,undefined);
   assert.equal(roleInvocationPolicy('verifier',{...job,prototype:true},project).mvpArtifactDirectory,undefined);
+  // #1465: a goal for a feature branch may bring in the branch that this one goes to, and the earlier work on its ticket.
+  const feature={...project,target:'feature/a',delivery:{branch:'feature/a',integration:'main'}} as unknown as Project;
+  assert.deepEqual(roleInvocationPolicy('developer',job,feature,undefined,['c'.repeat(40)]).mvpGit,
+    {branch:'factory/job-1',base:'a'.repeat(40),target:'feature/a',integration:'main',earlier:['c'.repeat(40)]});
+  assert.deepEqual(roleInvocationPolicy('developer',job,project).mvpGit,{branch:'factory/job-1',base:'a'.repeat(40),target:'main'});
   rmSync(state,{recursive:true,force:true});
 });
 

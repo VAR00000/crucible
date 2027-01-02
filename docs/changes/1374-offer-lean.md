@@ -1,0 +1,1 @@
+- **Whoever asks for a proof is offered one.** When a request or its ticket asks in plain words that a rule be proven, planning asks once whether to prove it with Lean 4 or to try it with a property test. Before, Lean came up only for people who named it. (#1374)

@@ -386,9 +386,15 @@ const watchScope=`e.kind NOT IN ${remoteWriterChatKinds} AND ${eventScope('$name
 // when it is observed, so a chat is sent it only while the chat is owed it (watch_superagent_chat_owed, public #83).
 // An escalation this identity raised never reaches it as an event. When the owner has no other channel, the chat receives it once
 // as a plain notice for the owner (public #59), so `ownerCopy` adds exactly those escalations.
+// News is progress that asks nothing: a connected chat hears it with the endings, without listening to all progress. Only a chat does, so
+// nothing waits here to be read by a listener that never asked for it.
+const newsScope=`e.kind='progress' AND e.recipient IS NULL AND json_extract(e.body,'$.news') IS NOT NULL
+    AND 'goal-ended' IN (SELECT value FROM json_each(json_extract(r.document,'$.events')))
+    AND (json_extract(r.document,'$.project') IS NULL OR e.project=json_extract(r.document,'$.project'))
+    AND (json_extract(r.document,'$.goal') IS NULL OR e.goal=json_extract(r.document,'$.goal'))`;
 /** The events a connected chat is sent, open or not: its registration's scope and, without another owner channel, the owner copies. */
 const chatScope=(ownerCopy:boolean)=>`(${eventScope('c.name',"json_extract(r.document,'$.events')",
-  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")}${ownerCopy?` OR e.kind='escalation' AND json_extract(e.body,'$.superagent')=c.name
+  "json_extract(r.document,'$.project')","json_extract(r.document,'$.goal')")} OR ${newsScope}${ownerCopy?` OR e.kind='escalation' AND json_extract(e.body,'$.superagent')=c.name
     AND (json_extract(r.document,'$.project') IS NULL OR e.project=json_extract(r.document,'$.project'))`:''})`;
 const pendingChat=(ownerCopy:boolean)=>`${chatScope(ownerCopy)}
   AND (e.kind='remote-writer-cancelled'

@@ -7,7 +7,9 @@ import { basename, delimiter, dirname, join, resolve, relative, isAbsolute, toNa
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import {missingWorkspaceTools, type WorkspaceVerification} from '../guard/workspace-tools.ts';
+import {isArchitectureRecord} from '../checks/invariant-verdict.ts';
 import {isCheckCheckout,type CheckCheckout} from '../checks/check-stages.ts';
+import {changesNothing,ruleChanges,withoutChanges,type RuleChanges} from '../checks/rule-changes.ts';
 import {insidePath,samePath} from '../platform/path-identity.ts';
 import {checkoutManifest,guardedWindowsWorktreeRemove,ownedDirectoryIdentity,removeOwnedDirectory,withCheckoutRemovalLock,type CheckoutRemoval} from '../platform/remove-owned-directory.ts';
 import {HerdrAdapter} from '../agents/herdr.ts';
@@ -40,6 +42,8 @@ function worktreeFilesystemFailure(error:unknown,guarded:boolean):boolean{
 }
 /** A feature branch changed a policy file that only the target branch may change. */
 export class DeliveryPolicyChanged extends Error {}
+const comparedPolicy=new Map<string,{readonly rules:ReadonlyMap<string,RuleChanges>;readonly others:readonly string[]}>();
+const approvedPolicyRef=(branch:string)=>`refs/crucible/approved-policy/${branch}/`;
 export function factoryWorkspaceBranch(id: string): string {
   if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid workspace job identity');
   return `factory/${id}`;
@@ -152,6 +156,20 @@ function rebasing(admin:string,branch:string):boolean{
   return ['rebase-merge/head-name','rebase-apply/head-name','rebase-merge/update-refs'].some(name=>lines(name).includes('refs/heads/'+branch));
 }
 
+/** The folder of the worktree that this Git directory belongs to. Undefined when it was deleted: nobody can end a rebase there. */
+function operationFolder(admin:string,common:string,primary:()=>string):string|undefined{
+  // Without its `gitdir` file Git no longer knows the worktree.
+  if(admin!==common&&!present(join(admin,'gitdir')))return;
+  const folder=admin===common?primary():dirname(resolve(admin,readFileSync(join(admin,'gitdir'),'utf8').trimEnd()));
+  // Git locks a worktree that is only away, such as on a drive that is not connected.
+  return present(folder)||present(join(admin,'locked'))?folder:undefined;
+}
+/** Whether a bisect in this Git directory checks the branch out again when it ends. */
+function bisecting(admin:string,branch:string):boolean{
+  try{return readFileSync(join(admin,'BISECT_START'),'utf8').trim()===branch;}
+  catch(error){if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))return false;throw error;}
+}
+
 export class GitDelivery {
   private readonly alternateObjects?:string;
   constructor(alternateObjects?:string) {this.alternateObjects=alternateObjects;}
@@ -200,17 +218,46 @@ export class GitDelivery {
   async createFeature(repo:string,branch:string,integration:string,base:string){
     await this.command(repo,'check-ref-format','refs/heads/'+integration);
     await this.command(repo,'check-ref-format','refs/heads/'+branch);
+    // What the owner approved on an earlier branch of this name says nothing about the new one.
+    for(const commit of await this.approvedPolicyCommits(repo,branch))await this.command(repo,'update-ref','-d',approvedPolicyRef(branch)+commit);
     await this.refTransaction(repo,'crucible: create delivery branch',async send=>{
       await send(`verify refs/heads/${integration} ${base}\noption no-deref\ncreate refs/heads/${branch} ${base}\nprepare`,'prepare: ok');
       await send('commit','commit: ok');
     });
   }
 
-  /** Deletes a delivery branch only while it still points at the given commit. */
+  /** Deletes a delivery branch only while it still points at the given commit and nobody works on it. */
   async discardFeature(repo:string,branch:string,expected:string){
     await this.command(repo,'check-ref-format','refs/heads/'+branch);
-    await this.refTransaction(repo,'crucible: discard unused delivery branch',async send=>{
-      await send(`option no-deref\ndelete refs/heads/${branch} ${expected}\nprepare`,'prepare: ok');
+    await this.deleteUnusedBranch(repo,branch,expected,'crucible: discard unused delivery branch');
+  }
+
+  /**
+   * The branches that a worktree still needs, each with the reason: it is checked out there, or a rebase or bisect there returns to it. Git
+   * itself refuses to delete those. `leaving` names worktrees that do not count, because the caller deletes them as well.
+   */
+  async branchesInUse(repo:string,branches:readonly string[],leaving:readonly string[]=[]):Promise<string[]>{
+    const folderOf=(record:string[])=>record[0]!.slice('worktree '.length),counts=(folder:string)=>!leaving.some(item=>samePath(item,folder));
+    const records=await this.worktreeRecords(repo),common=await this.command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
+    const admins=worktreeAdmins(common);
+    return branches.flatMap(branch=>{
+      const holder=records.find(record=>record.includes('branch refs/heads/'+branch)&&counts(folderOf(record)));
+      if(holder)return `${branch} is checked out in ${folderOf(holder)}`;
+      for(const admin of admins){
+        const operation=rebasing(admin,branch)?'rebase':bisecting(admin,branch)?'bisect':undefined;
+        const folder=operation&&operationFolder(admin,common,()=>folderOf(records[0]!));
+        if(folder&&counts(folder))return `a Git ${operation} of ${branch} is under way in ${folder}`;
+      }
+      return [];
+    });
+  }
+
+  private async deleteUnusedBranch(repo:string,branch:string,commit:string,message:string,leaving:readonly string[]=[]){
+    await this.refTransaction(repo,message,async send=>{
+      await send(`option no-deref\ndelete refs/heads/${branch} ${commit}\nprepare`,'prepare: ok');
+      // With the branch locked: a rebase that started since the caller looked has written its files by now.
+      const [used]=await this.branchesInUse(repo,[branch],leaving);
+      if(used)throw new KeepWorktreeError(used);
       await send('commit','commit: ok');
     });
   }
@@ -232,13 +279,69 @@ export class GitDelivery {
   /** Policy files that differ between two commits. */
   async changedPolicyFiles(repo:string,from:string,to:string,files:string[]):Promise<string[]>{
     const changed=await this.command(repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
-      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',from,to,'--',...files);
+      'diff','--no-ext-diff','--no-textconv','--no-renames','--ignore-submodules=none','--name-only',from,to,'--',...files);
     return changed.split('\n').map(line=>line.trim()).filter(Boolean);
+  }
+
+  /** A file's text in a commit, or nothing when it has none there. */
+  async fileAt(repo:string,commit:string,file:string):Promise<string>{
+    const entry=await this.command(repo,'--no-replace-objects','--literal-pathspecs','ls-tree',commit,'--',file);
+    if(!entry)return '';
+    if(!/^100(?:644|755) blob /.test(entry))throw new DeliveryPolicyChanged(`${file} must stay a regular file.`);
+    return (await this.commandRaw(repo,'--no-replace-objects','show',`${commit}:${file}`)).replaceAll('\r\n','\n');
+  }
+
+  /** What two commits differ in, by rules document. The other policy files are only named. */
+  async policyChanges(repo:string,from:string,to:string,files:string[]):Promise<{readonly rules:ReadonlyMap<string,RuleChanges>;readonly others:readonly string[]}>{
+    // Two commits never differ in another way later, and every check of a delivery branch compares the same ones.
+    const key=JSON.stringify([repo,from,to,files]),known=comparedPolicy.get(key);
+    if(known)return known;
+    const changed=from===to?[]:await this.changedPolicyFiles(repo,from,to,files),rules=new Map<string,RuleChanges>();
+    for(const file of changed.filter(isArchitectureRecord))
+      rules.set(file,ruleChanges(file,...await Promise.all([this.fileAt(repo,from,file),this.fileAt(repo,to,file)])));
+    const found={rules,others:changed.filter(file=>!isArchitectureRecord(file))};
+    if(comparedPolicy.size>=200)comparedPolicy.delete(comparedPolicy.keys().next().value!);
+    if([from,to].every(commit=>/^[a-f0-9]{40,64}$/.test(commit)))comparedPolicy.set(key,found);
+    return found;
+  }
+
+  /** The commits on a delivery branch whose changes to the rules documents the owner approved (#1461). */
+  async approvedPolicyCommits(repo:string,branch:string):Promise<string[]>{
+    const prefix=approvedPolicyRef(branch),refs=await this.command(repo,'for-each-ref','--format=%(refname)',prefix);
+    return refs.split('\n').filter(ref=>ref.startsWith(prefix)&&/^[a-f0-9]{40,64}$/.test(ref.slice(prefix.length))).map(ref=>ref.slice(prefix.length));
+  }
+  async approvePolicy(repo:string,branch:string,commit:string):Promise<void>{
+    await this.command(repo,'update-ref',approvedPolicyRef(branch)+commit,commit);
+  }
+  /** What those commits changed against the integration branch. `within` counts only the ones that one of these commits contains. */
+  async approvedPolicyChanges(project:GitProject,within?:string[]){
+    const {repo,delivery:scope}=project,made=[];
+    if(!scope)return [];
+    const integration=await this.featureHead(repo,scope.integration);
+    for(const commit of await this.approvedPolicyCommits(repo,scope.branch)){
+      if(within){
+        let known=false;
+        for(const tip of within)known||=await this.hasCommitAncestor(repo,commit,tip,{strict:true});
+        if(!known)continue;
+      }
+      const fork=integration&&await this.forkPoint(repo,integration,commit)||scope.base;
+      made.push((await this.policyChanges(repo,fork,commit,scope.policyFiles)).rules);
+    }
+    return made;
   }
 
   /** The repository a worktree belongs to, by its real location. */
   async commonDirectory(cwd:string):Promise<string>{
     return commonDirectoryOnDisk(cwd)??realpathSync.native(await this.command(cwd,'rev-parse','--path-format=absolute','--git-common-dir'));
+  }
+
+  /**
+   * The commit that a delivery branch is compared with. The ticket may have brought in the newer integration branch (#1465). Then that one
+   * counts: what the owner approved there since is no change of this branch, and taking it back is one.
+   */
+  async deliveryStart({repo,delivery}:GitProject,tip:string):Promise<string>{
+    const {base,integration:name}=delivery!,integration=await this.featureHead(repo,name),fork=integration&&await this.forkPoint(repo,integration,tip);
+    return fork&&await this.hasCommitAncestor(repo,base,fork,{strict:true})?fork:base;
   }
 
   async checkDelivery(project:GitProject,tip:string){
@@ -247,10 +350,21 @@ export class GitDelivery {
     if(scope.branch!==project.target||scope.integration.toLowerCase()===project.target.toLowerCase()||
       !await this.hasCommitAncestor(project.repo,scope.head,tip,{strict:true}))
       throw Error('The delivery branch was redirected or rewritten after admission.');
-    if(tip===scope.base)return;
-    const changed=await this.command(project.repo,'--no-lazy-fetch','--no-replace-objects','--literal-pathspecs',
-      'diff','--no-ext-diff','--no-textconv','--no-renames','--name-only',scope.base,tip,'--',...scope.policyFiles);
-    if(changed)throw new DeliveryPolicyChanged('Delivery branch policy differs from '+scope.integration+': '+changed);
+    const approved=await this.deliveryStart(project,tip);
+    if(tip===approved)return;
+    const {rules,others}=await this.policyChanges(project.repo,approved,tip,scope.policyFiles);
+    const changed=[...others];
+    if(rules.size){
+      const made=await this.approvedPolicyChanges(project);
+      for(const [file,changes] of rules)
+        if(!changesNothing(withoutChanges(changes,made.flatMap(item=>item.get(file)??[]))))changed.push(file);
+    }
+    if(changed.length){
+      const rulesOnly=changed.every(isArchitectureRecord);
+      throw new DeliveryPolicyChanged(`Delivery branch policy differs from ${scope.integration}: ${changed.join(', ')}. `+(rulesOnly
+        ?`This clone knows no approval for these changes. If they were approved in another clone, merge the pull request into ${scope.integration}, or make them there, and then merge ${scope.integration} into ${scope.branch}. If ${scope.integration} changed the same rule meanwhile, the owner approves it again with a line that starts "Change the recorded invariant <its number or ID>:".`
+        :`Make these changes on ${scope.integration}, merge it into ${scope.branch}, and take them out of this work.`));
+    }
   }
 
   async target(project: GitProject, { refOnly = false } = {}): Promise<string> {
@@ -264,7 +378,19 @@ export class GitDelivery {
     }
     if (project.target.startsWith('-')) throw new Error('Invalid target branch');
     await this.command(project.repo, 'check-ref-format', '--branch', project.target);
-    return this.command(project.repo, 'rev-parse', '--verify', `refs/heads/${project.target}${refOnly ? '' : '^{commit}'}`);
+    const tip=await this.command(project.repo, 'rev-parse', '--verify', `refs/heads/${project.target}${refOnly ? '' : '^{commit}'}`);
+    await this.assertDirectTarget(project);
+    return tip;
+  }
+
+  /**
+   * Refuses a target that only points to another branch. A delivery would move that other branch, which nobody chose, and would not see
+   * the worktree that has it checked out.
+   */
+  private async assertDirectTarget({repo,target}:{repo:string;target:string}):Promise<void>{
+    const aimed=await this.command(repo,'symbolic-ref','--quiet','--no-recurse','refs/heads/'+target)
+      .catch(error=>{if((error as {code?:number}).code===1)return '';throw error;});
+    if(aimed)throw Error(`The target branch ${target} is only another name for ${aimed.replace(/^refs\/heads\//,'')}. Choose the branch itself as the target.`);
   }
 
   async changedPath(cwd:string,base:string|undefined,candidate:string|undefined,path:string,signal:AbortSignal){
@@ -272,7 +398,7 @@ export class GitDelivery {
     if(!commit(base)||!commit(candidate))return 'unavailable';
     // The sandboxed evidence reader can run as another Windows user. Trust its bound repository for this read.
     const args=['-c',`safe.directory=${resolve(cwd).replaceAll('\\','/')}`,'--no-replace-objects',
-      'diff','--no-ext-diff','--no-textconv','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
+      'diff','--no-ext-diff','--no-textconv','--ignore-submodules=none','--name-status','-z','--find-renames','-l500',base,candidate,'--'];
     if(process.platform==='win32')args.unshift('-c','core.longpaths=true');
     try{
       const {stdout,stderr}=await execute(installedGit(cwd),args,{cwd,signal,windowsHide:true,maxBuffer:1024*1024,
@@ -480,7 +606,7 @@ export class GitDelivery {
     try{await this.assertOwnedCheckout(repo,path);}
     catch(error){return {broken:(error as Error).message,dirty:[],leftovers:[]};}
     const lines=(text:string,separator:string|RegExp)=>text.split(separator).filter(Boolean);
-    const dirty=lines(await this.isolated(path,'--no-optional-locks','diff','--name-only','HEAD').catch(()=>''),/\r?\n/);
+    const dirty=lines(await this.isolated(path,'--no-optional-locks','diff','--ignore-submodules=none','--name-only','HEAD').catch(()=>''),/\r?\n/);
     const {specs,allowed}=await this.leftoverPathspecs(path);
     const leftovers=lines(await this.isolated(path,'-c','core.fsmonitor=false','ls-files','--others','-z','--','.',...specs),'\0');
     return {dirty,leftovers:[...leftovers,...(await this.unsavedRepositories(path,allowed)).map(name=>name+'/')]};
@@ -785,7 +911,7 @@ export class GitDelivery {
     if(type!=='commit')return false;
     for(const head of heads)if(await this.hasCommitAncestor(repo,commit,head,{strict:true}))return true;
     const format=['--format=commit %H','--no-color','--no-notes','--no-decorate','--no-ext-diff','--no-textconv',
-      '--no-renames','--binary','--full-index','--diff-merges=first-parent','-p'];
+      '--no-renames','--ignore-submodules=none','--binary','--full-index','--diff-merges=first-parent','-p'];
     const options={cwd:repo,windowsHide:true,env:projectGitEnvironment(process.env,{GIT_GRAFT_FILE:devNull}),
       signal:AbortSignal.timeout(60_000)};
     const executable=installedGit(repo);
@@ -816,9 +942,9 @@ export class GitDelivery {
    * is tried first; then target commits after the merge base that touch the range's paths and are no older than an
    * hour before the candidate: the oldest and newest of them, at most `limit` in all. The trial merge ignores Git attributes, so no
    * merge driver runs or decides a path. Its objects go to a scratch object directory that borrows the repository's
-   * objects, so the repository itself is never written.
+   * objects, so the repository itself is never written. Undefined when Git failed, which answers nothing.
    */
-  async heldChanges(repo:string,candidate:string,head:string,limit=25):Promise<boolean>{
+  async heldChanges(repo:string,candidate:string,head:string,limit=25):Promise<boolean|undefined>{
     const commit=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
     if(!commit.test(candidate)||!commit.test(head)||candidate.length!==head.length)return false;
     let scratch:string|undefined;
@@ -831,7 +957,8 @@ export class GitDelivery {
       const run=async (...args:string[])=>(await execute(installedGit(repo),
         [...(process.platform==='win32'?['-c','core.longpaths=true']:[]),'--no-replace-objects','-c','core.commitGraph=false',...args],
         {cwd:repo,env,windowsHide:true,timeout:60000,maxBuffer:8*1024*1024})).stdout;
-      const base=(await run('merge-base',head,candidate)).trim();
+      // Without a common commit it exits 1.
+      const base=await run('merge-base',head,candidate).then(out=>out.trim(),error=>{if(error.code===1)return '';throw error;});
       if(!commit.test(base)||base===candidate)return false;
       // An empty tree in the scratch directory is the attribute source, so the repository's .gitattributes merge
       // drivers neither run nor make an unlanded path look merged.
@@ -841,11 +968,11 @@ export class GitDelivery {
       const holds=async (sha:string,tree:string)=>{
         // A conflict exits 1: this commit changed the same lines differently, so it does not hold the range.
         const merged=await run('--attr-source='+attributes,'-c','core.attributesFile='+devNull,
-          'merge-tree','--write-tree','--no-messages',sha,candidate).then(out=>out.split(/\r?\n/,1)[0]!.trim(),()=>'');
+          'merge-tree','--write-tree','--no-messages',sha,candidate).then(out=>out.split(/\r?\n/,1)[0]!.trim(),error=>{if(typeof error.code==='number')return '';throw error;/* Stopped before it could say. */});
         return commit.test(merged)&&merged===tree;
       };
       // A squash commit touches the changed paths that the target did not already hold; a few of them narrow the walk.
-      const paths=(await run('diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',base,candidate,'--'))
+      const paths=(await run('diff','--no-ext-diff','--no-textconv','--no-renames','--ignore-submodules=none','--name-only','-z',base,candidate,'--'))
         .split('\0').filter(Boolean).slice(0,16);
       // A range without a net change delivers nothing to confirm.
       if(!paths.length)return false;
@@ -861,7 +988,7 @@ export class GitDelivery {
         if(sha!==head&&commit.test(sha!)&&commit.test(tree!)&&await holds(sha!,tree!))return true;
       }
       return false;
-    }catch{return false;}
+    }catch{return undefined;}
     finally{
       if(scratch)try{rmSync(scratch,{recursive:true,force:true,maxRetries:3,retryDelay:100});}catch{/* A leftover scratch directory is harmless. */}
     }
@@ -891,7 +1018,8 @@ export class GitDelivery {
   async candidate(path: string, pristine = false): Promise<string> {
     // One call gives the commit and the changes, so nothing can move between the two.
     const fields=(await this.command(path,'status','--porcelain=v2','--branch','--no-ahead-behind','-z',
-      pristine?'--untracked-files=normal':'--untracked-files=no')).split('\0').filter(Boolean);
+      // As Git does without settings: a repository can hide a submodule that the Developer moved.
+      ...pristine?['--untracked-files=normal','--ignore-submodules=none']:['--untracked-files=no','--ignore-submodules=untracked'])).split('\0').filter(Boolean);
     const head=fields.find(field=>field.startsWith('# branch.oid '))?.slice('# branch.oid '.length);
     const changed:string[]=[];
     for(let index=0;index<fields.length;index++){
@@ -928,12 +1056,12 @@ export class GitDelivery {
     if (await this.command(cwd, 'rev-list', '--merges', work, '^' + base)) return false;
     const cherry = (await this.command(cwd, 'cherry', owner, work, base)).split('\n').map(line => line.trim()).filter(Boolean);
     // A commit that changes nothing carries no work to collect.
-    for (const line of cherry) if (line.startsWith('+') && await this.command(cwd, 'diff-tree', '--no-commit-id', '--name-only', '-r', line.slice(2).trim())) return false;
+    for (const line of cherry) if (line.startsWith('+') && await this.command(cwd, 'diff-tree', '--no-commit-id', '--ignore-submodules=none', '--name-only', '-r', line.slice(2).trim())) return false;
     return 'patch-equivalent';
   }
 
   private async targetCollisions(path:string,base:string,candidate:string):Promise<string[]>{
-    const added=(await this.command(path,'diff','--no-renames','--diff-filter=A','--name-only','-z',base,candidate)).split('\0').filter(Boolean);
+    const added=(await this.command(path,'diff','--no-renames','--ignore-submodules=none','--diff-filter=A','--name-only','-z',base,candidate)).split('\0').filter(Boolean);
     if(!added.length)return [];
     const ignoreCase=(await this.command(path,'config','--type=bool','--default=false','--get','core.ignorecase'))==='true';
     const spelling=(name:string,location:string)=>{
@@ -1004,17 +1132,16 @@ export class GitDelivery {
 
   /**
    * Deletes one local `factory/*` assignment branch at exactly the commit the caller saw, delivered or not (project removal).
-   * A symbolic ref, a branch another worktree has checked out, or a branch that moved since is refused.
+   * A symbolic ref, a branch that moved since, or one that a worktree still needs is refused; `leaving` names worktrees that removal deletes too.
    */
-  async deleteFactoryBranch(repo:string,branch:string,commit:string):Promise<'deleted'|'missing'>{
+  async deleteFactoryBranch(repo:string,branch:string,commit:string,leaving:readonly string[]=[]):Promise<'deleted'|'missing'>{
     const ref=`refs/heads/${branch}`;
     await this.command(repo,'check-ref-format',ref);
     if(!branch.startsWith('factory/'))throw Error('Invalid cleanup branch');
     const current=await this.featureHead(repo,branch);
     if(!current)return 'missing';
     if(current!==commit)throw new KeepWorktreeError(`${branch} moved since it was inspected`);
-    if(await this.command(repo,'for-each-ref','--format=%(worktreepath)',ref))throw new KeepWorktreeError(`${branch} is checked out by a worktree`);
-    await this.command(repo,'update-ref','-m','crucible: project removal','-d',ref,commit);
+    await this.deleteUnusedBranch(repo,branch,commit,'crucible: project removal',leaving);
     return 'deleted';
   }
 
@@ -1096,10 +1223,8 @@ export class GitDelivery {
     const common=await this.command(project.repo,'rev-parse','--path-format=absolute','--git-common-dir');
     for(const admin of worktreeAdmins(common)){
       if(!rebasing(admin,project.target))continue;
-      const folder=admin===common?(await this.worktreeRecords(project.repo))[0]![0]!.slice('worktree '.length)
-        :dirname(resolve(admin,readFileSync(join(admin,'gitdir'),'utf8').trimEnd()));
-      // Nobody can end a rebase in a folder that was deleted. Git locks one that is only away, such as on a drive that is not connected.
-      if(!present(folder)&&!present(join(admin,'locked')))continue;
+      const primary=(await this.worktreeRecords(project.repo))[0]![0]!.slice('worktree '.length),folder=operationFolder(admin,common,()=>primary);
+      if(!folder)continue;
       throw new TargetObstructed(`A Git rebase of ${project.target} is under way in ${folder}. Finish or abort it there. `+
         `Until then Crucible doesn't deliver to ${project.target}, because aborting the rebase would drop the delivered commits.`,
         [folder],'Once the rebase has ended, choose Re-check to deliver.');
@@ -1108,7 +1233,7 @@ export class GitDelivery {
 
   /** The files that differ between two commits, and the submodules that come or go. */
   private async treeChanges(path:string,base:string,candidate:string):Promise<TreeChanges>{
-    const fields=(await this.commandWith(path,'',['diff-tree','-r','-z','--raw','--no-renames','--no-abbrev',base,candidate])).split('\0');
+    const fields=(await this.commandWith(path,'',['diff-tree','-r','-z','--raw','--ignore-submodules=none','--no-renames','--no-abbrev',base,candidate])).split('\0');
     const files:TreeChange[]=[],modules:TreeChanges['modules']=[];
     for(let index=0;index+1<fields.length;index+=2){
       const [before,mode,was,blob]=fields[index]!.slice(1).split(' ');
@@ -1145,7 +1270,7 @@ export class GitDelivery {
     const scratch=mkdtempSync(join(tmpdir(),'crucible-undo-'));
     try{
       // After a successful checkout the index holds the candidate. This changes only the index, and keeps what it holds beyond the delivery.
-      if((await this.commandWith(path,'',['diff-index','--cached','--name-only','-z',base])).split('\0').some(name=>name&&[...touched.files,...touched.modules].some(change=>change.name===name))){
+      if((await this.commandWith(path,'',['diff-index','--cached','--ignore-submodules=none','--name-only','-z',base])).split('\0').some(name=>name&&[...touched.files,...touched.modules].some(change=>change.name===name))){
         await this.command(path,'read-tree','-m','-i',candidate,base);
         const skipped=touched.files.filter(change=>change.base&&sparse.has(change.name));
         if(skipped.length)await this.commandWith(path,skipped.map(change=>change.name+'\0').join(''),['update-index','--skip-worktree','-z','--stdin']);
@@ -1254,9 +1379,10 @@ export class GitDelivery {
       await this.publishCheckedOut(path, project.target, candidate, base);
     } else {
       await this.refTransaction(project.repo,'herdr-factory: fast-forward',async send=>{
-        await send(`${project.delivery?'option no-deref\n':''}update refs/heads/${project.target} ${candidate} ${base}\nprepare`,'prepare: ok');
+        await send(`option no-deref\nupdate refs/heads/${project.target} ${candidate} ${base}\nprepare`,'prepare: ok');
         // With the branch locked: a rebase that started since the lookup has written its files by now.
         await this.assertTargetFree(project);
+        if(!project.delivery)await this.assertDirectTarget(project);
         await send('commit','commit: ok');
       });
     }

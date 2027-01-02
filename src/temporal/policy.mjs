@@ -1,6 +1,10 @@
 import {createHash} from 'node:crypto';
+import {existsSync,readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {DeliveryPolicyChanged,GitDelivery} from '../project/git.ts';
+import {policyApproval,unapprovedChanges} from '../checks/approved-policy.ts';
+import {readInvocationInput} from '../contracts/invocation-input.ts';
+import {changesNothing,withoutChanges} from '../checks/rule-changes.ts';
 import {changeImpact} from '../checks/change-impact.ts';
 import {LEGACY_PROJECT_FILE,loadProject,missingChecks,PROJECT_FILE,projectCheckInvocations,projectFileName,requiredProjectChecks} from '../project/project.ts';
 import {invocationTimeouts} from '../platform/timeouts.ts';
@@ -10,14 +14,18 @@ import {verificationPolicyHash} from '../checks/verification-policy.ts';
 import {LESSONS_FILE,lessonScopeChange,lessonsOverCap} from '../checks/lessons.ts';
 
 // Every project uses one policy: its configured commands, a Git sanity check and independent review.
-export async function preparePolicy(author,candidate,base,project,verificationSlot,admitChecks,retainedPolicyHash,bindWorkspace=true){
+export async function preparePolicy(author,candidate,base,project,verificationSlot,admitChecks,retainedPolicyHash,bindWorkspace=true,members=[]){
   try{
     if(!project.checks.length&&!project.bootstrap)throw Error(missingChecks);
     const git=new GitDelivery();
     if(await git.candidate(author.cwd)!==candidate)throw Error('Candidate changed before policy capture');
     if(project.delivery){
       // Only a changed policy file is the Developer's to repair. A redirected branch or a Git failure stops here.
-      try{await git.checkDelivery(project,candidate);}
+      try{
+        const unapproved=await approveArchitectureChanges(git,author,candidate,base,project,members??[]);
+        if(unapproved)return {repairRequired:true,finding:unapproved};
+        await git.checkDelivery(project,candidate);
+      }
       catch(error){if(error instanceof DeliveryPolicyChanged)return {repairRequired:true,finding:error.message};throw error;}
     }
     let effective;
@@ -59,7 +67,7 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
       const over=lessonsOverCap(lessons);
       if(over)return {checks,impact,policyHash,repairRequired:true,finding:over};
       if(lessons!==undefined&&/^[AM]$/.test(lessonChange.status)){
-        const diff=await git.command(author.cwd,'diff','--no-ext-diff','--no-textconv','--no-color','--no-renames',
+        const diff=await git.command(author.cwd,'diff','--no-ext-diff','--no-textconv','--no-color','--no-renames','--ignore-submodules=none',
           '--diff-algorithm=myers','--output-indicator-new=+','--unified=0',base,candidate,'--',LESSONS_FILE);
         const modeChanged=/^(?:old mode |new file mode (?!100644$)|Binary files )/m.test(diff);
         if(!modeChanged&&lessonScopeChange(diff))scheduled.lessonScopeExempt=true;
@@ -69,9 +77,48 @@ export async function preparePolicy(author,candidate,base,project,verificationSl
   }catch(error){return {finding:`Project policy is unresolved: ${error.message}`};}
 }
 
+/** Every input that the Developer of a candidate got, newest first. A correction turn continues the session of an earlier one. */
+function developerInputs(author){
+  const inputs=[],seen=new Set();
+  for(let spec=author;spec&&!seen.has(spec.directory);){
+    seen.add(spec.directory);
+    inputs.push(readInvocationInput(spec));
+    const before=spec.nativeResume?.directory,manifest=before&&join(before,'invocation.json');
+    spec=manifest&&existsSync(manifest)?JSON.parse(readFileSync(manifest,'utf8')):undefined;
+  }
+  return inputs;
+}
+
+/**
+ * A ticket on a delivery branch may change the recorded architecture where the owner approved that, and the branch then carries it to the
+ * pull request (#1461). Returns what nobody approved. What came in from the integration branch, or with work that was approved before, is no
+ * change of this ticket. An approval of before counts only for a commit that Crucible knows itself: one in the ticket's base, or a candidate
+ * of the tickets that are published together (`members`). A mark alone proves nothing, because every worktree can write one. The check of the
+ * whole branch follows and also covers the files that no approval reaches.
+ */
+async function approveArchitectureChanges(git,author,candidate,base,project,members){
+  const {repo,delivery}=project,files=delivery.policyFiles,between=async(from,to)=>(await git.policyChanges(repo,from,to,files)).rules;
+  const [rules,start]=await Promise.all([between(base,candidate),git.deliveryStart(project,candidate)]),whole=await between(start,candidate);
+  if(!rules.size&&!whole.size)return;
+  const earlier=await git.approvedPolicyChanges(project,[base,...members]),approval=policyApproval(developerInputs(author),author.cwd,base),agreed=[];
+  for(const commit of approval.documents)if(await git.hasCommitAncestor(repo,commit,candidate,{strict:true}))agreed.push(await between(commit+'^',commit));
+  const left=(changed,sources)=>[...changed].map(([file,changes])=>[file,withoutChanges(changes,sources.flatMap(item=>item.get(file)??[]))]).filter(([,changes])=>!changesNothing(changes));
+  const refused=(from,changed,sources)=>left(changed,sources).flatMap(([file,changes])=>{
+    const lines=unapprovedChanges(author.cwd,{base:from,candidate,ticket:base},file,changes,approval);
+    return lines.length?[`${file}: `+lines.slice(0,5).map(line=>JSON.stringify(line.length>200?line.slice(0,199)+'…':line)).join(', ')+(lines.length>5?` and ${lines.length-5} more lines`:'')]:[];
+  });
+  const integration=await git.featureHead(repo,delivery.integration),from=integration&&await git.forkPoint(repo,integration,base),to=integration&&await git.forkPoint(repo,integration,candidate);
+  const own=refused(base,rules,[...earlier,...agreed,...(from&&to?[await between(from,to)]:[])]);
+  if(own.length)return `Delivery branch policy differs from ${delivery.integration} in what the owner did not approve. ${own.join('. ')}. `+
+    'Take these changes back. If the ticket cannot be met without them, leave them out and say so in your result, so that the owner can decide: a changed rule needs a line of theirs that starts "Change the recorded invariant <its number or ID>:", a new one "Add the recorded invariant: <its whole text>".';
+  // The note covers the whole branch, so all of it has to be approved: by this ticket, or in what it builds on. That also settles a rule
+  // that the integration branch changed meanwhile, and that the owner approved again as the branch has it.
+  if(left(whole,earlier).length&&!refused(start,whole,[...earlier,...agreed]).length)await git.approvePolicy(repo,delivery.branch,candidate);
+}
+
 // Whitespace style belongs to the project's own checks; only unresolved merges block here.
 async function leftoverConflictMarkers(git,workspace,base,candidate){
-  try{await git.command(workspace,'diff','--check',base,candidate,'--');return '';}
+  try{await git.command(workspace,'diff','--ignore-submodules=none','--check',base,candidate,'--');return '';}
   catch(error){
     if(typeof error.stdout!=='string')throw error;
     return error.stdout.split(/\r?\n/).filter(line=>/leftover conflict marker/.test(line)).join('\n');

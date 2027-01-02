@@ -1,11 +1,12 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import type {FactoryStore,Intake} from '../store.ts';
-import {requestedOutcome,type TicketBinding,type TicketMarkKind} from '../contracts/ticket-binding.ts';
+import {openUntilShared,requestedOutcome,waitsToBeShared,type TicketBinding,type TicketMarkKind} from '../contracts/ticket-binding.ts';
 import type {TemporalReportSnapshot} from './temporal-workflow-reports.ts';
+import {waitingFor} from './shared-work.ts';
 import {showOnBoard} from './tickets.ts';
 
 const minute=60_000,hour=60*minute;
-type Marks=Record<TicketMarkKind,boolean>;
+type Marks=Partial<Record<TicketMarkKind,boolean>>;
 export type GoalProgress=Pick<TemporalReportSnapshot,'status'|'receipts'|'progress'|'integrationProgress'|'unavailableOutcomes'|'progressUnavailable'|'ticketHolds'|'aggregateHold'>;
 type Waits=Map<string,{tries:number;next:number}>;
 
@@ -26,12 +27,23 @@ function atWork({outcome}:TicketBinding,goal:GoalProgress):Marks|undefined{
 }
 
 /** What a ticket shows once its work ended. A stopped one still waits for somebody; a cancelled one is as it was before. */
-function ended({settlement}:TicketBinding):Marks|undefined{
+function ended(store:FactoryStore,{intake,settlement,ticket}:TicketBinding):Marks|undefined{
   if(!settlement||settlement.pending)return;
   if(settlement.outcome==='Blocked')return {started:true,blocked:true};
+  // In Azure DevOps both are states, and a type without one for the review stays in progress. GitHub's labels would say two things.
+  if(openUntilShared({settlement})){
+    // The team has it, and only the close is left: what the ticket shows now stays until then.
+    if(!waitsToBeShared({settlement}))return;
+    const azure=ticket?.tracker==='azure-devops',unpushed=!azure&&waitingFor(store,intake,settlement.share!)==='push';
+    return {started:azure,blocked:false,...(unpushed?{unpushed}:{review:true})};
+  }
   // A delivered ticket that is still open keeps its state until the close arrives, or it would look like new work.
   return {started:settlement.outcome!=='Cancelled'&&!settlement.closed,blocked:false};
 }
+
+/** The earlier delivery of the same ticket that still waits to reach the team. */
+const waiting=(store:FactoryStore,{ticket}:TicketBinding)=>store.openTickets()
+  .findLast(item=>item.ticket!.url===ticket!.url&&waitsToBeShared(item)&&openUntilShared(item)&&!item.settlement!.pending);
 
 /**
  * One pass over the tickets that are at work: each shows its team that work has started and whether it is blocked. The marks follow
@@ -56,11 +68,21 @@ export async function showTicketProgress(store:FactoryStore,observe:(intake:Inta
       return goal;
     }catch{waits.set(id,{tries:0,next:now+2*minute});/* Temporal does not answer. */}
   };
-  for(const ticket of tickets){
+  for(const [index,ticket] of tickets.entries()){
     if(signal?.aborted)return;
     const key=ticket.intake+'/'+ticket.outcome;
+    // A follow-up works on the same ticket, and the ticket shows that.
+    if(openUntilShared(ticket)&&!ticket.board&&tickets.slice(index+1).some(other=>other.ticket!.url===ticket.ticket!.url&&(!other.settlement||other.board)))continue;
     let marks:Marks|undefined;
-    if(ticket.settlement)marks=ended(ticket);
+    // A follow-up took the marks of a delivery that still waits for its pull request. Called off, it gives them back.
+    const delivered=ticket.settlement?.outcome==='Cancelled'&&!ticket.settlement.pending&&waiting(store,ticket);
+    if(delivered){
+      if(!due(key))continue;
+      if(await showOnBoard(store,delivered,ended(store,delivered)!,{env}))waits.delete(key);
+      else later(key);
+      continue;
+    }
+    if(ticket.settlement)marks=ended(store,ticket);
     else{
       const goal=await progressOf(ticket.intake);
       marks=goal&&atWork(ticket,goal);
@@ -69,6 +91,8 @@ export async function showTicketProgress(store:FactoryStore,observe:(intake:Inta
       if(now?.settlement)continue;
     }
     if(!marks||!due(key))continue;
+    // Called off in this moment: once that is recorded, its marks go back to the delivery that still waits.
+    if(!ticket.settlement&&!marks.started&&!marks.blocked&&ticket.board&&waiting(store,ticket))continue;
     if(await showOnBoard(store,ticket,marks,{env}))waits.delete(key);
     else later(key);
   }

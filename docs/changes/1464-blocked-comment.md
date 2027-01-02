@@ -1,0 +1,1 @@
+- **The comment on a blocked ticket says what has to be decided.** It asks the question that the owner gets, lists the choices, and says who answers. It is no longer cut off inside a sentence, and neither are the comments on tickets that wait for it. (#1464)

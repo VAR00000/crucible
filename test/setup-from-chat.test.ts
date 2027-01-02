@@ -67,6 +67,7 @@ for(const [host,authority,connected] of [['github','ask',true],['github','all',f
       ['setup','sync'],
       ['setup','status','shop','--verify-checks','--json'],
       ['config'],
+      ['setup','reviewers',host==='github'?'acme/web':'nora@example.com','tom'],
       ['version'],
     ];
     const results=lead.chat(repo,setup);

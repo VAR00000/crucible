@@ -30,6 +30,8 @@ export interface CheckCommand {
 export interface Project extends GitProject {
   /** Prefixes authorized for per-request local delivery, each ending in /*. */
   deliveryBranches?:string[];
+  /** Who is asked to review a pull request of a delivery: GitHub logins or owner/team, or Azure DevOps addresses and groups. */
+  reviewers?:string[];
   id: string;
   configFile?: string;
   targetSource?: 'checkout';

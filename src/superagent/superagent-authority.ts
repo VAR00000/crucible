@@ -106,6 +106,7 @@ export const commandAuthority:Readonly<Record<string,CommandAuthority>>={
   'setup tracker none':{setup:true,does:'Keeps tickets local.',skill:setup},
   'setup tracker scope':{setup:true,does:'Sets the part of an Azure DevOps project that is this repository\'s queue.',skill:setup},
   'setup intake':{setup:true,does:'Sets how a request picks its route.',skill:setup},
+  'setup reviewers':{setup:true,does:'Sets who is asked to review the pull requests of a project.',skill:setup},
   'setup decline':{setup:true,does:'Records that the owner declined a stage or feature.',
     effects:'`registration`, `owner` and `chat` are the person\'s own answers: they stay on this computer and out of `crucible.json`.',skill:setup},
   'setup sync':{setup:true,does:'Brings the stored project record up to date with its file or folder.',skill:setup},

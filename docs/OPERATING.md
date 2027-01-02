@@ -63,7 +63,7 @@ Crucible delivers to a branch on this computer. Your superagent pushes that bran
 3. Open the ticket on the dashboard. It says "You asked for a pull request. It comes after the delivery."
 4. After the delivery it says "The pull request you asked for is not open yet." Within a few minutes after it is opened, by your superagent or by you, it names the pull request with a link and its state: open, open as a draft, merged or closed.
 
-If the page still says "not open yet" although the pull request exists, tell your superagent its address, or run `crucible pull-request <goal> <address>`. Crucible finds it by itself only when it comes from the one branch in `origin` that holds the delivery. If you no longer want one, run `crucible pull-request <goal> --none`. This changes only what the dashboard shows. Crucible never opens, merges or closes a pull request by itself. [How it is followed](REFERENCE.md#pull-requests)
+If the page still says "not open yet" although the pull request exists, tell your superagent its address, or run `crucible pull-request <goal> <address>`. Crucible finds it by itself only when it comes from the one branch in `origin` that holds the delivery. If you no longer want one, run `crucible pull-request <goal> --none`. The dashboard then stops naming one, and the tickets wait for a push to the main branch instead. To have your reviewers asked by itself, name them once: `crucible setup reviewers <names>`. Crucible asks them when the pull request is open. When colleagues comment on it or on the ticket, your superagent tells you and asks whether to apply it. Crucible never opens, merges or closes a pull request by itself. [How it is followed](REFERENCE.md#pull-requests)
 
 ## Deliver follow-ups to one pull request
 

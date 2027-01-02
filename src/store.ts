@@ -6,6 +6,7 @@ import { dirname, join, relative } from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import type {Workspace} from './contracts/record-types.ts';
 import {canonicalPath,insidePath,samePath} from './platform/path-identity.ts';
+import {repositoryFolder} from './platform/repository-folder.ts';
 import { processIdentity } from './platform/process-identity.ts';
 import {fileLocked,projectRemovalLock} from './platform/file-lock.ts';
 import type {BackendBinding} from './contracts/record-types.ts';
@@ -171,6 +172,8 @@ export interface Intake {
   withdrawn?: {at:string;by?:string;why?:string};
   temporalBackend?: import('./contracts/backend-selection.ts').BackendSelection | null;
   temporalTurn?: TemporalAdmission;
+  /** The route in the repository's Git directory when the request was accepted. It tells a moved folder from another repository before anything ran. */
+  repositoryRoute?: string;
   temporalTurnHistory?: TemporalAdmission[];
   temporalTurnInvocation?: Invocation;
   temporalTurnIssue?: IssueRequest;
@@ -215,6 +218,8 @@ export interface Intake {
   selfStarted?: true;
   /** The pull request the owner asked for, and the one that exists (#1270). */
   pullRequest?: import('./contracts/pull-request.ts').RequestedPullRequest;
+  /** What other people wrote on its tickets and its pull request. */
+  remarks?: import('./contracts/remarks.ts').GoalRemarks;
   /** What planning chose without asking, for the owner. */
   choices?: import('./contracts/choices.ts').Choice[];
   /** The owner started this plan, with a command or in a reply to the planner, so the start needs no superagent's grant. */
@@ -566,9 +571,15 @@ export class FactoryStore {
     // A goal that goes on with another one's request still owes the pull request that was asked for there.
     const source=intake.retryFrom?.intake??intake.continuedDependantsOf??intake.continuationOf;
     const wanted=source===undefined?undefined:this.pullRequest(source)?.wanted;
-    const record={...intake,...(release?{release}:{}),...(wanted?{pullRequest:{wanted}}:{})};
+    const repositoryRoute=this.repositoryRoute(intake);
+    const record={...intake,...(release?{release}:{}),...(wanted?{pullRequest:{wanted}}:{}),...(repositoryRoute?{repositoryRoute}:{})};
     this.database.prepare('INSERT INTO intakes VALUES (?, ?)').run(record.id,JSON.stringify(record));
     return record;
+  }
+
+  /** A repository that cannot be read has no route to record; the goal's start then says what is wrong with it. */
+  private repositoryRoute(intake:Intake):string|undefined{
+    try{return this.temporalRouteForRepository((intake.temporalProject??this.project(intake.project)).repo)?.attempt;}catch{return;}
   }
 
   /** Recheck the offer while claiming its tickets and inserting the delegated plan in the same transaction. */
@@ -852,11 +863,40 @@ export class FactoryStore {
       .run(document,binding.intake,binding.outcome).changes) === 1;
   }
 
-  /** Tickets on a tracker that are at work, or whose board still shows a mark. */
+  /** Tickets on a tracker that are at work or wait to reach the others, or whose board still shows a mark. */
   boardTickets():import('./contracts/ticket-binding.ts').TicketBinding[]{
     return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL AND json_extract(document,'$.pending') IS NULL
-      AND (json_extract(document,'$.settlement') IS NULL OR json_extract(document,'$.board') IS NOT NULL) ORDER BY rowid`)
+      AND (json_extract(document,'$.settlement') IS NULL OR json_extract(document,'$.board') IS NOT NULL OR (json_extract(document,'$.settlement.share') IS NOT NULL AND json_extract(document,'$.settlement.closed') IS NOT 1)) ORDER BY rowid`)
       .all().map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** The tickets that are at work, or delivered and open until the team has their work. */
+  openTickets():import('./contracts/ticket-binding.ts').TicketBinding[]{
+    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL AND (json_extract(document,'$.settlement') IS NULL
+      OR json_extract(document,'$.settlement.pending')=1 OR (json_extract(document,'$.settlement.share') IS NOT NULL AND json_extract(document,'$.settlement.closed') IS NOT 1)) ORDER BY rowid`)
+      .all().map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** The tickets on a tracker that are not finished, or that ended after this time. */
+  recentTickets(endedAfter:string):import('./contracts/ticket-binding.ts').TicketBinding[]{
+    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.ticket') IS NOT NULL AND (json_extract(document,'$.settlement') IS NULL
+      OR json_extract(document,'$.settlement.pending')=1 OR (json_extract(document,'$.settlement.share') IS NOT NULL AND json_extract(document,'$.settlement.closed') IS NOT 1)
+      OR unixepoch(coalesce(json_extract(document,'$.settlement.closedAt'),json_extract(document,'$.settlement.at')))>unixepoch(?)) ORDER BY rowid`)
+      .all(endedAfter).map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** The delivered tickets whose work the team does not have yet, also where the ticket itself is closed or on no tracker. */
+  waitingShares():import('./contracts/ticket-binding.ts').TicketBinding[]{
+    return this.database.prepare(`SELECT document FROM tickets WHERE json_extract(document,'$.settlement.share') IS NOT NULL
+      AND json_extract(document,'$.settlement.share.ended') IS NULL AND json_extract(document,'$.settlement.pending') IS NULL ORDER BY rowid`)
+      .all().map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** Records what became of a delivered ticket, unless something else changed its settlement meanwhile. */
+  replaceSettlement(intake:string,outcome:string,previous:import('./contracts/ticket-binding.ts').TicketSettlement,settlement:import('./contracts/ticket-binding.ts').TicketSettlement):boolean{
+    return this.database.prepare(`UPDATE tickets SET document=json_set(document,'$.settlement',json(?))
+      WHERE intake=? AND outcome=? AND json_extract(document,'$.settlement') IS json(?)`)
+      .run(JSON.stringify(settlement),intake,outcome,JSON.stringify(previous)).changes===1;
   }
 
   /** Records what a ticket's board shows; without `board` nothing is left to take away. */
@@ -889,10 +929,33 @@ export class FactoryStore {
     });
   }
 
-  /** The goals with a pull request that is asked for or not merged yet. */
+  /** Records what other people wrote about a goal's work, without advancing its revision: the work itself does not change. */
+  recordRemarks(id:string,remarks:import('./contracts/remarks.ts').GoalRemarks):void{
+    this.database.prepare("UPDATE intakes SET document=json_set(document,'$.remarks',json(?)) WHERE id=? AND json_extract(document,'$.remarks') IS NOT json(?)")
+      .run(JSON.stringify(remarks),id,JSON.stringify(remarks));
+  }
+
+  /** How far each of these addresses was read, whichever goal it was read for. */
+  remarksRead():Map<string,import('./contracts/remarks.ts').GoalRemarks['read'][string]>{
+    const read=new Map<string,import('./contracts/remarks.ts').GoalRemarks['read'][string]>();
+    for(const {url,value} of this.database.prepare("SELECT place.key AS url,place.value AS value FROM intakes,json_each(intakes.document,'$.remarks.read') AS place").all()){
+      const next=JSON.parse(String(value)),known=read.get(String(url));
+      if(!known||Date.parse(next.until)>=Date.parse(known.until))read.set(String(url),next);
+    }
+    return read;
+  }
+
+  /** The goals with a pull request that is asked for or known, and not merged yet. */
   awaitedPullRequests():Intake[]{
-    return this.database.prepare(`SELECT document FROM intakes WHERE json_extract(document,'$.pullRequest') IS NOT NULL
+    return this.database.prepare(`SELECT document FROM intakes WHERE (json_extract(document,'$.pullRequest.wanted') IS NOT NULL OR json_extract(document,'$.pullRequest.url') IS NOT NULL)
       AND json_extract(document,'$.pullRequest.state') IS NOT 'merged' ORDER BY rowid`).all().map(row=>JSON.parse(String(row.document)));
+  }
+
+  /** The goals whose pull request is open, or was merged or closed after this time. */
+  livePullRequests(endedAfter:string):Intake[]{
+    return this.database.prepare(`SELECT document FROM intakes WHERE json_extract(document,'$.pullRequest.url') IS NOT NULL
+      AND (json_extract(document,'$.pullRequest.state') IN ('open','draft') OR json_extract(document,'$.pullRequest.state') IN ('merged','closed')
+      AND unixepoch(json_extract(document,'$.pullRequest.since'))>unixepoch(?)) ORDER BY rowid`).all(endedAfter).map(row=>JSON.parse(String(row.document)));
   }
 
   /** Every intake id, read without parsing a document. */
@@ -1141,8 +1204,9 @@ export class FactoryStore {
   /**
    * Moves a project whose folder was renamed or moved, with every other ID of that folder. Their goals follow: what they recorded about
    * the old folder names the new one. The caller has established that the old folder is gone and that no unfinished goal works there.
+   * `along` moves what other files record about the folder; nothing moves when it fails.
    */
-  moveProjects(project:Project):void{
+  moveProjects(project:Project,along?:(from:string)=>void):void{
     this.database.exec('BEGIN IMMEDIATE');
     try{
       const from=this.project(project.id).repo;
@@ -1160,6 +1224,7 @@ export class FactoryStore {
             ...(captured?{temporalProject:{...captured,repo:next.repo,configFile:moved(captured.configFile)}}:{})} satisfies Intake),intake.id);
         }
       }
+      along?.(from);
       this.database.exec('COMMIT');
     }catch(error){this.database.exec('ROLLBACK');throw error;}
   }
@@ -1192,12 +1257,24 @@ export class FactoryStore {
     this.database.prepare('UPDATE projects SET document=? WHERE id=?').run(JSON.stringify({...registered,deliveryBranches}),id);
   }
 
-  /** Whether any intake records this delivery branch of the repository. */
-  deliveryBranchInUse(repo:string,branch:string):boolean{
-    return this.database.prepare('SELECT document FROM intakes').all().some(row=>{
-      const delivery=(JSON.parse(String(row.document)) as Intake).temporalProject;
-      return delivery?.delivery?.branch===branch&&delivery.repo===repo;
-    });
+  /**
+   * The branches of this repository that projects deliver to, each with one of those projects: what is registered, also without any goal,
+   * and what each goal was accepted with. A folder that nobody can place counts as this repository, because nobody can rule it out; it is
+   * then named as `unread`. `except` leaves one project out.
+   */
+  deliveryTargets(repo:string,except?:string):Map<string,{project:string;unread?:string}>{
+    const targets=new Map<string,{project:string;unread?:string}>(),folders=new Map<string,string|undefined>(),wanted=repositoryFolder(repo);
+    const add=(id:string,project?:Project)=>{
+      if(!project||id===except)return;
+      if(!folders.has(project.repo))folders.set(project.repo,repositoryFolder(project.repo));
+      const folder=folders.get(project.repo);
+      if(folder&&wanted&&folder!==wanted)return;
+      for(const branch of [project.target,project.delivery?.branch,project.delivery?.integration])
+        if(branch&&(!targets.has(branch)||folder&&targets.get(branch)!.unread))targets.set(branch,{project:id,...(folder?{}:{unread:project.repo})});
+    };
+    for(const project of this.projects())add(project.id,project);
+    for(const intake of this.intakes())add(intake.project,intake.temporalProject);
+    return targets;
   }
 
   /**
@@ -1462,6 +1539,7 @@ export class FactoryStore {
   }
   fenceDrainedRepository(repo: string, attempt: string): string[] { return this.repositories.fenceDrainedRepository(repo, attempt); }
   repositoryBoundState(repo: string): string | undefined { return this.repositories.boundState(repo); }
+  temporalRoutes(repo: string): Set<string> { return this.repositories.temporalRoutes(repo); }
   releaseRepositoryBinding(repo: string): boolean { return this.repositories.releaseBinding(repo); }
   repositoryBoundHere(repo: string): boolean { return this.repositories.boundHere(repo); }
   selectTemporalRoute(repo: string, attempt: string): string[] { return this.repositories.selectTemporalRoute(repo, attempt); }

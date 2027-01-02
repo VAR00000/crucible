@@ -9,7 +9,7 @@ import { factoryPaneTitle } from '../platform/terminal-appearance.ts';
 export function roleInvocationPolicy(
   role: 'developer'|'verifier', job: Pick<Job,'id'|'outcome'|'effect'|'instructions'|'workspace'|'artifactDirectory'|'assignment'>
     & Partial<Pick<Job,'prototype'|'generation'|'phase'|'control'|'pausedBy'|'candidate'|'development'>>,
-  project: Project, parent?: string,
+  project: Project, parent?: string, earlier?: readonly string[],
 ): Pick<Invocation,'agent'|'mvpMode'|'mvpChecks'|'mvpArtifactDirectory'|'mvpGit'|'routineApproval'> {
   const routineApproval=role==='developer'&&job.workspace&&job.generation
     &&['Queued','Working'].includes(job.phase??'')&&!job.control&&!job.pausedBy
@@ -20,7 +20,8 @@ export function roleInvocationPolicy(
         .filter((id):id is string=>typeof id==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))]}:undefined;
   return {
     ...(routineApproval?{routineApproval}:{}),
-    ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base,target:project.target}}:{}),
+    ...(job.workspace?{mvpGit:{branch:job.workspace.branch,base:job.workspace.base,target:project.target,
+      ...(project.delivery?{integration:project.delivery.integration}:{}),...(earlier?.length?{earlier}:{})}}:{}),
     ...(hasMvpReviewPolicy(job.instructions) ? {
       mvpMode: role === 'verifier' ? 'review' : 'change',
       // A prototype Developer may write its throwaway code only to the artifact directory, outside the worktree.

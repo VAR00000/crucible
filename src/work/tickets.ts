@@ -10,6 +10,7 @@ import {resolve} from 'node:path';
 import {processIdentity} from '../platform/process-identity.ts';
 import {GitDelivery} from '../project/git.ts';
 import {blockedRoots,shortReason} from '../platform/outcome-text.ts';
+import {blockedComment,type BlockedQuestion,type BlockedWay} from './blocked-comment.ts';
 import {runningQuestion} from '../state/planning-question.ts';
 import {waitsUnstarted} from './intake-workflow.ts';
 import {undeliveredOutcomes} from './final-review.ts';
@@ -17,15 +18,17 @@ import {prototypeDelivery} from '../project/prototype-delivery.ts';
 import {expiredOwnerResponse} from '../contracts/owner-hold.ts';
 import {narrowedTicket,type DecisionRecord,type NarrowedTicket,type Remainder} from '../checks/orchestrator-triage.ts';
 import {acceptanceSection,checklist,existingOutcomeTicket,openTracker,projectTracker,rerunOutcomeRef,ticketAcceptanceRegistration,ticketIdentity,confirmedTicketRef,
-  type AcceptanceItem,type TicketRef,type Tracker} from '../project/tracker.ts';
+  type AcceptanceItem,type TicketRef,type Tracker,type TrackerOptions} from '../project/tracker.ts';
 import {stateLocation} from '../platform/path-identity.ts';
 import {decisionsAt,retainedTicketVerdict,ticketCriteriaMatchCommit,ticketVerdictInGoal} from './ticket-verdict.ts';
 import type {TicketCriterionEvidence} from '../contracts/ticket-need.ts';
 import type {CiReceipt} from '../checks/ci-check.ts';
 import {ciEvidenceText} from '../checks/remote-ci.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
+import {pullRequestView} from '../contracts/pull-request.ts';
 import {choiceText,joinChoices,type Choice} from '../contracts/choices.ts';
-import {boundTicketIdentity,requestedOutcome,type TicketOwner,type TicketSettlement,type TicketBinding,type TicketBoard,type TicketMarkKind} from '../contracts/ticket-binding.ts';
+import {endsOf,shareAtDelivery,shareTickets,teamBranch,waitingFor,type Waits} from './shared-work.ts';
+import {boundTicketIdentity,openUntilShared,requestedOutcome,waitsToBeShared,type TicketOwner,type TicketSettlement,type TicketBinding,type TicketBoard,type TicketMarkKind} from '../contracts/ticket-binding.ts';
 import {assertContinuationScope} from './continuation-scope.ts';
 export type {TicketSettlement,TicketBinding} from '../contracts/ticket-binding.ts';
 
@@ -38,8 +41,11 @@ export function shownCloseFailure(binding:TicketBinding|undefined):string|undefi
   const settlement=binding?.settlement;
   return ticketCloseFailure(settlement?.pending&&settlement.closeRetry?{...binding!,settlement:{...settlement,pending:undefined}}:binding);
 }
+/** Delivered, and its tracker knows that it stays open until the team has the work. A close that failed then is tried again by itself. */
+const toldToWait=(binding:TicketBinding):boolean=>openUntilShared(binding)&&!binding.settlement!.pending&&!binding.settlement!.closeRetry;
 /** The tracker did not confirm the end of this ticket: a close or a comment that failed, or one that was interrupted. */
 export function unconfirmedEnd(binding:TicketBinding):boolean{
+  if(toldToWait(binding))return false;
   return !!(binding.settlement?.pending||binding.settlement?.closeRetry||ticketCloseFailure(binding));
 }
 type DeliveredTicket={outcome:'Delivered';commit?:string;deliveredCommits?:string[];verifiedCandidate?:string;evidenceDirectory?:string;met?:boolean[];notes?:string[];acceptance?:string[];decisions?:DecisionRecord[];
@@ -53,6 +59,8 @@ export type TicketResult=DeliveredTicket|{outcome:'Superseded';replacement:strin
 interface Options {env?:NodeJS.ProcessEnv}
 interface OpenOptions extends Options {/** Why `claimPlanTickets` could not assign a ticket, by URL. */ unassigned?:Record<string,string>}
 interface SettlementOptions extends Options {capturedProject?:Project;canSettle?:()=>boolean;satisfactionAction?:'observe'|'close';failedClose?:'retry'|'replace';
+  /** The goals that delivered a requested item, where that is not only its own. */
+  goals?:string[];
   /** Hears why a settlement stopped halfway. The next status read tries it again, so nothing else reports it. */
   interrupted?:(reason:string)=>void}
 
@@ -60,9 +68,9 @@ interface SettlementOptions extends Options {capturedProject?:Project;canSettle?
 const bindingFailure='The tracker binding failed for this goal, so the ticket stays local. The notice on the goal and crucible setup status give the cause and the fix.';
 const noTracker='No tracker is configured or inferable from the origin remote; the brief stays local.';
 const project=(store:FactoryStore,intake:Intake):Project=>goalProject(store,intake);
-function trackerFor(store:FactoryStore,intake:Intake,options:Options):Tracker|undefined{
+export function trackerFor(store:FactoryStore,intake:Intake,options:Options,calls:TrackerOptions={}):Tracker|undefined{
   const selected=project(store,intake);
-  return openTracker(projectTracker(selected),selected.repo,options.env??process.env);
+  return openTracker(projectTracker(selected),selected.repo,options.env??process.env,calls);
 }
 const acceptsChecklist=(tracker:Tracker,binding:TicketBinding)=>tracker.config.type==='github'||!!(binding.created&&binding.acceptanceHash);
 const writtenAcceptance=(binding:TicketBinding)=>binding.created?{writtenHash:binding.acceptanceHash,writtenOffset:binding.acceptanceOffset}:{};
@@ -139,8 +147,10 @@ const firstSentence=(text:string)=>{
 function ticketBody(intake:Intake,item:Outcome,dependencies:string[]){
   const description=item.ticket?.body?.trim()||[item.outcome,intake.plan||!intake.notes.trim()?'':`## Decisions\n${intake.notes.trim()}`].filter(Boolean).join('\n\n');
   const prefix=withoutCaseBlocks(description)+'\n\n';
-  const marker=`_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered._`;
-  return {marker,acceptanceOffset:prefix.length,body:prefix+[acceptanceSection(item.acceptance),'## Delivery',
+  const marked=(ends:string)=>`_Crucible intake ${intake.id}, outcome \`${item.key}\`. The factory comments the delivering commit and closes this ticket when the outcome is delivered${ends}._`;
+  const marker=marked(', or once its pull request is merged where there is one');
+  // Before 1.8.5 the line said nothing of a pull request.
+  return {markers:[marker,marked('')],acceptanceOffset:prefix.length,body:prefix+[acceptanceSection(item.acceptance),'## Delivery',
     ...(item.changesDecision?.length?[`Changes recorded architecture decision: invariant ${item.changesDecision.map(index=>ruleLabel(intake,index)).join(', ')}. The delivery updates ARCHITECTURE.md or its decision record.`]:[]),
     ...(item.prototype?[prototypeDelivery]:[]),
     ...(dependencies.length?[dependencies.map(url=>`Depends on: ${url}`).join('\n')]:[]),
@@ -166,12 +176,12 @@ export async function openTickets(store:FactoryStore,id:string,options:OpenOptio
       if(previous&&!previous.pending)continue;
       using writer=ticketWriter(store,id,item.key,previous?.owner);
       if(!writer)continue;
-      const claimedAt=previous?.claimedAt??'1970-01-01T00:00:00Z';
+      const claimedAt=previous?.claimedAt??'1970-01-01T00:00:00Z',since=previous?.claimedAt??new Date().toISOString();
       if(previous?!store.reclaimTicket(previous,writer.owner)
-        :!store.claimTicket({intake:id,outcome:item.key,title,pending:true,owner:writer.owner,claimedAt:new Date().toISOString()}))continue;
+        :!store.claimTicket({intake:id,outcome:item.key,title,pending:true,owner:writer.owner,claimedAt:since}))continue;
       tracker??=trackerFor(store,intake,options);
       if(parent===null)parent=tracker&&await requestedParent(store,intake,tracker);
-      const binding:TicketBinding={intake:id,outcome:item.key,title};
+      const binding:TicketBinding={intake:id,outcome:item.key,title,claimedAt:since};
       const existing=tracker&&existingOutcomeTicket(intake,item,tracker);
       if(!tracker)binding.reason=noTracker;
       else if(existing){
@@ -188,9 +198,10 @@ export async function openTickets(store:FactoryStore,id:string,options:OpenOptio
         const linked=item.dependencies.map(key=>store.tickets(id).find(other=>other.outcome===key)?.ticket?.url).filter((url):url is string=>!!url);
         const [outcome,...criteria]=omitCaseBlocks([item.outcome,...item.acceptance]);
         const acceptance=criteria.filter(text=>text.trim());
-        const {body,marker,acceptanceOffset}=ticketBody(intake,{...item,outcome:outcome!,acceptance},linked);
+        const {body,markers,acceptanceOffset}=ticketBody(intake,{...item,outcome:outcome!,acceptance},linked);
         if(bindingFailed){binding.reason=bindingFailure;store.saveTicket(binding);continue;}
-        const found=previous?await tracker.findByBodyMarker(marker,claimedAt):undefined;
+        let found:Awaited<ReturnType<Tracker['findByBodyMarker']>>|undefined;
+        for(const marker of previous?markers:[])if(!found||found.ok&&!found.value)found=await tracker.findByBodyMarker(marker,claimedAt);
         if(found&&!found.ok){failures.push(found.reason);continue;}
         const created=found?.value?{ok:true as const,value:{...found.value,...ticketAcceptanceRegistration(tracker,body,acceptance,acceptanceOffset)}}
           :await tracker.create({title,body,acceptanceOffset,acceptance,dependsOn:linked,...(parent?{parent}:{})});
@@ -257,12 +268,12 @@ async function announceRequestedItem(store:FactoryStore,intake:Intake,options:Op
   if(!tracker||!ref)return;
   const read=origin?undefined:await tracker.read(ref).catch(()=>undefined);
   if(!origin){
-    const item:TicketBinding={intake:id,outcome:requestedOutcome,title:read?.ok&&read.value.title.trim()||'Requested item',ticket:ref,created:false,
+    const item:TicketBinding={intake:id,outcome:requestedOutcome,title:read?.ok&&read.value.title.trim()||'Requested item',ticket:ref,created:false,claimedAt:new Date().toISOString(),
       ...(read?.ok?{descriptionHash:descriptionHash(read.value.body)}:{})};
     if(!store.claimTicket(item)&&store.requestedTicket(id)?.pending)store.saveTicket(item);
   }
   if(!store.claimTicketNotice(id,requestedOutcome,'started'))return;
-  const posted=await tracker.comment(ref,`Crucible works on this with ${tickets.length===1?'this ticket':'these tickets'}:\n\n${tickets.map(ticketLine).join('\n')}\n\nCrucible closes this item when the whole request is delivered.`)
+  const posted=await tracker.comment(ref,`Crucible works on this with ${tickets.length===1?'this ticket':'these tickets'}:\n\n${tickets.map(ticketLine).join('\n')}\n\nCrucible closes this item when the whole request is delivered, or once its pull request is merged where there is one.`)
     .catch((error:unknown)=>({ok:false as const,reason:String(error)}));
   if(posted.ok)return;
   store.releaseTicketNotice(id,requestedOutcome,'started');
@@ -413,28 +424,32 @@ function acceptanceText(items:AcceptanceItem[],listed:boolean,changed:string[],n
     (changed.length?`\n\nAcceptance affected by scope changes:\n${changed.map(note=>`- ${note}`).join('\n')}`:'');
 }
 
-function settlementText(result:TicketResult,target:string,items:AcceptanceItem[],listed:boolean,changed:string[],notice?:string,repeated?:string[]):string{
+/** A reason that fits into a sentence of a comment, or nothing: a comment never ends inside a sentence, and the ticket itself says the rest. */
+const wholeReason=(text:string)=>{const said=shortReason(text).replace(/\.$/,'');return said.endsWith('…')?'':said;};
+
+function settlementText(result:TicketResult,target:string,items:AcceptanceItem[],listed:boolean,changed:string[],notice?:string,repeated?:string[],open=''):string{
   if(result.outcome==='Superseded')return `The owner confirmed this ticket was superseded by ${result.replacement}.\n\n${result.reason}`;
   if(result.outcome==='Delivered'){
     const criteria=omitCaseBlocks(result.acceptance??[]);
     const narrowed=narrowedTicket(result.decisions?.findLast(decision=>decision.kind==='narrow'&&decision.status==='active'&&decision.narrowing));
     const how=result.alreadySatisfied||result.unchanged?'Already satisfied and verified by Crucible':'Delivered by Crucible';
-    return `${how}${result.commit?` in commit ${result.commit}`:''} on \`${target}\`.${result.unchanged?' Nothing had to change.':''}`+
+    return `${how}${result.commit?` in commit ${result.commit}`:''} on \`${target}\`.${result.unchanged?' Nothing had to change.':''}${open&&`\n\n${open}`}`+
     (result.tickets?.length?`\n\nThe tickets of this item:\n${result.tickets.join('\n')}`:'')+
     (narrowed?`\n\nNarrowed to ${narrowed.title}. ${narrowed.loss}\nFollow-up: ${narrowed.followUp.url}`:'')+
+    // What somebody may want to act on comes first, and the record of the proof after it.
+    (result.choices?.length?`\n\nChosen for you, without asking. Nothing to do if they are fine; a new request changes one:\n${result.choices.map(choice=>`- ${choiceText(choice)}`).join('\n')}`:'')+
     acceptanceText(items,listed,changed,notice,repeated)+
+    (result.notes?.length?`\n\nWarnings (not blocking):\n${result.notes.map(note=>`- ${note}`).join('\n')}`:'')+
     (result.criteria?.length?'\n\nIndependent evidence per criterion:\n'+result.criteria.flatMap(({path,note},index)=>criteria[index]?.trim()?[
       `- ${criteria[index]} (${path}) — ${note}`]:[]).join('\n'):'')+
-    (result.checks?.length?`\n\nRequired checks passed:\n${result.checks.map(name=>`- ${name}`).join('\n')}`:'')+
-    (result.choices?.length?`\n\nChosen for you, without asking. Nothing to do if they are fine; a new request changes one:\n${result.choices.map(choice=>`- ${choiceText(choice)}`).join('\n')}`:'')+
-    (result.notes?.length?`\n\nWarnings (not blocking):\n${result.notes.map(note=>`- ${note}`).join('\n')}`:'');
+    (result.checks?.length?`\n\nRequired checks passed:\n${result.checks.map(name=>`- ${name}`).join('\n')}`:'');
   }
   const unmet=result.met?items.filter(item=>!item.met).map(item=>item.text):[];
   const missing=unmet.length?`\n\nNot met in the last review:\n${unmet.map(text=>`- ${text}`).join('\n')}`:'';
   if(result.outcome==='Blocked'&&result.waitsFor?.length&&result.waitsForCancelled)
     return `Not started: this ticket waits for ${result.waitsFor.join(' and ')}, which ${result.waitsFor.length>1?'were':'was'} cancelled. Nothing is wrong with this ticket; it stays open. The owner can have Crucible build it without ${result.waitsFor.join(' and ')}.`;
   if(result.outcome==='Blocked'&&result.waitsFor?.length)
-    return `Not started: this ticket waits for ${result.waitsFor.join(' and ')}, which Crucible stopped (${result.reason}). Nothing is wrong with this ticket; it stays open.`;
+    return `Not started: this ticket waits for ${result.waitsFor.join(' and ')}, which Crucible stopped${wholeReason(result.reason)?` (${wholeReason(result.reason)})`:''}. Nothing is wrong with this ticket; it stays open.`;
   return result.outcome==='Blocked'
     ?`Crucible stopped this outcome (Blocked): ${result.reason}. The ticket stays open.${missing}`+
       (result.ownerHoldExpired?'\n\nThis attempt expired waiting for the owner. Once the blocker is resolved, ask your superagent to run it again (`crucible retry`).':'')
@@ -521,7 +536,7 @@ async function recordDelivery(store:FactoryStore,id:string,settlement:TicketSett
 async function settleTicketBinding(store:FactoryStore,id:string,key:string,result:TicketResult,options:SettlementOptions={}):Promise<TicketBinding|undefined>{
   try{
     const binding=bindingOf(store,id,key),requested=key===requestedOutcome;
-    if(!binding||binding.pending)return binding;
+    if(!binding||binding.pending||toldToWait(binding))return binding;
     const previous=binding.settlement;
     // A later goal can deliver what this one left open, so the item a request named can still be closed (#1238).
     const completed=requested&&!previous?.pending&&!!previous&&['Blocked','Cancelled'].includes(previous.outcome)&&result.outcome==='Delivered';
@@ -566,6 +581,8 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       ...(alreadySatisfied?{alreadySatisfied}:{}),...(unchanged?{unchanged}:{}),...(checks?.length?{checks}:{}),
       ...('missing' in result&&result.missing?{missing:result.missing}:{}),
       ...(result.outcome==='Superseded'?{replacement:result.replacement}:{})};
+    if(result.outcome==='Delivered')Object.assign(settlement,await shareAtDelivery(store,binding,selected,settlement,{goals:options.goals,
+      earlier:previous&&(retry||previous.pending)&&(previous.outcome==='Delivered'||previous.outcome==='CloseFailed')?previous:undefined}));
     const {reviewed,items,verified,amended,changed}=acceptanceItems(intake,key,result,selected);
     const checkNotes=binding.checkSuggestions?.length?'\n\nSuggested checks:\n'+binding.checkSuggestions.map(note=>'- '+note).join('\n'):'';
     if(options.satisfactionAction==='observe'){
@@ -608,8 +625,8 @@ async function settleTicketBinding(store:FactoryStore,id:string,key:string,resul
       settlement.openBoxes=[settlement.descriptionChanged&&!notice?descriptionChanged:'',notice,update?.repeated?.length?repeatedNote(update.repeated):'',
         unmet.length?`The final review did not confirm: ${unmet.join('; ')}`:'',changed.length?`Acceptance affected by scope changes: ${changed.join(' ')}`:''].filter(Boolean).join(' ');
     const text=retry?retry.comment:externalSatisfaction?undefined:withoutCaseBlocks(settlementText(result.outcome==='Delivered'?{...result,choices:joinChoices(planned,choices)}:result,selected.target,items,verified&&!amended&&!update?.complete,changed,
-      [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated)+checkNotes);
-    const closing=result.outcome==='Delivered'||result.outcome==='Superseded';
+      [settlement.descriptionChanged?descriptionChanged:'',notice].filter(Boolean).join('\n\n'),update?.repeated,!waitsToBeShared({settlement})?'':waitingFor(store,id,settlement.share!)==='pull-request'?staysOpen:untilPush(await teamBranch(selected.repo,selected,store.pullRequest(id))))+checkNotes);
+    const closing=(result.outcome==='Delivered'||result.outcome==='Superseded')&&!settlement.share;
     const marker=`<!-- ${commentMarker} -->`;
     let comment=text===undefined?undefined:`${text}\n\n${marker}`;
     if(tracker&&ref&&text!==undefined){
@@ -660,11 +677,11 @@ export async function settleRequestedItem(store:FactoryStore,id:string,goal:Obse
   const rest=previous?undefined:requestedRest(store,id).open;
   const name=({ticket,title}:TicketBinding)=>ticket?ticketLabel(ticket):title;
   const why=({binding,receipt}:typeof parts[number])=>receipt?.cancelled||receipt?.status==='Cancelled'||binding.settlement?.outcome==='Cancelled'?'cancelled'
-    :shortReason(binding.settlement?.reason??receipt?.waiting?.reason??receipt?.reason??'not delivered').replace(/\.$/,'');
+    :wholeReason(binding.settlement?.reason??receipt?.waiting?.reason??receipt?.reason??'')||'not delivered';
   const result:TicketResult=previous?previous.outcome==='Blocked'||previous.outcome==='Cancelled'?{outcome:previous.outcome,reason:previous.reason!,missing:previous.missing}:{outcome:'Delivered',tickets:lines}
     :goal.status!=='COMPLETED'?{outcome:'Cancelled',reason:goal.status==='CANCELLED'?'the goal was cancelled':`the goal workflow ended ${goal.status}`,...(left.length?missing:{})}
     :open.length?{outcome:'Blocked',...missing,reason:`${open.length} of its ${parts.length} tickets ${open.length>1?'were':'was'} not delivered: ${open.map(part=>`${name(part.binding)} (${why(part)})`).join(', ')}`+(review===undefined?'':'. The review of the rest did not pass')}
-    :review!==undefined?{outcome:'Blocked',reason:'the review of the whole goal did not pass'+(review?': '+shortReason(review).replace(/\.$/,''):'')}
+    :review!==undefined?{outcome:'Blocked',reason:'the review of the whole goal did not pass'+(review&&wholeReason(review)?': '+wholeReason(review):'')}
     :rest?{outcome:'Blocked',...missing,reason:rest}
     :{outcome:'Delivered',tickets:lines};
   await settleTicket(store,id,requestedOutcome,result,{...options,...(previous&&!previous.pending?{failedClose:'retry' as const}:{})});
@@ -699,7 +716,7 @@ export async function completeRequestedItems(store:FactoryStore,origin?:string,o
       const done=new Set(passed.flatMap(goal=>store.tickets(goal.id)).filter(item=>['Delivered','Superseded'].includes(item.settlement?.outcome??'')).map(item=>item.ticket?.url));
       const own=store.tickets(id),rest=linked.flatMap(goal=>store.tickets(goal.id));
       if([...own.filter(item=>missing.includes(item.outcome)),...rest].every(item=>item.ticket&&done.has(item.ticket.url)))
-        await settleTicket(store,id,requestedOutcome,{outcome:'Delivered',tickets:[...own,...rest].map(ticketLine)},options);
+        await settleTicket(store,id,requestedOutcome,{outcome:'Delivered',tickets:[...own,...rest].map(ticketLine)},{...options,goals:[id,...passed.map(goal=>goal.id)]});
     }
   }catch{/* The item stays open; its tickets say what happened. */}
 }
@@ -789,24 +806,79 @@ export async function settleObservedTickets(store:FactoryStore,id:string,goal:Ob
   return store.tickets(id);
 }
 
-/** The comment names only what the hold offers (#1244). Without a way an older worker asked. */
-const blockedWays={'go-on':'Once that is solved, choose **Go on**: the same work continues with the same acceptance. Otherwise a decision is needed.',
-  recheck:'Re-check it once the cause is gone. Otherwise a decision is needed.',decide:'A decision is needed.'};
-
 /** A resumed Activity may see its claim again after the tracker accepted the comment. */
 export async function announceBlockedTicket(store:FactoryStore,id:string,key:string,notice:string,reason:string,
-  way:keyof typeof blockedWays='decide'):Promise<void>{
+  way?:BlockedWay,asked?:BlockedQuestion):Promise<void>{
   try{
     const binding=store.tickets(id).find(item=>item.outcome===key);
     if(!binding?.ticket)return;
     const tracker=trackerFor(store,store.intake(id),{});
     const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);
     if(!tracker||!ref)return;
-    const first=shortReason(reason).split(/(?<=[.!?])\s+/u,1)[0]?.replace(/[.!?]+$/,'');
     if(!store.claimTicketNotice(id,key,notice))return;
-    const posted=await tracker.comment(ref,`Crucible is blocked on this outcome${first?` (${first})`:''}. ${blockedWays[way]}`).catch(()=>undefined);
+    const posted=await tracker.comment(ref,blockedComment(reason,way,asked)).catch(()=>undefined);
     if(!posted?.ok)store.releaseTicketNotice(id,key,notice);
   }catch{/* Tracker notification does not control the outcome's hold. */}
+}
+
+const untilPush=(branch:string)=>`This work is on one computer only. The ticket stays open until it is in origin/${branch}, by a push or a merged pull request. Crucible closes it then.`;
+const staysOpen='This ticket stays open until the pull request is merged. Crucible closes it then.';
+
+/** What a ticket hears when it closes because the team has its work. */
+function sharedText(store:FactoryStore,binding:TicketBinding):string{
+  const ends=endsOf(store,binding),merged=[...new Set(ends.flatMap(end=>end.by==='pull-request'?[end.url]:[]))];
+  if(merged.length)return merged.map(url=>{const {number}=pullRequestView({url})!;return `Pull request ${number?'#'+number+' ':''}is merged: ${url}`;}).join('\n\n');
+  return ends.some(({by})=>by==='push')?'The shared branch in origin has this work now.':'No pull request is expected for this any more.';
+}
+
+/**
+ * Closes the delivered tickets whose work the team has by now, as each ticket itself says. This needs nothing of the goal's run, which can be
+ * gone long before. A ticket that another goal works on, or whose later delivery the team still lacks, stays open. One that somebody closed
+ * already hears nothing more. `running` says whether a started goal still runs: one whose end its ticket never heard of holds nothing.
+ */
+export async function closeMergedTickets(store:FactoryStore,{env,signal,waits,now=Date.now(),running=async()=>true}:Options&{signal?:AbortSignal;waits?:Waits;now?:number;running?:(goal:Intake)=>Promise<boolean>}={}):Promise<void>{
+  await shareTickets(store,{env,signal,waits,now});
+  const ready=new Map<string,TicketBinding[]>(),kept=new Set<string>(),atWork=new Map<string,Set<string>>();
+  for(const binding of store.openTickets()){
+    const url=binding.ticket!.url;
+    if(!binding.settlement){atWork.set(url,(atWork.get(url)??new Set()).add(binding.intake));continue;}
+    if(binding.settlement.pending||binding.settlement.closeRetry||waitsToBeShared(binding)){kept.add(url);continue;}
+    // A later goal takes a ticket only from one that no longer works on it.
+    atWork.delete(url);
+    ready.set(url,[...ready.get(url)??[],binding]);
+  }
+  for(const [url,waiting] of ready){
+    if(signal?.aborted)return;
+    if(kept.has(url)||waiting.every(({settlement})=>Date.parse(settlement!.nextTry??'')>now))continue;
+    const binding=waiting.at(-1)!;
+    let held=false;
+    for(const id of atWork.get(url)??[]){
+      const goal=store.intake(id);
+      // Temporal that does not answer says nothing about the goal.
+      held||=goal.temporalAdmission?await running(goal).catch(()=>true):waitsUnstarted(goal);
+    }
+    if(held)continue;
+    let error:string|undefined,warning:string|undefined;
+    try{
+      await boardWrites.get(url);
+      const tracker=trackerFor(store,store.intake(binding.intake),{env}),ref=tracker&&await confirmedTicketRef(tracker,binding.ticket!);
+      const closed=ref?await tracker!.isClosed(ref):{ok:false as const,reason:tracker?'The ticket binding no longer matches its tracker identity.':noTracker};
+      if(!closed.ok)error=closed.reason;
+      else if(!closed.value){
+        const marker=`<!-- ${binding.settlement!.commentMarker} merged -->`,said=await tracker!.findCommentByBodyMarker(ref!,marker);
+        const done=said.ok?await tracker!.close(ref!,said.value?undefined:`${sharedText(store,binding)}\n\n${marker}`):said;
+        if(!done.ok)error=done.reason||'The tracker did not confirm the requested update.';
+        else if('commentWarning' in done)warning=done.commentWarning;
+      }
+    }catch(failure){error=failure instanceof Error?failure.message:String(failure);}
+    // A stop of the worker that cut the call short says nothing about the tracker.
+    if(error&&signal?.aborted)return;
+    for(const {intake,outcome,settlement} of waiting){
+      const {error:_error,nextTry,tries=0,...ended}=settlement!;
+      store.replaceSettlement(intake,outcome,settlement!,error?{...settlement!,error,tries:tries+1,nextTry:new Date(now+Math.min(60,2**(tries+1))*60_000).toISOString()}
+        :{...ended,closed:true,closedAt:new Date(now).toISOString(),...(warning?{error:warning}:{})});
+    }
+  }
 }
 
 const boardWrites=new Map<string,Promise<boolean>>();
@@ -815,18 +887,19 @@ const boardWrites=new Map<string,Promise<boolean>>();
  * Makes a ticket show whether its work has started and whether it is blocked, by setting or taking away only what differs from
  * what it was made to show before. What a person changed since is left alone. False when the tracker did not take it; never throws.
  */
-export function showOnBoard(store:FactoryStore,{intake:id,outcome:key,ticket}:TicketBinding,wanted:Record<TicketMarkKind,boolean>,options:Options={}):Promise<boolean>{
+export function showOnBoard(store:FactoryStore,{intake:id,outcome:key,ticket}:TicketBinding,wanted:Partial<Record<TicketMarkKind,boolean>>,options:Options={}):Promise<boolean>{
   const write=async()=>{
     let board:TicketBoard={};
     try{
       const binding=bindingOf(store,id,key);
       if(!binding?.ticket)return true;
       // Run again binds the ticket of a stopped goal, with the marks that goal left on it.
-      const earlier=binding.board||!wanted.started&&!wanted.blocked?undefined
+      const earlier=binding.board||!wanted.started&&!wanted.blocked&&!wanted.review&&!wanted.unpushed?undefined
         :store.boardTickets().findLast(item=>item.ticket!.url===binding.ticket!.url&&item.settlement&&(item.intake!==id||item.outcome!==key));
       board={...binding.board??earlier?.board};
       delete board.error;
-      const kinds=(['started','blocked'] as const).filter(kind=>wanted[kind]!==kind in board||wanted[kind]&&board[kind]?.unsure);
+      // The review comes first: the state it sets is then no longer the one that `started` would take back.
+      const kinds=(['review','unpushed','started','blocked'] as const).filter(kind=>!!wanted[kind]!==kind in board||wanted[kind]&&board[kind]?.unsure);
       if(!kinds.length&&!earlier&&!binding.board?.error)return true;
       const tracker=kinds.length?trackerFor(store,store.intake(id),options):undefined;
       const ref=tracker&&await confirmedTicketRef(tracker,binding.ticket);

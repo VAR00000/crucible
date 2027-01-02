@@ -109,7 +109,8 @@ export function nextLoopAction(inputs:LoopInputs):LoopAction{
         if(recorded.triage){
           const triage=recorded.triage;
           return {kind:triage.kind,hold:{kind:'replan',reason:triage.reason,class:triage.class,
-            cause:triage.kind==='recurring'?{kind:'repeated-finding',rounds:recorded.recurring!.count}:{kind:triage.kind==='after-ruling'?'ruling-did-not-hold':triage.kind},
+            cause:triage.kind==='recurring'?{kind:'repeated-finding',rounds:recorded.recurring!.count}
+              :triage.kind==='after-ruling'?{kind:'ruling-did-not-hold'}:{kind:triage.kind,...triage.undefinedTerm},
             ...(triage.kind==='after-ruling'?{afterRuling:true}:{}),
             ...(recorded.contradicted?{contradiction:recorded.contradicted}:{}),
             ...(inputs.contributionLedger?{ledger:ledgerText(inputs.contributionLedger,triage.class)}:{})}};

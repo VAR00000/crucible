@@ -1,15 +1,16 @@
 import {randomUUID} from 'node:crypto';
-import {lstatSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
-import {unpricedRoles} from '../checks/cost-budget.ts';
+import {CostLedger,costLedgerFile,normalizedCostState,unpricedRoles} from '../checks/cost-budget.ts';
 import {readProjectSetup,registeredProjects} from '../dashboard/dashboard-project.ts';
-import {loadProject,parseCoverageSetting,PROJECT_FILE,unknownSettingWarnings,type Project} from '../project/project.ts';
+import {loadProject,parseCoverageSetting,parseReviewers,PROJECT_FILE,unknownSettingWarnings,type Project} from '../project/project.ts';
 import {GitDelivery} from '../project/git.ts';
 import {declineAliases,features} from '../project/recommendations.ts';
 import {selectProject} from '../project/project-selection.ts';
-import {samePath} from '../platform/path-identity.ts';
+import {canonicalPath,samePath} from '../platform/path-identity.ts';
+import {repositoryKey} from '../platform/repository-folder.ts';
 import {withFileLock} from '../platform/file-lock.ts';
 import {declinePersonally,personalStages} from '../project/personal-choices.ts';
 import {rememberProjectFile} from '../project/project-file.ts';
@@ -129,6 +130,14 @@ async function applySetup(state:string,selector:string|undefined,command:string,
       config.intake={workflow};
       break;
     }
+    case 'setup reviewers': {
+      const names=args.flatMap(name=>name.split(',')).map(name=>name.trim().replace(/^@/,'')).filter(Boolean),none=names.length===1&&names[0]!.toLowerCase()==='none';
+      if(!names.length)throw Error('Name the reviewers, or none.');
+      if(none)delete config.reviewers;
+      else config.reviewers=parseReviewers(names);
+      note=none?'Nobody is asked for a review.':`Crucible asks ${config.reviewers.join(', ')} for a review of every pull request of a delivery, once it is open and no draft.`;
+      break;
+    }
     case 'setup tracker scope': {
       // #79: the part of a shared Azure DevOps project that is this repository's queue. `infer` reads the repository's linked work items.
       const tracker=projectTracker({repo,tracker:config.tracker});
@@ -191,6 +200,18 @@ export async function syncSetupRecord(state:string,selector:string|undefined):Pr
   return {file,fields,warnings:unknownSettingWarnings(parseConfigurationJson(file,readFileSync(file,'utf8')))};
 }
 
+/** What was spent today on a repository counts for its daily limit under its new path too (#1447). */
+function moveSpend(state:string,from:string,to:string,goals:string[]){
+  const file=costLedgerFile(state);
+  if(!existsSync(file))return;
+  const ledger=new CostLedger(file);
+  // The goals also know the folder when the project was registered under a link to it, which leads nowhere now. A folder that still exists was not moved.
+  try{
+    for(const old of new Set([canonicalPath(from),...ledger.repositories(normalizedCostState(state),goals)]))
+      if(!existsSync(old))ledger.moveRepository(old,repositoryKey(to));
+  }finally{ledger.close();}
+}
+
 /**
  * Follows a project whose folder was renamed or moved (#1045): the old folder is gone and this one holds its project file and its Git
  * directory. A goal that has not finished works in the old place, so it stops the move.
@@ -207,19 +228,24 @@ async function moveProjectFolder(state:string,file:string,registered:Project){
       if(!mismatch.moved)throw mismatch;
       // An earlier ID of the same folder, such as the one it had for another target, moves along.
       const intakes=store.projects().filter(item=>samePath(item.repo,from)).flatMap(item=>store.intakes(item.id));
-      // The renamed folder brings its Git directory, which holds the route its goals used. A second clone has none or its own, and the
-      // registered folder can be gone for a while only, such as on a drive that is not connected.
-      const routes=intakes.flatMap(({temporalAdmission,temporalTurn})=>[temporalAdmission,temporalTurn]).flatMap(used=>used?[used.routeAttempt]:[]);
+      // The renamed folder brings its Git directory, which holds the route that every goal is accepted with, before anything runs. A second
+      // clone has none or its own, and the registered folder can be gone for a while only, such as on a drive that is not connected.
+      const used=intakes.flatMap(({temporalAdmission,temporalTurn})=>[temporalAdmission,temporalTurn]).filter(item=>item!==undefined);
+      const routes=[...used.map(item=>item.routeAttempt),...intakes.flatMap(({repositoryRoute})=>repositoryRoute??[])];
       const route=store.temporalRouteForRepository(project.repo);
-      if(routes.length&&!(route&&routes.some(attempt=>attempt===undefined||attempt===route.attempt)))
-        throw Error(`${project.repo} is another copy of project ${project.id}, not the folder that was at ${from}: its Git directory has no record of the project's goals. `+
-          `If ${from} is only out of reach, such as on a drive that is not connected, bring it back. If it is gone for good, run crucible project remove ${project.id}, then crucible init here.`);
+      // Requests from before that record: the route must be this state's, and no other project may have made it.
+      const unrecorded=!routes.length&&!store.projects().some(item=>repositoryKey(item.repo)===repositoryKey(project.repo));
+      const recorded=store.temporalRoutes(project.repo),known=routes.some(attempt=>attempt!==undefined&&recorded.has(attempt));
+      if(intakes.length&&!known&&!(route&&(unrecorded||routes.includes(undefined))))
+        throw Error(`Crucible cannot tell that ${project.repo} is the folder of project ${project.id} that was at ${from}: its Git directory has no record of the project's goals, as in a second copy or another repository. `+
+          `If it is that folder, give it its old name back, make a request there, and rename it again. If ${from} is only out of reach, such as on a drive that is not connected, bring it back. If it is gone for good, run crucible project remove ${project.id}, then crucible init here. `+
+          `If ${project.repo} is a different project, give it an "id" of its own in its project file and run crucible init there.`);
       // A goal that a linked worktree or the main folder still holds goes on there.
       const here=intakes.filter(({temporalProject})=>!temporalProject||samePath(temporalProject.repo,from));
       const open=(await removalGoals(store,here)).filter(goal=>!['finished','draft'].includes(goal.state));
       if(open.length)throw Error(`Project ${project.id} has goals that are not finished and work in ${from}. Rename the folder back, let them finish or end them, then rename it again:\n`+
         open.map(goal=>`  ${goal.id} is ${goal.state}: ${goal.end}`).join('\n'));
-      store.moveProjects(project);
+      store.moveProjects(project,()=>moveSpend(state,from,project.repo,here.map(intake=>intake.id)));
       // Finished tickets can still have worktrees, which know the repository by its old path.
       localProjectGit(project.repo,'worktree','repair');
     }

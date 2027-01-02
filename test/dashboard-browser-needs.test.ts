@@ -83,6 +83,22 @@ test('Needs you says no superagent is connected and how to connect one (#977)',a
   }finally{await page.close();}
 });
 
+test('a stopped ticket names the command that runs it again when no chat is connected (#1468)',async t=>{
+  if (skip()) return t.skip(skip() as string);
+  const view = superagentDashboardSnapshot(structuredClone(states.blocked!),now);
+  for (const entry of view.superagent!.registrations) {
+    entry.chat=undefined;entry.superagent!.listening=false;delete entry.superagent!.waking;entry.reach=superagentReach(entry);
+  }
+  const page = await open('blocked',{width:390,snapshot:withSuperagentDashboard(view,view.superagent!)});
+  try {
+    await tab(page,'Needs you');
+    const item = await openNeed(page);
+    assert.match(await item.innerText(),/No superagent chat connected[^]+Or do it without a chat, .+Run again: crucible retry --intake \S+ \S+/);
+    assert.equal(await overflow(page),0);
+    await shot(page,'needs-run-again-command');
+  } finally {await page.close();}
+});
+
 test('the header stays on the page at every width, whatever its status and the news say',async t=>{
   if(skip())return t.skip(skip() as string);
   const since=new Date(now-60_000).toISOString(),sections=[{version:'1.5.4',body:'- One line.'}] as never;

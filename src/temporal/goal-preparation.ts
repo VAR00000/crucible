@@ -54,6 +54,7 @@ import { ticketDecisions } from '../work/ticket-verdict.ts';
 import { roleTurn } from './decision-role-turn.ts';
 import { collectTicketNeedEvidence } from './ticket-need-evidence.ts';
 import { prepareRootAssignment } from './root-assignment.ts';
+import { earlierWork } from '../work/earlier-work.ts';
 import {acquireSourceSlot,releaseSourceSlot,type SourceSlot,type SourceSlotExecution,type SourceSlotWaiter} from './source-slots.mjs';
 import {temporalWorkerAddress} from './worker-connection.mjs';
 import type { GoalManifest, GoalOutcome, invocationProof } from './workflows.ts';
@@ -503,8 +504,10 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
   // The route names the state by its identity, which for a migrated home is the old junction path; build under the real home.
   const workspaceRoot = process.platform === 'win32' ? join(stateLocation(goal.route.state), 'worktrees') : undefined;
   const {outcomes: ticketSources} = await goalTicketSources(goal, new Set([outcome.key]),'dispatch');
+  const records=new FactoryStore(goal.route.state,{readOnly:true});
+  const earlier=await earlierWork(records,stateLocation(goal.route.state),new GitDelivery(),project.repo,goal.intake.id,outcome.key).finally(()=>records.close());
   const [owner, children, review] = await prepareRootAssignment(goal.intake, project, {
-    id: identity, base, directory, workspaceRoot, planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
+    id: identity, base, directory, workspaceRoot, ...(earlier.length?{earlier}:{}), planKey: outcome.key, parent: goal.parent, backend: goal.backend, evidenceReader:evidenceReader(goal), roleIds,
     ...(applicable?.outcome==='partly-done'&&applicable.applied?{remainingAcceptance:applicable.remaining}:{}),
     ticketSource: ticketSources.get(outcome.key),
     ...(without?.length?{without}:{}),
@@ -600,7 +603,7 @@ export async function prepareGoalIntegration(manifest:GoalManifest,members:Ticke
     const inputs=[];
     for(const [index,member] of members.entries()){
       const patch='ticket-'+(index+1)+'.diff';
-      const diff=await git.command(project.repo,'diff','--no-ext-diff','--no-textconv','--binary',base,member.candidate,'--');
+      const diff=await git.command(project.repo,'diff','--no-ext-diff','--no-textconv','--ignore-submodules=none','--binary',base,member.candidate,'--');
       mkdirSync(author.directory,{recursive:true});
       writeFileSync(join(author.directory,patch),diff+'\n',{flag:'wx',flush:true});
       inputs.push({key:member.key,outcome:member.outcome,acceptance:member.acceptance,candidate:member.candidate,patch,
@@ -704,7 +707,7 @@ async function matchesAggregateTarget(git:GitDelivery,project:Project,target:str
 
 async function changedContractInvariants(git: GitDelivery, repo: string, range: {base:string;tip:string}): Promise<string[]> {
   const {base,tip}=range;
-  if (base===tip||!await git.command(repo,'diff','--name-only',base,tip,'--',contractFile)) return [];
+  if (base===tip||!await git.command(repo,'diff','--ignore-submodules=none','--name-only',base,tip,'--',contractFile)) return [];
   const at=async (commit:string)=>{
     const exists=await git.command(repo,'ls-tree','--name-only',commit,'--',contractFile);
     return exists?parseProjectContract(await git.commandRaw(repo,'show',commit+':'+contractFile)).invariants:[];
@@ -809,7 +812,7 @@ function pytestTaggedTestNames(source: string): {name:string; declaration:string
 async function removedTestTags(git: GitDelivery, repo: string, base: string, tip: string, tags: readonly string[],
   excluded: readonly string[]): Promise<Set<string>> {
   const paths=['--','.',...excluded.map(file=>':(exclude,literal)'+file)];
-  const changed=new Set((await git.command(repo,'diff','--no-ext-diff','--no-renames','--name-only','-z',base,tip,...paths))
+  const changed=new Set((await git.command(repo,'diff','--no-ext-diff','--no-renames','--ignore-submodules=none','--name-only','-z',base,tip,...paths))
     .split('\0').filter(Boolean));
   if (!changed.size) return new Set();
   const patterns=tags.map(tag=>{
@@ -871,7 +874,7 @@ async function retainReviewCoverage(goal: GoalInput, git: GitDelivery, workspace
       const {base,tip}=range;
       if(base===tip||!await git.command(repo,'rev-parse','--verify',base+'^{commit}').catch(()=>undefined))continue;
       for (const id of await changedContractInvariants(git,repo,range)) ids.add(id);
-      if(projectFiles.length&&await git.command(repo,'diff','--no-renames','--name-only','-z',base,tip,'--',...projectFiles)){
+      if(projectFiles.length&&await git.command(repo,'diff','--no-renames','--ignore-submodules=none','--name-only','-z',base,tip,'--',...projectFiles)){
         const [before,after]=await Promise.all([policyAt(base),policyAt(tip)]);
         const previous=byName(before), current=byName(after);
         for(const invariant of contract.invariants){

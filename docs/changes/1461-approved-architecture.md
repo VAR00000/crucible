@@ -1,0 +1,2 @@
+- **A ticket on a feature branch can change `ARCHITECTURE.md` where you approved it.** The change travels with the pull request. Before, every change of that file was refused there, also right after you approved the sentence. What you did not approve still goes back, and the message names the lines. (#1461)
+- **You can order a new invariant for a running ticket.** A line `Add the recorded invariant: <its whole text>` in your answer allows exactly that one. (#1461)

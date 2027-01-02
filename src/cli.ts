@@ -177,6 +177,7 @@ const commands: Record<string, CommandSyntax> = {
   'setup tracker none': {usage:' [--project <project>]',options:['project']},
   'setup tracker scope': {usage:' <parent:<id>|area:<path>|tag:<tag>|query:<id>|infer> [--project <project>]',operands:[1,1],options:['project']},
   'setup intake': {usage:' <suggest|auto|skip> [--project <project>]',operands:[1,1],options:['project']},
+  'setup reviewers': {usage:' <name...|none> [--project <project>]',operands:[1,10],options:['project']},
   'setup sync': {usage:' [--project <project>]',options:['project']},
   'setup status': {usage:' [<project>] [--verify-checks]'+jsonUsage,operands:[0,1],options:['json','verify-checks']},
   setup: {usage: ' [--install <checkout>] [--yes | --answers <file>] [--dry-run] [--use-existing | --separate]',
@@ -1249,7 +1250,8 @@ try {
     const {superagentSees}=await import('./superagent/superagent-cli.ts');
     const conversations = await Promise.all((args[1] ? [store.intake(args[1])] : store.intakes())
       .filter(intake=>superagentSees(superagentContext,intake))
-      .map(async intake => {
+      // What other people wrote is no part of this conversation. The brief of its event gives it, marked as their words.
+      .map(async ({remarks:_remarks,...intake}) => {
         const status = intake.temporalAdmission || (intake.pending && intake.temporalTurn)
           ? await temporalConversationStatus(store, intake.id, address, undefined, {readOnly}) : undefined;
         return { ...intake, status: status ?? store.goalStatus(intake.id) };

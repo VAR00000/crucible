@@ -5,7 +5,7 @@ import {insidePath,samePath} from '../platform/path-identity.ts';
 import {capturedGuardSource,instructionRoot,type InstructionSnapshot} from '../contracts/engineering-skills.ts';
 import {isEvidenceReadCommand,type RecoveryReaderBinding} from '../checks/recovery-evidence.ts';
 import {CODEBASE_MEMORY_SERVER,codebaseMemoryProjectId,type CodebaseMemoryExpectation} from '../memory/codebase-memory.ts';
-import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
+import {checkNativeFileRead,isNativeFileRead,ReadScope,ReadScopeError,RevisionRefused,type ReadGrants,writeTargetInside} from './mvp-read-scope.ts';
 import {checkShellRead,EarlierPackageWriteError,enforcedShellScope,isShellTool,ProjectCheckExecutionError,shellReadInput,type GitReadBinding} from './mvp-read-shell.ts';
 import {outwardCommand} from './outward-commands.ts';
 import {checkScopedPowerShell} from './mvp-write-powershell.ts';
@@ -31,7 +31,7 @@ export interface MvpHookPolicy {
 const nonblank=(v:unknown):v is string=>typeof v==='string'&&v.trim().length>0;
 const denied=(reason:string)=>({allowed:false,reason});
 type Analysis={mutability:'read'|'write'|'delegate'|'control'|'unknown';hashIntent?:boolean;dependencyIntent?:boolean;affectedPaths?:string[];analysisReason?:string};
-interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string};buildStep?:string}
+interface HookDecision{allowed:boolean;reason?:string;classification?:string;readDenial?:{rule:string;path?:string};buildStep?:string;revision?:true}
 const codexAgentControls=['list_agents','send_input','resume_agent','followup_task','send_message'];
 const nativeAgentControls:Record<HookProvider,Set<string>>={
  codex:new Set([...codexAgentControls,...['list_agents','followup_task','send_message'].map(name=>'collaboration'+name),
@@ -281,7 +281,7 @@ export function evaluateMvpHook(policy:MvpHookPolicy,provider:HookProvider,input
     readDenial(refusal.rule,refusal.message,refusal.path);
    const buildStep=!decision.allowed&&projectCommand?deniedNpmBuildStep(cwd,projectCommand,configuredChecks):undefined;
    if(buildStep)return {...decision,buildStep,reason:refusal.message+'\n'+projectCheckStepHold('npm run '+buildStep).reason};
-   return decision;
+   return refusal instanceof RevisionRefused?{...decision,revision:true}:decision;
   }
  }
  const cbm=codebaseMemoryAnalysis(name,toolArgs,policy,cwd);

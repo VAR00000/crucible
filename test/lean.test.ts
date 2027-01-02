@@ -32,6 +32,16 @@ test('planning, building and review get the Lean instructions only for a protect
     const plan=(project:Project,request:string)=>copilotIntakeCommand({...store.createIntake(project.id,request),instructions},project).stdin!;
     const planner=/Lean 4 applies only where the project or owner requests it.*mission-critical.*acceptance.*preserve existing proofs.*baseline outside the ticket.*fresh goal.*lean-proof\/SKILL\.md/;
     assert.doesNotMatch(plan(plain,'Fix release'),/Lean 4|lean-proof/);
+    // Nobody has to know that Lean exists: a proof asked for in plain words is offered, and no test passes for one.
+    for(const asked of ['Please prove that a payment is never released twice.','I want a proof, not a feeling.','Kannst du beweisen, dass es nie doppelt zahlt?',
+      'Necesito una demostración de que nunca paga dos veces.','Can this be formally verified?'])
+      assert.match(plan(plain,asked),/may ask for a proof.*Lean 4 proof.*property test.*never call a test a proof/,asked);
+    for(const other of ['Improve the release','Approve the release and show the provider'])assert.doesNotMatch(plan(plain,other),/Lean 4/,other);
+    assert.doesNotMatch(plan(plain,'Prove it with Lean 4'),/may ask for a proof/,'the choice is made');
+    const source=join(root,'issue.json');
+    writeFileSync(source,JSON.stringify({body:'The safety board wants it proven that no part flies past its limit.'}));
+    const ticket={...store.createIntake(plain.id,'Build #7'),instructions,sources:[{tracker:'github',id:'7',url:'https://github.com/acme/escrow/issues/7',status:'read',file:source}]};
+    assert.match(copilotIntakeCommand(ticket as unknown as Parameters<typeof copilotIntakeCommand>[0],plain).stdin!,/may ask for a proof/,'asked for in the ticket');
     assert.match(plan(plain,'Use Lean 4 for release'),planner);
     assert.match(plan(proven,'Fix release'),planner);
     assert.match(plan(proven,'Fix release'),/Protected Lean obligations.*Escrow.lean.*releaseOnce/);

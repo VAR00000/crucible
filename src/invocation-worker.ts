@@ -155,7 +155,7 @@ async function verifyCheckAdmission():Promise<void>{
  const git=new GitDelivery();
  const [head,status,target]=await Promise.all([
   git.command(invocation.cwd,'rev-parse','HEAD'),
-  git.command(invocation.cwd,'status','--porcelain'),
+  git.command(invocation.cwd,'status','--porcelain','--ignore-submodules=none'),
   binding.target?git.target(binding.target):binding.base,
  ]);
  if(head!==binding.candidate||status||target!==binding.base&&target!==binding.candidate)

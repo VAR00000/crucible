@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {after,before,test,type TestContext} from 'node:test';
 import {execFile,execFileSync,spawn,type ChildProcess} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,realpathSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {createServer,request as httpRequest,type IncomingHttpHeaders} from 'node:http';
 import {once} from 'node:events';
 import {tmpdir} from 'node:os';
@@ -218,7 +218,27 @@ test('a key readable by another principal is rejected',()=>{
   shareWithEveryone(join(credentials,'owner-key'));
   assert.throws(()=>ownerKey(credentials),{message:process.platform==='win32'
     ?'The dashboard credential directory and files must be accessible only to your Windows account.'
-    :'The dashboard credential directory and files must be accessible only to your account.'});
+    :`The dashboard credential directory and files must be accessible only to your account. Check the owner and the permissions of ${join(credentials,'owner-key')}.`});
+});
+
+// #1469: every update was refused for an owner who had signed in, because SQLite made the lock readable by others.
+test('signing in leaves only private files, and a lock that an older version left readable is made private',{skip:process.platform==='win32'&&'Windows checks inherited permissions'},()=>{
+  const credentials=dashboardCredentials(join(directory,'lock-state'),directory),origin=local(),now=Date.now(),before=process.umask(0o022);
+  try{
+    const key=ownerKey(credentials),sessions=new DashboardSessions(key,randomUUID(),credentials);
+    assert.ok(sessions.exchangeLocal(sessions.localNonce(origin,now),origin,4321,now));
+    for(const name of readdirSync(credentials))assert.equal(statSync(join(credentials,name)).mode&0o077,0,name);
+    checkDashboardCredentials(credentials);
+    const lock=join(credentials,'sessions.json.lock');
+    chmodSync(lock,0o644);
+    checkDashboardCredentials(credentials);
+    assert.equal(statSync(lock).mode&0o777,0o600);
+    chmodSync(lock,0o644);
+    revokeSessions(credentials);
+    assert.equal(statSync(lock).mode&0o777,0o600);
+    shareWithEveryone(join(credentials,'owner-key'));
+    assert.throws(()=>checkDashboardCredentials(credentials),/owner-key/,'what holds a secret is never repaired in silence');
+  }finally{process.umask(before);}
 });
 
 test('Windows dashboard credential checks work with a foreign PSModulePath',{skip:process.platform!=='win32'&&'Only Windows checks credentials through PowerShell'},t=>{

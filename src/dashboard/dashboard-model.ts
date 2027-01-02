@@ -33,13 +33,14 @@ import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {CRUCIBLE_GUARD_DENIED} from '../contracts/temporal-evidence-signatures.ts';
 import {addProjectCheckStep,missingProjectCheckStep} from '../checks/project-check-step.ts';
 import {joinChoices,type Choice} from '../contracts/choices.ts';
+import type {RemarkNews} from '../contracts/remarks.ts';
 import {pullRequestWords,type PullRequestView,type PullRequestWords} from '../contracts/pull-request.ts';
 import type {TicketNeedCheck} from '../contracts/ticket-need.ts';
 import type {TicketIntegrationStep} from '../temporal/ticket-integration.ts';
 import {deliveryNotStartedYet} from '../project/delivery-start.ts';
 import {startedByItself,stopWords} from '../state/intake-question.ts';
 
-export interface TicketLink {label:string; url:string; title:string; closed?:boolean; identity?:string; /** Why Crucible could not assign it to the owner. */ unassigned?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
+export interface TicketLink {label:string; url:string; title:string; closed?:boolean; /** Delivered and open until the others have its work, by a pull request or a push. */ inReview?:'pull-request'|'push'; identity?:string; /** Why Crucible could not assign it to the owner. */ unassigned?:string; /** A link the owner named; Crucible never writes to it. */ external?:true;
   /** The item a request named that no ticket binding carries: shown, but neither a filed ticket nor one that can run again. */ requested?:true}
 /** The goal's ticket bindings, without a requested item that only links. */
 const boundTickets=(goal:Pick<GoalFacts,'tickets'>)=>goal.tickets.filter(ticket=>!ticket.requested);
@@ -183,6 +184,8 @@ export interface GoalFacts {
   continuationOf?:string;
   /** The pull request its owner asked for, or the one that exists. */
   pullRequest?:PullRequestView;
+  /** That other people commented on its tickets or its pull request, without their words. */
+  remarks?:RemarkNews[];
   /** The plan came back because a teammate has a ticket of it (#1113). A submitted brief has no planning turn that would show it. */
   ticketsTaken?:boolean;
   dependentContinuation?:import('../work/dependent-tickets.ts').DependentOfferSummary;
@@ -444,6 +447,8 @@ export interface GoalView {
   target?:string;
   /** The pull request its owner asked for, or the one that exists, and the sentence that says how it stands (#1270). */
   pullRequest?:PullRequestView&PullRequestWords;
+  /** That other people commented on its tickets or its pull request, without their words. */
+  remarks?:RemarkNews[];
   superagentAnswer?:SuperagentAction;
   /** Recorded agent spend of the whole goal, planning turns included (#619). */
   spend?:SpendTotal;
@@ -1239,7 +1244,7 @@ function ticketCheckStep(facts:OutcomeFacts):StepView|undefined{
   return {id:'ticket-need',name:'Still needed?',state:'done',at:check.at,note};
 }
 
-export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'pause'|'target'|'pausedAt'|'ciChecks'|'closedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'|'unread'>>,
+export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'ended'|'paused'|'pause'|'target'|'pausedAt'|'ciChecks'|'closedAt'>&Partial<Pick<GoalFacts,'outcomes'|'aggregateReview'|'unread'|'pullRequest'>>,
   titles:Map<string,string>, settled:Set<string>, readAt=Date.now()):OutcomeView {
   const contention = [...new Map(facts.events.flatMap(event=>event.stage==='CheckContention'&&event.detail?
     [[event.detail,event] as const]:[])).values()];
@@ -1506,7 +1511,7 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
       +(clash&&!nothingChanged?` ${goal.target} had changed meanwhile, ${joined(clash,'and both changes touched the same place')}.`:'')
       +(branch?` ${branch.main} is unchanged.`:'')
       +(nothingChanged||facts.landing?.pushed===undefined?'':facts.landing.pushed?' Pushed to origin.':' It is on this computer, not pushed yet.')
-      +(closeFailed?' '+closeFailed:'');
+      +(closeFailed?' '+closeFailed:facts.ticket?.inReview?` ${facts.ticket.label} stays open${facts.ticket.inReview==='pull-request'?', in review, until the pull request is merged':` until the work is in origin/${branch?.main??goal.target}`}.`:'');
     return {...base,state:'delivered',step:verifiedTarget||nothingChanged?'Already satisfied':'Delivered',since:at,deliveredAt,pipeline,headline,...(verifiedTarget||nothingChanged?{unchanged:true}:{}),...(narrowed?{narrowed}:{})};
   }
   if(facts.cancelled){
@@ -1707,7 +1712,7 @@ function ticketStep(goal:GoalFacts):StepView {
  * or that somebody landed by hand, has none to come.
  */
 export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
-  const view=viewOf(goal,now),{pullRequest}=goal,byHand=new Set(goal.outcomes.filter(({manualLanding})=>manualLanding?.commit).map(({key})=>key));
+  const view={...viewOf(goal,now),...(goal.remarks?{remarks:goal.remarks}:{})},{pullRequest}=goal,byHand=new Set(goal.outcomes.filter(({manualLanding})=>manualLanding?.commit).map(({key})=>key));
   const delivered=view.outcomes.some(({key,state,unchanged,superseded})=>state==='delivered'&&!superseded&&!unchanged&&!byHand.has(key));
   const ended=!!view.result||!!view.endedAt;
   return pullRequest&&(pullRequest.url||!ended||delivered)?{...view,pullRequest:{...pullRequest,...pullRequestWords(pullRequest,ended)}}:view;

@@ -306,7 +306,7 @@ export function remoteCi(provider:CiProvider,fixtures:{exportUrl?:(url:string)=>
           try{
             const ref='refs/heads/'+checkedBranch(request);
             const current=await resolve(request,publishSignal);
-            if('reason' in current||(await git(request.cwd,['status','--porcelain','--untracked-files=no'])).length||
+            if('reason' in current||(await git(request.cwd,['status','--porcelain','--untracked-files=no','--ignore-submodules=untracked'])).length||
               (await git(request.cwd,['rev-parse','HEAD'])).toString('utf8').trim()!==request.candidate) {
               result=unavailable('The locally verified candidate could not be resolved for public CI.');
             }else{

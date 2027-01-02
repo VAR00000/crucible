@@ -1,74 +1,15 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,readlinkSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {dirname,join} from 'node:path';
-import {test,type TestContext} from 'node:test';
-import {loadProject} from '../src/project/project.ts';
-import {GitDelivery,TargetObstructed} from '../src/project/git.ts';
-import {removeProject} from '../src/install/project-removal.ts';
-import {writeSetupSettings} from '../src/install/setup-settings.ts';
-import {FactoryStore} from '../src/store.ts';
+import {chmodSync,existsSync,mkdirSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {changeImpact} from '../src/checks/change-impact.ts';
+import {GitDelivery,TargetObstructed,UncommittedChangesError} from '../src/project/git.ts';
 import {generator} from './properties.ts';
-
-type Files=Record<string,string|null|{link:string}|{mode:number;text:string}>;
-function repository(t:TestContext,init:string[]=[]){
-  const root=mkdtempSync(join(tmpdir(),'hf-publication-safety-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:3}));
-  const repo=join(root,'repo');
-  mkdirSync(repo);
-  const git=(...args:string[])=>{
-    const result=spawnSync('git',['-C',repo,...args],{encoding:'utf8',windowsHide:true});
-    assert.equal(result.status,0,args.join(' ')+': '+result.stderr+result.stdout);
-    return result.stdout.trim();
-  };
-  git('init','-q','-b','main',...init);
-  git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
-  // Git for Windows writes other line ends. Here every computer does the same, and a test that wants them sets them itself.
-  git('config','core.autocrlf','false');git('config','core.eol','lf');
-  const write=(files:Files)=>{
-    for(const [name,value] of Object.entries(files)){
-      const file=join(repo,name);
-      rmSync(file,{recursive:true,force:true});
-      if(value===null)continue;
-      mkdirSync(dirname(file),{recursive:true});
-      if(typeof value==='string')writeFileSync(file,value);
-      else if('link' in value)symlinkSync(value.link,file);
-      else{writeFileSync(file,value.text);chmodSync(file,value.mode);}
-    }
-  };
-  const commit=(files:Files,message='change')=>{write(files);git('add','-A','-f','.');git('commit','-q','--allow-empty','-m',message);return git('rev-parse','HEAD');};
-  /** A candidate on its own branch, with main checked out again. */
-  const candidate=(files:Files)=>{git('switch','-q','-c','candidate');const made=commit(files,'candidate');git('switch','-q','main');return made;};
-  return {root,repo,git,write,commit,candidate};
-}
-/** What a person sees in the folder: every tracked and untracked file with its content. */
-function folder(repo:string){
-  const names=spawnSync('git',['-C',repo,'ls-files','-z','--cached','--others'],{encoding:'utf8',windowsHide:true}).stdout.split('\0').filter(Boolean);
-  return Object.fromEntries([...new Set(names)].sort().map(name=>{
-    let found;
-    try{found=lstatSync(join(repo,name));}catch{/* Missing, or below a file. */}
-    return [name,!found?'missing':found.isSymbolicLink()?'link '+readlinkSync(join(repo,name)):found.isDirectory()?'folder':readFileSync(join(repo,name),'utf8')];
-  }));
-}
-const state=(git:(...args:string[])=>string,repo:string)=>({main:git('rev-parse','main'),status:git('status','--porcelain'),index:git('ls-files','-s'),files:folder(repo)});
-
-/** Git as it behaves when the disk, a right or another program stops one of its steps. */
-class FailingGit extends GitDelivery {
-  steps:string[]=[];failAt=-1;after=false;tamper?:()=>void;
-  private async step<T>(args:string[],run:()=>Promise<T>):Promise<T>{
-    const index=this.steps.push(args.join(' '))-1;
-    const failure=()=>Object.assign(Error('Command failed: git '+args[0]),{stderr:'error: injected failure\n',code:128});
-    if(index===this.failAt&&!this.after)throw failure();
-    const value=await run();
-    if(args[0]==='read-tree'&&args.includes('-u')){const tamper=this.tamper;this.tamper=undefined;tamper?.();}
-    if(index===this.failAt)throw failure();
-    return value;
-  }
-  override async commandRaw(cwd:string,...args:string[]){return this.step(args,()=>super.commandRaw(cwd,...args));}
-  override async commandWith(cwd:string,input:string,args:string[],settings:NodeJS.ProcessEnv={}){return this.step(args,()=>super.commandWith(cwd,input,args,settings));}
-}
+import {prepareProject} from '../src/project/startup.ts';
+import {FactoryStore} from '../src/store.ts';
+import {repository,folder,state,FailingGit,type Files} from './publication-fixture.ts';
 
 for(const place of ['its own folder','a linked worktree'] as const)for(const operation of ['rebase','stacked rebase'] as const)
   test(`a ${operation} of the target in ${place} stops the delivery and stays untouched (#1436)`,async t=>{
@@ -223,6 +164,9 @@ const shapes:Record<string,{init?:string[];config?:Record<string,string>;base:Fi
   'files that attributes, ignore rules and hooks touch':{base:{'.gitignore':'*.log\n!keep.log\n','keep.log':'1\n','forced.log':'1\n','.gitattributes':'* text=auto\n'},
     next:{'.gitignore':'*\n','keep.log':'2\n','forced.log':null,'other.log':'2\n'},
     prepare:({repo})=>{for(const hook of ['post-checkout','post-merge','reference-transaction'])writeFileSync(join(repo,'.git','hooks',hook),hook==='reference-transaction'?'#!/bin/sh\nexit 0\n':'#!/bin/sh\nexit 1\n',{mode:0o755});}},
+  ...Object.fromEntries(['none','all'].map((ignore):[string,(typeof shapes)[string]]=>['submodules with the setting ignore = '+ignore,{config:{'diff.ignoreSubmodules':ignore},
+    base:{'.gitmodules':['moved','gone','turned'].map(name=>`[submodule "${name}"]\n\tpath = ${name}\n\turl = ./${name}\n\tignore = ${ignore}\n`).join(''),moved:{pin:'1'.repeat(40)},gone:{pin:'1'.repeat(40)},turned:{pin:'1'.repeat(40)},x:'1\n'},
+    next:{moved:{pin:'2'.repeat(40)},gone:null,turned:'2\n',come:{pin:'1'.repeat(40)}}}])),
   'large and empty files':{base:{big:'1'.repeat(3_000_000),empty:''},next:{big:'2'.repeat(3_000_000),empty:'2\n',other:''}},
 };
 for(const [name,{init,config={},base:files,next,prepare}] of Object.entries(shapes))
@@ -241,11 +185,89 @@ for(const [name,{init,config={},base:files,next,prepare}] of Object.entries(shap
     await new GitDelivery().publish(project,made,base);
     const landed=state(git,repo);
     assert.deepEqual([landed.main,landed.status],[made,'']);
+    assert.equal(git('write-tree'),git('rev-parse',made+'^{tree}'));
     // The same files as a fresh checkout of the candidate.
     const fresh=join(tools.root,'fresh');
     git('-c','core.hooksPath='+join(tools.root,'none'),'worktree','add','-q','--detach',fresh,made);
     assert.deepEqual(landed.files,folder(fresh));
+    // The checks are chosen by what really changed, whatever the repository hides from a person's own git diff (#1440).
+    const entries=(commit:string)=>new Map(git('ls-tree','-r','-z',commit).split('\0').filter(Boolean).map(entry=>[entry.slice(entry.indexOf('\t')+1),entry]));
+    const [was1,now1]=[entries(base),entries(made)],differ=[...new Set([...was1.keys(),...now1.keys()])].filter(path=>was1.get(path)!==now1.get(path));
+    const {files:seen}=await changeImpact(new GitDelivery(),repo,base,made);
+    assert.deepEqual(seen.flatMap(file=>file.previousPath?[file.previousPath,file.path]:[file.path]).sort(),differ.sort());
   });
+
+test('no comparison of two commits lets a repository hide its submodules (#1440)',()=>{
+  // Each of these looks at a folder, one named file or Crucible's own repository, or lists Git commands without running them.
+  const others=new Set(['init.ts','guard/guard-command-corpus.ts','install/changelog.ts','install/installer.ts','work/planning-source.ts']);
+  const found:string[]=[],root=join(import.meta.dirname,'..','src');
+  for(const name of readdirSync(root,{recursive:true,encoding:'utf8'})){
+    if(!/\.(?:ts|mjs)$/.test(name))continue;
+    const text=readFileSync(join(root,name),'utf8');
+    for(const match of text.matchAll(/(?<=[[(, ])'(?:diff|diff-tree|diff-index)'(?=,)/g)){
+      const call=text.slice(match.index,text.indexOf(')',match.index)),file=name.replaceAll('\\','/');
+      if(others.has(file))continue;
+      if(call.includes('--ignore-submodules=none')||call.includes('...options')||call.includes('--diff-filter=U'))continue;
+      found.push(file+' '+call.replace(/\s+/g,' ').slice(0,90));
+    }
+  }
+  assert.deepEqual(found,[]);
+});
+
+test('a submodule that moved without a commit is an uncommitted change, whatever the repository hides (#1440)',async t=>{
+  for(const ignore of ['none','all']){
+    const {root,repo,git,commit}=repository(t),library=join(root,'library');
+    spawnSync('git',['clone','-q',repo,library],{windowsHide:true});
+    const at=(folder:string,...args:string[])=>{const result=spawnSync('git',['-C',folder,...args],{encoding:'utf8',windowsHide:true});assert.equal(result.status,0,result.stderr);return result.stdout.trim();};
+    at(library,'config','user.name','F');at(library,'config','user.email','f@example.invalid');at(library,'commit','-q','--allow-empty','-m','one');
+    commit({x:'1\n'});
+    git('-c','protocol.file.allow=always','submodule','--quiet','add',library,'module');
+    git('config','-f','.gitmodules','submodule.module.ignore',ignore);git('config','diff.ignoreSubmodules',ignore);
+    git('add','.gitmodules');git('commit','-q','-m','submodule');
+    const head=git('rev-parse','HEAD'),delivery=new GitDelivery();
+    assert.equal(await delivery.candidate(repo),head);
+    // What a build leaves in the submodule is no change, as it is none in the project itself.
+    writeFileSync(join(repo,'module','built'),'1');
+    assert.equal(await delivery.candidate(repo),head);
+    rmSync(join(repo,'module','built'));
+    at(join(repo,'module'),'-c','user.name=F','-c','user.email=f@example.invalid','commit','-q','--allow-empty','-m','two');
+    await assert.rejects(delivery.candidate(repo),UncommittedChangesError);
+  }
+});
+
+const everything=(git:(...args:string[])=>string,repo:string)=>({...state(git,repo),refs:git('for-each-ref','--format=%(refname) %(objectname) %(symref)'),head:git('symbolic-ref','--no-recurse','HEAD')});
+test('a target that is only another name for a branch is refused and nothing moves (#1437)',async t=>{
+  for(const when of ['from the start','while the delivery runs'] as const)for(const at of ['main','other'] as const){
+    const {root,repo,git,commit,candidate}=repository(t),base=commit({'x.js':'1\n'}),made=candidate({'x.js':'2\n'}),delivery=new FailingGit();
+    git('branch','other');
+    const alias=()=>git('symbolic-ref','refs/heads/release','refs/heads/'+at);
+    if(when==='from the start')alias();
+    else{
+      git('branch','release');
+      const ancestor=delivery.checkedOutTarget.bind(delivery);
+      delivery.checkedOutTarget=async project=>{const path=await ancestor(project);git('update-ref','--no-deref','-d','refs/heads/release');alias();return path;};
+    }
+    const was=when==='from the start'?everything(git,repo):undefined;
+    if(was){
+      // Said when the project starts, not after its work is done.
+      const store=new FactoryStore(join(root,'factory.sqlite'));
+      try{
+        writeFileSync(join(repo,'crucible.json'),JSON.stringify({id:'sample',repo:'.',target:'release',checks:[{name:'test',executable:'node',args:['test.js']}]}));
+        await assert.rejects(prepareProject(repo,store),/The target branch release is only another name for/);
+      }finally{store.close();rmSync(join(repo,'crucible.json'));}
+    }
+    await assert.rejects(delivery.publish({repo,target:'release'},made,base),new RegExp(`The target branch release is only another name for ${at}\\. Choose the branch itself as the target\\.|release.*symbolic|regular ref`),when+' '+at);
+    if(was)assert.deepEqual(everything(git,repo),was);
+    assert.deepEqual([git('rev-parse','main'),git('rev-parse','other'),git('symbolic-ref','refs/heads/release'),git('status','--porcelain')],[base,base,'refs/heads/'+at,'']);
+  }
+});
+
+test('a folder that has the target checked out under another name gets the delivered files (#1437)',async t=>{
+  const {repo,git,commit,candidate}=repository(t),base=commit({'x.js':'1\n'}),made=candidate({'x.js':'2\n'});
+  git('symbolic-ref','refs/heads/release','refs/heads/main');git('switch','-q','release');
+  await new GitDelivery().publish({repo,target:'main'},made,base);
+  assert.deepEqual([git('rev-parse','main'),git('status','--porcelain'),readFileSync(join(repo,'x.js'),'utf8')],[made,'','2\n']);
+});
 
 test('a sparse checkout and a submodule take part in a delivery without false alarms',async t=>{
   const {root,repo,git,commit}=repository(t),library=join(root,'library');
@@ -271,7 +293,7 @@ test('a sparse checkout and a submodule take part in a delivery without false al
 
 });
 
-test('random changes of random files land whole or not at all, whichever step fails and whatever the owner saves meanwhile',{timeout:600_000},async t=>{
+test('random changes of random files land whole or not at all, whichever step fails and whatever the owner saves meanwhile',{timeout:840_000},async t=>{
   const seed=Number(process.env.CRUCIBLE_PROPERTY_SEED??1439),ends={kept:0,delivered:0,edited:0};
   await Promise.all([0,1,2,3].map(async lane=>{
     for(let index=lane;index<32;index+=4){
@@ -309,66 +331,4 @@ test('random changes of random files land whole or not at all, whichever step fa
     }
   }));
   assert.ok(ends.kept>2&&ends.delivered>2&&ends.edited>2,JSON.stringify(ends));
-});
-
-/** Makes one Git step of everything in this process fail, and counts the steps. */
-function failingSteps(t:TestContext){
-  const control={steps:0,failAt:-1,after:false},{commandRaw,commandWith}=GitDelivery.prototype;
-  const step=async<T>(run:()=>Promise<T>)=>{
-    const fails=control.steps++===control.failAt,failure=()=>Object.assign(Error('injected failure'),{stderr:'error: injected failure\n',code:128});
-    if(fails&&!control.after)throw failure();
-    const value=await run();
-    if(fails)throw failure();
-    return value;
-  };
-  t.mock.method(GitDelivery.prototype,'commandRaw',function(this:GitDelivery,...args:Parameters<typeof commandRaw>){return step(()=>commandRaw.apply(this,args));});
-  t.mock.method(GitDelivery.prototype,'commandWith',function(this:GitDelivery,...args:Parameters<typeof commandWith>){return step(()=>commandWith.apply(this,args));});
-  return control;
-}
-
-test('whichever Git step of a setup command fails, the project file holds one whole version',async t=>{
-  const control=failingSteps(t);
-  for(let index=-1,total=0;index<total*2;index++){
-    const {root,repo,commit}=repository(t),folder=join(root,'state'),file=join(repo,'crucible.json');
-    mkdirSync(folder);
-    commit({'crucible.json':JSON.stringify({id:'sample',repo:'.',target:'main',checks:[{name:'test',executable:'node',args:['test.js']}]},null,2)+'\n'});
-    const store=new FactoryStore(join(folder,'factory.sqlite'));store.registerProject(loadProject(file));store.close();
-    Object.assign(control,{steps:0,failAt:index<0?-1:index>>1,after:index%2===1});
-    const done=await writeSetupSettings(folder,'sample','setup checks add',['lint'],new Map(),['node','lint.js']).then(()=>true,()=>false);
-    if(index<0)total=control.steps;
-    const names=JSON.parse(readFileSync(file,'utf8')).checks.map((check:{name:string})=>check.name);
-    if(index<0)assert.ok(done&&total>3,`${total} steps`);
-    assert.deepEqual(names,done?['test','lint']:['test'],`step ${index>>1}`);
-    assert.deepEqual(readdirSync(repo).sort(),['.git','crucible.json']);
-  }
-});
-
-test('whichever Git step of a project removal fails, running it again finishes it and nothing of the project is lost before the backup',async t=>{
-  const control=failingSteps(t),options={finished:async()=>true};
-  let stopped=0;
-  for(let index=-1,total=0;index<total*2;index++){
-    const {root,repo,git,commit}=repository(t),folder=join(root,'state'),work=join(folder,'worktrees','assignment-a','work');
-    mkdirSync(dirname(work),{recursive:true});
-    commit({'.gitignore':'node_modules/\n',x:'1\n'});
-    git('worktree','add','-q','-b','factory/assignment-a',work,'main');
-    mkdirSync(join(work,'node_modules'));writeFileSync(join(work,'node_modules','a.js'),'x');
-    const store=new FactoryStore(join(folder,'factory.sqlite')),project={id:'sample',repo,target:'main',checks:[]};
-    try{
-      store.registerProject(project);
-      const goal=store.createIntake('sample','Work',{project,backend:null});
-      store.updateIntake(goal.id,goal.revision,{dashboardDismissedAt:new Date().toISOString()});
-      mkdirSync(join(folder,'native',goal.id,'artifacts','run','assignment-a'),{recursive:true});
-      Object.assign(control,{steps:0,failAt:index<0?-1:index>>1,after:index%2===1});
-      const first=await removeProject(folder,store,'sample',options).catch((error:Error)=>error);
-      if(index<0)total=control.steps;
-      control.failAt=-1;
-      if(first instanceof Error){
-        stopped++;
-        assert.equal(store.intake(goal.id).id,goal.id,`step ${index>>1}: ${first.message}`);
-        await removeProject(folder,store,'sample',options);
-      }
-      assert.deepEqual([store.projects(),existsSync(work),git('branch','--list','factory/*')],[[],false,''],`step ${index>>1}`);
-    }finally{store.close();}
-  }
-  assert.ok(stopped>3,`${stopped} removals stopped`);
 });

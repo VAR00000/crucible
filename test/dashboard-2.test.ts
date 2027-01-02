@@ -365,6 +365,18 @@ test('an Orchestrator that waits for a free place says so, whatever it did befor
   }
 });
 
+for(const [label,url] of [['#1','https://github.com/o/r/issues/1'],['AB#1','https://dev.azure.com/o/p/_workitems/edit/1']] as const)
+  test(`a delivered ticket that waits for its pull request is not open again (${label})`,()=>{
+    const shown=(inReview:boolean,pull=inReview)=>{
+      const view=goalView(goal({status:'COMPLETED',closedAt:at(2),aggregatePassed:true,...(pull?{pullRequest:{state:'open' as const}}:{}),outcomes:[outcome({receipt:{status:'Delivered'},deliveryMatch:'exact',
+        events:[event('Delivered',3)],ticket:{label,url,title:'One',identity:url,...(inReview?{inReview:pull?'pull-request' as const:'push' as const}:{})}})]}),NOW);
+      const queue={issues:[{identity:url,label,url,title:'One',dependencies:[],priority:[0,'1','1'] as [number,string,string]}]};
+      return [view.outcomes[0]!.headline!.includes(`${label} stays open${pull?', in review, until the pull request is merged':' until the work is in origin/main'}.`),
+        projectTickets(dashboardView([view],context),view.project,queue).tickets[0]?.outcome.phase==='open'];
+    };
+    assert.deepEqual([shown(true),shown(true,false),shown(false)],[[true,false],[true,false],[false,true]]);
+  });
+
 test('a request waits for a tracker that is away and asks for nothing',()=>{
   const view=goalView(goal({admitted:false,pending:true,outcomes:[],tickets:[],turns:[{at:at(5)}],
     plannerWait:{stage:'Waiting',directory:'',at:at(1),offline:true,service:'GitHub',detail:"GitHub can't be reached."}}),NOW);
@@ -4026,6 +4038,24 @@ test('Run again awaits the launch of the one blocked ticket in an eleven-ticket 
       assert.ok((await passed(cause)).endsWith('Its previous run stopped: '+cause),cause);
     assert.equal(store.tickets(intake.id).length,11);
     assert.equal(retried.message,'Sent to the Orchestrator to run https://github.com/o/r/issues/1 again.');
+    // #1466: the command that plans it wrote its refusal to a log only, and the owner heard that it was sent.
+    const refused=await performAction(state,action,{report:()=>running});
+    assert.equal(refused.ok,false);
+    assert.match(refused.message,/^https:\/\/github\.com\/o\/r\/issues\/1 was not started again\. ENOENT: .*project\.json/);
+    assert.equal(store.intake(intake.id).dashboardDismissedAt,undefined,'a goal whose retry was refused still needs its owner');
+    const log=join(state,'silent.log');
+    writeFileSync(log,'');
+    const silent=await performAction(state,action,{report:()=>running,launch:async()=>({log,exited:Promise.resolve(null)})});
+    assert.ok(!silent.ok&&silent.message.endsWith(`Its log is ${log}.`),silent.message);
+    // The command goes on with its planning turn, so the new request itself says that it was taken.
+    const taken=await performAction(state,action,{report:()=>running,launch:async()=>{
+      setTimeout(()=>store.createIntake('p','Again',{retryFrom:{intake:intake.id,outcome:'issue-1'}}),300);
+      return {log,exited:new Promise(()=>{})};
+    }});
+    assert.equal(taken.ok,true);
+    const slow=await performAction(state,action,{report:()=>running,acceptedWithinMs:300,launch:async()=>({log,exited:new Promise(()=>{})})});
+    assert.ok(!slow.ok&&/does not exist yet, and nothing refused it\. .*before you run it again\./.test(slow.message),slow.message);
+    assert.equal(store.intake(intake.id).dashboardDismissedAt,undefined,'nobody knows yet whether it was taken');
     const completed = await performAction(state,action,{launch:async()=>{}});
     assert.equal(completed.ok,true);
     assert.ok(store.intake(intake.id).dashboardDismissedAt);

@@ -3,18 +3,18 @@ import {samePath} from '../platform/path-identity.ts';
 
 export type DeliveryMatch='exact'|'patch'|'squash'|'missing';
 
-/**
- * The one decision whether a delivered candidate is held on the target: the dashboard and the consistency audit
- * (`crucible doctor`) both call it, so a delivery is never confirmed in one and missing in the other.
- * `base`, `retained` and `stacked` refine the answer when known; the candidate alone still finds an exact or squash match.
- */
-const heldChangesCache=new Map<string,boolean>();
+/** `until`: Git failed, so the answer only keeps the next minute from asking again. */
+const heldChangesCache=new Map<string,{held:boolean;until?:number}>();
 const descendsCache=new Map<string,boolean>();
+const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+/**
+ * Where a delivery is held here: the dashboard and the consistency audit (`crucible doctor`) both call it, so a delivery is never confirmed in
+ * one and missing in the other. It picks the branches, and `heldOn` decides.
+ */
 export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0],install:string,candidate:string,base:string|undefined,
   retained:readonly string[]|undefined,alreadySatisfied:boolean,git:GitDelivery,
   stacked:()=>readonly string[]=()=>[]):Promise<DeliveryMatch>{
   const {repo}=project;
-  const commitId=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   if(!commitId.test(candidate))return 'missing';
   // A feature delivery counts on its branch or, once merged and possibly deleted, on its target branch.
   // These are plain ref reads: admission checks guard delivery, not later confirmation.
@@ -28,7 +28,17 @@ export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0]
   // Read the installation's objects alongside the project's objects without fetching or writing either repository.
   const objects=!project.delivery&&branches[2]&&!samePath(repo,install)?await git.command(install,'rev-parse','--path-format=absolute','--git-path','objects')
     .catch(()=>undefined):undefined;
-  const reader=objects?new GitDelivery(objects):git;
+  return heldOn(repo,heads,candidate,{base,retained,alreadySatisfied,stacked,objects},objects?new GitDelivery(objects):git);
+}
+
+/**
+ * The one decision whether branches with these heads hold a delivered candidate: as it is, rebased, or squashed. Whether the others have a
+ * ticket's work (`src/work/shared-work.ts`) asks it about the branch in `origin`. `base`, `retained` and `stacked` refine the answer when known;
+ * the candidate alone still finds an exact or squash match.
+ */
+export async function heldOn(repo:string,heads:readonly string[],candidate:string,{base,retained,alreadySatisfied=false,stacked=()=>[],objects}:{
+  base?:string;retained?:readonly string[];alreadySatisfied?:boolean;stacked?:()=>readonly string[];objects?:string},reader:GitDelivery):Promise<DeliveryMatch>{
+  if(!commitId.test(candidate)||!heads.length)return 'missing';
   const read=(...args:string[])=>reader.command(repo,'--no-lazy-fetch','--no-replace-objects',...args);
   const onBranch=async (sha:string)=>(await Promise.all(heads.map(head=>reader.hasCommitAncestor(repo,sha,head)))).some(Boolean);
   try{
@@ -43,7 +53,7 @@ export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0]
       let picked=true;
       if(!from)for(const sha of distinct)if(!await reader.hasCommitAncestor(repo,sha,candidate)){picked=false;break;}
       // One branch has to hold the whole range: parts on different branches leave every branch without the delivered change (#1359).
-      let holding=heads;
+      let holding=[...heads];
       if(picked)for(const sha of distinct){
         // A root has no limit commit for git cherry. Read the actual parent header from the object.
         const header=(await read('cat-file','commit',sha)).split('\n\n',1)[0]!;
@@ -60,13 +70,12 @@ export async function deliveryMatch(project:Parameters<GitDelivery['target']>[0]
     const holds=async (sha:string,head:string)=>{
       // The answer depends only on these immutable commits and the objects they reach, so it is kept per head.
       const key=JSON.stringify([repo,objects,sha,head]);
-      let held=heldChangesCache.get(key);
-      if(held===undefined){
-        held=await reader.heldChanges(repo,sha,head);
-        if(heldChangesCache.size>=4096)heldChangesCache.delete(heldChangesCache.keys().next().value!);
-        heldChangesCache.set(key,held);
-      }
-      return held;
+      const known=heldChangesCache.get(key);
+      if(known&&!(known.until!<=Date.now()))return known.held;
+      const held=await reader.heldChanges(repo,sha,head);
+      if(heldChangesCache.size>=4096)heldChangesCache.delete(heldChangesCache.keys().next().value!);
+      heldChangesCache.set(key,held===undefined?{held:false,until:Date.now()+60_000}:{held});
+      return !!held;
     };
     for(const head of heads)if(await holds(candidate,head))return 'squash';
     // A stacked delivery that later rewrote this candidate's lines makes the trial merge conflict, although the

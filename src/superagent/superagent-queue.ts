@@ -1021,7 +1021,7 @@ export class SuperagentQueue {
     if(['hold-resolved','remote-writer-request','remote-writer-cancelled'].includes(event.kind))return `${event.kind} events are not read by id`;
     // An event addressed to another identity is that identity's alone, whatever the scope (public #50).
     if(recipient&&recipient!==name)return `it is addressed to ${recipient}`;
-    const refusal=!matchesKind(event.kind,scope.events)?`it does not listen for ${event.kind} events`:
+    const refusal=!matchesKind(event.kind,scope.events)&&!(event.news&&scope.events.includes('goal-ended'))?`it does not listen for ${event.kind} events`:
       scope.project&&scope.project!==event.project&&!reach?`its project is ${event.project??'none'}, not ${scope.project}`:
       scope.goal&&scope.goal!==event.goal&&!reach?`its goal is ${event.goal??'none'}, not ${scope.goal}`:
       event.kind==='progress'&&event.time<String(registration.created)?'the event predates this registration':undefined;

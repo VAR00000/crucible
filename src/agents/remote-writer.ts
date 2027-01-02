@@ -268,7 +268,7 @@ async function findBlockedPaths(git: RunGit, commit: string, parent: string, pro
   const blocked = new Set<string>();
   // Side branches are inspected at their own commits. The merge's first-parent
   // diff additionally checks every change introduced by the merge itself.
-  const entries = fields(await git(['diff-tree', '--no-commit-id', '--no-renames',
+  const entries = fields(await git(['diff-tree', '--no-commit-id', '--ignore-submodules=none', '--no-renames',
     '--no-abbrev', '--raw', '-r', '-z', parent, commit, '--']));
   for (let index = 0; index < entries.length; index += 2) {
     const [beforeMode, mode, previous, blob] = entries[index]!.split(' ');

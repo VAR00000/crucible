@@ -1,0 +1,7 @@
+- A ticket whose work is meant for a pull request now stays open, in review, until that pull request is merged. Crucible then closes it by itself, on GitHub and in Azure DevOps, and leaves a ticket open whose work was not part of that pull request. Before, it closed at the delivery, so people opened it again and closed it after the merge.
+- Without a pull request, a ticket now stays open until its work is pushed to the shared branch in `origin`, and its comment says that the work is on one computer only. A project without an `origin` keeps closing its tickets at the delivery.
+- Your superagent now tells you by itself when a colleague comments on a ticket or a pull request, or reviews it, on GitHub and in Azure DevOps. It says who wrote what and asks once whether to apply it. Nothing changes before you say yes.
+- A connected chat also reports each delivered ticket of a larger request, and that a pull request was merged or closed, without being asked.
+- Crucible can ask your reviewers by itself once a pull request of a delivery is open. Name them once with `crucible setup reviewers <names>`.
+- The comment on a delivered ticket now starts with what was chosen without asking, and the evidence and checks come last.
+- When Git fails once while Crucible looks for a squashed delivery, the dashboard asks again after a minute. Before, the delivery could stay "not confirmed" until the branch moved or Crucible restarted.

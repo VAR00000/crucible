@@ -122,6 +122,24 @@ test('a ticket\'s Developer and Verifier receive the goal\'s security pass with 
   assert.match(verifierRule.rule,/Add top-level "security"/);
 });
 
+test('a plan for a delivery branch may hold no document that the branch refuses',async t=>{
+  const {retainIntakeReply}=await import(activities) as {retainIntakeReply:(directory:string)=>Promise<{finding?:string;correction?:true;path?:string}>};
+  const root=mkdtempSync(join(tmpdir(),'hf-fixed-policy-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const turn=async(name:string,path:string,fixedPolicy?:object)=>{
+    const directory=join(root,name);mkdirSync(directory);
+    writeFileSync(join(directory,'invocation.json'),JSON.stringify({id:name,directory,cwd:root,executable:'unused',args:[],...(fixedPolicy?{fixedPolicy}:{})}));
+    writeFileSync(join(directory,'stdout.log'),JSON.stringify({type:'assistant.message',provider:'codex',
+      data:{content:JSON.stringify({message:'Ready.',notes:'',ready:true,brief:{...brief,documents:[{path,content:'# Agreed'}]}}),toolRequests:[]}})+'\n');
+    return retainIntakeReply(directory);
+  };
+  const fixed={files:['crucible.json','.factory/architecture.md'],target:'main'};
+  const refused=await turn('rules','.factory\\Architecture.md',fixed);
+  assert.equal(refused.correction,true);
+  assert.match(refused.finding!,/architecture\.md, and this work goes to a delivery branch\. They stay as they are on main/i);
+  assert.ok((await turn('map','ARCHITECTURE.md',fixed)).path,'the recorded architecture may be agreed there');
+  assert.ok((await turn('target','.factory/architecture.md')).path,'work for the target branch may change it');
+});
+
 test('a planner whose captured instructions ask for the security pass cannot settle a brief without it',async t=>{
   const {captureInstructions}=await import('../src/contracts/engineering-skills.ts');
   const {planningRequiresSecurity}=await import('../src/checks/review-obligations.ts');

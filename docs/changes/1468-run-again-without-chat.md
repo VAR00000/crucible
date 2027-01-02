@@ -1,0 +1,1 @@
+- **The dashboard names the command when no chat is connected.** A stopped ticket said "Run again" but only a chat could take that answer. Its page now also shows the line to run in a terminal, for Run again and Re-check. (#1468)

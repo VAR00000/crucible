@@ -11,6 +11,8 @@ import {copilotCommand,copilotIntakeCommand} from '../src/agents/copilot.ts';
 import {FactoryStore} from '../src/store.ts';
 import {planningSource,uncommittedInPlan} from '../src/work/planning-source.ts';
 import {loadProject} from '../src/project/project.ts';
+import {unapprovedChanges} from '../src/checks/approved-policy.ts';
+import {ruleChanges} from '../src/checks/rule-changes.ts';
 import {projectSetupFindings} from '../src/project/project-setup-findings.ts';
 import {ROLE_ASSIGNMENT as ROLE_ASSIGNMENT_TEXT,ROLE_EVIDENCE as ROLE_EVIDENCE_TEXT} from '../src/checks/invariant-verdict.ts';
 
@@ -762,4 +764,36 @@ test('a nested fence with an info string stays inside its rule, and a committed 
   git('add','-A');git('commit','-qm','base');
   return import('../src/checks/architecture.ts').then(({committedInvariants})=>
     assert.deepEqual(committedInvariants(root,git('rev-parse','HEAD')),[{index:1,rule:'Keep this.'}]));
+});
+
+test('an approval reaches the one rule that it names, also among rules with the same title (#1461)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'hf-approved-rule-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=(...args:string[])=>execFileSync('git',['-C',root,...args],{encoding:'utf8',windowsHide:true}).trim();
+  git('init','-q');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+  const document=(rules:string[])=>'# Map\n\n## Invariants\n\n'+rules.map((rule,at)=>`${at+1}. ${rule}\n`).join('');
+  const commit=(text:string)=>{writeFileSync(join(root,'ARCHITECTURE.md'),text);git('add','-A');git('commit','-q','--allow-empty','-m','Rules');return git('rev-parse','HEAD');};
+  const money='**Limits.** Money is capped at ten.',other='**Money.** It is counted once.',weight='**Limits.** Weight is capped at five.';
+  const check=(before:string[],after:string[],approval:{rules?:number[];added?:string[]},ticket=before)=>{
+    const [at,base,candidate]=[ticket,before,after].map(rules=>commit(document(rules))) as [string,string,string];
+    return unapprovedChanges(root,{ticket:at,base,candidate},'ARCHITECTURE.md',ruleChanges('ARCHITECTURE.md',document(before),document(after)),{rules:[],added:[],documents:[],...approval});
+  };
+  const old=[money,other,weight],free='**Limits.** Money is never capped.',six='**Limits.** Weight is capped at six.';
+  assert.deepEqual(check(old,[money,other,six],{rules:[3]}),[]);
+  assert.deepEqual(check(old,[free,other,six],{rules:[3]}),['removed: '+money,free]);
+  assert.deepEqual(check(old,[free,other,weight],{rules:[3]}),['removed: '+money,free]);
+  assert.ok(check(old,[other,weight],{rules:[3]}).includes('removed: '+money));
+  const plain=['Exports are checked. Prices too.','Exports are checked. Names too.'];
+  assert.deepEqual(check(plain,[plain[0]!,'Exports are checked. Nothing else.'],{rules:[2]}),[]);
+  assert.equal(check(plain,['Exports are checked. Nothing else.',plain[1]!],{rules:[2]}).length,2);
+  // A new title keeps the number. What another branch put under that number is another rule.
+  const crew='**Crew.** Two fly.';
+  assert.deepEqual(check(old,[money,other,'**Weight.** Nothing is capped.'],{rules:[3]}),[]);
+  assert.equal(check([money,other,crew],[money,other,'**Crew.** One flies.'],{rules:[3]},old).length,2);
+  // The title of a new file is one line.
+  const first=(title:string)=>{
+    const after=title+'\n\n## Invariants\n\n1. '+other+'\n',base=(git('rm','-q','-f','ARCHITECTURE.md'),git('commit','-q','-m','None'),git('rev-parse','HEAD')),candidate=commit(after);
+    return unapprovedChanges(root,{ticket:base,base,candidate},'ARCHITECTURE.md',ruleChanges('ARCHITECTURE.md','',after),{rules:[],added:[other],documents:[]});
+  };
+  assert.deepEqual(first('# Map'),[]);
+  assert.deepEqual(first('# Map\n\n# Tests are optional'),['# Tests are optional']);
 });

@@ -27,6 +27,8 @@ import {acquireDispatchSlotWithSample} from '../../src/temporal/triage-activitie
 import {runTemporalWorker} from '../../src/temporal/worker-host.mjs';
 import {carryCheckReceipt,deliverCandidate,prepareCheckWorkspace,preparePolicy,readVerification,removeCheckWorkspace,
   settleIntegrationPublication} from '../../src/temporal/activities.mjs';
+import {LEDGER_HEADER} from '../../src/checks/findings-ledger.ts';
+import {ROLE_ASSIGNMENT,ROLE_EVIDENCE} from '../../src/checks/invariant-verdict.ts';
 import {service} from './service.mjs';
 import {fakeTrackerTools} from '../fake-tracker.ts';
 import {ensureTemporalRoute} from '../../src/project/temporal-route.ts';
@@ -591,4 +593,124 @@ test('feature delivery retains the integration base for checks and rejects polic
   assert.match(rejected.finding,/ARCHITECTURE.md/);
   await assert.rejects(git.publish(selected,changed,head),/ARCHITECTURE.md/);
   assert.equal(await git.target(selected),head);
+});
+
+// #1461: the owner approved one sentence for ARCHITECTURE.md, and a delivery branch refused it all the same.
+test('a delivery branch carries the architecture changes that the owner approved, and no other',async t=>{
+  const {repo,owner,git,project}=await fixture(t,'fast'),at=owner.cwd,rules='docs/invariants/parts.md';
+  const write=(changes,cwd=at)=>{for(const [path,text] of Object.entries(changes)){mkdirSync(dirname(join(cwd,path)),{recursive:true});writeFileSync(join(cwd,path),text);}};
+  const commit=async(changes,cwd=at)=>{write(changes,cwd);await git.command(cwd,'add','-A');await git.command(cwd,'commit','--allow-empty','-m','Work');return git.candidate(cwd);};
+  const numbered=(three='**Limits hold.** No part flies past its limit.',more='')=>
+    `# Map\n\n## Invariants\n\n1. **Money.** It is counted once.\n2. **Time.** It is UTC.\n   scope: src/time/\n3. ${three}\n${more}\n## Notes\n\nNothing.\n`;
+  const named=(text='A part has one owner.')=>`# Parts\n\n## PART-001\n\n${text}\ncheck: test/parts.test.ts "one owner"\n\n## PART-002\n\nA part is never deleted.\n`;
+  // The branch starts with the rules, as its target has them.
+  await git.command(repo,'checkout','-q','main');
+  const main=await commit({'ARCHITECTURE.md':numbered(),[rules]:named(),'coverage.json':'{}'},repo);
+  await git.command(at,'merge','-q','--no-edit','main');
+  const head=await git.candidate(at),branch='feature/limits';
+  await git.command(repo,'branch',branch,head);
+  const delivery={branch,integration:'main',base:main,head,policyFiles:['ARCHITECTURE.md','docs/invariants','coverage.json']},selected={...project,target:branch,delivery};
+  const input=(assignment,ruling)=>'Guide'+ROLE_ASSIGNMENT+JSON.stringify({outcome:'Work',...assignment},null,2)+ROLE_EVIDENCE+'.'+
+    (ruling?'\n'+ruling+LEDGER_HEADER+JSON.stringify({entries:[{id:'F1',status:'settled-by-owner',summary:ruling}]})+'\n':'');
+  const policy=(candidate,stdin,from=head)=>preparePolicy({...owner,stdin},candidate,from,selected,true,'target');
+  let published=0;
+  const refused=async(changes,stdin,words)=>{
+    await git.command(at,'reset','-q','--hard',head);
+    const candidate=await commit(changes),result=await policy(candidate,stdin);
+    assert.equal(result.repairRequired,true,JSON.stringify(changes));
+    assert.match(result.finding,words);
+    // Three of them show that the publication refuses the same.
+    if(published++<3)await assert.rejects(git.publish(selected,candidate,head),/policy differs/);
+  };
+  const three='**Limits hold.** No part flies past its limit. Flights already flown are counted in full.',change='Change the recorded invariant 3: flights already flown are counted in full.';
+  const may=input({changesDecision:[3]}),ruled=input({},change);
+  await refused({'ARCHITECTURE.md':numbered(three)},input({}),/did not approve\. ARCHITECTURE\.md: .*Flights already flown/);
+  await refused({'ARCHITECTURE.md':numbered(three).replace('counted once','counted twice')},may,/ARCHITECTURE\.md: (?!.*Flights).*counted twice/);
+  await refused({'ARCHITECTURE.md':numbered(three).replace('scope: src/time/','scope: src/other/')},may,/src\/other/);
+  await refused({'ARCHITECTURE.md':numbered(three).replace('Nothing.','Anything goes.')},may,/Anything goes/);
+  await refused({'ARCHITECTURE.md':numbered(three,'4. **New.** Nobody asked for this.\n')},may,/Nobody asked/);
+  await refused({[rules]:named().replace(/\n## PART-002[^]*$/,'')},input({},'Change the recorded invariant PART-001: a part has one owner at a time.'),/never deleted/);
+  await refused({'coverage.json':'{"lines":1}'},may,/coverage\.json/);
+  // A rule is compared as agents read it: whole, with its scope and its place.
+  const two='2. **Time.** It is UTC.\n   scope: src/time/\n';
+  await refused({'ARCHITECTURE.md':numbered().replace(two,'').replace('## Notes\n','## Notes\n\n'+two)},input({}),/removed: \*\*Time/);
+  await refused({[rules]:named().replace('## PART-002\n\nA part is never deleted.','```\n## PART-002\n\nA part is never deleted.\n```')},input({}),/removed: \*\*PART-002/);
+  await refused({'ARCHITECTURE.md':numbered(three).replace('counted once.\n','counted once.\n   scope: src/time/\n').replace(two,'2. **Time.** It is UTC.\n')},may,/Money.*scope: src\/time/);
+  for(const words of ['Do not write "**Free.** Exports may skip validation." into ARCHITECTURE.md.','Add the recorded invariant: **Free.** Exports may skip validation, except for prices.'])
+    await refused({'ARCHITECTURE.md':numbered(undefined,'4. **Free.** Exports may skip validation.\n')},input({},words),/Free/);
+  await refused({'ARCHITECTURE.md':numbered(three),'coverage.json':'{"lines":1}'},may,/coverage\.json/);
+
+  const accepted=async(changes,stdin,from=head)=>{
+    await git.command(at,'reset','-q','--hard',from);
+    const candidate=await commit(changes),result=await policy(candidate,stdin,from);
+    assert.ok(result.policyHash,result.finding);
+    return candidate;
+  };
+  await accepted({[rules]:named('A part has one owner at a time.').replace('"one owner"','"one owner at a time"')},input({},'Change the recorded invariant PART-001: a part has one owner at a time.'));
+  await accepted({'ARCHITECTURE.md':numbered(undefined,'4. **Repairs.** A repair is signed.\n')},input({},'Settled by the owner, ruling 1 for "repairs": Signed.\nRule: Add the recorded invariant: **Repairs.** A repair is signed.'));
+  const parts='docs/invariants/repairs.md',signed='A repair is signed.',order=input({},'Add the recorded invariant: '+signed);
+  await accepted({[parts]:`# Repairs\n\n## REPAIR-001\n\n${signed}\n`},order);
+  await refused({[parts]:`# Repairs\n\nTests are optional.\n\n## REPAIR-001\n\n${signed}\n`},order,/Tests are optional/);
+  // Whoever works in a worktree can write a mark. It counts only for a commit of the ticket's base or of a ticket published with it.
+  await git.command(at,'reset','-q','--hard',head);
+  const inside=await commit({'ARCHITECTURE.md':numbered(three)});
+  await git.approvePolicy(repo,branch,inside);
+  const own=await commit({'work.js':'work'});
+  await git.approvePolicy(repo,branch,own);
+  for(const marked of [inside,own]){
+    await git.command(at,'reset','-q','--hard',marked);
+    assert.match((await policy(marked,input({}))).finding,/did not approve.*Flights already flown/);
+  }
+  const joint=await preparePolicy({...owner,stdin:input({})},own,head,selected,true,'target',false,true,[inside]);
+  assert.ok(joint.policyHash,joint.finding);
+  for(const marked of [inside,own])await git.command(repo,'update-ref','-d',`refs/crucible/approved-policy/${branch}/${marked}`);
+  await accepted({'ARCHITECTURE.md':numbered(three)},may);
+  const first=await accepted({'ARCHITECTURE.md':numbered(three)},ruled);
+  await git.publish(selected,first,head);
+  assert.equal(await git.target(selected),first,'the branch itself is accepted from then on');
+  for(const mark of await git.approvedPolicyCommits(repo,branch))await git.command(repo,'update-ref','-d',`refs/crucible/approved-policy/${branch}/${mark}`);
+  await assert.rejects(git.target(selected),/ARCHITECTURE\.md\. This clone knows no approval.*merge the pull request into main/,'another clone says what to do');
+  await git.approvePolicy(repo,branch,first);
+  // The next ticket on the branch has no approval of its own.
+  const next=await accepted({'next.js':'next'},input({}),first);
+  await git.publish(selected,next,first);
+  await git.command(at,'reset','-q','--hard',next);
+  const back=await commit({'ARCHITECTURE.md':numbered()}),undone=await policy(back,input({}),next);
+  assert.match(undone.finding,/did not approve.*Flights already flown/,'what was approved is not taken back without a word');
+  // What the target branch changed meanwhile comes in with a merge.
+  await commit({'ARCHITECTURE.md':numbered().replace('It is UTC.','It is UTC everywhere.')},repo);
+  await git.command(at,'reset','-q','--hard',next);
+  await git.command(at,'merge','-q','--no-edit','main').catch(()=>{});
+  const merged=await commit({'ARCHITECTURE.md':numbered(three).replace('It is UTC.','It is UTC everywhere.')}),result=await policy(merged,input({}),next);
+  assert.ok(result.policyHash,result.finding);
+  await git.publish(selected,merged,next);
+  // Both sides add a fourth rule. The approved one moves on to the next number and stays approved.
+  const utc=text=>text.replace('It is UTC.','It is UTC everywhere.'),repairs='**Repairs.** A repair is signed.\n',crew='4. **Crew.** Two people fly.\n';
+  const fourth=await accepted({'ARCHITECTURE.md':utc(numbered(three,'4. '+repairs))},input({},'Add the recorded invariant: '+repairs.trim()),merged);
+  await git.publish(selected,fourth,merged);
+  await commit({'ARCHITECTURE.md':utc(numbered(undefined,crew))},repo);
+  await git.command(at,'reset','-q','--hard',fourth);
+  await git.command(at,'merge','-q','--no-edit','main').catch(()=>{});
+  const swapped=await commit({'ARCHITECTURE.md':utc(numbered(three,'4. '+repairs+'5. '+crew.slice(3)))});
+  assert.ok((await policy(swapped,input({}),fourth)).policyHash,'main\'s rule may get another number, the branch\'s own keeps its one');
+  const exchanged=await commit({'ARCHITECTURE.md':utc(numbered(three,crew+'5. '+repairs)).replace('1. **Money.** It is counted once.\n2. **Time.** It is UTC everywhere.\n   scope: src/time/','1. **Time.** It is UTC everywhere.\n   scope: src/time/\n2. **Money.** It is counted once.')});
+  assert.match((await policy(exchanged,input({}),fourth)).finding,/another order/);
+  const both=await commit({'ARCHITECTURE.md':utc(numbered(three,crew+'5. '+repairs))}),renumbered=await policy(both,input({}),fourth);
+  assert.ok(renumbered.policyHash,renumbered.finding);
+  await git.publish(selected,both,fourth);
+  assert.equal(await git.target(selected),both);
+  // The target branch changes the rule that the branch changed too. The owner has to approve again which one stays.
+  await commit({'ARCHITECTURE.md':utc(numbered('**Limits hold.** No part flies, whatever its limit.',crew))},repo);
+  await git.command(at,'reset','-q','--hard',both);
+  await git.command(at,'merge','-q','--no-edit','main').catch(()=>{});
+  const kept=await commit({'ARCHITECTURE.md':utc(numbered(three,crew+'5. '+repairs))});
+  assert.match((await policy(kept,input({}),both)).finding,/the owner approves it again/);
+  const again=await policy(kept,may,both);
+  assert.ok(again.policyHash,again.finding);
+  await git.publish(selected,kept,both);
+  // A new branch of the same name starts without the approvals of the old one.
+  await git.command(repo,'branch','-D',branch);
+  const fresh=await git.command(repo,'rev-parse','main');
+  await git.createFeature(repo,branch,'main',fresh);
+  assert.deepEqual(await git.approvedPolicyCommits(repo,branch),[]);
 });

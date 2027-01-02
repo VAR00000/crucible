@@ -59,6 +59,9 @@ const holdWay=(hold:OwnerHold):'go-on'|'recheck'|'decide'=>{
   return again?.way??'decide';
 };
 
+/** The question itself, so that the comment says what the owner is asked (#1464). */
+const asked=({cause,class:cls,findings,ask}:OwnerHold)=>({cause,...(cls?{class:cls}:{}),...(findings?{findings}:{}),...(ask?{ask}:{})});
+
 export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:number):Promise<'recheck'|'expired'|'accepted'>{
   const previous=run.ticketState;
   captureOwnerNarrowing(run);
@@ -71,7 +74,7 @@ export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:numbe
   try{
     if(run.goalOutcome&&run.ledgerLocation&&!reviewCondition(hold)&&run.recheckRequests===run.recheckHandled){
       const notice=`${workflowInfo().runId}/${current.id}`;
-      if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason,holdWay(current));
+      if(deadline===undefined)await assessment.announceBlockedTicket(run.ledgerLocation,notice,current.reason,holdWay(current),asked(current));
       else{
         const remaining=deadline-Date.now();
         if(remaining<=0){
@@ -79,7 +82,7 @@ export async function waitForAnswer(run:TicketRun,hold:OwnerHold,deadline?:numbe
           if(recording!==undefined)await recording;
           return 'expired';
         }
-        try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(run.ledgerLocation!,notice,current.reason,holdWay(current)));}
+        try{await CancellationScope.withTimeout(remaining,()=>blockedNotice.announceBlockedTicket(run.ledgerLocation!,notice,current.reason,holdWay(current),asked(current)));}
         catch(error){
           if(CancellationScope.current().consideredCancelled)throw error;
         }

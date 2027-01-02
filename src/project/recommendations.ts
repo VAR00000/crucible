@@ -11,7 +11,7 @@ import type {Project} from './project.ts';
  */
 export interface ProjectFacts {
   /** The settings of crucible.json as written. */
-  config:{appEvidence?:unknown;environments?:unknown;review?:unknown;deliveryBranches?:unknown;tracker?:unknown;codebaseMemory?:unknown;bootstrap?:unknown;setup?:{declined?:unknown}}|undefined;
+  config:{appEvidence?:unknown;environments?:unknown;review?:unknown;deliveryBranches?:unknown;reviewers?:unknown;tracker?:unknown;codebaseMemory?:unknown;bootstrap?:unknown;setup?:{declined?:unknown}}|undefined;
   checks:Project['checks'];
   ciChecks:NonNullable<Project['ciChecks']>;
   suggestions:readonly QualitySuggestion[];
@@ -244,6 +244,9 @@ export const features:readonly Feature[]=[
   {id:'feature-branches',name:'Feature branch delivery',gives:'Collects several requests on one branch, for a single pull request.',
     needs:'The branch names you allow, such as feature/*.',ask:'Allow delivery to feature branches in this project.',guide:'OPERATING.md#deliver-follow-ups-to-one-pull-request',covers:['deliveryBranches'],
     used:({config})=>Array.isArray(config?.deliveryBranches)&&config.deliveryBranches.length>0},
+  {id:'reviewers',name:'Automatic review requests',gives:'Asks your reviewers by itself, once a pull request of a delivery is open.',
+    needs:'The names of the people or the team that review here.',ask:'Ask our reviewers for every pull request of this project.',guide:'OPERATING.md#ask-for-a-pull-request',covers:['reviewers'],
+    used:({config})=>Array.isArray(config?.reviewers)&&config.reviewers.length>0},
   {id:'codebase-memory',name:'Codebase Memory',gives:'Gives the agents an index, so that they find functions and their callers in a larger repository.',
     needs:'Some disk space, and time to build the index.',ask:'Turn Codebase Memory on for this project.',guide:'INTEGRATIONS.md#codebase-memory-mcp',covers:['codebaseMemory'],
     used:({config,indexed})=>config?.codebaseMemory!==false&&(indexed||undefined),declined:({config})=>config?.codebaseMemory===false},

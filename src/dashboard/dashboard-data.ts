@@ -38,7 +38,9 @@ import {shownCloseFailure,type TicketBinding} from '../work/tickets.ts';
 import {missingProjectFolder,projectLabel} from '../state/project-identity.ts';
 import {boundTicketIdentity,withoutRequestedIssueLine} from '../project/tracker.ts';
 import {pullRequestView} from '../contracts/pull-request.ts';
-import {azureWorkItem} from '../contracts/ticket-binding.ts';
+import {waitingFor} from '../work/shared-work.ts';
+import {remarkNews} from '../contracts/remarks.ts';
+import {azureWorkItem,openUntilShared,sharedByPush} from '../contracts/ticket-binding.ts';
 import type {GoalOutcomeReceipt} from '../work/assignment-result.ts';
 import {mainBranchOf,mainBranchRefs} from '../work/delivered-subjects.ts';
 import {ticketDecisions,ticketLedgerName} from '../work/ticket-verdict.ts';
@@ -191,12 +193,12 @@ function contains(root:string,path:string) {
 
 /** A ticket's decision records, kept with its findings ledger across reruns; a finished ticket shows them from there. */
 export {ticketDecisions} from '../work/ticket-verdict.ts';
-export function ticketLink(binding:TicketBinding|undefined):TicketLink|undefined {
+export function ticketLink(binding:TicketBinding|undefined,inReview?:TicketLink['inReview']):TicketLink|undefined {
   if (!binding?.ticket) return;
   const {tracker,id,url} = binding.ticket;
   const identity=boundTicketIdentity(binding.ticket);
   return {label:tracker==='github'?'#'+id:'AB#'+id,url,title:binding.title,...(identity?{identity}:{}),
-    ...(binding.settlement?.closed?{closed:true}:{}),...(binding.unassigned?{unassigned:binding.unassigned}:{})};
+    ...(binding.settlement?.closed?{closed:true}:inReview?{inReview}:{}),...(binding.unassigned?{unassigned:binding.unassigned}:{})};
 }
 
 /** How people name the ticket at an address: #12 on GitHub, AB#12 in Azure DevOps. */
@@ -1406,7 +1408,7 @@ export class DashboardData {
     const project = capturedProject ?? (()=>{try {return store.project(intake.project);} catch {return undefined;}})();
     const delivery=deliveryState(intake,project,Date.now(),report);
     const messages = intake.messages ?? [], scopedMessages=messages.slice(intake.continuationMessageIndex??0);
-    const tickets = bindings.map(ticketLink).filter((item):item is TicketLink=>!!item);
+    const tickets = bindings.map(binding=>ticketLink(binding)).filter((item):item is TicketLink=>!!item);
     const requested = requestedIssueLink(intake.requestedIssue,bindings,intake.requestedIssue&&store.requestedTicket(intake.id));
     if (requested) tickets.push(requested);
     const native = this.artifactRoot(intake.id);
@@ -1448,7 +1450,7 @@ export class DashboardData {
         ?{key,status:'Superseded',replacement:binding.settlement.replacement}:undefined);
       const ticketHold = report?.ticketHolds&&Object.hasOwn(report.ticketHolds,key)?report.ticketHolds[key]:undefined;
       const liveChecks = report?.ticketChecks&&Object.hasOwn(report.ticketChecks,key)?report.ticketChecks[key]:undefined;
-      const ticket = ticketLink(binding);
+      const ticket = ticketLink(binding,binding&&openUntilShared(binding)?waitingFor(store,binding.intake,binding.settlement!.share!):undefined);
       const manualLanding=landings.get(ticket?ticket.url:localLandingKey(intake.id,key));
       const reported = child ? timedEvents(native,child.events,report?.closedAt,project?.repo) : [];
       const deliveryEvents = reported.filter(event=>event.stage!=='Contribution integrated');
@@ -1690,7 +1692,8 @@ export class DashboardData {
       historyMissing:!!admission?.runId && !endpointUnavailable && this.missing.has(admission.runId) && !this.health.value?.runs.has(admission.runId),
       temporal:admission?.runId?temporal(admission.workflowId,admission.runId):undefined,
       ...(intake.choices?.length?{choices:intake.choices}:{}),
-      ...(pull=>pull?{pullRequest:pull}:{})(pullRequestView(intake.pullRequest)),
+      ...(pull=>pull?{pullRequest:pull}:{})(pullRequestView(intake.pullRequest,sharedByPush(bindings))),
+      ...(intake.remarks?.latest.length?{remarks:remarkNews(intake.remarks)}:{}),
       ...(route?{route}:{}),conversation:messages.map(message=>({role:message.role,text:message.content.trim().replace(/^([^]{8000})[^]+$/,'$1…')})),
       ...(plannerSlot?{plannerSlot}:{}),...(planner?planner.startedAt?{plannerStartedAt:planner.startedAt}:{plannerWaits:true as const}:{}),
       ...((wait=>wait?{plannerWait:wait}:{})(planner&&turnDirectory?(intake.temporalTurnIssue?trackerWait:providerWait)(turnDirectory):undefined)),

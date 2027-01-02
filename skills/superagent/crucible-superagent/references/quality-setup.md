@@ -12,7 +12,7 @@ Recommend the first layers for every project with code. Recommend the later laye
 | Type check | Typed languages without a compiler step in the tests (TypeScript `tsc --noEmit`, Python `mypy` or `pyright`). | An ordinary `fast` check. |
 | Lint | Always, unless the owner declined it; offer the `checks.suggestions` lint. | `crucible setup checks add lint -- <command>`. |
 | Property tests | A rule with many possible inputs or orders of events: amounts, permissions, states, retries. | Say "property test" and the rule in the request; the ticket adds it as a check of its own. Below. |
-| Lean 4 | An owner-selected critical invariant that can be stated precisely. | A `lean` check pins the proof and requires a comparison with production. See [check settings](settings.md#one-check). |
+| Lean 4 | A critical invariant that can be stated precisely, chosen by the owner. Offer it when someone asks for a proof ([below](#protected-lean-checks)). | A `lean` check pins the proof and requires a comparison with production. See [check settings](settings.md#one-check). |
 | Coverage with a baseline | Projects past their first tickets. A total more than 0.5 points below the baseline committed on the target branch fails; add a minimum only when the owner wants a floor. | `crucible setup coverage --report <path> --baseline coverage-baseline.json -- <command>`. |
 | Dependency audit and secret scan | Anything with third-party dependencies, credentials or a public repository (`npm audit --omit=dev --audit-level=high`, `pip-audit`, `gitleaks detect`). | An ordinary check; a `full` check when it needs the network. |
 | Mutation testing | Core logic where a test that cannot fail would be costly (money, data, permissions). It is slow and counts only the lines a ticket changed. Ready scripts were tried for JavaScript, TypeScript, C#, Python and Rust. | The top-level `mutation` setting with the tool's wrapper script and `maxSurvivors`. |
@@ -94,6 +94,8 @@ It plants small bugs in the lines a ticket changed and sends the ticket back whe
 3. Some planted bugs change nothing a caller can see. The Developer ignores one with a comment and a reason, and the Verifier checks the reason. Don't raise `maxSurvivors` for them.
 
 ## Protected Lean checks
+
+People ask for a proof without knowing Lean: "prove that it never pays twice", "the safety board wants certainty for every case". Never answer with a test alone, and never call a test a proof. Say that Crucible can have the rule proven with Lean 4, what a property test does instead, and which one you recommend, then pass the choice on in the request. A request or ticket that reaches planning without the choice gets the same question there. The owner's guide is [Lean 4 proofs](https://github.com/VAR00000/crucible/blob/canary/docs/LEAN.md).
 
 Agree on the claim and assumptions. Review the standalone proof and its `verify(compare)` module. Require calls to `compare(actual, expected)` on representative production inputs including rejection cases, and on random ones when the rule has more inputs than one can list (`verify(compare, {random, seed})`). A failed comparison prints its seed: `CRUCIBLE_COMPARISON_SEED` repeats it. Only `propext`, `Classical.choice` and `Quot.sound` may appear in the theorem dependencies. A missing or mismatched Lean toolchain needs setup on the check host and a re-check.
 

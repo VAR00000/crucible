@@ -137,8 +137,9 @@ Project settings go in `crucible.json`. Global settings go in `%LOCALAPPDATA%\cr
 | --- | --- | --- |
 | Project | `id` | Stable project identifier. |
 | Project | `repo` | Repository path relative to the config, or an absolute path. |
-| Project | `target` | Local branch that receives delivery. |
+| Project | `target` | Local branch that receives delivery. It must be the branch itself, not a symbolic ref to another one. |
 | Project | `deliveryBranches` | Branch prefixes, such as `["feature/*"]`, that a request may [deliver to](REFERENCE.md#feature-branch-delivery) instead. |
+| Project | `reviewers` | Who Crucible asks to [review the pull requests](REFERENCE.md#pull-requests) of deliveries: GitHub logins or `owner/team`, or Azure DevOps addresses and groups. Set it with `crucible setup reviewers`. |
 | Project | `checks` | Required local commands and opt-in [hosted CI checks](REFERENCE.md#hosted-ci-checks). |
 | Project | `coverage` | A [coverage check](REFERENCE.md#project-checks) with optional minimums and a baseline. |
 | Project | `mutation` | A mutation testing check on the changed files, with `maxSurvivors`. |

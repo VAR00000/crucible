@@ -11,7 +11,7 @@ const reachSentences={paused:'It is paused: nothing reaches it until it is resum
   wakes:'It is not running. Crucible starts it when something happens.',stuck:'Crucible cannot start it now, so events wait.',
   none:'Its superagent is not connected now, so events wait until it is.'};
 const eventWords={'needs-owner':'a ticket needs a decision or stands still',stalled:'a ticket stands still',banner:'Crucible has a warning',
-  'goal-ended':'a goal has ended',idle:'Crucible has no work left',escalation:'an event was not handled in time',progress:'a ticket is delivered or stops after a failed hosted check',
+  'goal-ended':'a goal has ended',idle:'Crucible has no work left',escalation:'an event was not handled in time',progress:'a ticket is delivered or stops after a failed hosted check, and when a pull request is merged or people comment',
   scheduled:'a reminder is due','hold-resolved':'a question was answered'};
 /** The same kinds as a thing that a listener passes on. */
 const eventNames={'needs-owner':'questions',stalled:'standstills',banner:'warnings','goal-ended':'finished work',progress:'progress',scheduled:'reminders'};
@@ -66,6 +66,8 @@ const actionWords={answer:['Answered a question','answer a question'],recheck:['
   'self-approve start':['Changed its own start grant','change its own start grant'],'self-change permissions':['Changed its own permissions','change its own permissions'],
   'carry start grant':['Kept its start grant for a moved project','keep its start grant for a moved project'],
   'project archive':['Archived a project','archive a project'],'project unarchive':['Brought a project back','bring a project back'],'project remove':['Removed a project','remove a project'],
+  init:['Set a project up','set a project up'],update:['Updated Crucible','update Crucible'],doctor:['Checked the installation','check the installation'],
+  dashboard:['Opened the dashboard','open the dashboard'],'notify test':['Sent a test notification','send a test notification'],
   'act as owner':['Ran a command with your authority','run a command with your authority']};
 export const actionTitle=({action,result})=>{
   const name=action.replace(/^superagent /,'');

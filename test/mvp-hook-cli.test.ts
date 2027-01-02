@@ -145,6 +145,12 @@ test('the guard still enforces a configured Git hook and protected write destina
  const events=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
  assert.deepEqual(events.filter(event=>event.command===output).map(event=>[event.type,event.rule,event.observed]),
   [['tool.guard_denied','WRITE_SCOPE',false]]);
+ // #1465: the owner can answer a refusal that is about commits, so the record says which one it is.
+ git(repo,'branch','factory/other');git(repo,'commit','--allow-empty','-m','Another ticket');
+ const foreign='git merge '+git(repo,'rev-parse','HEAD');git(repo,'reset','--hard','factory/other');
+ assert.match(observeCall(fixture,'exec_command',{cmd:foreign}),/deny/);
+ const recorded=readFileSync(join(directory,'mvp-guard','events.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ assert.deepEqual([output,foreign].map(command=>recorded.find(event=>event.command===command)?.revision),[undefined,true]);
  assert.match(observeCall(fixture,'exec_command',{cmd:'cd ../repo; git add README.md'}),/deny/);
  assert.match(observeCall(fixture,'exec_command',{cmd:'Get-Content README.md | Select-Object -First 1; git add ../repo/README.md'}),/deny/);
  for(const tool of ['delete_project','index_repository']){

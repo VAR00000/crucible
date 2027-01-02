@@ -5,9 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore,type Intake} from '../src/store.ts';
-import {openTickets,settleTicket,ticketView} from '../src/work/tickets.ts';
+import {closeMergedTickets,openTickets,settleRequestedItem,settleTicket,ticketCloseFailure,ticketView,unconfirmedEnd} from '../src/work/tickets.ts';
 import {showTicketProgress,type GoalProgress} from '../src/work/ticket-progress.ts';
 import type {Project} from '../src/project/project.ts';
+import {setPullRequest} from '../src/work/pull-requests.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const minute=60_000,trackers:NonNullable<Project['tracker']>[]=[{type:'github',repo:'acme/widgets'},{type:'azure-devops',organization:'https://dev.azure.com/acme',project:'Shop'}];
@@ -44,7 +45,7 @@ function fixture(tracker:NonNullable<Project['tracker']>,settings:Record<string,
   const as=(started:boolean,blocked:boolean)=>github?[started,blocked]:[started?'Doing':'To Do',blocked?'Blocked':''];
   const ref=(key:string,id:string)=>store.tickets(id).find(item=>item.outcome===key)!.ticket!;
   const writes=()=>tools.calls().filter(call=>call.action==='update'||call.action==='acceptance'||call.args.includes('POST')&&/\/labels/.test(call.args[1]??'')||call.args.includes('DELETE')).length;
-  return {store,env,goal,look,shown,as,ref,writes,change:tools.change,tool,github};
+  return {store,env,goal,look,shown,as,ref,writes,tools,change:tools.change,comments:tools.comments,tool,github};
 }
 
 for(const tracker of trackers)test(`a ticket shows that its work has started, is blocked, goes on and was delivered (${tracker.type})`,async()=>{
@@ -215,5 +216,149 @@ test('saving a ticket from an older copy keeps what its board shows and its CI r
     store.recordTicketBoard(intake.id,'a');
     store.saveTicket({...stale,board:{started:{to:'in progress'}}});
     assert.equal(store.tickets(intake.id)[0]!.board,undefined,'a mark that was taken away does not come back');
+  }finally{store.close();}
+});
+
+/** A goal on the Agile process, whose types have a state for the review, and what its pull request and tickets say. */
+function reviewed(tracker:NonNullable<Project['tracker']>){
+  const made=fixture(tracker,{FAKE_AZ_TYPES:'Epic,Task,User Story',FAKE_AZ_STATE:'New'}),{store,env,tool,github,comments}=made;
+  const url=github?'https://github.com/acme/widgets/pull/5':'https://dev.azure.com/acme/Shop/_git/widgets/pullrequest/5';
+  const of=(id:string,key:string)=>store.tickets(id).find(item=>item.outcome===key)!,start=Date.now();
+  let now=start;
+  return {...made,of,
+    pull:(id:string,state:'wanted'|'open'|'closed'|'merged')=>store.recordPullRequest(id,state==='wanted'?{wanted:{at:new Date().toISOString(),by:'owner'}}:{url,state,head:'abc1234'}),
+    close:(skip=0,running?:(goal:Intake)=>Promise<boolean>)=>closeMergedTickets(store,{env,now:now+=skip,running}),
+    deliver:(id:string,key:string,more:{unchanged?:true}={})=>settleTicket(store,id,key,{outcome:'Delivered',commit:'abc1234',...more},{env}),
+    on:(id:string,key:string)=>{const {state='New',labels=[]}=made.tools.shown(tool,made.ref(key,id).id);return github?labels.join():state;},
+    said:(id:string,key:string)=>comments(tool,made.ref(key,id).id)};
+}
+
+for(const tracker of trackers)test(`a delivered ticket stays open, in review, until its pull request is merged (${tracker.type})`,async()=>{
+  const {store,goal,look,of,pull,close,deliver,on,said,github}=reviewed(tracker);
+  try{
+    const id=await goal();
+    pull(id,'wanted');
+    await look({progress:at('a','b')});
+    await deliver(id,'a');await deliver(id,'b',{unchanged:true});
+    assert.deepEqual([of(id,'a').settlement?.closed,of(id,'b').settlement?.closed],[false,true],'a ticket that needed no change has nothing in the pull request');
+    assert.deepEqual([ticketCloseFailure(of(id,'a')),unconfirmedEnd(of(id,'a'))],[undefined,false],'nothing failed');
+    await look();
+    assert.equal(on(id,'a'),github?'in review':'Resolved');
+    assert.match(said(id,'a').at(-1)!,/Delivered by Crucible in commit[\s\S]*stays open until the pull request is merged/);
+    await close();
+    pull(id,'open');await close();
+    pull(id,'closed');await close();
+    assert.equal(of(id,'a').settlement?.closed,false,'one that was closed without a merge brought nothing');
+    pull(id,'merged');
+    await close();await close();await look();
+    const {closed,share,commit}=of(id,'a').settlement!;
+    assert.deepEqual([closed,share?.ended?.by,commit],[true,'pull-request','abc1234']);
+    assert.equal(on(id,'a'),github?'':'Closed');
+    assert.equal(said(id,'a').filter(text=>text.includes('Pull request #5 is merged')).length,1);
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a close after the merge that failed is tried again without the goal's run, and says so once (${tracker.type})`,async()=>{
+  const {store,env,goal,of,pull,close,deliver,said}=reviewed(tracker);
+  try{
+    const id=await goal();
+    pull(id,'open');await deliver(id,'a');pull(id,'merged');
+    env.FAKE_TRACKER_FAIL='HTTP 502: bad gateway';
+    await close();
+    assert.match(ticketCloseFailure(of(id,'a'))!,/502/);
+    assert.equal(unconfirmedEnd(of(id,'a')),false,'the goal has nothing to settle again');
+    delete env.FAKE_TRACKER_FAIL;
+    await close(minute);
+    assert.equal(of(id,'a').settlement?.closed,false,'not before its next try');
+    await close(minute);
+    assert.deepEqual([of(id,'a').settlement?.closed,ticketCloseFailure(of(id,'a')),said(id,'a').filter(text=>text.includes('#5 is merged')).length],[true,undefined,1]);
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a ticket that waits for a pull request stays open while another goal works on it, and closes when none is wanted or a person closed it (${tracker.type})`,async()=>{
+  const {store,env,goal,look,of,ref,pull,close,deliver,on,said,change,tool,github}=reviewed(tracker);
+  try{
+    const first=await goal();
+    await look({progress:at('a','b')});
+    pull(first,'open');await deliver(first,'a');await deliver(first,'b');await look();
+    const second=await goal([ref('a',first).url]);
+    await look({[second]:{progress:at('a')}});
+    assert.equal(on(first,'a'),github?'in progress':'Active','the follow-up is at work on it');
+    pull(first,'merged');await close();
+    assert.equal(of(first,'a').settlement?.closed,false,'the follow-up is not delivered');
+    assert.equal(of(first,'b').settlement?.closed,true);
+    pull(second,'wanted');await deliver(second,'a');await close();
+    assert.equal(of(second,'a').settlement?.closed,false,'the later delivery waits for its own');
+    change(tool,ref('a',first).id,{state:github?'closed':'Removed'});
+    await setPullRequest(store,second,{none:true},'owner',undefined,env);await close();
+    assert.deepEqual([of(first,'a').settlement?.closed,of(second,'a').settlement?.closed],[true,true]);
+    assert.ok(!said(first,'a').some(text=>/#5 is merged|No pull request is expected/.test(text)),'a person closed it, so there is nothing to say');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a goal that ended without a word to its ticket does not keep it open after the merge (${tracker.type})`,async()=>{
+  const {store,goal,of,ref,pull,close,deliver}=reviewed(tracker);
+  try{
+    const dead=await goal(),next=await goal([ref('a',dead).url]),later=await goal([ref('b',dead).url]);
+    pull(next,'open');await deliver(next,'a');pull(next,'merged');
+    await close();
+    assert.equal(of(next,'a').settlement?.closed,true,'a later goal took the ticket, so the earlier one no longer works on it');
+    pull(dead,'open');await deliver(dead,'b');pull(dead,'merged');
+    await close(0,async()=>{throw Error('Temporal does not answer');});
+    assert.equal(of(dead,'b').settlement?.closed,false);
+    await close(0,async({id})=>id!==later);
+    assert.equal(of(dead,'b').settlement?.closed,true,'the later goal is over');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a follow-up that is called off leaves the ticket in review (${tracker.type})`,async()=>{
+  const {store,env,goal,look,ref,pull,close,deliver,on,github}=reviewed(tracker);
+  try{
+    const first=await goal();
+    await look({progress:at('a','b')});
+    pull(first,'open');await deliver(first,'a');await look();
+    const second=await goal([ref('a',first).url]);
+    await look({[second]:{progress:at('a')}});
+    assert.equal(on(first,'a'),github?'in progress':'Active');
+    await look({[second]:{progress:at('a'),receipts:[{key:'a',status:'Cancelled'}]}});
+    await settleTicket(store,second,'a',{outcome:'Cancelled',reason:'the human cancelled it'},{env});
+    await look();await look();
+    assert.equal(on(first,'a'),github?'in review':'Resolved');
+    pull(first,'merged');await close();await look();
+    assert.equal(on(first,'a'),github?'':'Closed');
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)for(const wish of ['the first goal','the goal that delivers'] as const)test(`the item a request named waits for the pull request of the goal that delivered it, when ${wish} was asked for one (${tracker.type})`,async()=>{
+  const {store,env,goal,ref,pull,close,deliver,change,tool,said:_said,github}=reviewed(tracker);
+  try{
+    const url=github?'https://github.com/acme/widgets/issues/90':'https://dev.azure.com/acme/Shop/_workitems/edit/90';
+    change(tool,'90',{});
+    const first=await goal([],{url,id:'90',tracker:tracker.type as 'github'|'azure-devops'});
+    if(wish==='the first goal')pull(first,'wanted');
+    for(const key of ['a','b'])await settleTicket(store,first,key,{outcome:'Blocked',reason:'It did not pass'},{env});
+    await settleRequestedItem(store,first,{status:'COMPLETED',aggregate:{pass:true}},{env});
+    const second=await goal([ref('a',first).url,ref('b',first).url]);
+    pull(second,'open');await deliver(second,'a');await deliver(second,'b');
+    await settleRequestedItem(store,second,{status:'COMPLETED',aggregate:{pass:true}},{env});
+    const item=()=>store.requestedTicket(first)!.settlement!;
+    assert.deepEqual([item().outcome,item().closed,!!item().share?.ended],['Delivered',false,false]);
+    await close();
+    assert.equal(item().closed,false);
+    pull(second,'merged');await close();
+    assert.deepEqual([item().closed,item().share?.ended?.by],[true,'pull-request']);
+  }finally{store.close();}
+});
+
+for(const tracker of trackers)test(`a later request that finds the work already there leaves the ticket to the pull request that brings it (${tracker.type})`,async()=>{
+  const {store,goal,of,ref,pull,close,deliver}=reviewed(tracker);
+  try{
+    const first=await goal();
+    pull(first,'open');await deliver(first,'a');
+    const second=await goal([ref('a',first).url]);
+    await deliver(second,'a',{unchanged:true});
+    assert.deepEqual([of(second,'a').settlement?.closed,of(second,'a').settlement?.share?.goals],[false,[first]]);
+    pull(first,'merged');await close();
+    assert.deepEqual([of(first,'a').settlement?.closed,of(second,'a').settlement?.closed],[true,true]);
   }finally{store.close();}
 });

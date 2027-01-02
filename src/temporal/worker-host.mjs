@@ -7,6 +7,7 @@ import { watchWorkerCleanup } from '../work/worktree-cleanup.ts';
 import { watchTicketSettlements } from '../work/ticket-retries.ts';
 import { watchTicketProgress } from '../work/ticket-progress.ts';
 import { watchPullRequests } from '../work/pull-requests.ts';
+import { watchRemarks } from '../work/remarks.ts';
 import { watchDashboard } from '../dashboard-launch.ts';
 import { waitingTaskQueue } from './waiting-queue.ts';
 import { createFactoryWorker } from './create-worker.mjs';
@@ -22,7 +23,7 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
   const connection = Connection.lazy({ ...directAddress(address), connectTimeout: temporalConnectTimeout });
   const backgroundStop = new AbortController();
   const backgroundSignal = AbortSignal.any([signal, backgroundStop.signal]);
-  let native, cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress, pullRequests;
+  let native, cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress, pullRequests, remarks;
   try {
     await temporalRpc(`Temporal worker connection/GetSystemInfo at ${address}`, () => connection.ensureConnected());
     native = await temporalRpc(`Temporal native worker connection at ${address}`, () => connectTemporalWorker(address));
@@ -64,15 +65,17 @@ export async function runTemporalWorker({ address, namespace, taskQueue, identit
         .catch(error => console.warn(`Ticket retries: ${String(error)}`));
       if (store && state) ticketProgress = watchTicketProgress(store, address, backgroundSignal)
         .catch(error => console.warn(`Ticket progress: ${String(error)}`));
-      if (store && state) pullRequests = watchPullRequests(store, backgroundSignal)
+      if (store && state) pullRequests = watchPullRequests(store, address, backgroundSignal)
         .catch(error => console.warn(`Pull requests: ${String(error)}`));
+      if (store && state) remarks = watchRemarks(store, backgroundSignal)
+        .catch(error => console.warn(`Comments: ${String(error)}`));
       if (state && superviseDashboard) dashboard = watchDashboard(state, backgroundSignal)
         .catch(error => console.warn('Crucible dashboard supervision stopped', error));
       await untilStopped();
     });
   } finally {
     backgroundStop.abort();
-    await Promise.allSettled([cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress, pullRequests]);
+    await Promise.allSettled([cleanup, dashboard, ciRecovery, planningRecovery, ticketRetries, ticketProgress, pullRequests, remarks]);
     try { await native?.close(); }
     finally { await connection.close(); }
   }

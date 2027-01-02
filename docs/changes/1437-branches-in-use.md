@@ -1,0 +1,4 @@
+- **Crucible no longer deletes a branch that a checkout, a rebase or a bisect still needs.** Removing a project, or refusing a request that just created its delivery branch, could do that. A removal now stops before it changes anything and names the folder, and so does its preview. (#1438, #1445)
+- **A target branch that is only another name for a branch is refused.** A delivery to it moved the other branch and left your folder showing the delivery as undone. (#1437)
+- **Changes of submodules count in every check, also when the repository tells Git to hide them.** (#1440)
+- **Finishing an interrupted removal needs exactly that project's ID.** `shop_api` could finish the removal of `shop.api` and delete its files. (#1442)

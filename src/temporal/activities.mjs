@@ -54,6 +54,7 @@ import {readAffectedPaths} from '../checks/affected-checks.ts';
 import {failedCheckOutput,hideLogCredentials} from '../checks/check-output.ts';
 import {failedCheckPrint} from '../checks/failure-print.ts';
 import {checkBuildStepEvidence} from '../checks/npm-check-steps.ts';
+import {plannedPolicyChange} from '../checks/approved-policy.ts';
 import {uncommittedInPlan} from '../work/planning-source.ts';
 import {CHECK_FIXTURE_PREREQUISITE,PLANNING_ARCHITECTURE_CHANGED,PROJECT_FOLDER_GONE,PROVIDER_WAIT_PAUSED,costBudgetHold} from '../contracts/temporal-evidence-signatures.ts';
 import {brokenSettings,ConfigurationFileError} from '../platform/configuration-file-error.ts';
@@ -105,9 +106,9 @@ export {prepareGoalTicketCheck,readGoalTicketCheck,recordGoalTicketChecks,remove
 
 export const sharedChecksRunning=owners=>owners.some(sharedCheckActive);
 
-export async function announceBlockedTicket({state,intake,key},notice,reason,way){
+export async function announceBlockedTicket({state,intake,key},notice,reason,way,asked){
   const store=new FactoryStore(state);
-  try{await announceTicket(store,intake,key,notice,reason,way);}
+  try{await announceTicket(store,intake,key,notice,reason,way,asked);}
   finally{store.close();}
 }
 
@@ -303,7 +304,7 @@ export async function validateIntegrationCandidate(verifier,base,candidate,tree,
     if(parents[0]===base)parents.shift();
     if(!isDeepStrictEqual(parents.toSorted(),expected.toSorted()))
       return 'The integration commit must have every approved ticket commit as a parent.';
-    const resolutions=await git.command(cwd,'diff','--no-ext-diff','--no-textconv','--binary',tree,candidate,'--');
+    const resolutions=await git.command(cwd,'diff','--no-ext-diff','--no-textconv','--ignore-submodules=none','--binary',tree,candidate,'--');
     const path=join(verifier.directory,'resolutions.diff');
     mkdirSync(verifier.directory,{recursive:true});
     if(!publishInvocationArtifact(path,resolutions+'\n')&&readFileSync(path,'utf8')!==resolutions+'\n')
@@ -483,7 +484,7 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
   if(!invariants.length)return {findings:[]};
   let recordChanged=false;
   if(result.invariants?.some?.(item=>item?.status==='changed')){
-    const changed=await new GitDelivery().command(invocation.cwd,'diff','--name-only','--no-renames',reference??base,candidate,'--');
+    const changed=await new GitDelivery().command(invocation.cwd,'diff','--ignore-submodules=none','--name-only','--no-renames',reference??base,candidate,'--');
     recordChanged=changed.split(/\s+/).some(isArchitectureRecord);
   }
   const approved=[...changesDecision,...ownerChangedRules(input,invariants)];
@@ -498,7 +499,7 @@ async function readInvariantsVerdict(invocation,candidate,base,result,input){
  */
 async function readNamedRulesVerdict(invocation,candidate,base){
   // Compared with the ticket base, not the seeded documents: agreed rule files the factory seeded are delivered by this goal too.
-  const changed=(await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--name-only','--no-renames','-z',
+  const changed=(await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--ignore-submodules=none','--name-only','--no-renames','-z',
     '--diff-filter=d',base,candidate,'--')).split('\0').filter(isNamedRuleFile);
   if(!changed.length)return [];
   const error=committedRuleError(invocation.cwd,candidate);
@@ -516,7 +517,7 @@ async function readPrototypeVerdict(invocation,candidate,base,input){
   if(!assignment?.prototype)return [];
   // Files the factory seeded before the Developer started are not the Developer's delivery.
   const {reference}=suppliedInvariants(assignment);
-  const changed=await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--name-only','--no-renames','-z',reference??base,candidate,'--');
+  const changed=await new GitDelivery().command(invocation.cwd,'--no-replace-objects','diff','--ignore-submodules=none','--name-only','--no-renames','-z',reference??base,candidate,'--');
   return prototypeFindings(changed.split('\0').filter(Boolean));
 }
 
@@ -1961,6 +1962,8 @@ export async function retainIntakeReply(directory) {
     reply = validateIntakeReply(result, false, { version: 3, security: planningRequiresSecurity(planner?.instructions) });
     const uncommitted = planner?.planningSource && await uncommittedInPlan(reply, { ...planner, stdin: readInvocationInput(planner) });
     if (uncommitted) throw Error(uncommitted);
+    const fixed = planner?.fixedPolicy && plannedPolicyChange([reply.brief, ...reply.plan ?? []].flatMap(item => item?.documents ?? []), planner.fixedPolicy);
+    if (fixed) throw Error(fixed);
   } catch (error) {
     return { finding: String(error.message ?? error), correction: true };
   }

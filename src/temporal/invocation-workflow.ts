@@ -1055,10 +1055,10 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
           :await assessment.readAssignments(author,review.base,'change',retainedKeys);
         if(decision.choices){result={...result,choices:decision.choices};developed={...result,contributions};}
         if(decision.rulingRequest){
-          const {class:cls,reason}=decision.rulingRequest;
+          const {class:cls,reason,term,inputClass}=decision.rulingRequest;
           return {...result,contributions,...(loop?{developerRulingRequest:true as const}:{}),
             verification:{base:review.base,pass:false,status:'unavailable',findings:[reason],evidence:[],
-            directory:executing.directory,ownerHold:{kind:'replan',cause:{kind:'undefined-term'},class:cls,reason}}};
+            directory:executing.directory,ownerHold:{kind:'replan',cause:{kind:'undefined-term',term,inputClass},class:cls,reason}}};
         }
         if(decision.finding)return {...result,contributions,verification:{base:review.base,pass:false,status:'rejected',findings:[decision.finding],evidence:[],directory:executing.directory}};
         if(decision.failureCode&&decision.failure)return {...result,contributions,failureCode:decision.failureCode,failure:decision.failure,
@@ -1254,7 +1254,10 @@ async function invocationAttempt(invocation:Invocation,loop:LoopController|undef
       const admission=review.sourceContribution?'contribution':review.concurrentDelivery?'target':'workspace';
       const policy=review.project?(review.targetSatisfaction
         ?await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission,true)
-        :await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission)):undefined;
+        :review.integrationMembers&&review.project.delivery
+          // The members' approved changes of the recorded architecture travel with the joint candidate.
+          ?await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission,false,true,review.integrationMembers.map(member=>member.candidate))
+          :await assessment.preparePolicy(invocation,candidate,review.base,review.project,true,admission)):undefined;
       if(review.integrationMembers&&policy?.policyHash!==review.integrationMembers[0]?.policyHash)
         return {...result,delivery:{status:'unavailable',finding:policy?.finding??'The merged candidate changed the captured check policy.'}};
       const required=unchanged&&!review.targetSatisfaction&&!deterministicGate?[]:[...(policy?.checks??[]),...(review.checks??[])];

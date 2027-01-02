@@ -288,6 +288,8 @@ if __name__ == "__main__":
   await git.command(repo,'config','diff.ignoreSubmodules','all');
   await git.command(repo,'update-index','--add','--cacheinfo',`160000,${base},external`);
   await git.command(repo,'commit','-m','Add a gitlink without an owner');
+  // Git makes this folder when it checks such a commit out. Without it the submodule counts as deleted, and that is unfinished work.
+  mkdirSync(join(repo,'external'));
   const gitlink=await git.command(repo,'rev-parse','HEAD');
   await run('ignored-gitlink',next,gitlink,['billing','catalog']);
 });

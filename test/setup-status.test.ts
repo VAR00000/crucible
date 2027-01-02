@@ -623,6 +623,13 @@ test('setup commands validate and write portable project settings',t=>{
   assert.deepEqual(local.setup.declined,['decisions','mutation']);
   // #864: intake.workflow has its own command, and every setup command says it left the edit uncommitted.
   assert.deepEqual(apply('intake','auto').intake,{workflow:'auto'});
+  const reviewers=()=>JSON.parse(readFileSync(join(repo,'crucible.json'),'utf8')).reviewers;
+  assert.match(run(['setup','reviewers','@nora','acme/web,tom','--project',repo]).stdout,/asks nora, acme\/web, tom for a review/);
+  assert.deepEqual(reviewers(),['nora','acme/web','tom']);
+  assert.match(run(['setup','reviewers','nora','%PATH%','--project',repo]).stderr,/reviewers must be a list of at most 10 names/);
+  assert.deepEqual(reviewers(),['nora','acme/web','tom']);
+  assert.equal(run(['setup','reviewers','none','--project',repo]).status,0);
+  assert.equal(reviewers(),undefined);
   const saved=run(['setup','intake','skip','--project',repo]);
   assert.match(saved.stdout,/not committed; commit it once you approve it/);
   assert.notEqual(run(['setup','intake','sometimes','--project',repo]).status,0);

@@ -1,7 +1,7 @@
 // Every question that a ticket or a goal asks its owner is one of these records (#1357). Whoever stops the work writes it; every part of
 // Crucible that shows, offers or answers the question reads its fields. `reason` and `findings` are for people: no code reads a fact from them.
 import type {OwnerAsk} from './owner-ask.ts';
-import {changedRules} from '../contracts/changed-rules.ts';
+import {addedRules,changedRules} from '../contracts/changed-rules.ts';
 
 /** Why the work waits, with the facts of that kind. A new kind has to be handled wherever the compiler or test/owner-question.test.ts says so. */
 export type QuestionCause =
@@ -20,7 +20,8 @@ export type QuestionCause =
   |{kind:'repairs-stalled';unplannedRule?:true}
   |{kind:'rejected'}
   |{kind:'repeated-finding';rounds:number}
-  |{kind:'undefined-term'}
+  /** `term`: the words of the ticket that leave it open. `inputClass`: what it matters for. Questions before 1.8.5 may lack both. */
+  |{kind:'undefined-term';term?:string;inputClass?:string}
   |{kind:'ruling-did-not-hold'}
   /** Only evidence is missing that no change of the code can give. `finding`: the finding that asks for it. */
   |{kind:'evidence-lost';finding?:string}
@@ -100,7 +101,7 @@ export const beforeStartHold=(hold:string|undefined)=>/^(?:supersession|satisfac
  * revoking a decision, and moving a part of the ticket out of it.
  */
 export const ownerOnlyAnswer=(answer:Partial<Offered>,cause?:QuestionCause|null):string|undefined=>
-  beforeStart(cause)?'Whether a ticket that is already done still runs':answer.acceptFinalReview?'Integrating on the final reviewer\'s pass without its evidence':changedRules(answer.amendment??'').length?'Changing a recorded invariant':
+  beforeStart(cause)?'Whether a ticket that is already done still runs':answer.acceptFinalReview?'Integrating on the final reviewer\'s pass without its evidence':changedRules(answer.amendment??'').length?'Changing a recorded invariant':addedRules(answer.amendment??'').length?'Adding a recorded invariant':
   answer.revoke?'Revoking a decision':answer.decision&&answer.decision.kind!=='rule'?'Moving a part of the ticket out of it':undefined;
 
 /** Every way to answer a question. The workflow accepts these, and the page, the brief, the commands and the ticket's comment offer no other. */
@@ -139,6 +140,7 @@ export function ownerQuestion<T extends EarlierQuestion>(asked:T):Omit<T,'resume
   const failsBefore=said(/[Tt]he (?:old version|version before) fails (.+?) (?:the same way,|in the same way\.)/);
   const condition=/^Not there yet\. Before you say Go on, this has to be true: ([\s\S]+)$/.exec(findings?.[0]??'')?.[1];
   const missingStep=said(/^Project checks are missing a step\. Add (.+) as a project check after Install/),stated=statedFinding(reason);
+  const [,term,inputClass]=/The ticket does not define "([\s\S]+?)" for ([\s\S]+?)\.?$/.exec(reason)??[];
   const spent=said(/^Stopped after (\d+) repair rounds?/),repeated=/rejected (\d+) rounds for one class of finding(?: \((.+?)\)\. Source repair)?/.exec(reason);
   const cause:QuestionCause=conflicts?.length?{kind:'contradiction',passages:conflicts,...(conflictRules?{rules:conflictRules}:{}),...(lastAnswer?{lastAnswer}:{})}
     :publication?{kind:'joint-publication',resumeCondition:resumeCondition??''}
@@ -148,7 +150,7 @@ export function ownerQuestion<T extends EarlierQuestion>(asked:T):Omit<T,'resume
     :missingStep?{kind:'project-check-missing',step:missingStep}
     :spent?{kind:'repairs-spent',rounds:Number(spent)}
     :repeated?{kind:'repeated-finding',rounds:Number(repeated[1])}
-    :reason.includes('The ticket does not define "')?{kind:'undefined-term'}
+    :reason.includes('The ticket does not define "')?{kind:'undefined-term',...(term&&inputClass?{term,inputClass}:{})}
     :/^Repairs (?:stopped|wait), because /.test(reason)?{kind:'repairs-stalled',...(reason.startsWith(unplannedRuleReason)?{unplannedRule:true}:{})}
     :reason.includes('evidence that no candidate change can produce')?{kind:'evidence-lost',...(stated?{finding:stated}:{})}
     :question.kind==='recheck'?{kind:'check-failed',...(checkSetup||/Restore the missing tool or dependencies/.test(reason)?{setup:true}:{})}

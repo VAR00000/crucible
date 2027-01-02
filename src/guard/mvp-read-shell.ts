@@ -3,7 +3,7 @@ import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import {lstatSync,readFileSync,statSync} from 'node:fs';
 import {basename,dirname,isAbsolute,relative,resolve} from 'node:path';
 import {insidePath,samePath} from '../platform/path-identity.ts';
-import {checkReadGlob,ReadScopeError,writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
+import {checkReadGlob,ReadScopeError,RevisionRefused,writeTargetInside,type ReadScope} from './mvp-read-scope.ts';
 import {installedGit} from '../platform/windows-long-paths.ts';
 import {posixShellTool,windowsShellTool} from '../checks/check-environment.ts';
 import {pathDirectories} from '../platform/helper-executable.ts';
@@ -297,21 +297,31 @@ function gitSettings(git:ReturnType<typeof gitProbe>,pattern:string){
  return settings;
 }
 
-function mergeOrRebaseTarget(git:ReturnType<typeof gitProbe>,binding:GitReadBinding,target:string):boolean{
+/** The branches whose current state a ticket may bring in: its target and, for a delivery branch, the branch that one goes to. */
+const mergeableBranches=({target,integration}:GitReadBinding)=>[target,integration].filter(name=>name!==undefined);
+const commitPrefix=/^[a-f0-9]{7,64}$/;
+
+const refCommit=(git:ReturnType<typeof gitProbe>,ref:string)=>{
+ const result=git(['show-ref','--verify','--hash',ref]);
+ return result.status===0?result.stdout.trim():undefined;
+};
+
+function mergeOrRebaseTarget(git:ReturnType<typeof gitProbe>,binding:GitReadBinding,target:string,merge:boolean):boolean{
  if(target.startsWith('-'))return false;
- const refCommit=(ref:string)=>{
-  const result=git(['show-ref','--verify','--hash',ref]);
-  return result.status===0?result.stdout.trim():undefined;
- };
  const exact=fullObjectId.test(target);
  const selected=git(['rev-parse','--verify','--end-of-options',target+'^{commit}']);
  if(selected.status!==0)return false;
  const commit=selected.stdout.trim();
  if(exact&&target===commit&&commit===binding.base)return true;
- if(!binding.target)return false;
- const branch='refs/heads/'+binding.target;
- if(commit!==refCommit(branch))return false;
- if(exact&&target===commit)return true;
+ // Notes name an earlier commit by its first digits. Git prefers a ref of that name, which then has to be the same commit.
+ if(merge&&commitPrefix.test(target)&&commit.startsWith(target)&&binding.earlier?.includes(commit))return true;
+ // A rebase onto anything but the target rewrites a delivery branch or loses the assigned base, and the result is then refused.
+ return (merge?mergeableBranches(binding):[binding.target].filter(name=>name!==undefined)).some(branch=>commit===refCommit(git,'refs/heads/'+branch)&&
+  (exact&&target===commit||namesBranch(git,branch,target,commit)));
+}
+
+/** Whether the words name this branch, or its tracking ref while that is at the same commit. */
+function namesBranch(git:ReturnType<typeof gitProbe>,branch:string,target:string,commit:string):boolean{
  // With ambiguity warnings disabled, rev-parse reports Git's first matching ref.
  const symbolic=git(['-c','core.warnAmbiguousRefs=false','rev-parse','--verify','--symbolic-full-name','--end-of-options',target]);
  if(symbolic.status!==0)return false;
@@ -325,12 +335,12 @@ function mergeOrRebaseTarget(git:ReturnType<typeof gitProbe>,binding:GitReadBind
   const refs=git(['for-each-ref','--format=%(refname)',...earlierRefs]);
   if(refs.status!==0||refs.stdout.split(/\r?\n/).some(name=>earlierRefs.includes(name)))return false;
  }
- if(ref===branch)return true;
- const remote=git(['config','--get','branch.'+binding.target+'.remote']);
+ if(ref==='refs/heads/'+branch)return true;
+ const remote=git(['config','--get','branch.'+branch+'.remote']);
  const name=remote.stdout?.trim();
  if(remote.status!==0||!name||name==='.')return false;
- const upstream='refs/remotes/'+name+'/'+binding.target;
- return ref===upstream&&commit===refCommit(upstream);
+ const upstream='refs/remotes/'+name+'/'+branch;
+ return ref===upstream&&commit===refCommit(git,upstream);
 }
 
 function checkGitDiffPrograms(git:ReturnType<typeof gitProbe>,flags:string[]){
@@ -369,7 +379,8 @@ function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:G
  const anchors=[`refs/heads/${binding.branch}`];
  if(binding.base&&fullObjectId.test(binding.base))anchors.push(binding.base);
  // A repair may read what it merges: the current target, or the merge the Runner left in conflict for it.
- if(binding.target)anchors.push(`refs/heads/${binding.target}`,'MERGE_HEAD');
+ if(binding.target)anchors.push(...mergeableBranches(binding).map(name=>`refs/heads/${name}`),'MERGE_HEAD');
+ anchors.push(...(binding.earlier??[]).filter(commit=>fullObjectId.test(commit)));
  const requested=[...new Set(revisions.flatMap(argument=>argument.split(rangeSeparator)
   .flatMap(term=>[term.split(/[~^]/,1)[0]!,term])))];
  const terms=[...new Set([...anchors,...requested])];
@@ -385,7 +396,7 @@ function checkGitHistory(scope:ReadScope,cwd:string,revisions:string[],binding:G
  for(const revision of requested){
   const hash=commits.get(revision);
   if(!hash||!checked.has(hash)&&!tips.some(tip=>hash===tip||git(['merge-base','--is-ancestor',hash,tip]).status===0))
-   throw new ReadScopeError(revision,'must name a commit reachable from the assigned Git branch, its base, the current target branch or the merge in progress');
+   throw new RevisionRefused(revision,'must name a commit reachable from the assigned Git branch, its base, the current target branch, an earlier request for the same ticket or the merge in progress');
   checked.add(hash);
  }
 }
@@ -452,6 +463,17 @@ function messageOptions(tokens:Token[],option:RegExp){
  return messages;
 }
 
+/** What a merge names besides its options. A message option takes exactly the next word, whatever that looks like. */
+function mergeTargets(values:string[]){
+ const targets:string[]=[];
+ for(let index=0;index<values.length;index++){
+  const value=values[index]!;
+  if(value==='-m'||value==='--message')index++;
+  else if(!/^(?:--ff|--ff-only|--no-ff|--no-edit|--no-commit|--message=.+|-m.+)$/.test(value))targets.push(value);
+ }
+ return targets;
+}
+
 function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:Token[],git:ReturnType<typeof gitProbe>,
  binding:GitReadBinding|undefined,noReplace:boolean,packageFiles?:PackageFileWrites):'read'|'write'|undefined{
  const values=tokens.map(token=>token.value),separator=values.indexOf('--');
@@ -516,10 +538,10 @@ function gitChange(scope:ReadScope,cwd:string,operation:string|undefined,tokens:
  }
  if(operation==='merge'||operation==='rebase'){
   if(values.length===1&&['--continue','--abort'].includes(values[0]!))return checkWrite();
-  const targets=values.filter(value=>operation==='rebase'||!['--ff-only','--no-edit','--no-ff'].includes(value));
-  const target=targets[0];
-  if(!binding?.base||!target||targets.length!==1||!mergeOrRebaseTarget(git,binding,target))
-   return unexpected('a merge or rebase onto the assigned Git base or current project target');
+  const targets=operation==='rebase'?values:mergeTargets(values);
+  const target=targets[0],rule='a merge or rebase onto the assigned Git base or current project target';
+  if(!binding?.base||!target||targets.length!==1||target.startsWith('-'))return unexpected(rule);
+  if(!mergeOrRebaseTarget(git,binding,target,operation==='merge'))throw new RevisionRefused(undefined,rule);
   return checkWrite();
  }
  if(operation==='stash'){

@@ -60,7 +60,7 @@ try{
     role:policy.role??({change:'developer',review:'verifier',answer:'orchestrator'} as const)[policy.mode],
     tool,toolUseId:payload.tool_use_id??payload.toolCallId,observed:decision.allowed,
     rule:decision.readDenial?.rule??decision.classification??'INVOCATION_SCOPE',path:decision.readDenial?.path,
-    reason:decision.reason,buildStep:decision.buildStep,command:command??called?.slice(0,4096)??tool,
+    reason:decision.reason,buildStep:decision.buildStep,revision:decision.revision,command:command??called?.slice(0,4096)??tool,
    })+'\n');
    if(tool&&isCodebaseMemoryGraphTool(String(tool)))appendFileSync(codebaseMemoryHookUsagePath(directory),JSON.stringify({kind:'graphRejected',at:Date.now()})+'\n','utf8');
    if(!decision.allowed&&policy.mode==='change'&&decision.reason&&command)

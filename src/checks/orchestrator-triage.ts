@@ -2,7 +2,7 @@
 // to check a proposed rule against the captured requirements; the owner decides every rule, split and narrowing (#970).
 
 import {closedCaseBlock,formatCaseBlock,type ClosedCase} from './closed-cases.ts';
-import {changedRules,lineChangedRules} from '../contracts/changed-rules.ts';
+import {addedRules,changedRules,lineChangedRules} from '../contracts/changed-rules.ts';
 export type {TriageSettings} from '../contracts/project-types.ts';
 import type {NarrowedTicket} from '../contracts/review.ts';
 export type {NarrowedTicket} from '../contracts/review.ts';
@@ -171,6 +171,7 @@ export function triagePrompt(context:TriageContext):string {
     '  verifierScope: what the Verifier stops or starts judging. The owner approves the ruling before it applies.',
     '  When the acceptance needs a recorded invariant changed (by number, or by ID such as LEDGER-001), propose that as a ruling whose rule',
     '  starts "Change the recorded invariant <its number or ID>:". The owner sees it on the card, and the ticket may then change that invariant and no other.',
+    '  A new one starts "Add the recorded invariant: <its whole text on this line>".',
     ...(context.requireCaseList?[
       'For a rule, split or narrowing that settles the repeated class, include caseBlock as a string containing one fenced crucible-cases JSON block.',
       formatCaseBlock([{id:'short-id',text:'One concrete case the ticket must satisfy'}]),
@@ -324,8 +325,8 @@ export function parseTriageDecision(raw:unknown,bounded=true,narrowing?:Narrowin
 export const answers = (suggestions:Suggestion[]):Suggestion[] => {
   const chosen = Math.max(0,suggestions.findIndex(item=>item.recommended));
   return suggestions.map(({recommended:_,...item},index)=>{
-    const rules=changedRules(item.amendment);
-    return {...item,id:`A${index+1}`,...(rules.length?{consequence:`Changes the recorded invariant${rules.length>1?'s':''} ${rules.join(', ')}. ${item.consequence}`}:{}),
+    const rules=changedRules(item.amendment),adds=addedRules(item.amendment).length>0;
+    return {...item,id:`A${index+1}`,...(rules.length?{consequence:`Changes the recorded invariant${rules.length>1?'s':''} ${rules.join(', ')}. ${item.consequence}`}:adds?{consequence:`Adds a recorded invariant. ${item.consequence}`}:{}),
       ...(index===chosen?{recommended:true as const}:{})};
   });
 };
@@ -782,6 +783,7 @@ export function rulingAmendment(ruling:Ruling, number:number, by:'orchestrator'|
     `Proof: ${ruling.test} Keep the reported cases as named examples; the test goes through the real entry point and is RED on the pre-fix commit.`,
     ...(ruling.scope?['Generate tests across the covered input class and its limits through the real entry point.']:[]),
     changed?`Update the text of recorded rule ${changed} where it stands, in the candidate.`
+      :addedRules(ruling.rule).length?'Add that invariant, with exactly this text, to ARCHITECTURE.md or docs/invariants, in the candidate.'
       :`Record the rule in one sentence in the project's ADR for this boundary, in the candidate.`,
     `Verifier: ${ruling.verifier} ${ruling.scope?'Judge this class by the stated scope.':'Judge this class by the rule; a case outside it is a finding against the generator or the rule, reported once.'}`,
     `The Verifier now judges: ${ruling.verifierScope}`,

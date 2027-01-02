@@ -143,6 +143,16 @@ export class RepositoryOwnership {
     return this.readTemporalRoute(ownership);
   }
 
+  /** The routes of this state in the repository's Git directory, released ones too: they tell this repository from any other. */
+  temporalRoutes(repo: string): Set<string> {
+    const common = commonDirectory(repo, true), file = common && join(common, 'herdr-factory-owner.sqlite');
+    if (!file || !existsSync(file)) return new Set();
+    using ownership = new DatabaseSync(file, ownershipReadOptions);
+    const released = ownership.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='released_routes'").get()
+      ? ownership.prepare('SELECT attempt FROM released_routes WHERE state=?').all(this.state).map(row => String(row.attempt)) : [];
+    return new Set([...released, this.readTemporalRoute(ownership)?.attempt ?? []].flat());
+  }
+
   private readTemporalRoute(ownership:DatabaseSync):TemporalRoute|undefined{
     // A database first opened by the dispatch scheduler may predate the ownership table.
     if(!ownership.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ownership'").get())return;
@@ -304,6 +314,10 @@ export class RepositoryOwnership {
       const retained = row ? JSON.parse(String(row.document)) : undefined;
       if (!retained || retained.state !== this.state || retained.owner || retained.effect) return false;
       ownership.prepare('DELETE FROM ownership WHERE id=1').run();
+      if (typeof retained.attempt === 'string') {
+        ownership.exec('CREATE TABLE IF NOT EXISTS released_routes (state TEXT NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY(state,attempt))');
+        ownership.prepare('INSERT OR IGNORE INTO released_routes(state,attempt) VALUES (?,?)').run(this.state, retained.attempt);
+      }
       ownership.exec('COMMIT');
       return true;
     } finally { if (ownership.isTransaction) ownership.exec('ROLLBACK'); ownership.close(); }

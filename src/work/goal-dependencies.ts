@@ -3,13 +3,14 @@ import {join} from 'node:path';
 import type {FactoryStore,Intake} from '../store.ts';
 import {WatchQueue} from '../superagent/watch-queue.ts';
 import {requestTitle} from './ticket-status.ts';
+import {boundTicketIdentity,type TicketBinding} from '../contracts/ticket-binding.ts';
 
 /**
  * A plan whose brief names other goals as dependencies cannot start before they land (public #58). `wait`: the goal is
  * admitted and has not ended, so the start waits for it. `never`: it ended without delivering, or is not a goal that can
- * land, so the plan returns to its owner.
+ * land, so the plan returns to its owner. A goal that ended and was replaced by a later request for the same tickets counts as that one.
  */
-export interface GoalDependency {id:string;title:string;kind:'wait'|'never';reason:string}
+export interface GoalDependency {id:string;title:string;kind:'wait'|'never';reason:string;/** A later request for the same ticket can take its place. */replaceable?:true}
 
 const titleOf=(intake:Intake)=>(intake.brief?.outcome??(requestTitle(intake.messages.find(message=>message.role==='user')?.content)||intake.id))
   .split('\n')[0]!.trim().slice(0,100)||intake.id;
@@ -45,6 +46,18 @@ function storeDelivered(store:Pick<FactoryStore,'tickets'>,id:string){
   return tickets.length>0&&tickets.every(({settlement})=>settlement?.outcome==='Delivered'&&!settlement.pending);
 }
 
+/** The later requests that work on a ticket of an ended goal, newest first: its Run again, or any other request for the same item. */
+function laterWork(store:Pick<FactoryStore,'tickets'>,later:Intake[],from:string,ticket:TicketBinding):{goal:Intake;landed:boolean}[]{
+  const identity=ticket.ticket&&boundTicketIdentity(ticket.ticket);
+  return later.toReversed().flatMap(goal=>{
+    const tickets=store.tickets(goal.id),same=tickets.find(item=>identity&&item.ticket&&boundTicketIdentity(item.ticket)===identity);
+    const {requestedIssue:asked,retryFrom}=goal;
+    return same||retryFrom?.intake===from&&retryFrom.outcome===ticket.outcome||
+      identity&&asked?.id&&asked.tracker&&!tickets.length&&boundTicketIdentity({tracker:asked.tracker,id:asked.id,url:asked.url})===identity
+      ?[{goal,landed:same?.settlement?.outcome==='Delivered'&&!same.settlement.pending}]:[];
+  });
+}
+
 /**
  * A caller that checks many plans passes one watcher queue (`shared`) and closes it itself, instead of opening one per plan.
  */
@@ -54,26 +67,56 @@ export function unresolvedGoalDependencies(store:FactoryStore,state:string,intak
   const queue=shared?shared.queue:openGoalQueue(state);
   try{
     const goals=new Map(store.intakes(intake.project).map(item=>[item.id,item]));
+    /** What stands between this goal and its work on the target; nothing when it landed. */
+    const known=new Map<string,GoalDependency[]>();
+    const open=(goal:Intake):GoalDependency[]=>{
+      const found=known.get(goal.id)??look(goal);
+      known.set(goal.id,found);
+      return found;
+    };
+    const look=(goal:Intake):GoalDependency[]=>{
+      const {id}=goal;
+      if(storeDelivered(store,id))return [];
+      const ended=queue?.endedState(id);
+      if(ended==='delivered')return [];
+      const title=titleOf(goal),never=(reason:string):GoalDependency[]=>replaced(goal)??[{id,title,kind:'never',reason:`Goal ${id} (${title}) ${reason}`,
+        ...(store.tickets(id).some(item=>item.ticket)?{replaceable:true as const}:{})}];
+      if(ended)return never(`ended as ${ended} and never landed.`);
+      if(!goal.temporalAdmission){
+        // A goal still planning, or waiting for its own start, lands once its owner starts it; one nobody can start never lands.
+        if(goal.dashboardDismissedAt||goal.deliveryStartFailure||goal.brief?.dependencies?.includes(intake.id))
+          return never('has not started and cannot, so nothing will land.');
+        const loop=waitLoop(goals,goal,intake.id);
+        if(loop)return never(`has not started and depends on itself through ${loop.join(' -> ')}, so nothing will land.`);
+        return [{id,title,kind:'wait',reason:`Goal ${id} (${title}) has not started yet.`}];
+      }
+      if(goal.temporalAdmission.cancelStartRequested&&!goal.temporalAdmission.runId)return never('was cancelled before it started.');
+      return [{id,title,kind:'wait',reason:`Goal ${id} (${title}) has not landed.`}];
+    };
+    /** The open work of the later requests that took over every ticket which this goal did not deliver (#1467). Undefined when one has no such request. Only later requests count, so this ends. */
+    const replaced=(goal:Intake):GoalDependency[]|undefined=>{
+      const left=store.tickets(goal.id).filter(({settlement})=>settlement?.outcome!=='Delivered'||settlement.pending);
+      if(!left.length)return;
+      const all=[...goals.values()],later=all.slice(all.indexOf(goal)+1).filter(item=>item.id!==intake.id);
+      const unresolved:GoalDependency[]=[];
+      for(const ticket of left){
+        const found=laterWork(store,later,goal.id,ticket);
+        if(found.some(item=>item.landed))continue;
+        // One that runs goes before a draft that nobody may start, and one that can no longer land counts only when no other is left.
+        const choices=found.map(item=>({started:!!item.goal.temporalAdmission,open:open(item.goal)}));
+        if(choices.some(item=>!item.open.length))continue;
+        const waits=choices.filter(item=>item.open.every(entry=>entry.kind==='wait'));
+        const chosen=waits.find(item=>item.started)??waits[0]??choices[0];
+        if(!chosen)return;
+        unresolved.push(...chosen.open);
+      }
+      return [...new Map(unresolved.map(item=>[item.id,item])).values()];
+    };
     return named.flatMap((id):GoalDependency[]=>{
       const goal=goals.get(id);
       if(!goal||goal.id===intake.id)
         return [{id,title:id,kind:'never',reason:`"${id}" is not a goal of this project, so Crucible cannot wait for it. Name a goal ID or remove the dependency.`}];
-      if(storeDelivered(store,id))return [];
-      const ended=queue?.endedState(id);
-      if(ended==='delivered')return [];
-      const title=titleOf(goal);
-      if(ended)return [{id,title,kind:'never',reason:`Goal ${id} (${title}) ended as ${ended} and never landed.`}];
-      if(!goal.temporalAdmission){
-        // A goal still planning, or waiting for its own start, lands once its owner starts it; one nobody can start never lands.
-        if(goal.dashboardDismissedAt||goal.deliveryStartFailure||goal.brief?.dependencies?.includes(intake.id))
-          return [{id,title,kind:'never',reason:`Goal ${id} (${title}) has not started and cannot, so nothing will land.`}];
-        const loop=waitLoop(goals,goal,intake.id);
-        if(loop)return [{id,title,kind:'never',reason:`Goal ${id} (${title}) has not started and depends on itself through ${loop.join(' -> ')}, so nothing will land.`}];
-        return [{id,title,kind:'wait',reason:`Goal ${id} (${title}) has not started yet.`}];
-      }
-      if(goal.temporalAdmission.cancelStartRequested&&!goal.temporalAdmission.runId)
-        return [{id,title,kind:'never',reason:`Goal ${id} (${title}) was cancelled before it started.`}];
-      return [{id,title,kind:'wait',reason:`Goal ${id} (${title}) has not landed.`}];
+      return open(goal);
     });
   }finally{if(!shared)queue?.close();}
 }
@@ -115,7 +158,8 @@ export const isWaitingReceipt=(value:unknown):value is WaitingReceipt=>!!value&&
 /** The question a plan returns with when a goal it depends on can no longer land. */
 export const returnedPlanQuestion=(dependencies:GoalDependency[])=>
   `Plan settled, but it cannot start: ${dependencies.map(item=>item.reason).join(' ')} `+
-  'Remove the dependency and start, or discard the plan.';
+  (dependencies.some(item=>item.replaceable)?'Run that work again, or send a new request for the same ticket, and then start this plan: it waits for the new one by itself. Or name another goal to wait for, remove the dependency and start, or discard the plan.'
+    :'Name another goal to wait for, remove the dependency and start, or discard the plan.');
 
 /** One goal of the project as the planning turn sees it, so "once X is delivered" names that goal's ID itself (live run). */
 export interface ProjectGoal {id:string;title:string;status:'planning'|'waiting'|'running'|'delivered'|'ended'}

@@ -1,7 +1,7 @@
 import {existsSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {globalConfigFile} from '../platform/state-home.ts';
-import {canonicalPath} from '../platform/path-identity.ts';
+import {repositoryKey} from '../platform/repository-folder.ts';
 import {projectFileCandidates} from '../contracts/project-files.ts';
 import type {Project} from '../contracts/project-types.ts';
 import type {FactoryStore,Intake} from '../store.ts';
@@ -13,7 +13,8 @@ export const costProjectFile=(project:Project,intake?:Intake)=>intake?.projectCo
 
 export function invocationScope(store:Pick<FactoryStore,'project'|'filename'>,intake:Intake,role:CostScope['role'],ticket?:string,repair?:number):CostScope{
  const project=intake.temporalProject??store.project(intake.project);
- const repository=canonicalPath(project.repo);
+ // Every worktree of a repository spends from one daily limit.
+ const repository=repositoryKey(project.repo);
  return {state:normalizedCostState(dirname(store.filename)),project:project.id,repository,goal:intake.id,role,ticket,repair};
 }
 

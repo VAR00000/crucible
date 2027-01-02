@@ -41,7 +41,7 @@ export async function noticeStaleStartGrants(state:string,store:FactoryStore,{go
     if(!grants.length)return 0;
     // Only the delivered end state counts, and only when the delivery itself touched the project file.
     const commit=commits.at(-1)!;
-    if(!commits.some(item=>localProjectGit(registered.repo,'diff','--name-only',`${item}^`,item,'--',path)))return 0;
+    if(!commits.some(item=>localProjectGit(registered.repo,'diff','--ignore-submodules=none','--name-only',`${item}^`,item,'--',path)))return 0;
     const text=localProjectGit(registered.repo,'show',`${commit}:${path}`);
     if(!text)return 0;
     let policy;

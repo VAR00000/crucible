@@ -38,6 +38,8 @@ interface RootAssignment {
   without?:string[];
   ticketSource?: Job['ticketSource'];
   ownerRequest?: Job['ownerRequest'];
+  /** Undelivered commits of earlier requests for the same ticket (#1465). */
+  earlier?: string[];
 }
 
 export {bootstrapAcceptance} from '../project/project.ts';
@@ -154,7 +156,7 @@ export async function prepareRootAssignment(intake: Intake, project: Project, ro
       timeoutMs: deadlines[role], instructions, codebaseMemory: project.codebaseMemory,
       ...(sources?.length ? { temporalIssueSources: sources } : {}),
       ...(command.backend || command.nativeCopilot ? { modelObservation: 1 } : {}),
-      ...roleInvocationPolicy(role, assigned, project, root.parent),
+      ...roleInvocationPolicy(role, assigned, project, root.parent, root.earlier),
     },root.evidenceReader);
   };
   const resultBrief = { id: job.id, outcome: job.outcome, acceptance: job.acceptance, briefRevision: job.briefRevision };

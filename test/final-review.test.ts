@@ -869,6 +869,31 @@ test('the owner\'s own messages reach the review that decides on Delivered',asyn
     }
   });
 
+  await t.test('a later request for the same ticket, or a Run again, may use the commits that the earlier one left (#1465)',async()=>{
+    const prepare=async(intake:ReturnType<typeof settle>,identity:string,number:number|undefined)=>{
+      if(number)store.claimTicket({intake:intake.id,outcome:'outcome',title:'Export',ticket:{tracker:'github',id:String(number),url:`https://github.com/acme/widgets/issues/${number}`}});
+      const manifest=await captureGoalManifest(store,intake.id,intake.revision,join(root,'native',intake.id,'artifacts','temporal-1'));
+      return (await prepareGoalOutcome(manifest,{key:'outcome',dependencies:[],effect:'change'},identity))[0];
+    };
+    const work=async(developer:Awaited<ReturnType<typeof prepare>>)=>{
+      await git.command(developer.cwd,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Work');
+      return git.candidate(developer.cwd);
+    };
+    const first=settle(),developer=await prepare(first,'earlier-try',7);
+    assert.equal(developer.mvpGit?.earlier,undefined,'there is nothing earlier');
+    const left=await work(developer);
+    await work(await prepare(settle(),'other-ticket',8));
+    assert.deepEqual((await prepare(settle(),'same-ticket',7)).mvpGit?.earlier,[left]);
+    assert.equal((await prepare(settle(),'no-ticket',undefined)).mvpGit?.earlier,undefined);
+    const retried=store.createIntake(project.id,request,{project,retryFrom:{intake:first.id,outcome:'outcome'}});
+    const again=store.updateIntake(retried.id,retried.revision,{pending:false,ready:true,instructions,
+      brief:{outcome:caseOutcome('Export table()',acceptance[0]!),acceptance,dependencies:[]}});
+    assert.deepEqual((await prepare(again,'run-again',undefined)).mvpGit?.earlier,[left]);
+    await git.command(repo,'worktree','remove','--force',developer.cwd);
+    await git.command(repo,'branch','-D','factory/earlier-try');
+    assert.ok(!(await prepare(settle(),'after-removal',7)).mvpGit?.earlier?.includes(left),'a branch that is gone has nothing to continue from');
+  });
+
   await t.test('a start by command is the owner\'s newest word, so a wish to only plan it forbids nothing',async()=>{
     const only='Add ids. Only plan this, do not start it: I will start it myself.';
     const intake=settle(undefined,{messages:[{role:'user',content:only},{role:'assistant',content:'Plan settled.',ownerPending:false}],

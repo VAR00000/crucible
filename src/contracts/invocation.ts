@@ -13,6 +13,8 @@ export interface Invocation {
   planningArchitectureRules?: { files:ArchitectureRuleSnapshot; settings?:ArchitectureSettings };
   /** What the owner's folder holds beside the target branch while a planning turn reads there; plans come from the commit. */
   planningSource?: {commit:string;target:string;/** The committed text of `files`. */directory:string;files:{path:string;absent?:true}[];more?:number};
+  /** The files that this plan may not change, because its work goes to a delivery branch. */
+  fixedPolicy?: {files:string[];target:string};
   timeoutMs?: number;
   /** Why the workflow started this run, for the usage report: a retry or correction, the number of a parallel review, or the final review of the goal. It names the run, so one built from this invocation later does not inherit it. */
   purpose?:{run:string;recovery?:true;pass?:number;goalReview?:true};
@@ -113,7 +115,11 @@ export type {TrackerScope,TrackerConfig} from './record-types.ts';
 export type RemoteWriterRunner = 'claude' | 'codex' | 'copilot';
 export interface CodebaseMemoryStatus {status:'disabled'|'degraded'|'skipped'|'ready';reason?:string;version?:string;executable?:string;workspace?:string}
 export interface CodebaseMemoryExpectation {executable:string;workspace:string;cache:string;runtime:string;project?:string;providerArgs?:string[]}
-export interface GitReadBinding {branch:string;base?:string;target?:string;pinnedFiles?:true;writeOperations?:readonly string[];allowRunBranchPush?:true}
+/**
+ * The commits a worker may name. `integration`: the branch that a delivery branch goes to. `earlier`: the undelivered commits of
+ * earlier requests for the same ticket, which Crucible found itself when this one started.
+ */
+export interface GitReadBinding {branch:string;base?:string;target?:string;integration?:string;earlier?:readonly string[];pinnedFiles?:true;writeOperations?:readonly string[];allowRunBranchPush?:true}
 export interface ReadSources {
  directories?:string[];
  files?:string[];

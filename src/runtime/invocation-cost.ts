@@ -5,7 +5,7 @@ import {dirname,join} from 'node:path';
 import {budgetStatus,CostLedger,costLedgerFile,mergeCostPolicy,normalizedCostState,readBudgetFile,readCostLedger,hasCostLimits,utcDay,type CostScope,type CostWake} from '../checks/cost-budget.ts';
 import {budgetRaise,costProjectFile,globalFile,goalCostPolicy,invocationScope,policyFor} from '../checks/planning-budget.ts';
 export {goalCostPolicy,planningBudgetLine} from '../checks/planning-budget.ts';
-import {canonicalPath} from '../platform/path-identity.ts';
+import {repositoryKey} from '../platform/repository-folder.ts';
 import {ProviderUsage,type UsageProvider} from '../agents/provider-usage.ts';
 import type {Invocation} from '../agents/herdr.ts';
 import {remoteWriterRunnerLabel,type RemoteWriterRunner} from '../agents/remote-writer-runner.ts';
@@ -120,7 +120,7 @@ export function invocationSpendReport(state:string,store?:FactoryStore,visible?:
  const global=globalPolicy(),projectPolicy=(file?:string)=>mergeCostPolicy(global,readBudgetFile(file,'project'));
  const identity=normalizedCostState(state);
  const projects=(store?.projects()??[]).filter(project=>!restricted||visible?.some(intake=>intake.project===project.id));
- const items:{scope:CostScope;policy:ReturnType<typeof projectPolicy>;tickets?:{ticket:string;tracker?:string}[]}[]=projects.map(project=>({scope:{state:identity,project:project.id,repository:canonicalPath(project.repo),
+ const items:{scope:CostScope;policy:ReturnType<typeof projectPolicy>;tickets?:{ticket:string;tracker?:string}[]}[]=projects.map(project=>({scope:{state:identity,project:project.id,repository:repositoryKey(project.repo),
   goal:'',role:'orchestrator' as CostScope['role']},policy:projectPolicy(costProjectFile(project))}));
  if(store)for(const intake of visible??store.intakes()){
   const scope=invocationScope(store,intake,'orchestrator');

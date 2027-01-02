@@ -6,6 +6,7 @@ import {createDatabaseFolder,machineLeaseDirectory} from '../platform/machine-le
 import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {stateIdentity} from '../platform/state-home.ts';
 import {workingVersion} from '../platform/release.ts';
+import {repositoryKey} from '../platform/repository-folder.ts';
 import type {TokenSample,UsageProvider} from '../agents/provider-usage.ts';
 
 type CostRole='orchestrator'|'developer'|'verifier'|'triage'|'rulingReview';
@@ -683,16 +684,46 @@ export class CostLedger {
    this.db.prepare("DELETE FROM cost_notices WHERE json_extract(document,'$.state')=? AND json_extract(document,'$.scope') IN ('goal','role') AND json_extract(document,'$.goal') IN (SELECT value FROM json_each(?))").run(state,list);
   });
  }
+ /** The repositories that these goals spent on. */
+ repositories(state:string,goals:string[]):string[]{
+  return this.db.prepare("SELECT DISTINCT json_extract(document,'$.repository') AS repository FROM cost_usage WHERE state=? AND goal IN (SELECT value FROM json_each(?))")
+   .all(state,JSON.stringify(goals)).map(row=>String(row.repository));
+ }
+ /** A repository has a new path. Its limits count every installation's spend there, so all of it moves, with the holds and warnings about it. */
+ moveRepository(from:string,to:string){
+  if(from===to)return;
+  this.transaction(()=>{
+   this.db.prepare("UPDATE cost_usage SET document=json_set(document,'$.repository',?) WHERE json_extract(document,'$.repository')=?").run(to,from);
+   this.db.prepare("UPDATE cost_holds SET scope=json_set(scope,'$.scope.repository',?) WHERE json_extract(scope,'$.scope.repository')=?").run(to,from);
+   for(const row of this.db.prepare("SELECT document FROM cost_notices WHERE json_extract(document,'$.repository')=?").all(from)){
+    const notice={...JSON.parse(String(row.document)),repository:to} as Notice,old=notice.key;
+    // The key of a project's warning names the repository, so that it appears once a day.
+    if(notice.scope==='project')notice.key=notice.kind==='unpriced'?hash(notice.day,'unpriced','project',to):hash(notice.day,'project',to);
+    this.db.prepare('DELETE FROM cost_notices WHERE key=?').run(old);
+    this.db.prepare('INSERT OR IGNORE INTO cost_notices VALUES (?,?,?)').run(notice.key,notice.day,JSON.stringify(notice));
+   }
+  });
+ }
  clear(id:string){this.db.prepare('DELETE FROM cost_holds WHERE id=?').run(id);}
  holds(state:string,goal?:string):Hold[]{
   return this.db.prepare('SELECT id,scope,reason,recheck FROM cost_holds WHERE state=?'+(goal===undefined?'':' AND goal=?'))
    .all(state,...(goal===undefined?[]:[goal])).map(readHold);
  }
  notices(state:string,at=now(),projects:readonly string[]=[]):Notice[]{
+  const repositories=new Set(projects.map(repositoryKey));
   return this.db.prepare('SELECT document FROM cost_notices WHERE day=? ORDER BY rowid').all(utcDay(at))
    .map(row=>JSON.parse(String(row.document)) as Notice)
-   .filter(notice=>notice.state===state||notice.scope==='machine'||notice.scope==='project'&&projects.includes(notice.repository));
+   .filter(notice=>notice.state===state||notice.scope==='machine'||notice.scope==='project'&&repositories.has(repositoryKey(notice.repository)));
  }
+}
+
+/** The rows of one repository. An older version recorded a linked worktree under its own path. */
+function onRepository(rows:UsageRow[],repository:string):UsageRow[]{
+ const wanted=repositoryKey(repository),same=new Map<string,boolean>();
+ return rows.filter(row=>{
+  if(!same.has(row.repository))same.set(row.repository,row.repository===repository||repositoryKey(row.repository)===wanted);
+  return same.get(row.repository);
+ });
 }
 
 function readHold(row:Record<string,unknown>):Hold{
@@ -726,7 +757,7 @@ export function budgetStatus(ledger:CostLedger|undefined,state:string,items:{sco
  });
  const machine=spend(daily,global.prices);
  return {day:utcDay(at),goals,projects:[...projects.values()].map(({scope,policy})=>{
-  const recorded=spend(daily.filter(row=>row.repository===scope.repository),policy.prices);
+  const recorded=spend(onRepository(daily,scope.repository),policy.prices);
   return {project:scope.project,spend:recorded,budgets:policy.projectDay?[assess('project',policy.projectDay,recorded)]:[]};
  }),machine:{spend:machine,budget:global.machineDay?assess('machine',global.machineDay,machine):undefined}};
 }
@@ -741,7 +772,7 @@ function evaluateBudgets(scope:CostScope,policy:CostPolicy,goal:UsageRow[],daily
    results.push(assess('role',limits,spend(goal.filter(row=>row.role===role),policy.prices),role as CostRole));
   }
  }
- if(policy.projectDay)results.push(assess('project',policy.projectDay,spend(daily.filter(row=>row.repository===scope.repository),policy.prices)));
+ if(policy.projectDay)results.push(assess('project',policy.projectDay,spend(onRepository(daily,scope.repository),policy.prices)));
  if(policy.machineDay)results.push(assess('machine',policy.machineDay,spend(daily,policy.prices)));
  return results;
 }
@@ -763,7 +794,7 @@ export function goalSpendBreakdown(ledger:CostLedger,state:string,goal:string,pr
 /** Spend so far against each kind of limit: the whole goal, the project's UTC day and the machine's UTC day. */
 export function plannedSpend(ledger:CostLedger|undefined,state:string,goal:string,repository:string,prices:CostPolicy['prices'],at=now()){
  const daily=ledger?.dailyRows(at)??[];
- return {goal:spend(ledger?.goalRows(state,goal)??[],prices),projectDay:spend(daily.filter(row=>row.repository===repository),prices),
+ return {goal:spend(ledger?.goalRows(state,goal)??[],prices),projectDay:spend(onRepository(daily,repository),prices),
   machineDay:spend(daily,prices)};
 }
 

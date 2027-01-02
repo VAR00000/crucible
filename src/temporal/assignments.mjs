@@ -16,6 +16,7 @@ import {ownerChangedRules} from '../checks/findings-ledger.ts';
 import {readChoices} from '../contracts/choices.ts';
 import {readInvocationInput} from '../contracts/invocation-input.ts';
 import {livePatchIds} from './live-patches.ts';
+import {clip} from '../platform/outcome-text.ts';
 import {prototypeRules} from '../project/prototype-delivery.ts';
 import {reviewGuideAt} from '../checks/review-guide.ts';
 
@@ -50,7 +51,8 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
       const {class:cls,term,inputClass}=returned.rulingRequest??{};
       if(![cls,term,inputClass].every(value=>typeof value==='string'&&value.trim()))
         return {finding:'A ruling request must name the mechanism, undefined term and covered inputs.'};
-      return {rulingRequest:{class:cls.trim().slice(0,200),reason:`The ticket does not define "${term.trim().slice(0,120)}" for ${inputClass.trim().slice(0,500)}.`}};
+      const unclear={term:clip(term,400),inputClass:clip(inputClass,800).replace(/\.$/,'')};
+      return {rulingRequest:{class:cls.trim().slice(0,200),...unclear,reason:`The ticket does not define "${unclear.term}" for ${unclear.inputClass}.`}};
     }
     const waiting=returned.waiting?.kind==='requirements'?await requirementsWait(invocation,base,returned.waiting,acceptedBrief)
       :acceptedBrief&&returned.waiting!==undefined||returned.waiting?.kind==='external'?assignmentWait(returned.waiting,[]):undefined;
@@ -60,7 +62,7 @@ export async function readAssignments(invocation,base,effect,retainedKeys=[],acc
       const candidate=await new GitDelivery().candidate(invocation.cwd).catch(()=>undefined);
       if(guard?.hold)return {candidate,ownerHold:guard.hold,
         waiting:{...waiting,reason:guard.hold.reason,resumeCondition:guard.hold.reason}};
-      return {candidate,waiting};
+      return {candidate,waiting:{...waiting,...guard?.waiting}};
     }
     // A repair reads them in its evidence, so that it can name those that its candidate still contains.
     const choices=readChoices(returned.choices);
@@ -112,7 +114,7 @@ export async function prepareAssignments(owner,team,request,identities,retainedK
       const command=commandForRole(role,job,team.project);
       return supplyTemporalEvidenceReader({...command,id,directory:join(directory,role),cwd:workspace.path,timeoutMs:deadlines[role],
         ...(command.backend?{modelObservation:1}:{}),
-      ...(team.rolePolicy===1?roleInvocationPolicy(role,job,team.project,owner.agent?.parent):{
+      ...(team.rolePolicy===1?roleInvocationPolicy(role,job,team.project,owner.agent?.parent,owner.mvpGit?.earlier):{
         mvpGit:{branch:workspace.branch,base:workspace.base,target:team.project.target},
         agent:{role,name:`${role} · ${shortTask} · ${job.id.slice(0,8)}`,task:assignment.outcome,...(owner.agent?.parent?{parent:owner.agent.parent}:{})}})},team.evidenceReader);
     };

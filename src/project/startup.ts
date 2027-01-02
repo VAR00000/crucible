@@ -188,7 +188,8 @@ export async function prepareProject(cwd:string,store:FactoryStore):Promise<Proj
   const common=await git.command(repo,'rev-parse','--path-format=absolute','--git-common-dir');
   const key=pathKey(common),selection=await resolveRepositoryProject(repo,key,git,store);
   if(selection.kind==='file'){
-    await prepareTarget(selection.project,git);return withUpstream(selection.project,git);
+    await prepareTarget(selection.project,git);
+    await git.target(selection.project);return withUpstream(selection.project,git);
   }
   if(selection.kind==='configured'){
     await git.target(selection.project);return withUpstream(selection.project,git);

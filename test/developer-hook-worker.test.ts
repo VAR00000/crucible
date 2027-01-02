@@ -184,6 +184,22 @@ test('a guard denial reference must match both the exact command and its timesta
  }
 });
 
+// #1465: two goals ended as a fault of Crucible because their worker was not allowed to merge a commit.
+test('a refused commit becomes a question to the owner that says what may be brought in',async()=>{
+ const {invocation,workspace}=await scriptedDeveloper('guard denial');
+ const {readAssignments}=await import(new URL('../src/temporal/assignments.mjs',import.meta.url).href);
+ const command='git merge --no-edit 3efab6a',at=new Date().toISOString();
+ writeFileSync(join(invocation.directory,'mvp-guard','events.jsonl'),JSON.stringify({type:'tool.guard_denied',at,invocation:invocation.id,
+  observed:false,rule:'WRITE_SCOPE',reason:'Read scope requires a merge',revision:true,command})+'\n');
+ writeFileSync(join(invocation.directory,'stdout.log'),JSON.stringify({waiting:{kind:'external',reason:'The guard refuses it',
+  resumeCondition:'The guard permits it',evidence:['refused'],guardDenial:{command,at}}})+'\n');
+ const decision=await readAssignments({...invocation,mvpGit:{...invocation.mvpGit!,target:'feature/export',integration:'main'}},workspace.base,'change',[],brief);
+ assert.equal(decision.failureCode,undefined);
+ assert.equal(decision.waiting?.reason,'The Developer needs commits that are not part of this ticket, for `git merge --no-edit 3efab6a`. '+
+  'A ticket can use only its own work, earlier work on the same ticket, and what is on feature/export or main.');
+ assert.equal(decision.waiting?.resumeCondition,'Bring those commits into feature/export, or say how the ticket goes on without them.');
+});
+
 test('a contribution guard fault preserves its sibling’s owner hold',async t=>{
  const owner:Invocation={id:'owner',directory:'owner',cwd:'worktree',executable:process.execPath,args:[]};
  const fault:InvocationOutcome={state:'completed',exitCode:0,directory:'guard',failureCode:'CRUCIBLE_GUARD_DENIED',

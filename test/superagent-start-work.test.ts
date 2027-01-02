@@ -618,6 +618,56 @@ test('feature delivery keeps a branch behind the integration tip at its fork poi
   f.refuse([...f.submit,'--delivery-branch','feature/behind'],/main changed ARCHITECTURE\.md since feature\/behind forked from it\. Merge main into feature\/behind/);
 });
 
+// #1466: the owner did what the refusal asked, and Run again still compared with main as the first run had found it.
+test('Run again takes the delivery branch and main as they are now',async t=>{
+  const f=startFixture(t,{deliveryBranches:['feature/*']});
+  f.git('add','crucible.json');
+  f.git('commit','-m','Approval base');
+  const {GitDelivery}=await import('../src/project/git.ts'),{deliveryProject}=await import('../src/project/delivery-branch.ts');
+  const project=loadProject(f.config),first=await deliveryProject(f.store,project,'feature/again');
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'The approved sentence.');
+  f.git('add','ARCHITECTURE.md');
+  f.git('commit','-m','Approved on main');
+  await assert.rejects(deliveryProject(f.store,project,undefined,first,true),/Merge main into feature\/again, then try again/);
+  f.git('switch','feature/again');
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'The approved sentence, and one more.');
+  f.git('add','ARCHITECTURE.md');
+  f.git('commit','-m','Not approved');
+  const git=new GitDelivery();
+  await assert.rejects(git.target(first),/policy differs from main: ARCHITECTURE\.md/,'main has another text');
+  f.git('reset','--hard','HEAD~1');
+  f.git('merge','--no-edit','main');
+  // A goal that is still running brought in main by itself (#1465): what main approved is no change of the branch.
+  assert.equal(await git.target(first),await git.featureHead(f.repo,'feature/again'));
+  writeFileSync(join(f.repo,'ARCHITECTURE.md'),'The approved sentence, and one more.');
+  f.git('commit','-a','-m','Not approved');
+  await assert.rejects(git.target(first),/policy differs from main: ARCHITECTURE\.md/,'the branch changed it itself');
+  await assert.rejects(deliveryProject(f.store,project,undefined,first,true),/policy differs from main: ARCHITECTURE\.md/);
+  f.git('reset','--hard','HEAD~1');
+  f.git('switch','main');
+  // Taking back what main approved is a change of the branch too, also when that is the text it started with.
+  f.git('switch','feature/again');
+  f.git('rm','ARCHITECTURE.md');
+  f.git('commit','-m','The old text');
+  await assert.rejects(git.target(first),/policy differs from main: ARCHITECTURE\.md/,'the branch took back what main approved');
+  f.git('reset','--hard','HEAD~1');
+  f.git('switch','main');
+  // The owner may also have rebased the branch. Only the earlier request cannot go on then.
+  const behind=await deliveryProject(f.store,project,'feature/rebased');
+  f.git('switch','feature/rebased');
+  f.git('commit','--allow-empty','-m','Work on the branch');
+  const rebased=await deliveryProject(f.store,project,undefined,behind,true);
+  f.git('commit','--amend','--allow-empty','-m','Work on the branch, rewritten');
+  f.git('switch','main');
+  await assert.rejects(deliveryProject(f.store,project,undefined,rebased),/rewritten/);
+  assert.equal((await deliveryProject(f.store,project,undefined,rebased,true)).delivery?.head,await git.featureHead(f.repo,'feature/rebased'));
+  const again=await deliveryProject(f.store,project,undefined,first,true);
+  assert.equal(again.target,'feature/again');
+  assert.equal(again.delivery?.base,await git.featureHead(f.repo,'main'));
+  f.git('branch','-D','feature/again');
+  await assert.rejects(deliveryProject(f.store,project,undefined,first,true),/delivery branch is missing/);
+});
+
 test('a refused request removes the delivery branch it created, and the store trusts only the registered prefixes',async t=>{
   const f=startFixture(t,{deliveryBranches:['feature/*']});
   f.git('add','crucible.json');
@@ -641,6 +691,11 @@ test('a refused request removes the delivery branch it created, and the store tr
   f.git('switch','main');
   await discardCreatedDelivery(f.store,moved);
   assert.ok(await git.featureHead(f.repo,'feature/moved'),'a branch that moved since it was created stays');
+  const visited=await deliveryProject(f.store,project,'feature/visited');
+  f.git('switch','feature/visited');
+  await discardCreatedDelivery(f.store,visited);
+  assert.ok(await git.featureHead(f.repo,'feature/visited'),'a branch the owner has checked out meanwhile stays (#1445)');
+  f.git('switch','main');
   const existing=await deliveryProject(f.store,project,'feature/kept');
   await discardCreatedDelivery(f.store,existing);
   assert.ok(await git.featureHead(f.repo,'feature/kept'),'an existing branch is never removed');

@@ -169,6 +169,7 @@ const operands: Record<string, string[]> = {
   'setup sync': [],
   'setup tracker scope': ['tag:widgets'],
   'setup intake': ['auto'],
+  'setup reviewers':['a','b','c','d','e','f','g','h','i','j'],
   cleanup: ['project.json'],
   release: ['project.json'],
   run: ['--intake', 'goal'],

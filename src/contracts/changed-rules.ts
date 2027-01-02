@@ -10,3 +10,5 @@ const named=(text:string,phrase:RegExp)=>[...text.matchAll(phrase)].flatMap(matc
 export const lineChangedRules=(text:string):string[]=>[...new Set(named(plain(text),ON_A_LINE))];
 /** Also those a sentence names that starts so within a line, unless it is quoted (#1352). */
 export const changedRules=(text:string):string[]=>[...new Set([...lineChangedRules(text),...named(plain(text.replace(QUOTED,'')),IN_A_SENTENCE)])];
+/** The whole text of each new invariant that a text orders: what follows "Add the recorded invariant:" at the start of a line (#1461). */
+export const addedRules=(text:string):string[]=>[...text.replace(/^\uFEFF/,'').matchAll(/^[ \t-]*(?:(?:Owner|Rule): )?Add the recorded (?:rule|invariant): *(\S.*)$/gm)].map(match=>match[1]!.trim());

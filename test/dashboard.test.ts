@@ -897,6 +897,9 @@ test('the dashboard stall collector binds current provider, process and goal evi
     // A dashboard that restarted counts again. What it told before stays.
     idleSince.clear();
     assert.equal((await poll(205.5))[0]?.since,at(202.5));
+    outcome.ticket!.inReview='pull-request';
+    assert.deepEqual(await poll(205.7),[],'a delivered ticket that waits for its pull request is not stuck');
+    delete outcome.ticket!.inReview;
   });
   report.workPending=true;
   assert.deepEqual(await poll(206),[]);

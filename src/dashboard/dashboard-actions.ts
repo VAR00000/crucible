@@ -108,17 +108,42 @@ export function retryBinding(bindings:TicketBinding[],outcome?:string):{binding?
  * The dashboard's owner key already authorized the action, so the command drops the Claude Code and superagent markers
  * the dashboard inherited from whatever started it, such as the connected chat during chat-only onboarding (#835).
  */
-export async function runCli(state:string,args:string[]):Promise<void> {
+async function runCli(state:string,args:string[]):Promise<LaunchedCommand> {
   const directory = join(state,'dashboard','actions');
   mkdirSync(directory,{recursive:true});
   const id = new Date().toISOString().replace(/[:.]/g,'-')+'-'+args[0];
-  const log = openSync(join(directory,id+'.log'),'a');
+  const path = join(directory,id+'.log'), log = openSync(path,'a');
   try {
     const child = spawn(process.execPath,['--no-warnings',join(factoryRoot,'src','cli.ts'),...args,...(args[0]==='intake'?['--json']:[]),'--state',state],
       {cwd:factoryRoot,env:ownerCommandEnvironment(process.env),detached:true,stdio:['ignore',log,log],windowsHide:true});
+    const exited = once(child,'exit').then(([code])=>code as number|null);
+    exited.catch(()=>{});
     await once(child,'spawn');
     child.unref();
+    return {log:path,exited};
   } finally {closeSync(log);}
+}
+/** A command that goes on by itself: where it writes, and its exit code once it ends. */
+interface LaunchedCommand {log:string;exited:Promise<number|null>}
+
+const acceptedWithinMs=60_000;
+/**
+ * Why a command that was just launched refused its work, or undefined once `accepted` sees the work. `unsure` when neither happened in time. The command writes only to its
+ * log, so without this nobody who asked for it hears of a refusal (#1466).
+ */
+async function launchRefusal(launched:unknown,accepted:()=>boolean,within=acceptedWithinMs):Promise<{reason:string;unsure?:true}|undefined> {
+  const {log,exited}=(launched??{}) as Partial<LaunchedCommand>;
+  if(!log||!exited)return;
+  let code:number|null|undefined;
+  exited.then(value=>{code=value;},()=>{code=null;});
+  for(const until=Date.now()+within;Date.now()<until;await new Promise(resolve=>setTimeout(resolve,200))){
+    if(accepted()||code===0)return;
+    if(code===undefined)continue;
+    const written=readFileSync(log,'utf8').trim(),errors=[...written.matchAll(/^[A-Z]\w*: /gm)],last=errors.at(-1);
+    return {reason:(last?written.slice(last.index+(last[0]==='Error: '?last[0].length:0)):written.split('\n').slice(-3).join('\n')).trim()||
+      `The command ended without a reason. Its log is ${log}.`};
+  }
+  return {unsure:true,reason:`After ${Math.round(within/1000)} seconds the new request does not exist yet, and nothing refused it. Look at crucible status in a minute, before you run it again. Its log is ${log}.`};
 }
 const inheritedMarkers=[...chatMarkerVariables,'CRUCIBLE_SUPERAGENT_TOKEN','CRUCIBLE_SUPERAGENT_RUN','CRUCIBLE_SUPERAGENT_WAKE','CRUCIBLE_SUPERAGENT_NAME','CRUCIBLE_SUPERAGENT_SESSION'];
 function ownerCommandEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
@@ -142,13 +167,13 @@ function message(state:string,text:string,extension='txt'):string {
 }
 
 export async function performAction(state:string,request:ActionRequest,options:{launch?:(args:string[])=>Promise<unknown>;
-  report?:GoalReport;onError?:(error:unknown)=>void}={}):Promise<ActionResult> {
+  report?:GoalReport;onError?:(error:unknown)=>void;acceptedWithinMs?:number}={}):Promise<ActionResult> {
   const result=await takeAction(state,request,options);
   return result.ok&&readFactoryPause(state)?{ok:true,message:`${result.message} ${pausedNote}`}:result;
 }
 
 async function takeAction(state:string,request:ActionRequest,options:{launch?:(args:string[])=>Promise<unknown>;
-  report?:GoalReport;onError?:(error:unknown)=>void}):Promise<ActionResult> {
+  report?:GoalReport;onError?:(error:unknown)=>void;acceptedWithinMs?:number}):Promise<ActionResult> {
   const launch = options.launch ?? (args=>runCli(state,args));
   const text = typeof request.text==='string' ? request.text.trim() : '';
   if (!request.intake) return {ok:false,message:'No goal was named.'};
@@ -188,8 +213,12 @@ async function takeAction(state:string,request:ActionRequest,options:{launch?:(a
           try{evidence=message(state,JSON.stringify(report),'json');}
           catch(error){options.onError?.(error);}
         }
-        await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`),
+        const before=new Set(store.intakes(intake.project).map(item=>item.id));
+        const launched=await launch(['intake',file,message(state,`Deliver the existing ticket ${ticket.url} again (ticket ref ${ticket.url}).${reason}`),
           '--retry-from',`${intake.id}/${key}`,...(evidence?['--retry-report',evidence]:[])]);
+        const refusal=await launchRefusal(launched,()=>store.intakes(intake.project)
+          .some(item=>!before.has(item.id)&&item.retryFrom?.intake===intake.id&&item.retryFrom.outcome===key),options.acceptedWithinMs);
+        if(refusal)return {ok:false,message:refusal.unsure?refusal.reason:`${ticket.url} was not started again. ${refusal.reason}`};
         // The CLI is already running. A concurrent intake update must not turn its launch into a failed action.
         // Tickets that waited for a cancelled one still wait for the owner's choice, so the goal keeps standing under Needs you (#1246).
         const undecided=dependentOffers(store,store.intakes(intake.project),options.report??(id=>reports?.[id]?.value)).has(intake.id);

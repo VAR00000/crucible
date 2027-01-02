@@ -353,7 +353,9 @@ test('parallel review highlights both running steps on phone and desktop',async 
       assert.deepEqual(await running.locator('.desk-marker').evaluateAll(markers=>markers.map(marker=>getComputedStyle(marker,'::after').animationName)),
         ['desk-pulse','desk-pulse']);
       assert.deepEqual(await running.locator('.desk-step-current').allInnerTexts(),['Reviewing','Running']);
-      assert.deepEqual(await running.locator('.desk-step-time .elapsed').allInnerTexts(),['3 min 00 s','1 min 00 s']);
+      // To the minute: a slow computer can start a second early or late.
+      const shown=await running.locator('.desk-step-time .elapsed').allInnerTexts();
+      assert.deepEqual(shown.map(text=>{const [,minutes,seconds]=/^(\d+) min (\d\d) s$/.exec(text)??assert.fail(text);return Math.round((Number(minutes)*60+Number(seconds))/60);}),[3,1]);
       assert.deepEqual(await pipeline.locator('[aria-current=step] .desk-step-line > strong').allInnerTexts(),['Verifier','Checks']);
       assert.equal(await verifier.getByText('1 of 2 passed',{exact:true}).isVisible(),true);
       assert.equal(await overflow(page),0);

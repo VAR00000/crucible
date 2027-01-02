@@ -146,6 +146,7 @@ export function graphLayout(graph:ProjectGraph,stage:{width:number;height:number
 export const connectCommand:string;
 export function needChats(view:DashboardView|undefined):{superagent?:string;tool?:string;session:string}[];
 export function answerWhere(h:(tag:string,attrs:Record<string,unknown>|null,...children:unknown[])=>unknown,chats:unknown,projects?:string[],brief?:boolean):unknown;
+export function terminalWay(h:(tag:string,attrs:Record<string,unknown>|null,...children:unknown[])=>unknown,chats:unknown,goal:string,options:unknown):unknown;
 export function pausedChats<T extends Shown&Pick<DashboardView,'factoryPause'>>(view:T):T;
 export function lastKnown<T extends {currentText:string}>(item:{state:string},value:T):T;
 export function stillLanes<T extends {steps:unknown[]}>(lanes:T[],since:string|undefined):T[];

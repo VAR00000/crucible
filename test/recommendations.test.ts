@@ -44,7 +44,7 @@ test('coverage makes mutation testing worth a look, and what is set up is never 
   const covered=projectRecommendations(facts({checks:[check('test'),check('coverage',{coverage:{report:'lcov.info'}})]}));
   assert.ok(ids(covered.worth).includes('mutation'));
   const all=projectRecommendations(facts({
-    config:{environments:[{tools:[{name:'playwright',kind:'mcp',access:'read'}]}],review:{firstPassVerifiers:2},deliveryBranches:['feature/*']},budgets:{goal:{usd:20}},hostedDevelopers:true,invariants:true,decisions:true,models:{developer:claude('sonnet'),verifier:{backend:'codex',model:'gpt-6.3-astra'}},
+    config:{environments:[{tools:[{name:'playwright',kind:'mcp',access:'read'}]}],review:{firstPassVerifiers:2},deliveryBranches:['feature/*'],reviewers:['nora']},budgets:{goal:{usd:20}},hostedDevelopers:true,invariants:true,decisions:true,models:{developer:claude('sonnet'),verifier:{backend:'codex',model:'gpt-6.3-astra'}},
     installation:{superagent:true,ownSuperagent:true,owner:true,waking:true,schedules:true,council:true,reopen:'on',phone:true,tray:true},
     files:['REVIEW.md','docs/journeys.md'],ciChecks:[{}] as unknown as ProjectFacts['ciChecks'],
     checks:[check('lint'),check('type check'),check('e2e'),check('npm audit'),check('evals'),check('coverage',{coverage:{report:'x'}}),check('mutation',{mutation:{maxSurvivors:0}}),check('p',{property:true}),check('app evidence',{appEvidence:{when:'all',maxImages:1}}),check('proof',{args:[leanCli]})]}));

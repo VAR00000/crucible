@@ -176,6 +176,43 @@ test('a repair reads the target it has to merge, and no commit outside it',t=>{
  assert.equal(read(unrelated),false);
 });
 
+// #1465: a goal that delivers to a feature branch could not bring in main, and a later request could not use its earlier commit.
+test('a ticket brings in the branch its delivery branch goes to and the earlier work on it, and nothing else',t=>{
+ const {root,repo,base,branch,cwd,policy,git}=developerWorktree();
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ git(cwd,'commit','-m','candidate');
+ git(repo,'branch','feature/export',base);
+ const commit=(message:string)=>{git(repo,'commit','--allow-empty','-m',message);return git(repo,'rev-parse','HEAD');};
+ const left=commit('Earlier try');git(repo,'branch','factory/earlier');git(repo,'reset','--hard',base);
+ const other=commit('Another ticket');git(repo,'branch','factory/other');git(repo,'reset','--hard',base);
+ const main=commit('Main advance');
+ const change=readMvpHookPolicy(policy),feature={...change.git!,branch,base,target:'feature/export'};
+ const evaluate=(binding:typeof feature,command:string,[cli,,shape]:typeof nativeShells[number]=nativeShells[0])=>
+  evaluateMvpHook({...change,git:binding},cli,shape(cwd,command),policy);
+ const bound={...feature,integration:'main',earlier:[left]};
+ const uses=(commit:string)=>[`git merge --no-ff --no-commit ${commit}`,`git merge --no-ff -m "Bring it in" ${commit}`,`git diff --output=earlier.patch ${base} ${commit} -- .`];
+ for(const shell of nativeShells)for(const command of [...uses('main'),...uses(main),...uses(left),...uses(left.slice(0,7)),...uses('feature/export')]){
+  const result=evaluate(bound,command,shell);
+  assert.equal(result.allowed,true,`${shell[1]} ${command}: ${result.reason??''}`);
+ }
+ for(const command of ['main',left,left.slice(0,7)].flatMap(uses)){
+  const result=evaluate(feature,command);
+  assert.equal(result.allowed,false,command);
+  assert.equal(result.revision,true,'the refusal is about commits, so the owner can answer it: '+command);
+ }
+ for(const command of [other,other.slice(0,7),'factory/other'].flatMap(uses))assert.equal(evaluate(bound,command).allowed,false,command);
+ // A rebase onto another commit than the target's would rewrite the delivery branch.
+ for(const command of [left,main,'main'])assert.equal(evaluate(bound,`git rebase ${command}`).allowed,false,command);
+ assert.equal(evaluate(bound,'git rebase feature/export').allowed,true);
+ // A message takes one word, so a second option cannot hide a commit.
+ for(const command of [`git merge -m -m ${other} ${base}`,'git merge --no-edit -m -m factory/other main','git merge -m --message factory/other main'])
+  assert.equal(evaluate(bound,command).allowed,false,command);
+ // A name that looks like the first digits is the commit that Git takes it for.
+ git(repo,'branch',left.slice(0,8),other);
+ assert.equal(evaluate(bound,`git merge ${left.slice(0,8)}`).allowed,false);
+ assert.equal(evaluate(bound,'git push --force origin main').revision,undefined,'another refusal stays what it was');
+});
+
 test('change-mode Git keeps write and read boundaries for every command in a chain',()=>{
  const {root,repo,cwd,policy,git}=developerWorktree(),change=readMvpHookPolicy(policy);
  for(const command of [

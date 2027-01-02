@@ -368,6 +368,64 @@ test('a plan that depends on a goal that is still planning waits for it and star
   deliver();
 });
 
+// #1467: the ticket was blocked and started again as a new request, and the plan that waited for it stayed stuck for good.
+test('a plan follows the later request that took over the ticket of the goal it waits for',async t=>{
+  const {state,store,planned,running,wait,deliver}=setup(t);
+  const end=(goal:string,result:'blocked'|'failed')=>{
+    const queue=new WatchQueue(state);
+    try{
+      queue.observe({time:new Date().toISOString(),complete:false,active:[goal],uncertain:[],candidates:[]});
+      queue.observe({time:new Date().toISOString(),complete:false,active:[],uncertain:[],candidates:[{key:'ended-'+goal,
+        event:{kind:'goal-ended',goal,project:'fixture',ticket:null,reason:'Ended.',state:result},stable:true,history:true}]});
+    }finally{queue.close();}
+  };
+  const started=(intake:{id:string;revision:number})=>{
+    const admission=store.recordTemporalAdmission(intake.id,{...binding,revision:intake.revision,workflowType:'goalWorkflow',fingerprint:'delivery-'+intake.id});
+    assert.ok(store.claimTemporalStart(intake.id,admission.workflowId));
+    return intake.id;
+  };
+  const ticket=(number:number)=>({tracker:'github' as const,id:String(number),url:`https://github.com/acme/widgets/issues/${number}`});
+  const works=(intake:string,number:number,outcome='outcome')=>store.claimTicket({intake,outcome,title:'Library',ticket:ticket(number)});
+  const delivered=(intake:string,outcome='outcome')=>store.saveTicket({...store.tickets(intake).find(item=>item.outcome===outcome)!,
+    settlement:{outcome:'Delivered',closed:true,at:new Date().toISOString()} as never});
+  works(running.id,7);works(running.id,8,'docs');delivered(running.id,'docs');
+  const plan=wait(planned('Use the library',[running.id],true).id);
+  const open=()=>unresolvedGoalDependencies(store,state,store.intake(plan.id));
+  end(running.id,'blocked');
+  works(started(planned('Another ticket',[],true)),9);
+  const [stuck]=open();
+  assert.equal(stuck?.kind,'never');
+  const {returnedPlanQuestion}=await import('../src/work/goal-dependencies.ts');
+  assert.match(returnedPlanQuestion([stuck!]),/ended as blocked and never landed\. Run that work again, or send a new request for the same ticket, and then start this plan: .*name another goal.*remove the dependency/);
+  // A draft for the same item counts already, before its tickets are bound.
+  const asked=planned('Build #7',[],false,{requestedIssue:ticket(7)});
+  assert.deepEqual(open().map(({id,kind})=>({id,kind})),[{id:asked.id,kind:'wait'}]);
+  await startGoalWaiters(store,state,binding,new AbortController().signal);
+  const waiting=store.intake(plan.id);
+  assert.equal(waiting.startWait?.goal,asked.id,'the page names the request that the plan waits for now');
+  assert.equal(waiting.messages.at(-1)?.content,plan.messages.at(-1)?.content,'nobody was asked');
+  started(asked);works(asked.id,7);
+  assert.equal(open()[0]?.id,asked.id);
+  end(asked.id,'blocked');
+  assert.equal(open()[0]?.kind,'never');
+  // A later request that waits for this very plan can never land first.
+  const loop=planned('Build #7 after the plan',[plan.id],false,{requestedIssue:ticket(7)});
+  assert.equal(open()[0]?.kind,'never',loop.id);
+  // A Run again names the goal and ticket it repeats; that one is delivered together with other work that is not.
+  const again=planned('Deliver #7 again',[],true,{retryFrom:{intake:asked.id,outcome:'outcome'}});
+  assert.deepEqual(open().map(({id,kind})=>({id,kind})),[{id:again.id,kind:'wait'}]);
+  const idea=planned('Maybe build #7',[],false,{requestedIssue:ticket(7)});
+  started(again);works(again.id,7);works(again.id,10,'more');
+  assert.deepEqual(open().map(({id,kind})=>({id,kind})),[{id:again.id,kind:'wait'}],'the one that runs, not a newer draft');
+  store.updateIntake(idea.id,store.intake(idea.id).revision,{dashboardDismissedAt:new Date().toISOString()});
+  assert.deepEqual(open().map(({id,kind})=>({id,kind})),[{id:again.id,kind:'wait'}],'a dismissed draft ends nothing');
+  delivered(again.id);
+  assert.deepEqual(open(),[],'the ticket that the plan needs has landed');
+  const more=planned('More on #7',[],false,{requestedIssue:ticket(7)});
+  assert.deepEqual(open(),[],'what landed stays landed when somebody asks for the ticket again: '+more.id);
+  deliver();
+});
+
 // Round-4 review (a4bc0fc): only a direct two-goal cycle was caught; a longer one waited for ever.
 test('a plan that waits through three or more goals that wait on it never lands (live run)',async t=>{
   const {state,store,planned}=setup(t);

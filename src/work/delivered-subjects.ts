@@ -3,6 +3,7 @@ import {installedGit} from '../platform/windows-long-paths.ts';
 import {projectGitEnvironment} from '../platform/project-git-environment.ts';
 import type {FactoryStore,Intake} from '../store.ts';
 import {pullRequestView,type PullRequestView} from '../contracts/pull-request.ts';
+import {sharedByPush} from '../contracts/ticket-binding.ts';
 import type {GoalOutcomeReceipt} from './assignment-result.ts';
 
 /**
@@ -101,6 +102,6 @@ export const deliveredSubjects=(store:FactoryStore,intake:Intake,receipts?:reado
 
 /** The pull request of a goal as a command or a message shows it. Work that ended without a change of its own has none to come (#1270). */
 export function shownPullRequest(store:FactoryStore,intake:Intake,ended:boolean,receipts?:readonly GoalOutcomeReceipt[]):PullRequestView|undefined{
-  const view=pullRequestView(intake.pullRequest);
+  const view=pullRequestView(intake.pullRequest,sharedByPush(store.tickets(intake.id)));
   return view&&!view.url&&ended&&!delivered(store,intake,receipts).length?undefined:view;
 }

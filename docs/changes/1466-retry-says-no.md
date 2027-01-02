@@ -1,0 +1,2 @@
+- **A refused `crucible retry` says so.** The command waits until the new request exists. If it is refused, it ends with the reason and a failing exit code, and the goal stays under **Needs you**. If neither is known after a minute, it says that and names the log. Before, the reason was only in a log file. (#1466)
+- **Run again on a delivery branch looks at the branch and its target as they are now.** It could never succeed once an approved file had changed on the target branch, even after that was merged into the delivery branch. (#1466)

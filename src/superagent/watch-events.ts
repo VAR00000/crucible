@@ -20,6 +20,10 @@ export type EventResolution={actor:string;at:string;decision:string};
 type EventDetails={kind:EventKind;project:string|null;goal:string|null;ticket:string|null;reason:string;state?:GoalResult|'unknown';commit?:string;/** Every ticket of the delivered goal passed its checks and Verifier. */verified?:true;
   /** What the owner wrote, for what they want after the delivery: a chat did not look it up by itself (big run 154, fault 511). */asked?:string;
   schedule?:string;note?:string;detail?:string;scheduledAt?:string;relatedEvent?:string;/** When a passing warning was first seen, before it lasted long enough to be told. */since?:string;superagent?:string;grantHolder?:string;checksHash?:string;stall?:StallEvidence;warningKey?:string;resolution?:EventResolution;
+  /** Good to know and nothing to answer: every connected chat that hears how goals end gets it, whatever else it listens to. */
+  news?:'ticket-delivered'|'pull-request-merged'|'pull-request-closed'|'remarks'|'review-not-asked';
+  /** Of `remarks`: which of them. */
+  batch?:string;
   /** A planning round of a human-facing skill route: its questions are the owner's to answer, in full (public #77). */
   route?:string;audience?:'owner';
   remoteWriter?:Pick<RemoteWriterInput,'runBranch'|'repositoryUrl'|'brief'|'runner'|'model'|'codexEnvironment'>;remoteWriterSession?:string};
@@ -236,6 +240,8 @@ function endingIdentity(goal:GoalView,run:string){
   return entry;
 }
 
+const newsAgeMs=7*24*60*60_000;
+
 /** Use the dashboard's state and identifiers. Questions, command lines, titles, and diagnostics never become wake text. */
 export function watchObservation(view?:DashboardView,problem?:string,stalls?:ReadonlyMap<string,StallGoal>):WatchObservation {
   const observation:WatchObservation={time:view?.at??new Date().toISOString(),complete:!!view,active:[],uncertain:[],candidates:[]};
@@ -256,6 +262,11 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
   candidates.push(...view.banners.map(dashboardBanner));
   const goals=new Map([...view.history,...view.drafts,...view.needsYou,...view.running].map(goal=>[goal.id,goal]));
   const needs=new Set(view.needsYou.map(goal=>goal.id));
+  /** What happened on the host while Crucible was away is still news some days later, and no longer after that. */
+  const recent=(at?:string)=>Date.parse(observation.time)-Date.parse(at??'')<newsAgeMs;
+  // Follow-ups work on the pull request of an earlier goal: its end is one event, and comes with the newest of them.
+  const pulls=new Map<string,string>(),pullOf=(goal:{project:string;pullRequest?:{url?:string}})=>identity(goal.project,'pull-request',goal.pullRequest?.url);
+  for(const goal of [...goals.values()].sort((a,b)=>(Date.parse(a.startedAt??'')||0)-(Date.parse(b.startedAt??'')||0)))if(goal.pullRequest?.url)pulls.set(pullOf(goal),goal.id);
   for(const goal of goals.values()) {
     const goalEvent=(kind:WatchKind,reason:string,ticket=goalTicket(goal)):EventDetails=>({kind,project:goal.project,goal:goal.id,ticket:ticketLabel(ticket),reason});
     const notice=(key:string,reason:string,ticket:string|undefined,stable:boolean,holdType:WatchCandidate['holdType'],hold?:string,outcome?:string,legacyKeys?:string[])=>candidates.push({key,
@@ -319,13 +330,22 @@ export function watchObservation(view?:DashboardView,problem?:string,stalls?:Rea
         notice(identity(run,card.kind,card.outcome,card.id),waitReason(wait),card.ticket,true,undefined,undefined,card.outcome);
     }
     for(const outcome of goal.outcomes)if(!outcome.stale&&outcome.state==='delivered'&&!outcome.superseded&&outcome.ticket) {
-      candidates.push({key:identity(run,'progress',outcome.key),event:goalEvent('progress','Ticket delivered.',outcome.ticket.label),
+      // The only ticket of a goal, and the last one, come with the goal's own ending.
+      candidates.push({key:identity(run,'progress',outcome.key),event:{...goalEvent('progress','Ticket delivered.',outcome.ticket.label),
+        ...(goal.outcomes.length>1&&!goal.result?{news:'ticket-delivered' as const}:{})},
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
     for(const outcome of goal.outcomes)if(!outcome.stale&&!goal.active&&goal.result!=='blocked'&&outcome.state==='blocked'&&outcome.ciFailed){
       candidates.push({key:identity(run,'ci-failed',outcome.key),event:goalEvent('progress','Ticket stopped after a hosted CI failure.',outcome.ticket?.label),
         stable:true,history:true,occurredAt:outcome.since??goal.endedAt});
     }
+    const pull=goal.pullRequest,ended=pull?.state==='merged'||pull?.state==='closed'?pull.state:undefined,name=pull?.number?`Pull request #${pull.number}`:'The pull request';
+    if(ended&&pull!.noticed&&pulls.get(pullOf(goal))===goal.id&&recent(pull!.since))candidates.push({key:identity(goal.project,'pull-request',pull!.url,ended,ended==='closed'&&pull!.since),stable:true,history:true,occurredAt:pull!.since,
+      event:{...goalEvent('progress',ended==='merged'?`${name} is merged.`:`${name} was closed without a merge.`),news:`pull-request-${ended}`}});
+    if(pull?.state==='open'&&pull.notAsked)candidates.push({key:identity(goal.id,'review-not-asked',pull.url,pull.notAsked.at),stable:true,
+      event:{...goalEvent('progress',`${pull.notAsked.names.length===1?'One reviewer':pull.notAsked.names.length+' reviewers'} of ${name===`The pull request`?'the pull request':name.replace('Pull','pull')} could not be asked.`),news:'review-not-asked'}});
+    for(const {batch,at,said} of goal.remarks??[])if(recent(at))candidates.push({key:identity(goal.id,'remarks',batch),stable:true,
+      event:{...goalEvent('progress',said),news:'remarks',batch}});
     if(goal.result){
       const {key,legacyKeys}=endingIdentity(goal,run);
       candidates.push({key,legacyKeys,event:{...goalEvent('goal-ended',goal.result==='cancelled'&&calledOff(goal)||goalReasons[goal.result],goal.tickets.length===1&&goal.outcomes.length<2?goal.tickets[0]!.label:undefined),state:goal.result,

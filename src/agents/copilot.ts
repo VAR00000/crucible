@@ -25,6 +25,7 @@ import {contributionInterface} from '../state/assignments.ts';
 import {ROLE_ASSIGNMENT} from '../checks/invariant-verdict.ts';
 import {requiredProjectChecks} from '../project/project.ts';
 import {issueReviewSource,roleIssueFiles} from '../project/issues.ts';
+import {fixedPolicyFiles,fixedPolicyRule} from '../checks/approved-policy.ts';
 import {prototypeDelivery} from '../project/prototype-delivery.ts';
 import {securityAssignment} from '../checks/review-obligations.ts';
 
@@ -108,7 +109,8 @@ export const copilotCommand: AgentCommand = (role, job, project, relatedJobs = [
       candidate:job.candidate??job.workspace!.base,base:job.workspace!.base,
       briefRevision:job.briefRevision??1,policyHash:job.verificationPolicy??''
     }}:{}),
-    target: { repository: project.repo, branch: project.target, ...(project.delivery?{integration:project.delivery.integration,integrationBase:project.delivery.base}:{}) },
+    target: { repository: project.repo, branch: project.target, ...(project.delivery?{integration:project.delivery.integration,integrationBase:project.delivery.base,
+      fixedFiles:{files:fixedPolicyFiles(project),rule:fixedPolicyRule(project.delivery.integration)}}:{}) },
     dependencies: job.dependencies,
     relatedOutcomes: relatedJobs.filter(item => item.id !== job.id).map(item => ({ id: item.id, outcome: item.outcome,
       acceptance: item.acceptance, phase: item.phase, dependencies: item.dependencies, deliveredCommit: item.deliveredCommit,
@@ -228,9 +230,11 @@ export function intakeCommandFor(cli: CliBackend, ...[intake, project, job, jobs
   const leanPlanning=snapshot?leanRoleGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot)):'';
   const propertyPlanning=snapshot?propertyTestGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot),!!invariants?.startsWith('Recorded invariants of this project')):'';
   const mutationPlanning=snapshot?mutationTestGuidance('planner',project.checks,requested,nativeSkillRoot(snapshot)):'';
-  return { ...policy, ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
+  const fixedPolicy=project.delivery?{files:fixedPolicyFiles(project),target:project.delivery.integration}:undefined;
+  return { ...policy, ...(fixedPolicy?{fixedPolicy}:{}), ...(approvedRules?{planningArchitectureRules:{files:approvedRules,settings:project.architecture}}:{}),
     executable: process.env.COPILOT_EXECUTABLE ?? defaultCopilot, stdin: `${planning}\n\nThis turn:\n`
       + [routeSuggestion(intake, project).line, leanGuidance(project), leanPlanning, propertyPlanning, mutationPlanning, intakeSteeringInstruction(intake, project, store), architectureRulesLine(project,undefined,rules),
+        fixedPolicy?`This work goes to the delivery branch ${project.target}. Files that no plan may change there: ${fixedPolicy.files.join(', ')}. ${fixedPolicyRule(fixedPolicy.target)}`:undefined,
         environmentsLine(project.environments,cli==='copilot'?environmentMcpReasons(project.environments,mcp.unavailable):environmentMcpAllUnavailable(project.environments)), store ? planningBudgetLine(store, intake, undefined, true) : undefined].filter(Boolean).join(' ')
       + (readLessons(project.repo) ? ` Project lessons (read in full): ${join(project.repo,'.factory','lessons.md')}.` : '')
       + sourceInstructions

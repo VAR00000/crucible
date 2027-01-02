@@ -1,0 +1,1 @@
+- **A ticket on a feature branch can bring in `main`, and a later request for the same ticket can use the commits that the earlier one left.** The worker guard refused both, and the goal ended as a fault of Crucible. Other commits that it refuses now lead to a question. (#1465)

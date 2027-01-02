@@ -5,6 +5,7 @@ import {open,skip,states,shot} from './dashboard-browser-fixture.ts';
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
+import type {Locator} from 'playwright-core';
 import {join} from 'node:path';
 import {knowledge,type Graph} from '../src/checks/knowledge.ts';
 
@@ -33,6 +34,15 @@ function committedExample(t:import('node:test').TestContext,...more:object[]){
   const graph=knowledge(repo);
   assert.deepEqual(graph.findings,[]);
   return graph;
+}
+
+/** A style of something on the map. The map is drawn anew after a change of size, and an element that it just replaced has no style at all. */
+async function styleOf(target:Locator,name:string):Promise<string>{
+  for(let tries=0;;tries++){
+    const value=await target.evaluate((element,property)=>getComputedStyle(element).getPropertyValue(property),name);
+    if(value||tries===100)return value;
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
 }
 
 function example():Graph {
@@ -92,7 +102,7 @@ test('knowledge graph links a decision to an invariant, exposes every lens and s
   assert.equal(await page.locator('#map .edge-label').count(),4);
   const proof=page.locator('#map button[aria-label$="RefundBound"] i');
   const blue='rgb(98, 167, 255)';
-  assert.equal(await proof.evaluate(el=>getComputedStyle(el).color),blue);
+  assert.equal(await styleOf(proof,'color'),blue);
   assert.match(await proof.locator('xpath=../..').innerText(),/RefundBound\s+Lean proof/);
   await page.setViewportSize({width:1440,height:900});
   await page.keyboard.press('Escape');
@@ -344,9 +354,9 @@ test('the map zooms from the whole project to one item with fingers, wheel and b
   const first=await scale();
   assert.ok(await inside('#map button.area'));
   const item=page.locator('#map button[data-id="m-3-1"]');
-  assert.equal(await item.locator('span').evaluate(el=>getComputedStyle(el).opacity),'1');
+  assert.equal(await styleOf(item.locator('span'),'opacity'),'1');
   assert.ok(await item.locator('em').evaluate(el=>el.getBoundingClientRect().height)>=7);
-  assert.equal(await item.locator('b').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(23, 25, 34)');
+  assert.equal(await styleOf(item.locator('b'),'background-color'),'rgb(23, 25, 34)');
   assert.equal(await item.locator('i').isVisible(),true);
   // Two fingers zoom in on the spot between them.
   const pinch=(from:number,to:number)=>page.evaluate(([from,to])=>{
@@ -365,7 +375,7 @@ test('the map zooms from the whole project to one item with fingers, wheel and b
   await until(.75,1.6);
   assert.equal(await page.locator('aside').isVisible(),false);
   await page.waitForTimeout(400);
-  assert.equal(await page.locator('#map button[data-id="m-3-1"] span').evaluate(el=>getComputedStyle(el).opacity),'1');
+  assert.equal(await styleOf(page.locator('#map button[data-id="m-3-1"] span'),'opacity'),'1');
   // A drag moves the map and selects nothing.
   const before=await page.locator('#map button[data-id="m-3-1"]').boundingBox();
   await page.mouse.move(200,420);await page.mouse.down();await page.mouse.move(200,380,{steps:4});await page.mouse.move(200,360);await page.waitForTimeout(120);await page.mouse.up();

@@ -230,7 +230,7 @@ export async function collectTicketNeedEvidence(cwd:string,target:string,brief:s
   if(unresolved.length){
     // Path history can include descendants. Require an exact changed file name.
     const listing=await runGit(historyBytes,'log','-3','--format=','--no-show-signature','--no-notes',
-      '--no-renames','--name-only','-z',target,'--',...unresolved);
+      '--no-renames','--ignore-submodules=none','--name-only','-z',target,'--',...unresolved);
     const changed=new Set((listing?.stdout.toString('utf8')??'').split('\0').slice(0,-1));
     for(const path of unresolved)if(changed.has(path))missingPaths.push(path);
   }

@@ -156,7 +156,7 @@ function checkProblem(check:unknown):string{
 }
 
 /** Every top-level setting of crucible.json. The superagent's settings reference and docs/SETTINGS.md explain each one (GLOBAL-013). */
-export const projectSettings=['id','repo','target','deliveryBranches','checks','bootstrap','coverage','mutation','appEvidence','environments','costBudgets','backend','review',
+export const projectSettings=['id','repo','target','deliveryBranches','reviewers','checks','bootstrap','coverage','mutation','appEvidence','environments','costBudgets','backend','review',
   'maxRepairRounds','triage','holds','intake','planning','architecture','tracker','permissions','remoteWriters','remoteWriterProtectedPaths','parallelism','concurrency',
   'timeouts','checkBudget','cleanChecks','cleanup','stall','codebaseMemory','setup'] as const;
 
@@ -327,6 +327,13 @@ export function parseProjectOptions(value:ProjectOptions){
 export const deliveryBranchPrefix=(pattern:unknown):pattern is string=>typeof pattern==='string'&&
   /^[A-Za-z0-9_][A-Za-z0-9_-]*\/\*$/.test(pattern)&&!/^(factory|crucible|refs|HEAD)\//i.test(pattern);
 
+/** Each name becomes an argument of `gh` or `az`, so it never looks like an option. */
+export function parseReviewers(names:unknown):string[]{
+  if(!Array.isArray(names)||names.length>10||names.some(name=>typeof name!=='string'||name.length>200||!/^[\p{L}\p{N}_[][\p{L}\p{N} @._'/\\()[\]-]*$/u.test(name)))
+    throw new ConfigurationRuleError('reviewers must be a list of at most 10 names: GitHub logins such as "nora" or teams such as "acme/web", or Azure DevOps addresses such as "nora@example.com".');
+  return [...new Set(names as string[])];
+}
+
 export function loadProject(filename: string, text = readFileSync(filename, 'utf8'), state?:string,
   {allowEmptyChecks=false}: {allowEmptyChecks?:boolean} = {}): Project {
   const value = JSON.parse(text);
@@ -335,6 +342,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const deliveryBranches:unknown=value.deliveryBranches;
   if(deliveryBranches!==undefined&&(!Array.isArray(deliveryBranches)||deliveryBranches.some(pattern=>!deliveryBranchPrefix(pattern))))
     throw new ConfigurationRuleError('deliveryBranches must be an array of branch prefixes such as ["feature/*","VR/*"].');
+  const reviewers=value.reviewers===undefined?undefined:parseReviewers(value.reviewers);
   const {checks,ciChecks,bootstrap}=parseProjectChecks(value,{allowEmptyChecks});
   const {parallelism,planning,architecture,holds,stall,remoteWriters,protectedPaths}=parseProjectOptions(value);
   const tracker=value.tracker===undefined?undefined:parseTrackerConfig(value.tracker);
@@ -344,7 +352,7 @@ export function loadProject(filename: string, text = readFileSync(filename, 'utf
   const permissions=value.permissions===undefined?undefined:parsePermissions(value.permissions);
   const environments=value.environments===undefined?undefined:parseEnvironments(value.environments);
   const project = { id: value.id, configFile:resolve(filename), repo: resolve(dirname(filename), value.repo), target: value.target, checks,checkSource:'configured' as const,codebaseMemory:value.codebaseMemory,maxRepairRounds:value.maxRepairRounds,
-    ...(deliveryBranches?{deliveryBranches}:{}),
+    ...(deliveryBranches?{deliveryBranches}:{}),...(reviewers?.length?{reviewers}:{}),
     concurrency: value.concurrency, timeouts: value.timeouts, ...(bootstrap ? { bootstrap: true as const } : {}),
     ...(ciChecks.length?{ciChecks}:{}),
     ...(remoteWriters===undefined?{}:{remoteWriters:{enabled:remoteWriters.enabled??false,maxConcurrent:remoteWriters.maxConcurrent??4,

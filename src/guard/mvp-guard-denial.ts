@@ -4,7 +4,7 @@ import type {Invocation} from '../agents/herdr.ts';
 import type {Release} from '../platform/release.ts';
 import {projectCheckStepHold} from '../checks/project-check-step.ts';
 
-type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;rule?:string;observed?:boolean;buildStep?:string};
+type Denial={type:string;invocation:string;command?:string;at?:string;reason:string;rule?:string;observed?:boolean;buildStep?:string;revision?:boolean};
 
 export function guardDenials(invocationDirectory:string,id?:string,recent=false):Denial[]{
  const directory=join(invocationDirectory,'mvp-guard'),file=join(directory,'events.jsonl');
@@ -69,6 +69,13 @@ export function blockedByMvpGuard(invocation:Invocation,reported:unknown){
  if(!denial)return;
  if(typeof denial.buildStep==='string'&&/^[\w.:-]+$/.test(denial.buildStep))
   return {hold:projectCheckStepHold('npm run '+denial.buildStep)};
+ if(denial.revision===true){
+  // The owner can bring the commits in, or say how to go on. That the worker may not is the rule, not a fault.
+  const branch=invocation.mvpGit?.target??'the target branch';
+  return {waiting:{reason:`The Developer needs commits that are not part of this ticket, for \`${reference.command}\`. `+
+    `A ticket can use only its own work, earlier work on the same ticket, and what is on ${[branch,...invocation.mvpGit?.integration?[invocation.mvpGit.integration]:[]].join(' or ')}.`,
+   resumeCondition:`Bring those commits into ${branch}, or say how the ticket goes on without them.`}};
+ }
  const rule=typeof denial.rule==='string'&&denial.rule?' (rule '+denial.rule+')':'';
  return {failure:'Crucible fault. The worker guard denied '+reference.command+rule+'. '+denial.reason};
 }

@@ -108,7 +108,7 @@ test('ways out read the same everywhere: listed with their reasons, the primary 
       for (let index=0;index<requests;index++) {
         await openNeed(page,page.locator('.desk-case').nth(index));
         const list = page.locator('.desk-ticket-owner .answer-in-chat').first();
-        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected( for .+)?\. .+, then answer there)\.(\s+((Write for example .+: .+|Begin your answer with .+:)\. )?It waits until you answer; other work goes on\.)?$/);
+        assert.match(await list.innerText(),/(Answer in your superagent chat(: .+)?|No superagent chat connected( for .+)?\. .+, then answer there)\.(\s+Or do it without a chat, .+: crucible (?:retry|recheck) --intake .+)?(\s+((Write for example .+: .+|Begin your answer with .+:)\. )?It waits until you answer; other work goes on\.)?$/);
         const items = list.locator('.need-options li');
         if (await items.count()) assert.match(await list.locator('.need-choices').innerText(),/suggested answers?/i,'the list says that these are suggested answers');
         assert.ok(await list.locator('.need-options li.primary').count()<=1,'at most one primary');

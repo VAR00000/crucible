@@ -41,10 +41,28 @@ export const calledOffBy=(by?:string)=>!by?'':by==='owner'?' by you':` by you, p
 export interface TicketOwner {pid:number;identity:string}
 /** What a mark changed on the ticket: the label, tag or state it has now and, for a state, the one before. `unsure` until the tracker confirmed it. */
 export interface TicketMark {to:string;from?:string;unsure?:true}
-/** That work on a ticket has started, and that it waits for somebody. */
-export type TicketMarkKind='started'|'blocked';
+/** That work on a ticket has started, that it waits for somebody, and that it is delivered and waits for its pull request or for a push. */
+export type TicketMarkKind='started'|'blocked'|'review'|'unpushed';
 /** What the ticket shows its team about the work. Null when it showed that already, so it is not Crucible's to take away. */
-export interface TicketBoard {started?:TicketMark|null;blocked?:TicketMark|null;/** Why the last mark could not be set or taken away. */error?:string}
+export interface TicketBoard {started?:TicketMark|null;blocked?:TicketMark|null;review?:TicketMark|null;unpushed?:TicketMark|null;/** Why the last mark could not be set or taken away. */error?:string}
+/** How the team got a ticket's work: by a push to the shared branch of `origin`, by a merged pull request, or not at all because the owner said that it need not wait. */
+export type ShareEnd={at:string;by:'push'|'owner'}|{at:string;by:'pull-request';url:string};
+/** That a delivered ticket's work has to reach the team. Without it nobody waits: there is no `origin`, or it had the work at the delivery. Only `src/work/shared-work.ts` writes it. */
+export interface TicketShare {
+  /** When it was delivered, also where a later try to tell the tracker moved the settlement's `at` on. */
+  from:string;
+  /** It waits for the work of these goals, not for a commit of its own. */
+  goals?:string[];
+  ended?:ShareEnd}
+/** The team does not have its work yet. */
+export const waitsToBeShared=({settlement}:{settlement?:TicketSettlement}):boolean=>!!settlement?.share&&!settlement.share.ended;
+/** The ticket stays open until the team has its work, and that is no failure. */
+export const openUntilShared=({settlement}:{settlement?:TicketSettlement}):boolean=>!!settlement?.share&&!settlement.closed;
+/** Every ticket of a goal that brought something reached the team, and by a push. */
+export function sharedByPush(tickets:TicketBinding[]):boolean{
+  const shares=tickets.flatMap(({settlement})=>settlement?.share&&!settlement.share.goals?[settlement.share]:[]);
+  return shares.every(({ended})=>!!ended)&&shares.some(({ended})=>ended!.by==='push')&&!shares.some(({ended})=>ended!.by==='pull-request');
+}
 export interface TicketSettlement {
   outcome:'Delivered'|'Blocked'|'Cancelled'|'Superseded'|'CloseFailed';commit?:string;verifiedCandidate?:string;evidenceDirectory?:string;closed:boolean;at:string;reason?:string;
   /** Who cancelled it: `owner`, or the name of the superagent that did it. */
@@ -62,6 +80,12 @@ export interface TicketSettlement {
   openBoxes?:string;
   /** When the worker tries again to tell the tracker, after a failure. */
   nextTry?:string;
+  /** Whether the team has the work. The worker closes the ticket once it does. */
+  share?:TicketShare;
+  /** When it was closed, where that came after the delivery. */
+  closedAt?:string;
+  /** How often closing it failed once the team had the work. */
+  tries?:number;
   error?:string;pending?:true;alreadySatisfied?:true;checks?:string[];replacement?:string;closeRetry?:{comment?:string};
   owner?:TicketOwner;commentMarker?:string;
   /** On the item a request named (#1238): the outcomes its goal left undelivered. Without it no later goal can complete the item, because the review of the whole did not pass. */

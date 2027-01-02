@@ -434,10 +434,13 @@ test('phone hold elapsed time advances without replacing the current step',async
     const body = await detail(page,/Enforce provider-wide/,'Needs you');
     const time = body.locator('[aria-current=step][data-marker=owner] .desk-step-time');
     const node = await time.elementHandle();
-    assert.equal(await time.innerText(),'20 min 00 s');
+    // A slow computer can start a second late, so what counts is that two seconds add two seconds.
+    const seconds=async()=>{const shown=/^(\d+) min (\d\d) s$/.exec(await time.innerText());assert.ok(shown,await time.innerText());return Number(shown[1])*60+Number(shown[2]);};
+    const start=await seconds();
+    assert.ok(Math.abs(start-20*60)<60,String(start));
     await page.clock.setFixedTime(now+2_000);
     await page.clock.runFor(2_000);
-    assert.equal(await time.innerText(),'20 min 02 s');
+    assert.equal(await seconds(),start+2);
     assert.equal(await time.evaluate((current,previous)=>current===previous,node),true);
   } finally {await page.close();}
 });

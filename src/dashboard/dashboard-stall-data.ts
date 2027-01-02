@@ -248,7 +248,7 @@ export async function collectStalls(goal:GoalView,report:TemporalReportSnapshot,
     const sample={invocation:id,stage:'Agent turn'};
     samples.push(...invocationSamples(sample,undefined,directory,true));
   }
-  const open=goal.outcomes.filter(outcome=>outcome.ticket&&outcome.ticket.closed!==true);
+  const open=goal.outcomes.filter(outcome=>outcome.ticket&&outcome.ticket.closed!==true&&!outcome.ticket.inReview);
   const running=report.workPending||active.size||work.some(child=>!child.stop);
   const owner=goal.planningQuestion||goal.workerRecoveryNeedsOwner||report.aggregateHold||Object.keys(report.ticketHolds??{}).length||goal.outcomes.some(outcome=>outcome.asks||
     outcome.approval&&!outcome.approval.answered||outcome.terminalPrompt);

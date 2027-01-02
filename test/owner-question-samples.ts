@@ -50,7 +50,7 @@ export const questionSamples:Record<QuestionKind,QuestionSample>={
     now:{id,kind:'replan',cause:{kind:'repeated-finding',rounds:3},class:'dates: boundary',reason:'Needs re-planning: the Verifier has rejected 3 rounds for one class of finding (dates: boundary). Source repair stops here.'},
     before:{id,kind:'replan',class:'dates: boundary',reason:'Needs re-planning: the Verifier has rejected 3 rounds for one class of finding (dates: boundary). Source repair stops here.'}},
   'undefined-term':{by:'ticket',words:true,
-    now:{id,kind:'replan',cause:{kind:'undefined-term'},class:'format: price',reason:'The ticket does not define "price" for an empty list.'},
+    now:{id,kind:'replan',cause:{kind:'undefined-term',term:'price',inputClass:'an empty list'},class:'format: price',reason:'The ticket does not define "price" for an empty list.'},
     before:{id,kind:'replan',class:'format: price',reason:'The ticket does not define "price" for an empty list.'}},
   'ruling-did-not-hold':{by:'ticket',words:true,
     now:{id,kind:'replan',cause:{kind:'ruling-did-not-hold'},class:'rounding',reason:'The Verifier rejected the ticket again after the ruling on "rounding".'},

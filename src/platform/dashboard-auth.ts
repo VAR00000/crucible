@@ -1,6 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-import {existsSync,lstatSync,mkdirSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {chmodSync,closeSync,existsSync,lstatSync,mkdirSync,openSync,readFileSync,renameSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import type {IncomingMessage} from 'node:http';
 import {homedir} from 'node:os';
 import {dirname,join} from 'node:path';
@@ -30,6 +30,20 @@ export const dashboardCredentials=(state:string,base=credentialBase())=>{
 export const dashboardPreview=(env:NodeJS.ProcessEnv=process.env)=>env.HF_DASHBOARD_PREVIEW==='1';
 const keyFile=(directory:string)=>join(directory,'owner-key');
 const sessionFile=(directory:string)=>join(directory,'sessions.json');
+const sessionLock=(sessions:string)=>sessions+'.lock';
+/**
+ * The lock holds no secret, but every file here has to be private. SQLite creates a missing file with the usual permissions of the
+ * account, which others may read, and then no update started (up to 1.8.4). An existing one of the same account is made private.
+ */
+function privateLock(lock:string):void{
+ if(process.platform==='win32')return;
+ try{closeSync(openSync(lock,'wx',0o600));}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+ repairLock(lock);
+}
+function repairLock(lock:string):void{
+ const stat=process.platform==='win32'?undefined:lstatSync(lock,{throwIfNoEntry:false});
+ if(stat?.isFile()&&stat.uid===process.getuid?.()&&(stat.mode&0o077)!==0)chmodSync(lock,0o600);
+}
 export const dashboardRecordFile=(directory:string)=>join(directory,'server.json');
 export const dashboardNotificationsFile=(directory:string)=>join(directory,'notifications.sqlite');
 const ACL_ERROR='The dashboard credential directory and files must be accessible only to your Windows account.';
@@ -92,7 +106,7 @@ function verifyCredentialPath(path:string,mode:CredentialPathMode):void{
  }
  const stat=lstatSync(path);
  if((mode==='file'?!stat.isFile():!stat.isDirectory())||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)
-  throw Error('The dashboard credential directory and files must be accessible only to your account.');
+  throw Error(`The dashboard credential directory and files must be accessible only to your account. Check the owner and the permissions of ${path}.`);
 }
 
 export function checkCredentialPath(path:string,createDirectory=false):void{
@@ -123,7 +137,8 @@ export function containsDashboardOwnerKey(state:string,text:string):boolean{
 export function checkDashboardCredentials(directory:string):void{
  checkCredentialDirectory(directory);
  const key=keyFile(directory),sessions=sessionFile(directory);
- for(const path of [key,dashboardRecordFile(directory),sessions,sessions+'.lock',dashboardNotificationsFile(directory)]){
+ repairLock(sessionLock(sessions));
+ for(const path of [key,dashboardRecordFile(directory),sessions,sessionLock(sessions),dashboardNotificationsFile(directory)]){
   if(!lstatSync(path,{throwIfNoEntry:false}))continue;
   checkCredentialPath(path);
   if(path===key)readOwnerKey(key);
@@ -173,7 +188,8 @@ interface StoredSession {origin:string;expires:number;proof:string;kind?:'local'
 const digest=(value:string)=>createHash("sha256").update(value).digest("hex");
 function withSessionMutation<T>(file:string|undefined,change:()=>T):T{
  if(!file)return change();
- const lock=new DatabaseSync(file+'.lock');
+ privateLock(sessionLock(file));
+ const lock=new DatabaseSync(sessionLock(file));
  try{lock.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');return change();}
  finally{lock.close();}
 }

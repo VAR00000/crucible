@@ -250,6 +250,12 @@ function moduleRules(modules:RuleFile[],used:Map<number,string>,warnings:string[
   return invariants;
 }
 
+/** The rules that one file records, as agents and reviewers get them. None when it cannot be read: then none of them is supplied. */
+export function rulesOfFile(source:string,text:string):Invariant[]{
+  if(/^architecture\.md$/i.test(source))return documentInvariants(text).invariants;
+  try{return text?moduleRules([{source,text}],new Map(),[]):[];}catch{return [];}
+}
+
 /**
  * Numbered and named decisions; named ones keep the numeric verdict protocol across edits, reordering and file moves.
  * `modules` throwing (a link, an invalid file) keeps the numbered rules and reports the error as `moduleError`.

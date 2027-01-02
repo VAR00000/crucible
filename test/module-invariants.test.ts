@@ -108,6 +108,13 @@ test('only the project identity reads a name from a project folder (PROJECT-005)
   assert.deepEqual(named.sort(),['state/project-identity.ts']);
 });
 
+test('only one file records whether the team has the work of a ticket (WORK-015)',()=>{
+  const writing=(text:string)=>/settlement|TicketShare/.test(text)&&/[{,]\s*share\s*[:,}]|\.share\s*(?:\?\?|\|\||&&)?=(?!=)|\[['"]share['"]\]|delete [\w!?.]+\.share\b|json_(?:set|insert|replace|remove|patch)\([^`]*settlement\.share/.test(text);
+  assert.deepEqual(files.filter(file=>writing(read('src/'+file))),['work/shared-work.ts'],'call shareAtDelivery, shareTickets or releaseTickets');
+  for(const text of ['{...settlement,share:{from}}','settlement.share=undefined','settlement.share ??= {from}','delete settlement.share',"json_set(document,'$.settlement.share',json(?))"])assert.ok(writing('settlement '+text),text);
+  assert.ok(!writing('if(settlement.share===undefined||settlement?.share)'));
+});
+
 test('a damaged or repeated case block never reads as absent (CONTRACTS-001)',()=>{
   const block='```crucible-cases\n{"cases":[{"id":"a","text":"One"}]}\n```\n';
   assert.deepEqual(closedCaseBlock(block),[{id:'a',text:'One'}]);

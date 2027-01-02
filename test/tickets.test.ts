@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {test} from 'node:test';
 import {FactoryStore} from '../src/store.ts';
+import {questionSamples} from './owner-question-samples.ts';
+import {blockedComment} from '../src/work/blocked-comment.ts';
 import {announceBlockedTicket,claimPlanTickets,commentTicketDecision,completeRequestedItems,openTickets,planTicketHolder,requestTicketHolder,settleTicket,settleObservedTickets,takenTicketsQuestion,ticketView} from '../src/work/tickets.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
@@ -326,12 +328,37 @@ for(const type of ['github','azure-devops'] as const)test(`the comment on a bloc
       await announceBlockedTicket(store,intake.id,'outcome','run/'+way,'shelf-lint is missing.',way);
       return JSON.stringify(calls().slice(before));
     };
-    assert.match(await said('go-on'),/shelf-lint is missing\).*Once that is solved, choose .*Go on.*the same work continues with the same acceptance/);
-    assert.match(await said('recheck'),/Re-check it once the cause is gone/);
+    assert.match(await said('go-on'),/shelf-lint is missing\..*Once that is solved, the answer is .*Go on.*the same work continues with the same acceptance/);
+    assert.match(await said('recheck'),/Once the cause is gone, the answer is .*Re-check/);
     const decide=await said('decide');
-    assert.match(decide,/A decision is needed\./);
+    assert.match(decide,/The person whose Crucible works on this ticket answers in their chat\./);
     assert.doesNotMatch(decide,/Re-check|Go on/);
   }finally{store.close();}
+});
+
+// #1464: the comment was the first words of an internal reason, cut off, and said neither what to decide nor between what.
+test('the comment of every kind of question is whole, names its choices and says who answers',()=>{
+  const long='The report counts flights that were flown after the limit, and nobody said whether they belong to the month in which the part was removed or to the month in which it was flown. '.repeat(6);
+  for(const [kind,{now}] of Object.entries(questionSamples)){
+    const way=now.goOn?'go-on' as const:now.kind==='recheck'?'recheck' as const:'decide' as const;
+    for(const said of [blockedComment(now.reason,way,now),blockedComment(now.reason,way),
+      blockedComment(now.reason+' '+long,way,{...now,findings:[long,'A finding that was cut off in the mid…'],...(now.ask?{ask:{...now.ask,why:long}}:{})})]){
+      for(const line of said.split('\n').filter(Boolean))assert.match(line,/[.:?”*]$|\(recommended\)$/,kind+': '+line);
+      assert.doesNotMatch(said,/…|changesDecision|undefined|ownerHold/,kind);
+      assert.match(said,/answers in their chat/,kind);
+    }
+    for(const {label} of now.ask?.suggestions??[])assert.ok(blockedComment(now.reason,way,now).includes('- **'+label+'**'),kind);
+  }
+  assert.match(blockedComment('The ticket says "All totals include tax..."'),/The ticket says "All totals include tax\.\.\."/,'a quote that ends in dots was not cut off');
+  assert.match(blockedComment('The release check could not…'),/The release check could not…/,'better than no reason');
+  const reason='The ticket does not define "ARCHITECTURE.md records that flights already flown are counted in full past a limit and block release" for Any acceptance wording or changesDecision entry that requires ARCHITECTURE.md to change on the delivery branch.';
+  const cause={kind:'undefined-term' as const,term:'ARCHITECTURE.md records that flights already flown are counted in full past a limit and block release',
+    inputClass:'Any acceptance wording or changesDecision entry that requires ARCHITECTURE.md to change on the delivery branch'};
+  const title=/^\*\*The ticket does not say clearly enough what this means\. What is right\?\*\*\n\n/;
+  assert.match(blockedComment(reason,'decide',{cause}),new RegExp(title.source+/“ARCHITECTURE\.md records [^”]*block release”\n\nIt matters for this: Any acceptance wording or approved rule change that requires ARCHITECTURE\.md to change on the delivery branch\.\n/.source));
+  assert.equal(blockedComment(reason),blockedComment(reason,'decide',{cause}),'a question of before 1.6.0 had both only in its reason');
+  // One of a release in between has the kind without them: its reason then stands as it is.
+  assert.match(blockedComment(reason,'decide',{cause:{kind:'undefined-term'}}),new RegExp(title.source+/The ticket does not define "ARCHITECTURE/.source));
 });
 
 test('a continuation can bind the GitHub issue named by an explicit issue-comment link',async()=>{
@@ -387,8 +414,9 @@ test(`the closing comment lists what was chosen without asking, once and hard to
       return {settled,text:calls().slice(before).map(call=>(call.stdin??'')+(call.fields?.['System.History']??'')).join('').replace(/<\/?(?:p|ul|li)>/g,'')};
     };
     await settleTicket(store,intake.id,'c',{outcome:'Blocked',reason:'The service is gone.'},{env});
-    const first=await comment('a',{choices:[{chose:'Saved as CSV.',rejected:'JSON',undo:'hard'},{chose:'names are sorted',undo:'easy'}]});
+    const first=await comment('a',{checks:['unit'],notes:['Slow on large files'],choices:[{chose:'Saved as CSV.',rejected:'JSON',undo:'hard'},{chose:'names are sorted',undo:'easy'}]});
     assert.match(first.text,/Chosen for you, without asking[^]*Saved as CSV, instead of: JSON \(hard to undo later\)[^]*Names are sorted/);
+    assert.match(first.text,/Chosen for you[^]*Warnings[^]*Required checks passed/,'the record of the proof comes after what somebody may want to change');
     assert.equal(first.text.match(/names are sorted/gi)?.length,1,'planning and the Developer named the same choice');
     assert.equal(first.settled?.settlement?.choices?.length,2,'the page and the superagent read them from the settlement');
     const joint=settledIntake(store,{choices:[{chose:'Dates are ISO',undo:'easy'}],brief:{outcome:'Export',acceptance:['a','b','c'],dependencies:[]},plan});
@@ -1113,7 +1141,7 @@ test('an item that no outcome is bound to names its tickets, becomes their paren
     const comments=()=>calls().filter(call=>call.args[1]==='comment'&&call.args[2]?.endsWith('/9')).map(call=>call.stdin);
     assert.equal((await openTickets(store,intake.id,{env})).notice,undefined);
     assert.deepEqual(subIssues(),[['repos/acme/widgets/issues/9/sub_issues','sub_issue_id=1041'],['repos/acme/widgets/issues/9/sub_issues','sub_issue_id=1007']]);
-    assert.deepEqual(comments(),['Crucible works on this with these tickets:\n\n- #41 Export csv\n- #7 Existing\n\nCrucible closes this item when the whole request is delivered.']);
+    assert.deepEqual(comments(),['Crucible works on this with these tickets:\n\n- #41 Export csv\n- #7 Existing\n\nCrucible closes this item when the whole request is delivered, or once its pull request is merged where there is one.']);
     assert.deepEqual(store.tickets(intake.id).map(item=>item.outcome),['csv','json'],'the item is not one of the goal\'s tickets');
     assert.deepEqual([...store.dashboardTickets().values()].flat().length,2);
     const count=calls().length;

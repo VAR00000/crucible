@@ -1,0 +1,1 @@
+- **On Linux, an update no longer refuses to start after you signed in to the dashboard.** Signing in left a lock file that others could read, and the check before an update stopped there without naming it. The update *from* 1.8.4 or earlier still needs one command first, see INSTALL.md. (#1469)

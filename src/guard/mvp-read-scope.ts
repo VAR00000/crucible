@@ -22,6 +22,9 @@ export class ReadScopeError extends Error {
  }
 }
 
+/** The command names commits that are not part of the assignment. Somebody can bring them in, so it is no fault of Crucible. */
+export class RevisionRefused extends ReadScopeError {}
+
 function literalSyntax(path:string){
  if(!path.trim()||path.startsWith('~')||/[\x00-\x1f\x7f*?]/.test(path))
   throw new ReadScopeError(path,'must name a literal filesystem path');

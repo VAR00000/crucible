@@ -296,7 +296,7 @@ export class NativeCommandApprovals {
    const located=await git.inspectWorkspace(binding.repository,workspace);
    if(!['AT_BASE','MOVED'].includes(located.status)||!('commit' in located)||located.commit===candidate)return DEFER_CODEX_SERVER_REQUEST;
    if(candidate){
-    if(await git.command(workspace.path,'status','--porcelain'))return DEFER_CODEX_SERVER_REQUEST;
+    if(await git.command(workspace.path,'status','--porcelain','--ignore-submodules=none'))return DEFER_CODEX_SERVER_REQUEST;
     if(await git.command(workspace.path,'rev-parse','--verify',candidate+'^{commit}')!==candidate)return DEFER_CODEX_SERVER_REQUEST;
     await git.command(workspace.path,'merge-base','--is-ancestor',located.commit!,candidate);
     // A configured post-merge hook is additional execution outside this exact operation.

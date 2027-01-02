@@ -19,6 +19,7 @@ import type {TrackerConfig} from '../contracts/invocation.ts';
 export type {TrackerConfig} from '../contracts/invocation.ts';
 import type {TicketRef,RequestedIssue,TicketMark,TicketMarkKind} from '../contracts/ticket-binding.ts';
 export type {TicketRef,RequestedIssue} from '../contracts/ticket-binding.ts';
+import type {HostedRemark} from '../contracts/remarks.ts';
 import {azureAcceptanceField,azureJsonOutput,azureWorkItemBody,parseAzureJson,replaceElements,workItemLines,workItemText} from './work-item-text.ts';
 import {workItemHtml,workItemInlineHtml,workItemTitle,type WorkItemLinks} from './work-item-html.ts';
 import {itemId,githubIssueUrl,azureAddress,azureWorkItem,githubTicketIdentity} from '../contracts/ticket-binding.ts';
@@ -94,6 +95,10 @@ export interface Tracker {
   findCommentByBodyMarker(ref:TicketRef,marker:string,legacyText?:string):Promise<TrackerResult<boolean>>;
   /** Runs the optional write blocker after validating the destination, immediately before sending. */
   comment(ref:TicketRef,text:string,writeBlocker?:()=>string|undefined):Promise<TrackerResult<void>>;
+  /** What other people wrote on the ticket from this time on, oldest first. */
+  remarks(ref:TicketRef,since:string):Promise<TrackerResult<HostedRemark[]>>;
+  /** Whether the ticket is closed, or removed from the board. */
+  isClosed(ref:TicketRef):Promise<TrackerResult<boolean>>;
   /** Closes the ticket, optionally posting a comment. */
   close(ref:TicketRef,comment:string|undefined,writeBlocker?:()=>Promise<string|undefined>):Promise<TrackerResult<void> & {commentWarning?:string}>;
   read(ref:TicketRef):Promise<TrackerResult<TicketDetails>>;
@@ -105,8 +110,8 @@ export interface Tracker {
    */
   claim(ref:TicketRef,known?:readonly string[]):Promise<TrackerResult<{takenBy?:string[]}>>;
   /**
-   * Shows on an open ticket that its work has started or is blocked: labels on GitHub; in Azure DevOps the first In Progress state of
-   * the item's type, and a tag. The value is what it changed, or null when the ticket is closed, showed it already or was moved further by a person.
+   * Shows on an open ticket that its work has started, is blocked or waits for its pull request: labels on GitHub; in Azure DevOps the first
+   * In Progress state of the item's type, a tag, and the first Resolved state where the type has one. The value is what it changed, or null when the ticket is closed, showed it already or was moved further by a person.
    * `planned` hears the change just before it is sent, so one whose answer is lost can still be taken back.
    */
   mark(ref:TicketRef,kind:TicketMarkKind,planned?:(mark:TicketMark)=>void):Promise<TrackerResult<TicketMark|null>>;
@@ -138,10 +143,12 @@ function acceptanceRegistration(tracker:Tracker,body:string,acceptance:string[],
   if(tracker.config.type==='azure-devops')return {acceptanceHash:azureAcceptanceHash(acceptance)};
   return body.startsWith(acceptanceSection(acceptance),acceptanceOffset)?{acceptanceHash:acceptanceBodyHash(body,acceptanceOffset),acceptanceOffset}:{};
 }
-/** The labels GitHub shows: an issue is only open or closed, so both marks are labels. */
+/** The labels GitHub shows: an issue is only open or closed, so every mark is a label. */
 const githubMarks:Record<TicketMarkKind,{name:string;color:string;description:string}>={
   started:{name:'in progress',color:'1d76db',description:'Work on this has started'},
   blocked:{name:'blocked',color:'d93f0b',description:'Waits for an answer or a decision; the last comment says why'},
+  review:{name:'in review',color:'5319e7',description:'Delivered; closes when its pull request is merged'},
+  unpushed:{name:'not shared yet',color:'c5def5',description:'Delivered; closes when the work is in the shared branch'},
 };
 const azureBlockedTag='Blocked';
 const tagsOf=(item:any):string[]=>String(item?.fields?.['System.Tags']??'').split(';').map(tag=>tag.trim()).filter(Boolean);
@@ -354,8 +361,57 @@ export function githubCli(cwd:string,env:NodeJS.ProcessEnv,{timeoutMs,signal}:Tr
   };
 }
 
-function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv,{timeoutMs}:TrackerOptions={}):Tracker{
-  const gh=githubCli(cwd,env,{timeoutMs});
+/** The signed-in account per host, kept for an hour: a look at comments needs it each time and it hardly ever changes. */
+const accounts=new WeakMap<NodeJS.ProcessEnv,Map<string,{until:number;value:string}>>();
+async function account(env:NodeJS.ProcessEnv,host:string,read:()=>Promise<TrackerResult<string|undefined>>):Promise<TrackerResult<string|undefined>>{
+  const known=accounts.get(env)??new Map<string,{until:number;value:string}>(),kept=known.get(host);
+  if(kept&&kept.until>Date.now())return {ok:true,value:kept.value};
+  const result=await read();
+  if(result.ok&&result.value!==undefined)accounts.set(env,known.set(host,{until:Date.now()+3_600_000,value:result.value}));
+  return result;
+}
+const githubLogin=async(gh:ReturnType<typeof githubCli>):Promise<TrackerResult<string>>=>{
+  const result=await gh(['api','user','--hostname','github.com']);
+  if(!result.ok)return result;
+  try{const name=JSON.parse(result.value)?.login;if(text(name))return {ok:true,value:name};}catch{/* It names no account. */}
+  return {ok:false,reason:'GitHub did not return the signed-in account.'};
+};
+export const githubAccount=(gh:ReturnType<typeof githubCli>,env:NodeJS.ProcessEnv)=>account(env,'github',()=>githubLogin(gh));
+/** The identity behind `az`, which has no command that names it: read from a pull request it opened, or else from a work item it changed. Undefined when there is neither. */
+export const azureAccount=(az:ReturnType<typeof azureCli>,organization:string,project:string,env:NodeJS.ProcessEnv)=>account(env,'azure '+organization.toLowerCase(),async()=>{
+  const opened=await az(['repos','pr','list','--project',project,'--creator','me','--status','all','--top','1']);
+  const author=opened.ok?opened.value?.[0]?.createdBy?.id:undefined;
+  if(text(author))return {ok:true,value:author};
+  // Crucible assigns the work items it works on to this account, and files new ones with it.
+  for(const field of ['System.AssignedTo','System.CreatedBy','System.ChangedBy']){
+    const mine=await azureInvoke(az)('wiql','POST',['project='+project],{query:['$top=1'],
+      body:{query:`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = ${wiqlLiteral(project)} AND [${field}] = @Me`}});
+    if(!mine.ok)return mine;
+    const id=mine.value?.workItems?.[0]?.id;
+    if(id===undefined)continue;
+    const item=await az(['boards','work-item','show','--id',String(id)]);
+    if(!item.ok)return item;
+    const who=item.value?.fields?.[field]?.id;
+    if(text(who))return {ok:true,value:who};
+  }
+  return {ok:true,value:undefined};
+});
+const dated=(at:unknown):at is string=>typeof at==='string'&&Number.isFinite(Date.parse(at));
+/** One entry of a GitHub list as a remark, or nothing when it says nothing, is this account's own, or a bot wrote it. */
+export function githubRemark(kind:string,item:any,at:unknown,me:string|undefined,vote?:HostedRemark['vote']):HostedRemark[]{
+  const by=item?.user?.login,said=typeof item?.body==='string'?item.body.trim():'';
+  if(!text(by)||by===me||item.user.type==='Bot'||!dated(at)||!said&&!vote)return [];
+  return [{id:`${kind}-${item.id}`,at,by,text:said,...(vote?{vote}:{})}];
+}
+/** The same for Azure DevOps, whose services have a descriptor of their own kind. */
+export function azureRemark(prefix:string,item:any,author:any,at:unknown,me:string|undefined,vote?:HostedRemark['vote']):HostedRemark[]{
+  const said=typeof item?.content==='string'?item.content.trim():'',by=author?.displayName??author?.uniqueName;
+  if(!text(by)||author.id===me&&me!==undefined||/^(?:svc|s2s)\./.test(author.descriptor??'')||!dated(at)||!said&&!vote)return [];
+  return [{id:prefix+item.id,at,by,text:said,...(vote?{vote}:{})}];
+}
+
+function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,env:NodeJS.ProcessEnv,options:TrackerOptions={}):Tracker{
+  const gh=githubCli(cwd,env,options);
   const issueUrl=(id:string)=>config.repo?`https://github.com/${config.repo}/issues/${id}`:undefined;
   const parseRef=(value:string):TicketRef|undefined=>{
     const trimmed=value.trim(),url=githubIssueUrl.exec(trimmed);
@@ -384,11 +440,7 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
     if(configured.ok&&other.ok&&typeof other.value.full_name==='string'&&other.value.full_name===configured.value.full_name)otherNames.add(name);
   };
   let login:Promise<TrackerResult<string>>|undefined;
-  const signedIn=()=>login??=gh(['api','user','--hostname','github.com']).then((result):TrackerResult<string>=>{
-    if(!result.ok){login=undefined;return result;}
-    try{const name=JSON.parse(result.value)?.login;if(text(name))return {ok:true,value:name};}catch{/* It names no account. */}
-    return {ok:false,reason:'GitHub did not return the signed-in account.'};
-  });
+  const signedIn=()=>login??=githubLogin(gh).then(result=>{if(!result.ok)login=undefined;return result;});
   /** The issue's assignees, after adding or removing `name` when `method` says so. */
   const assignees=async(ref:TicketRef,method:'GET'|'POST'|'DELETE'='GET',name?:string):Promise<TrackerResult<string[]>>=>{
     const result=await gh(['api',`repos/${githubIssueUrl.exec(ref.url)?.[1]}/issues/${ref.id}${name?'/assignees':''}`,
@@ -551,6 +603,27 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       if(!takenBy.length)return {ok:true,value:{}};
       await assignees(ref,'DELETE',me.value);
       return {ok:true,value:{takenBy}};
+    },
+    async remarks(ref,since){
+      const repo=githubIssueUrl.exec(ref.url)?.[1];
+      if(!repo||!validatedTicketRef(this,ref))return {ok:false,reason:'The ticket binding no longer matches its tracker identity.'};
+      const me=await githubAccount(gh,env);if(!me.ok)return me;
+      const found:HostedRemark[]=[];
+      for(let page=1;;page++){
+        const listed=await gh(['api',`repos/${repo}/issues/${ref.id}/comments`,'--hostname','github.com','--method','GET',
+          '-f','per_page=100','-f',`page=${page}`,'-f','since='+since]);
+        if(!listed.ok)return listed;
+        let comments:unknown;
+        try{comments=JSON.parse(listed.value);}catch{/* Reported below. */}
+        if(!Array.isArray(comments))return {ok:false,reason:'GitHub returned an invalid issue comment list.'};
+        // `since` also finds an old comment that was edited.
+        found.push(...comments.flatMap(item=>githubRemark('comment',item,item?.created_at,me.value)).filter(({at})=>Date.parse(at)>=Date.parse(since)));
+        if(comments.length<100)return {ok:true,value:found};
+      }
+    },
+    async isClosed(ref){
+      const read=await readIssue(ref);
+      return read.ok?{ok:true,value:String(read.value.state).toLowerCase()==='closed'}:read;
     },
     async mark(ref,kind,planned){
       const repo=githubIssueUrl.exec(ref.url)?.[1],{name,color,description}=githubMarks[kind];
@@ -1019,6 +1092,28 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
       const assigned=await boards(['work-item','update','--id',ref.id,'--assigned-to','me']);if(!assigned.ok)return assigned;
       return assignedTo(assigned.value)?{ok:true,value:{}}:{ok:false,reason:'Azure DevOps did not assign it to the signed-in account.'};
     },
+    async remarks(ref,since){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const me=await azureAccount(az,config.organization,config.project,env);if(!me.ok)return me;
+      const found:HostedRemark[]=[];
+      let continuation:string|undefined;
+      do{
+        const listed=await invoke('comments','GET',['project='+config.project,'workItemId='+ref.id],{version:'7.1-preview',label:'az devops invoke',
+          ...(continuation?{query:['continuationToken='+continuation]}:{})});
+        if(!listed.ok)return listed;
+        if(!Array.isArray(listed.value?.comments))return {ok:false,reason:'Azure DevOps returned an invalid work item comment list.'};
+        found.push(...listed.value.comments.flatMap((item:any)=>azureRemark('comment-',{id:item?.id,
+          content:typeof item?.text==='string'?item.format==='markdown'?item.text:workItemLines(item.text).map(line=>line.trim()).filter(Boolean).join('\n'):''},item?.createdBy,item?.createdDate,me.value)));
+        continuation=listed.value.continuationToken;
+      }while(continuation);
+      return {ok:true,value:found.filter(({at})=>Date.parse(at)>=Date.parse(since)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))};
+    },
+    async isClosed(ref){
+      const current=await readInScope(ref);if(!current.ok)return current;
+      const states=await statesOf(String(current.value.fields['System.WorkItemType']??''));if(!states.ok)return states;
+      const state=String(current.value.fields['System.State']??'');
+      return {ok:true,value:sameName(state,config.closedState??'')||states.value.some(({name,category})=>sameName(name,state)&&finishedCategories.has(category.toLowerCase()))};
+    },
     async mark(ref,kind,planned){
       const current=await readInScope(ref);if(!current.ok)return current;
       const {rev,fields}=current.value,from=String(fields['System.State']??'');
@@ -1033,8 +1128,8 @@ function azureTracker(config:Extract<TrackerConfig,{type:'azure-devops'}>,cwd:st
         const tagged=await update(ref,[{name:'System.Tags',value:azureBlockedTag}]);
         return tagged.ok?{ok:true,value:{to:azureBlockedTag}}:tagged;
       }
-      const to=inCategory('inprogress');
-      if(category!=='proposed'||!to)return {ok:true,value:null};
+      const to=inCategory(kind==='review'||kind==='unpushed'?'resolved':'inprogress');
+      if(!to||category!=='proposed'&&(kind==='started'||category!=='inprogress'))return {ok:true,value:null};
       planned?.({from,to});
       const moved=await patchWorkItem(invoke,env,ref.id,[{op:'test',path:'/rev',value:rev},{op:'replace',path:'/fields/System.State',value:to}] satisfies PatchOperation[]);
       return moved.ok?{ok:true,value:{from,to}}:moved;

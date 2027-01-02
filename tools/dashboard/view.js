@@ -289,6 +289,13 @@ export function answerWhere(h, chats, projects=[], brief=false) {
   return h('p',{class:'answer-where','data-chat':'connected'},'Answer in your superagent chat: '+names.join(' or ')+'.'+
     (held.every(chat=>chat.unreachable)?' Crucible\u2019s last message did not reach it, so write to it yourself.':''),...offered,...paused);
 }
+/** Without a chat to answer in, the command that does the main way on, for the computer that runs Crucible. */
+export function terminalWay(h, chats, goal, options) {
+  if (chats===undefined||list(chats).some(chat=>chat?.session)) return null;
+  const option = list(options).find(item=>item.action==='retry'&&item.outcome||item.action==='recheck');
+  return option ? h('p',{class:'answer-where answer-command'},'Or do it without a chat, in a terminal on the computer that runs Crucible. ',h('strong',null,option.label),': ',
+    h('code',null,`crucible ${option.action} --intake ${goal}${option.outcome?' '+option.outcome:''}`)) : null;
+}
 /** How the owner ends a pause of all of Crucible: a superagent that may act for the owner everywhere does it too, also from a phone. */
 export const resumeWay = view => (list(view.superagent?.registrations).some(entry=>entry.superagent?.ownerProjects?.includes('*'))
   ? 'tell your superagent “resume Crucible”, or ' : '')+'run `crucible resume` on the computer that runs Crucible';
@@ -1243,7 +1250,8 @@ export function projectTickets(view, project, trackerQueue) {
     const entry = byIdentity.get(issue.identity);
     if (!entry) add(issue.identity,{key:issue.identity,ticket:issue,title:issue.title,state:'queued',phase:'tracker-queued',
       step:'Queued',rounds:0,pipeline:[],repairs:[]});
-    else if (phaseOf(entry.outcome)==='delivered'&&entry.outcome.step!=='Delivered (landed by hand)')
+    // One that waits for its pull request is open on purpose.
+    else if (phaseOf(entry.outcome)==='delivered'&&!entry.outcome.ticket?.inReview&&entry.outcome.step!=='Delivered (landed by hand)')
       entry.outcome = {...entry.outcome,phase:'open',state:'queued',step:'Open',ticket:issue};
   }
   for (const issue of list(trackerQueue?.issues)) {

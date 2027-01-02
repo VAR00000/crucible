@@ -1359,7 +1359,7 @@ test('since you last looked lists deliveries, failures and owner-authority decis
 });
 
 test('Needs you says no chat is connected only when superagent state was read',async ()=>{
-  const {answerWhere,needChats} = await import('../tools/dashboard/view.js');
+  const {answerWhere,needChats,terminalWay} = await import('../tools/dashboard/view.js');
   const h = (_tag:string,attrs:Record<string,string>,...children:unknown[]) => ({chat:attrs['data-chat'],
     text:children.map(child=>typeof child==='string'?child:(child as {text:string}).text).join('')});
   const code = (_tag:string,_attrs:unknown,text:string) => ({text});
@@ -1385,6 +1385,14 @@ test('Needs you says no chat is connected only when superagent state was read',a
   assert.doesNotMatch(said(bound,{...bound,superagent:'helper',session:'helper-chat',offeredOnly:undefined}),/only choose/);
   assert.match((answerWhere(build,[],['service','side','service']) as {text:string}).text,/^No superagent chat connected for service or side\. Connect one/);
   assert.deepEqual(answerWhere(build,[],['service'],true),{chat:'none',text:'No superagent chat connected for service.'});
+  // Then the command does the main way on. A way that needs words or a button of the page has none.
+  const terminal = (chats:unknown,...options:object[]) => (terminalWay((_tag,_attrs,...children)=>children.map(child=>child as string).join(''),chats,'g1',options) as string|null);
+  const again = {action:'retry',label:'Run again',outcome:'outcome'}, dismiss = {action:'dismiss',label:'Dismiss'};
+  assert.match(terminal([],dismiss,again)!,/terminal on the computer that runs Crucible\. Run again: crucible retry --intake g1 outcome$/);
+  assert.match(terminal([],{action:'recheck',label:'Re-check'})!,/crucible recheck --intake g1$/);
+  assert.equal(terminal([],dismiss,{...again,outcome:undefined}),null);
+  assert.equal(terminal(undefined,again),null,'unread state is no missing chat');
+  assert.equal(terminal([{session:'scout-chat'}],again),null);
 });
 
 test('rows of projects with different superagent chats each say where they are answered (#1123)',async ()=>{
@@ -1470,8 +1478,8 @@ test('a recent decision says what, on which question, by whom and why, and never
 
 test('every command that changes something has its own words among the recent decisions (#1234)',()=>{
   const row={id:1,time:'2026-12-26T07:00:00.000Z',superagent:'lookout',event:null,decision:null,reason:null,result:'ok'};
-  // Reads, and work on this computer and its setup, which the command's own name says.
-  const plain=/^(status|(--)?version|whatsnew|config|contract check|notify test|conversation|tray|uninstall|init|dashboard|doctor|update|(setup|env|remote-run|watch) .*|schedule list|superagent (brief|log|list|heartbeat|install|limits|reset-session|remove))$/;
+  // Reads, and work on this computer that only the owner's terminal does.
+  const plain=/^(status|(--)?version|whatsnew|config|contract check|conversation|tray|uninstall|(setup|env|remote-run|watch) .*|schedule list|superagent (brief|log|list|heartbeat|install|limits|reset-session|remove))$/;
   for(const action of Object.keys(commandAuthority).filter(name=>!plain.test(name)))
     assert.doesNotMatch(decisionStory({...row,action}).title,/^Ran the command “/,action);
   assert.equal(decisionStory({...row,action:'uninstall'}).title,'Ran the command “uninstall”');

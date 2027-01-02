@@ -1,4 +1,4 @@
-// One of the two processes of commands-at-once.test.ts: runs the commands it is sent, one JSON line each, and answers with one line.
+// One of the two processes of the commands-at-once tests: runs the commands it is sent, one JSON line each, and answers with one line.
 import {createInterface} from 'node:readline';
 import {runCommand,type Command} from './commands-at-once-commands.ts';
 

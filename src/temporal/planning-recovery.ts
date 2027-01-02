@@ -211,7 +211,13 @@ export async function startGoalWaiters(store:FactoryStore,state:string,binding:B
       const route=store.temporalRouteForIntake(intake.id);
       if(!route||!samePath(route.state,store.filename))continue;
       const unresolved=unresolvedGoalDependencies(store,state,intake,shared);
-      if(unresolved.length&&unresolved.every(item=>item.kind==='wait'))continue;
+      if(unresolved.length&&unresolved.every(item=>item.kind==='wait')){
+        // The goal it waited for ended, and a later request does the same work (#1467): the page names that one.
+        const [next]=unresolved,wait=intake.startWait!;
+        // A plan that changed just now is looked at again in the next pass.
+        try{if(!unresolved.some(item=>item.id===wait.goal))store.updateIntake(intake.id,intake.revision,{startWait:{...wait,goal:next!.id,title:next!.title}});}catch{/* see above */}
+        continue;
+      }
       try{
         if(returnToOwner(store,intake,lostStartGrant(store,shared.queue,intake)))continue;
         const {delegateTemporalIntake}=await import(new URL('./delegate-intake.mjs',import.meta.url).href) as {delegateTemporalIntake:(store:FactoryStore,state:string,

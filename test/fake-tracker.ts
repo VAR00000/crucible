@@ -43,15 +43,15 @@ if(tool==='az'&&args[0]==='devops'&&args[1]==='invoke'){
   if(/-preview\\.\\d/.test(option('--api-version'))){process.stderr.write("ERROR: could not convert string to float: '7.1.4'");process.exit(1);}
   if(resource==='batch'&&(batched?.method!=='PATCH'||!batchedId||sentBody.length!==1||batched.headers?.['Content-Type']!=='application/json-patch+json')){
     process.stderr.write('fake batch: one PATCH of a work item with a JSON patch');process.exit(2);}
-  const accepted={batch:{PATCH:[[],[]]},wiql:{POST:[['project'],[]]},workItemsBatch:{POST:[['project'],[]]},
+  const accepted={batch:{PATCH:[[],[]]},wiql:{POST:[['project'],['$top']]},workItemsBatch:{POST:[['project'],[]]},
     commits:{GET:[['project','repositoryId'],['searchCriteria.itemVersion.versionType','searchCriteria.itemVersion.version','searchCriteria.$top','searchCriteria.includeWorkItems','searchCriteria.ids']]},workItemTypes:{GET:[['project'],[]]},
     workItemTypeStates:{GET:[['project','type'],[]]},comments:{GET:[['project','workItemId'],['continuationToken']]},
-    workItems:{POST:[['project','type'],['validateOnly']]}}[resource]?.[method];
+    workItems:{POST:[['project','type'],['validateOnly']]},pullRequestThreads:{GET:[['project','repositoryId','pullRequestId'],[]]}}[resource]?.[method];
   const wrong=!accepted?['resource '+resource+' '+method]:[
     ...accepted[0].filter(name=>!(name in routes)).map(name=>'missing route parameter '+name),
     ...Object.keys(routes).filter(name=>!accepted[0].includes(name)).map(name=>'unknown route parameter '+name),
     ...Object.keys(query).filter(name=>!accepted[1].includes(name)).map(name=>'unknown query parameter '+name)];
-  if(option('--area')!==(resource==='commits'?'git':'wit'))wrong.push('area '+option('--area'));
+  if(option('--area')!==(resource==='commits'||resource==='pullRequestThreads'?'git':'wit'))wrong.push('area '+option('--area'));
   // The reference says commits ids "may not be combined with other parameters".
   if(resource==='commits'&&'searchCriteria.ids' in query&&Object.keys(query).length>1)wrong.push('searchCriteria.ids combined with other parameters');
   if(wrong.length){process.stderr.write('fake az devops invoke: '+wrong.join(', '));process.exit(2);}
@@ -102,16 +102,50 @@ if(tool==='az'&&args[0]==='repos'&&['create','show'].includes(args[1])){
   if(args[1]==='create'&&size!==undefined){process.stderr.write('ERROR: TF400948: A Git repository with the name '+name+' already exists.');process.exit(1);}
   process.stdout.write(JSON.stringify({name,size:Number(size??0),webUrl:'https://dev.azure.com/acme/'+option('--project')+'/_git/'+name}));process.exit(0);
 }
-// FAKE_PULLS_FILE holds the pull requests of both hosts: [{number,branch,state:'open'|'draft'|'merged'|'closed',ended,repository}].
+// FAKE_REMARKS_FILE holds what people wrote, on both hosts: [{id,on:'ticket'|'pull-request',by,at,text,vote,line,drafted,bot}]; \`crucible\` is the signed-in account.
+const said=on=>process.env.FAKE_REMARKS_FILE?JSON.parse(readFileSync(process.env.FAKE_REMARKS_FILE,'utf8')).filter(item=>item.on===on):[];
+const person=item=>tool==='gh'?{login:item.by,type:item.bot?'Bot':'User'}:{id:item.by===filingAccount?'me-id':item.by+'-id',displayName:item.by,descriptor:item.bot?'svc.x':'aad.x'};
+// FAKE_AZ_OWN_ITEM: the work item that is assigned to this account, where no pull request of its own names it.
+if(tool==='az'&&process.env.FAKE_AZ_OWN_ITEM&&resource==='wiql'&&patch?.query.includes('[System.AssignedTo] = @Me')){process.stdout.write(JSON.stringify({workItems:[{id:Number(process.env.FAKE_AZ_OWN_ITEM)}]}));process.exit(0);}
+if(tool==='az'&&args[2]==='show'&&option('--id')===process.env.FAKE_AZ_OWN_ITEM){process.stdout.write(JSON.stringify({fields:{'System.AssignedTo':{id:'me-id'}}}));process.exit(0);}
+if(tool==='gh'&&process.env.FAKE_REMARKS_FILE&&/^repos\\/acme\\/widgets\\/issues\\/\\d+\\/comments$/.test(args[1])&&args.some(arg=>arg.startsWith('since='))){
+  const on=args[1].split('/')[4]===(process.env.FAKE_PULL_NUMBER??'5')?'pull-request':'ticket';
+  process.stdout.write(JSON.stringify(said(on).filter(item=>!item.vote&&!item.line).map(item=>({id:item.id,body:item.text,created_at:item.at,user:person(item)}))));process.exit(0);
+}
+if(tool==='az'&&process.env.FAKE_REMARKS_FILE&&resource==='comments'){
+  process.stdout.write(JSON.stringify({comments:said('ticket').map(item=>({id:item.id,text:'<div>'+item.text+'</div>',format:'html',createdDate:item.at,createdBy:person(item)}))}));process.exit(0);
+}
+if(tool==='az'&&resource==='pullRequestThreads'){
+  const text=value=>({$type:'System.String',$value:value});
+  process.stdout.write(JSON.stringify({value:said('pull-request').map(item=>({id:item.id,isDeleted:false,
+    properties:item.vote?{CodeReviewThreadType:text('VoteUpdate'),CodeReviewVoteResult:text(item.vote==='approved'?'10':'-5')}:null,
+    comments:[{id:1,commentType:item.vote?'system':'text',content:item.vote?item.by+' voted':item.text,publishedDate:item.at,author:person(item)}]}))}));process.exit(0);
+}
+// FAKE_PULLS_FILE holds the pull requests of both hosts: [{number,branch,state:'open'|'draft'|'merged'|'closed',ended,head,into,repository}].
 if(process.env.FAKE_PULLS_FILE&&(tool==='az'?args[0]==='repos'&&args[1]==='pr':args[0]==='api'&&/^repos\\/acme\\/widgets\\/pulls(\\/|$)/.test(args[1]))){
   const all=JSON.parse(readFileSync(process.env.FAKE_PULLS_FILE,'utf8')).toReversed(),ended=pull=>pull.ended??null;
+  // A reviewer called ghost is nobody this host knows. Asking somebody again takes the vote away, as on Azure DevOps.
+  const requested=tool==='gh'?option('--method')==='POST'&&/^repos\\/acme\\/widgets\\/pulls\\/(\\d+)\\/requested_reviewers$/.exec(args[1])?.[1]:args[2]==='reviewer'&&option('--id');
+  if(requested){
+    const who=tool==='gh'?option('-f').split('=')[1]:option('--reviewers'),list=JSON.parse(readFileSync(process.env.FAKE_PULLS_FILE,'utf8')),pull=list.find(item=>item.number===Number(requested));
+    if(who==='ghost'||who===pull.author){process.stderr.write(tool==='gh'?'gh: Reviews may only be requested from collaborators. (HTTP 422)':'ERROR: Could not resolve identity: '+who);process.exit(1);}
+    pull.reviewers=[...(pull.reviewers??[]).filter(item=>item.name!==who),{name:who}];
+    writeFileSync(process.env.FAKE_PULLS_FILE,JSON.stringify(list));process.stdout.write('{}');process.exit(0);
+  }
   if(tool==='gh'&&option('--method')!=='GET'){process.stderr.write('fake pulls: only GET reads');process.exit(2);}
   const shape=pull=>tool==='gh'?{number:pull.number,state:['open','draft'].includes(pull.state)?'open':'closed',draft:pull.state==='draft',
-    merged_at:pull.state==='merged'?ended(pull):null,closed_at:ended(pull),head:{ref:pull.branch}}:
+    merged_at:pull.state==='merged'?ended(pull):null,closed_at:ended(pull),head:{ref:pull.branch,sha:pull.head,repo:pull.fork?null:{id:7,full_name:'acme/gadgets'}},base:{ref:pull.into??'main',repo:{id:7,full_name:'acme/gadgets'}},user:{login:pull.author??'crucible'},requested_reviewers:(pull.reviewers??[]).map(({name})=>({login:name}))}:
     {pullRequestId:pull.number,status:{open:'active',draft:'active',merged:'completed',closed:'abandoned'}[pull.state],isDraft:pull.state==='draft',
-      closedDate:ended(pull),sourceRefName:'refs/heads/'+pull.branch,repository:{name:pull.repository??'widgets',project:{name:'Shop'}},...(pull.fork?{forkSource:{name:pull.branch}}:{})};
+      closedDate:ended(pull),sourceRefName:'refs/heads/'+pull.branch,targetRefName:'refs/heads/'+(pull.into??'main'),lastMergeSourceCommit:pull.head?{commitId:pull.head}:null,createdBy:{uniqueName:pull.author??'crucible'},reviewers:(pull.reviewers??[]).map(({name,vote})=>({uniqueName:name,vote:vote??0})),repository:{name:pull.repository??'widgets',project:{name:'Shop'}},...(pull.fork?{forkSource:{name:pull.branch}}:{})};
   const field=name=>args.find(arg=>arg.startsWith(name+'='))?.slice(name.length+1);
   const one=tool==='gh'?args[1].split('/')[4]:args[2]==='show'?option('--id'):undefined;
+  if(tool==='az'&&option('--creator')==='me'){process.stdout.write(JSON.stringify(process.env.FAKE_NO_OWN_PULL?[]:[{createdBy:{id:'me-id'}}]));process.exit(0);}
+  if(tool==='gh'&&args[1].split('/')[5]==='reviews'){
+    const reviews=said('pull-request').filter(item=>item.vote||item.line),id=args[1].split('/')[6];
+    process.stdout.write(JSON.stringify(id?reviews.filter(item=>item.line&&item.id===Number(id)).map(item=>({id:item.id+1000,body:item.text,created_at:item.drafted??item.at,user:person(item)})):
+      reviews.map(item=>({id:item.id,body:item.line?'':item.text,submitted_at:item.at,state:{approved:'APPROVED','changes-requested':'CHANGES_REQUESTED'}[item.vote]??'COMMENTED',user:person(item)}))));
+    process.exit(0);
+  }
   if(one){
     const pull=all.find(item=>item.number===Number(one));
     if(!pull){process.stderr.write(tool==='gh'?'gh: Not Found (HTTP 404)':'ERROR: TF401180: The requested pull request was not found.');process.exit(1);}
@@ -131,7 +165,7 @@ if(tool==='gh'){
     if(name){process.stdout.write(JSON.stringify({full_name:name,visibility:process.env.FAKE_GH_VISIBILITY}));process.exit(0);}
   }
   if(action==='close'&&args[2]===process.env.FAKE_TRACKER_REJECT_CLOSE){process.stderr.write('HTTP 422: close rejected');process.exit(1);}
-  if(action==='close')writeFileSync(process.env.FAKE_TRACKER_LOG+'.closed',args[2]);
+  if(action==='close'){writeFileSync(process.env.FAKE_TRACKER_LOG+'.closed',args[2]);show(args[2].split('/').at(-1),{state:'closed'});}
   if(action==='comment')retainComment(args[2].split('/').at(-1),stdin);
   const bodyFile=process.env.FAKE_TRACKER_LOG+'.body';
   if(action==='create')writeFileSync(bodyFile,stdin);
@@ -199,7 +233,7 @@ if(tool==='gh'){
     if(process.env.FAKE_TRACKER_ARCHIVE_ON_VIEW===String(views))
       writeFileSync(process.env.FAKE_TRACKER_ARCHIVE_FILE,JSON.stringify({version:1,archived:['p']}));
     const updatedAt=process.env.FAKE_TRACKER_CHANGE_UPDATED_AT&&views%2===0?'2026-12-01T10:01:00Z':'2026-12-01T10:00:00Z';
-    await output(process.stdout,JSON.stringify({url:args[2],number:41,title:'Existing',body,updatedAt,state:process.env.FAKE_TRACKER_STATE??'OPEN',comments:[]}));
+    await output(process.stdout,JSON.stringify({url:args[2],number:41,title:'Existing',body,updatedAt,state:process.env.FAKE_TRACKER_STATE??shown()[args[2].split('/').at(-1)]?.state?.toUpperCase()??'OPEN',comments:[]}));
   }
   else process.stdout.write('ok\\n');
 }else{
@@ -436,6 +470,12 @@ if(tool==='gh'){
     const file=`${log}.${tool}.shown`,all=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{};
     writeFileSync(file,JSON.stringify({...all,[id]:{...all[id],...value}}));
   };
-  return {env,calls,shown,change};
+  /** The comments a ticket got, oldest first. */
+  const comments=(tool:'gh'|'az',id:string)=>{
+    const file=`${log}.${tool}.comments.added`;
+    return (existsSync(file)?readFileSync(file,'utf8').split('\n').filter(Boolean):[]).map(line=>JSON.parse(line) as [string|number,string])
+      .filter(([ticket])=>String(ticket)===id).map(([,text])=>text);
+  };
+  return {env,calls,shown,change,comments};
 }
 

@@ -19,6 +19,7 @@ Requests already started keep the project settings they were approved with. Thre
 | `repo` | `.` | The repository, relative to this file. After moving the folder, run `crucible setup sync` there. |
 | `target` | the branch at registration | The local branch that receives deliveries. [Move a project](../../crucible-operate/SKILL.md). |
 | `deliveryBranches` | none | Branch prefixes such as `["feature/*"]` that a request may deliver to instead of `target`. |
+| `reviewers` | none | Who Crucible asks for a review once a pull request of a delivery is open and no draft: GitHub logins or `owner/team`, or Azure DevOps addresses and groups, at most 10. Set it with `crucible setup reviewers`. |
 | `checks` | none until approved | What must pass before delivery: [one check](#one-check). Add one with `crucible setup checks add`. |
 | `bootstrap` | absent | `true` when the project was registered without checks. The first ticket sets them up and removes it; `crucible setup checks add` removes it too. |
 | `coverage` | off | Coverage as a check: `executable`, `args`, `report`, minimums `minLines` and `minBranches`, a `baseline` file that must not drop, `timeoutMs`. Set it with `crucible setup coverage`. |

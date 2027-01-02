@@ -178,6 +178,29 @@ test('a branch, worktree or folder that another project of the same repository u
   assert.match(spawnSync('git',['-C',repo,'branch','--list','factory/shared'],{encoding:'utf8',windowsHide:true}).stdout,/factory\/shared/);
 });
 
+test('a branch that another project delivers to stays and is explained, and the worktree on it goes (#1444)',async t=>{
+  for(const how of ['registered','registered in another worktree','registered in a folder that is out of reach','accepted earlier'] as const){
+    const state=mkdtempSync(join(tmpdir(),'crucible-remove-delivers-'));
+    const {repo,git,store,path,branch,options}=worktreeFixture(t,state,state),keeper={id:KEEPER,repo,target:branch,checks:[]};
+    if(how==='registered in another worktree'){keeper.repo=join(state,'linked');git('worktree','add','-b','side',keeper.repo,'main');}
+    if(how==='registered in a folder that is out of reach')keeper.repo=join(state,'not-connected');
+    if(how==='accepted earlier'){
+      // Its goal still names the branch; the project itself has another target by now.
+      store.registerProject({...keeper,target:'main'});
+      store.createIntake(KEEPER,'Earlier');
+      const database=new DatabaseSync(store.filename);
+      database.prepare("UPDATE intakes SET document=json_set(document,'$.temporalProject',json(?)) WHERE json_extract(document,'$.project')=?").run(JSON.stringify(keeper),KEEPER);
+      database.close();
+    }else store.registerProject(keeper);
+    const preview=await previewProjectRemoval(state,store,DOOMED,options);
+    assert.deepEqual([preview.removes.branches,preview.removes.worktrees.map(item=>item.path)],[[],[path]],how);
+    assert.match(formatRemovalPreview(preview),new RegExp(`Kept, project ${KEEPER} delivers to ${how.endsWith('out of reach')?'a branch of this name, and its folder .*not-connected cannot be read now':'it'}: branch ${branch}`),how);
+    await removeProject(state,store,DOOMED,options);
+    assert.equal(existsSync(path),false,how);
+    assert.match(git('branch','--list',branch),/assignment-left/,how);
+  }
+});
+
 test('a removal interrupted after the records went finishes the folders it still owed when run again',async t=>{
   const state=mkdtempSync(join(tmpdir(),'crucible-remove-resume-'));
   const store=new FactoryStore(join(state,'factory.sqlite'));

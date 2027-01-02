@@ -18,7 +18,7 @@ export async function mergeReviewRequirement(git:GitDelivery,workspace:string,ba
   const [commit,...parents]=row.split(' '),common=await git.command(workspace,'merge-base','--octopus',...parents);
   const comparisons:MergeReviewRequest['merges'][number]['parents']=[];
   for(const parent of parents){
-   const paths=(await git.command(workspace,'diff','--no-renames','--name-only','-z',common,parent,'--')).split('\0').filter(Boolean).sort();
+   const paths=(await git.command(workspace,'diff','--no-renames','--ignore-submodules=none','--name-only','-z',common,parent,'--')).split('\0').filter(Boolean).sort();
    comparisons.push({commit:parent,paths});
   }
   merges.push({commit:commit!,common,parents:comparisons});

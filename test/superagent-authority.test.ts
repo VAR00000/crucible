@@ -58,7 +58,7 @@ test('authorization reads its permission, project-owner, self and notice rules f
   assert.deepEqual([...noticedOwnerCommands].sort(),['pause','project remove','resume','superagent install','superagent limits','superagent permissions','superagent remove',
     'superagent reset-session','superagent scope','uninstall','watch register','watch unregister'].sort());
   // What an identity without any grant does on the person's word. Nothing here may change who may do what (SUPERAGENT-016).
-  assert.deepEqual([...setupCommands].sort(),['dashboard','doctor','init','notify test','setup checks add','setup coverage','setup decline','setup intake','setup sync',
+  assert.deepEqual([...setupCommands].sort(),['dashboard','doctor','init','notify test','setup checks add','setup coverage','setup decline','setup intake','setup reviewers','setup sync',
     'setup tracker none','setup tracker scope','update']);
   assert.deepEqual([...selfWideningCommands].sort(),['superagent permissions','superagent scope']);
   assert.equal(commandPermissions['superagent pause'],'manage');

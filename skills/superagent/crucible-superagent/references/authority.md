@@ -39,6 +39,8 @@ Owner commands that change who may do what, or stop work across projects (marked
 
 A new registration listens for every event kind except `progress`: `needs-owner`, `stalled`, `banner`, `goal-ended`, `idle`, `escalation`, `scheduled`, `hold-resolved` and `start-request`. `crucible watch list --as <name>` shows your registration's kinds; `crucible superagent scope <name> --events <a,b> --as <name>` changes them (any owner authority, on yourself).
 
+A connected chat that listens for `goal-ended` also gets the `progress` events that carry news, without listening for `progress`: [what to do with each](watchers.md#handle-each-kind).
+
 ## Goal state
 
 `crucible status --intake <id> --as <name> --json` is the supported check: `status` is the goal state and `outcomeReceipts[].deliveredCommit` the delivered commit of each outcome.
@@ -114,6 +116,7 @@ Owner authority for all projects runs every command, so a row names it only when
 | `crucible setup tracker none` | Keeps tickets local. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
 | `crucible setup tracker scope` | Sets the part of an Azure DevOps project that is this repository's queue. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
 | `crucible setup intake` | Sets how a request picks its route. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
+| `crucible setup reviewers` | Sets who is asked to review the pull requests of a project. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
 | `crucible setup decline` | Records that the owner declined a stage or feature. | any identity, when its owner asks in the chat | `registration`, `owner` and `chat` are the person's own answers: they stay on this computer and out of `crucible.json`. | [setup](../../crucible-setup/SKILL.md) |
 | `crucible setup sync` | Brings the stored project record up to date with its file or folder. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |
 | `crucible dashboard` | With `--ensure`: starts the dashboard if needed and gives its address. Every other option needs owner authority for all projects. | any identity, when its owner asks in the chat | — | [setup](../../crucible-setup/SKILL.md) |

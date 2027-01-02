@@ -29,7 +29,7 @@ async function waiting(t,ownerHold){
     const notice=activities.find(item=>item.activityType==='announceBlockedTicket');
     if(needs&&notice){
       await workflow.activate([resolveActivity(notice.seq,{})]);
-      return {workflow,needs,way:decode(notice.arguments[3]),comment:decode(notice.arguments[2])};
+      return {workflow,needs,way:decode(notice.arguments[3]),comment:decode(notice.arguments[2]),asked:decode(notice.arguments[4])};
     }
     if(child){
       await workflow.activate([started(child.seq,'part-run')]);
@@ -56,12 +56,14 @@ async function takes(workflow,name,request){
 }
 
 for(const [kind,{now,before,by}] of samples)if(by==='ticket')test(`a ticket takes the answers that its question lists, and no other: ${kind}`,async t=>{
-  const {id:_id,...asked}=now,{workflow,needs,way,comment}=await waiting(t,asked);
+  const {id:_id,...asked}=now,{workflow,needs,way,comment,asked:told}=await waiting(t,asked);
   assert.deepEqual(needs.cause,now.cause);
   assert.deepEqual([needs.kind,needs.goOn,needs.failsBefore,needs.class],[now.kind,now.goOn,now.failsBefore,now.class]);
   const answers=answersTo(needs),again=answers.find(item=>item.way==='recheck'||item.way==='go-on');
   assert.deepEqual(answers.map(item=>item.id??item.way),answersTo(now).map(item=>item.id??item.way));
   // The comment on the tracker says what the owner can do, and names the reason.
+  // #1464: the comment gets the question itself, not only its reason.
+  assert.deepEqual([told.cause,told.ask],[needs.cause,needs.ask]);
   assert.equal(way,kind==='contradiction'?'decide':again?.way??'decide');
   assert.equal(comment,needs.reason);
   const {controlRevision:expectedRevision}=await workflow.query('workflowReports'),hold=needs.id;

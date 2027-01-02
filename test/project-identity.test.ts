@@ -123,6 +123,7 @@ test('a renamed folder keeps its project, and every step names the command that 
   // A finished goal, with what it recorded about the folder it ran in.
   const goal=withStore(store=>{
     const project={...store.project('shop'),configFile:join(shop,'crucible.json')};
+    ensureTemporalRoute(store,project);
     const intake=store.createIntake('shop','Add a cart.',{backend:null,project});
     const directory=join(state,'native',intake.id,'artifacts','temporal-0');
     mkdirSync(directory,{recursive:true});
@@ -210,7 +211,7 @@ test('a second clone does not take a project over while its folder is out of rea
   const refuse=()=>{
     const refused=run(clone,'setup','sync');
     assert.equal(refused.status,1,refused.all);
-    assert.match(refused.err,/another copy of project shop, not the folder that was at .*shop: its Git directory has no record.*crucible project remove shop/s);
+    assert.match(refused.err,/cannot tell that .*clone is the folder of project shop that was at .*shop: its Git directory has no record.*crucible project remove shop/s);
   };
   refuse();
   // Goals of its own under another ID do not make the clone the first folder.
@@ -259,7 +260,10 @@ test('a goal that has not finished stops the move and is named with the command 
   const {root,run,folder,init,projects,withStore}=fixture(t);
   const shop=folder('shop'),webshop=join(root,'webshop');
   assert.equal(init(shop).status,0);
-  const goal=withStore(store=>store.createIntake('shop','Add a cart.',{backend:null,project:store.project('shop')}).id,false);
+  const goal=withStore(store=>{
+    ensureTemporalRoute(store,store.project('shop'));
+    return store.createIntake('shop','Add a cart.',{backend:null,project:store.project('shop')}).id;
+  },false);
   renameSync(shop,webshop);
   const sync=run(webshop,'setup','sync');
   assert.equal(sync.status,1,sync.all);

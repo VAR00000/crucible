@@ -1,0 +1,4 @@
+- **Removing a project keeps a branch that another project delivers to.** The preview names that project. A refused request no longer deletes its new delivery branch either when a second project was set up on it meanwhile. (#1444, #1455)
+- **Removing a project deletes branches only in the repositories where its own work made them.** A branch of the same name in another repository stays. (#1451)
+- **A project keeps its daily spending limit when you rename or move its folder, or go on in another worktree.** What was spent that day used to be forgotten. All worktrees of a repository now share one daily limit. (#1447)
+- **A project with only a draft no longer moves to another repository that has the same project ID.** (#1449)

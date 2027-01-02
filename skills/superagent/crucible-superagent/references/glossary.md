@@ -93,7 +93,7 @@ State is the goal or ticket `state` in the dashboard data (`/api/dashboard`); a 
 | Waits for a cancelled ticket | blocked | The goal ended, and these tickets never started only because the owner cancelled the one they waited for. | Ask the owner: continue without it (`continue-dependants`), or dismiss and leave them open. |
 | Blocked | blocked | Stopped after its repairs or by a hold it cannot pass. | Read the reason; rerun, amend or cancel. |
 | Crucible fault | blocked | Crucible itself failed (for example a guard denied a needed command). | File the defect; Run again once fixed. |
-| Delivered | delivered | On the target branch of the local repository after passing checks and review; the page says whether `origin` has it, and how the pull request stands that the owner asked for. Crucible closes its issue. | Open that pull request if it is still missing. |
+| Delivered | delivered | On the target branch of the local repository after passing checks and review; the page says whether `origin` has it, and how the pull request stands that the owner asked for. Crucible closes its issue, with a pull request only once that is merged: until then the issue is open and **in review**. Without one the issue closes once the work is pushed; a repository without an `origin` closes it at once. | Open that pull request if it is still missing. |
 | Run again | blocked | An older run that stopped; a later run delivered its ticket. | None. |
 | Delivered (landed by hand) | delivered | Someone merged the change outside Crucible and recorded it. | None. |
 | Delivered (not verified) | delivered | Delivered without a usable final verification. | Check the evidence. |
@@ -139,7 +139,7 @@ A finished goal's `result` on the dashboard is one of `delivered`, `completed` (
 | `escalation` | A deadline or limit passed. The hold it names can still be claimed and answered; the escalation of a warning closes when the warning clears. The chat's identity can acknowledge it with `watch ack`. |
 | Waiting on goal | A settled plan whose brief depends on another goal: the dashboard shows `Plan settled; waiting on goal <id> to land` never `planning`, and it needs nobody. The start is retried when that goal is delivered, also across an update; if it is cancelled or fails, the request returns as a hold. |
 | Deferred | A superagent parked a claimed hold until a goal ends or a time passes (`Deferred: <reason>`). It does not escalate and returns as a normal event. |
-| `progress` | Opt-in progress notes. |
+| `progress` | News that asks nothing: a ticket of a larger request was delivered, a pull request was merged or closed, other people commented or reviewed, or a reviewer could not be asked. A connected chat gets these with `goal-ended`. All other progress notes are opt-in. |
 | `scheduled` | A reminder the superagent set. |
 | `hold-resolved` | Someone else answered the hold this chat claimed. |
 | `remote-writer-request` / `remote-writer-cancelled` | Start or stop a hosted Developer run ([hosted Developers](../../crucible-cloud/SKILL.md)). |

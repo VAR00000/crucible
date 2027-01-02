@@ -16,7 +16,7 @@ export function fileScopeImpact(impact:ChangeImpact|undefined,lessonScopeExempt?
 }
 
 export async function changeImpact(git: GitDelivery, workspace: string, base: string, candidate: string): Promise<ChangeImpact> {
-  const tokens = (await git.command(workspace, 'diff', '--name-status', '-z', '--find-renames', base, candidate, '--')).split('\0').filter(Boolean);
+  const tokens = (await git.command(workspace, 'diff', '--ignore-submodules=none', '--name-status', '-z', '--find-renames', base, candidate, '--')).split('\0').filter(Boolean);
   const files: ChangeImpact['files'] = [];
   for (let index = 0; index < tokens.length;) {
     const status = tokens[index++]!, first = tokens[index++]!;

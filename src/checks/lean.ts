@@ -36,9 +36,15 @@ const roleTexts={
   verifier:'For Lean 4 obligations compare theorem statements and assumptions with acceptance and the prior contract. Check for missing or weakened claims, vacuous premises, `sorry` and axioms beyond `propext`, `Classical.choice` and `Quot.sound` in dependencies. Assess production conformance separately from model proofs. A new or revised comparison with many possible inputs also needs random ones; for a protected one that lacks them, that is only a note.',
 };
 
+/** Words that can ask for a proof, in the languages that requests come in. The planner judges whether they do: "proof of payment" asks for none. */
+const proofWords=/(?<!\p{L})(?:prov(?:e[nsd]?|ing|abl[ey]|ably)|proofs?|formal(?:ly)? verif\p{L}*|beweis\p{L}*|bewiesen\p{L}*|bewijs\p{L}*|bewijz\p{L}*|bewezen|d[ée]mo[sn]s?tr\p{L}*|dimostr\p{L}*|preuves?|prouv\p{L}*|prueba (?:formal|matem[áa]tica)|prova (?:formale?|matem[áa]tica)|dow[óo]d\p{L}*|udowodni\p{L}*|bizony[íi]t\p{L}*)(?!\p{L})/iu;
+/** Nobody has to know that Lean exists to be offered it: whoever asks for a proof in plain words gets the choice (find 17 of the team week). */
+const proofOffer='The request or its ticket may ask for a proof that a rule always holds. Evidence, a receipt or a demonstration is something else. Where it does, and the rule can be stated exactly, do not settle for a test without a word: a test tries some cases, and only a proof covers them all. Unless the owner already chose, put this one question in your message before the work starts, in plain words, with `suggestions`: a Lean 4 proof, which covers every case of a small model of the rule and compares the real code with it on many inputs, and needs Lean 4 on the computer that runs the checks; or a property test, which tries hundreds of generated cases and proves nothing. Recommend the proof for a rule whose break costs money, safety, data or trust. Plan what the owner chooses, and never call a test a proof. When the rule cannot be stated exactly, say so and say what will be tested instead.';
+
 /** Lean instructions for a role, only when the project has a protected proof or the work asks for one: every other project's prompts stay as they are. */
 export function leanRoleGuidance(role:keyof typeof roleTexts,checks:CheckCommand[],work:readonly string[],skills:string){
-  if(!checks.some(check=>check.args[0]===leanCli)&&!work.some(text=>/\blean\b/i.test(text)))return '';
+  if(!checks.some(check=>check.args[0]===leanCli)&&!work.some(text=>/\blean\b/i.test(text)))
+    return role==='planner'&&work.some(text=>proofWords.test(text))?proofOffer:'';
   const skill=join(skills,'lean-proof','SKILL.md');
   // An assignment captured before this skill keeps its original input.
   return existsSync(skill)?roleTexts[role]+' Read the lean-proof skill first: '+skill.replaceAll('\\','/')+'.':'';

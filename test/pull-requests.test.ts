@@ -1,22 +1,25 @@
 import './require-harness.ts';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {pullRequestSentence,pullRequestView,pullRequestWords} from '../src/contracts/pull-request.ts';
-import {goalView,type GoalFacts,type OutcomeFacts} from '../src/dashboard/dashboard-model.ts';
+import {pullRequestSentence,pullRequestWords} from '../src/contracts/pull-request.ts';
+import {dashboardView,goalView,type GoalFacts,type OutcomeFacts} from '../src/dashboard/dashboard-model.ts';
 import {pullRequestAt,pullRequestHost} from '../src/project/pull-request.ts';
 import {FactoryStore} from '../src/store.ts';
-import {readPullRequests,setPullRequest} from '../src/work/pull-requests.ts';
+import {askForReviews,readPullRequests,setPullRequest} from '../src/work/pull-requests.ts';
 import {outcome as outcomeFacts} from './dashboard-facts.ts';
+import {watchObservation} from '../src/superagent/watch-events.ts';
+import {shownPullRequest} from '../src/work/delivered-subjects.ts';
+import {shareTickets} from '../src/work/shared-work.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
 const minute=60_000,hour=60*minute,day=24*hour;
 const hosts=[{host:'GitHub',origin:'https://github.com/acme/widgets.git',address:(number:number)=>`https://github.com/acme/widgets/pull/${number}`,tool:'gh'},
   {host:'Azure DevOps',origin:'https://dev.azure.com/acme/Shop/_git/widgets',address:(number:number)=>`https://dev.azure.com/acme/Shop/_git/widgets/pullrequest/${number}`,tool:'az'}] as const;
-interface Pull {number:number;branch:string;state:'open'|'draft'|'merged'|'closed';ended?:string;repository?:string;fork?:true}
+interface Pull {number:number;branch:string;state:'open'|'draft'|'merged'|'closed';ended?:string;repository?:string;fork?:true;author?:string;reviewers?:{name:string;vote?:number}[]}
 
 /** A delivered goal whose owner asked for a pull request; its branch stands on origin unless `pushed` is false. */
 function fixture(origin:string,{wanted=true,pushed=true,wishedAgo=0}={}){
@@ -47,8 +50,8 @@ function fixture(origin:string,{wanted=true,pushed=true,wishedAgo=0}={}){
     assert.ok(store.saveTicket({...binding,settlement:{outcome:'Delivered',commit,at:new Date(started).toISOString()}} as unknown as typeof binding));
   };
   const waits=new Map();let now=started;
-  const look=(skip=2*minute,signal?:AbortSignal)=>{now+=skip;return readPullRequests(store,{waits,env,now,signal});};
-  return {root,repo,state,store,id,env,tools,exist,deliver,look,push,git,commit,started,record:()=>store.pullRequest(id),shown:()=>pullRequestView(store.pullRequest(id))};
+  const look=(skip=2*minute,signal?:AbortSignal)=>{now+=skip;return readPullRequests(store,{waits,env,now,signal}).then(()=>shareTickets(store,{env,now,signal}));};
+  return {root,repo,state,store,id,env,tools,exist,deliver,look,push,git,commit,started,record:()=>store.pullRequest(id),shown:()=>shownPullRequest(store,store.intake(id),false)};
 }
 
 for(const {host,origin,address,tool} of hosts){
@@ -76,6 +79,65 @@ for(const {host,origin,address,tool} of hosts){
       await look(day);
       assert.equal(tools.calls().length,calls,'a merged one never changes');
       assert.ok(tools.calls().every(call=>call.tool===tool));
+    }finally{store.close();}
+  });
+
+  test(`the reviewers that the project names are asked once, when the pull request is open and no draft (${host})`,async()=>{
+    const {store,repo,env,exist,deliver,look,shown,record,tools,root}=fixture(origin),pulls=()=>JSON.parse(readFileSync(join(root,'pulls.json'),'utf8')) as Pull[];
+    const ask=(now=Date.now())=>askForReviews(store,{env,now}),writes=()=>tools.calls().filter(({args})=>args.includes('POST')||args.includes('add')).length;
+    try{
+      store.registerProject({...store.project('p'),repo,reviewers:['nora','tom','paula']});
+      deliver();exist({number:5,branch:'work',state:'draft',author:'tom',reviewers:[{name:'paula',vote:10}]});
+      await look();await ask();
+      assert.equal(writes(),0,'a draft is not ready for a review');
+      exist({number:5,branch:'work',state:'open',author:'tom',reviewers:[{name:'paula',vote:10}]});
+      await look();await ask();
+      assert.deepEqual(pulls()[0]!.reviewers,[{name:'paula',vote:10},{name:'nora'}],'the author is not asked, and a vote that was given stays');
+      assert.deepEqual(record()?.review,{asked:['nora','paula']});
+      assert.match(pullRequestSentence(pullRequestWords(shown()!,true)),/is open\. nora and paula were asked to review it\.$/);
+      // Somebody who is taken off it stays off.
+      exist({number:5,branch:'work',state:'open',author:'tom'});
+      await look();await ask();
+      assert.equal(writes(),1);
+    }finally{store.close();}
+  });
+
+  test(`a reviewer who cannot be asked is tried again, and then the page says so (${host})`,async()=>{
+    const {store,repo,env,exist,deliver,look,shown,record,tools}=fixture(origin);
+    let now=Date.now();
+    const ask=(skip:number)=>askForReviews(store,{env,now:now+=skip}),tried=()=>tools.calls().filter(({args})=>args.some(arg=>/^(?:reviewers\[\]=)?ghost$/.test(arg))).length;
+    try{
+      store.registerProject({...store.project('p'),repo,reviewers:['ghost','nora']});
+      deliver();exist({number:5,branch:'work',state:'open'});
+      await look();await ask(0);await ask(minute);
+      assert.equal(tried(),1);
+      assert.deepEqual(record()?.review?.asked,['nora']);
+      assert.equal(shown()?.notAsked,undefined,'the first failure may pass');
+      await ask(6*minute);await ask(hour);await ask(day);
+      assert.equal(tried(),3);
+      assert.deepEqual(shown()?.notAsked?.names,['ghost']);
+      assert.ok(record()?.review?.refused?.[0]?.reason);
+      const facts:GoalFacts={id:'g',project:'p',projectName:'p',title:'t',target:'main',pending:false,noWork:false,tickets:[],turns:[],admitted:true,status:'RUNNING',outcomes:[outcomeFacts()],pullRequest:shown()};
+      const news=watchObservation(dashboardView([goalView(facts)],{at:new Date().toISOString(),state:'s',build:'b',temporalUi:'http://example.test',health:{temporal:'up',worker:'up'},projects:[]}))
+        .candidates.filter(({event})=>event.news);
+      assert.deepEqual(news.map(({event})=>event.reason),['One reviewer of pull request #5 could not be asked.']);
+    }finally{store.close();}
+  });
+
+  test(`a later goal on the same pull request does not end the tries for a reviewer, and asks nobody again (${host})`,async()=>{
+    const {store,repo,env,exist,deliver,look,record,tools}=fixture(origin);
+    let now=Date.now();
+    const ask=(skip:number)=>askForReviews(store,{env,now:now+=skip}),tried=(who:string)=>tools.calls().filter(({args})=>args.some(arg=>arg===who||arg==='reviewers[]='+who)).length;
+    try{
+      store.registerProject({...store.project('p'),repo,reviewers:['ghost','nora']});
+      deliver();exist({number:5,branch:'work',state:'open'});
+      await look();await ask(0);
+      const {id}=store.createIntake('p','Follow-up');
+      store.recordPullRequest(id,{url:address(5),state:'open',since:new Date().toISOString()});
+      await ask(6*minute);await ask(hour);await ask(day);
+      assert.deepEqual([tried('ghost'),tried('nora')],[3,1]);
+      assert.ok(record()?.review?.at);
+      assert.equal(store.pullRequest(id)?.review,undefined);
     }finally{store.close();}
   });
 
@@ -277,6 +339,18 @@ test('the same address again keeps what is known while the host does not answer'
     env.FAKE_TRACKER_FAIL='HTTP 502: bad gateway';
     await setPullRequest(store,id,{url:hosts[0].address(7)},'owner',undefined,env);
     assert.deepEqual([record()?.state,record()?.since,record()?.wanted?.by],['merged',since,'owner']);
+  }finally{store.close();}
+});
+
+for(const {host,origin,address} of hosts)test(`the branches of a pull request are those of this repository, never of a fork (${host})`,async()=>{
+  const {store,exist,env,root}=fixture(origin),read=()=>pullRequestAt(address(5),root,env)!.host.read('5');
+  try{
+    exist({number:5,branch:'work',state:'open'});
+    const own=await read();
+    assert.ok(own.ok);assert.deepEqual([own.value.from,own.value.into],['work','main']);
+    exist({number:5,branch:'work',state:'open',fork:true});
+    const fork=await read();
+    assert.ok(fork.ok);assert.deepEqual([fork.value.from,fork.value.into],[undefined,'main']);
   }finally{store.close();}
 });
 

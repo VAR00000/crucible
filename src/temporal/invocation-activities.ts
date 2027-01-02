@@ -51,7 +51,7 @@ export const assessment=proxyActivities<{
     project?:Project;policyHash?:string;deliver?:boolean;admission:'target'|'workspace'|'contribution'}):
     Promise<{failure:VerifierTransportFailure;reason?:string}>;
   readVerification(invocation:InvocationLocation,candidate:string,base:string,sourceMvp?:SourceMvpReview,compactLargeEvidence?:boolean,contribution?:true,criteriaRequirement?:number|string[]):Promise<Verification>;
-  preparePolicy(invocation:Invocation,candidate:string,base:string,project:Project,verificationSlot?:true,admitChecks?:'target'|'workspace'|'contribution',capturedChecks?:true):Promise<Policy>;
+  preparePolicy(invocation:Invocation,candidate:string,base:string,project:Project,verificationSlot?:true,admitChecks?:'target'|'workspace'|'contribution',capturedChecks?:boolean,bindWorkspace?:boolean,members?:string[]):Promise<Policy>;
   prepareCheckWorkspace(project:Pick<Project,'repo'>,path:string,candidate:string):Promise<CheckCheckout|string|undefined>;
   removeCheckWorkspace(project:Pick<Project,'repo'>,path:string,owner?:string):Promise<string|undefined>;
   sharedChecksRunning(owners:SharedCheckOwner[]):Promise<boolean>;
@@ -61,7 +61,7 @@ export const assessment=proxyActivities<{
   prepareSourceVerification(invocation:Invocation,context:SourceVerificationContext,sourceMvp?:SourceMvpReview,contribution?:true):Promise<Invocation|{finding:string}>;
   readAssignments(invocation:Invocation,base:string,effect:'change',retainedKeys:string[],
     acceptedBrief?:Pick<ResultBrief,'outcome'|'acceptance'>,allowRulingRequest?:true):Promise<Partial<AssignmentRequest>&{finding?:string;candidate?:string;waiting?:AssignmentWait;
-      ownerHold?:OwnerHold;failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string};choices?:Choice[]}>;
+      ownerHold?:OwnerHold;failureCode?:typeof CRUCIBLE_GUARD_DENIED;failure?:string;rulingRequest?:{class:string;reason:string;term?:string;inputClass?:string};choices?:Choice[]}>;
   prepareAssignments(owner:Invocation,team:Team,request:AssignmentRequest,identities:{job:string;author:string;verifier:string}[],retainedKeys:string[]):Promise<Contribution[]>;
   prepareResume(invocation:Invocation,workflowId?:string,bindNativeSession?:boolean):Promise<{observation?:InvocationOutcome;paused?:boolean;cancelled?:boolean;completedWorkflow?:boolean;checkpoint?:Contribution;model?:ModelChoice;nativeResume?:Invocation['nativeResume']}>;
   prepareSourceReconciliation(owner:Invocation,project:Project,base:string,identity:string,contribution?:true):Promise<Invocation>;
@@ -88,7 +88,7 @@ export const assessment=proxyActivities<{
   revokeTicketDecision(location:LedgerLocation,decision:string):Promise<{view:LedgerView;decisions:DecisionRecord[]}>;
   recordTriageDryRun(location:LedgerLocation,entry:unknown):Promise<void>;
   readTicketDecisions(location:LedgerLocation):Promise<DecisionRecord[]>;
-  announceBlockedTicket(location:LedgerLocation,notice:string,reason:string,way?:'go-on'|'recheck'|'decide'):Promise<void>;
+  announceBlockedTicket(location:LedgerLocation,notice:string,reason:string,way?:'go-on'|'recheck'|'decide',asked?:Pick<OwnerHold,'cause'|'class'|'findings'|'ask'>):Promise<void>;
   acquireDispatchSlot(invocation:Invocation,owner:string,workflowId:string):Promise<{admitted:boolean;reason?:string}>;
   releaseDispatchSlot(invocation:Invocation,owner:string):Promise<void>;
 }>(assessmentOptions);

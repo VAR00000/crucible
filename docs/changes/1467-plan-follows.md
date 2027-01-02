@@ -1,0 +1,1 @@
+- **A plan that waits for a goal follows the later request that does the same work.** When that goal ended without delivering, the plan stayed stuck, also after its ticket was run again or requested anew. A plan that nothing replaces returns with the choices it has. (#1467)

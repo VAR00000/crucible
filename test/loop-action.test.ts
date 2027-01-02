@@ -137,8 +137,9 @@ test('the owner is told why the ledger stops the loop',()=>{
     {kind:'historical-only',hold:{kind:'decision',reason:'The run is gone',cause:{kind:'evidence-lost',finding:'Old run'}}});
   assert.deepEqual(stop({recurring:{class:className,count:3},triage:{kind:'recurring',class:className,reason}}),
     {kind:'recurring',hold:{kind:'replan',reason,class:className,cause:{kind:'repeated-finding',rounds:3}}});
-  assert.deepEqual(stop({triage:{kind:'undefined-term',class:className,reason}}),
-    {kind:'undefined-term',hold:{kind:'replan',reason,class:className,cause:{kind:'undefined-term'}}});
+  const unclear={term:'price',inputClass:'an empty list'};
+  assert.deepEqual(stop({triage:{kind:'undefined-term',class:className,reason,undefinedTerm:unclear}}),
+    {kind:'undefined-term',hold:{kind:'replan',reason,class:className,cause:{kind:'undefined-term',...unclear}}});
 });
 test('only a rejection from the Developer directory with nothing behind it counts as sent back before review',()=>{
   const sent={status:'rejected',directory:'/state/runs/developer-2'};

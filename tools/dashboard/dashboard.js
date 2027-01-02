@@ -1,5 +1,5 @@
 import {projectGraphPanel} from './project-graph.js';
-import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalGraph,isLong,ownerCases,pausedChats,plainText,stilled,primaryOwnerCase,projectBlocks,releaseFooter,requestLabel,richText,sameControl,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,trackerLabelOf,withEarlier,withoutNeeds,workerOutput} from '/view.js';
+import {answerWhere,approvalRequester,archivedCount,checkResults,checkSeconds,clock,dashboardGoals,dashboardSnapshot,detailsUnavailable,duration,goalGraph,isLong,ownerCases,pausedChats,plainText,stilled,primaryOwnerCase,projectBlocks,releaseFooter,requestLabel,richText,sameControl,since,splitProgress,stepDuration,ticketFindings,ticketLabel,attemptLabel,trackerLabelOf,terminalWay,withEarlier,withoutNeeds,workerOutput} from '/view.js';
 import {desktopDashboard} from '/desktop.js';
 import {contractCheckRecord} from '/project-view.js';
 import {notificationSettings} from '/notifications.js';
@@ -332,7 +332,7 @@ function answerInChat({goal,label,trackerLabel,content,question}, controls, amen
       :h('p',{class:'need-choices'},h('strong',null,options.length>1?'Suggested answers':'Suggested answer'),', or just say what you want:'):null,
     options.length?h('ul',{class:'need-options'},options.map(item=>h('li',{class:item.primary?'primary':null},
       h('strong',null,item.label),item.why?' '+item.why:'',amendments&&item.action==='amend'&&item.text?h('span',{class:'action-amendment'},item.text):null))):null,
-    answerWhere(h,content.chats,[goal.projectName??goal.project]),
+    answerWhere(h,content.chats,[goal.projectName??goal.project]),terminalWay(h,content.chats,goal.id,options),
     // The whole line to type: without the name the chat has to guess which request a bare "(a)" answers (portal faults 182 and 207).
     options.length||own?h('p',{class:'muted answer-name'},example?'Write for example ':'Begin your answer with ',
       h('code',null,name+':'+(example?' '+example:'')),', so that the chat knows which request you mean. It waits until you answer; other work goes on.'):null);

@@ -31,7 +31,7 @@ An entry with `"kind": "lean"` in `crucible.json` names the files and holds thei
 
 ## Start using it
 
-1. **Ask.** "Use Lean 4 for escrow release only. Prove that a release pays exactly when money is pending and that the next release cannot pay. Compare the real code with the model."
+1. **Ask.** You don't have to name Lean: when a request or its ticket asks for a proof, planning offers one, with a property test as the other choice. To ask directly: "Use Lean 4 for escrow release only. Prove that a release pays exactly when money is pending and that the next release cannot pay. Compare the real code with the model."
 2. **Crucible builds it.** The ticket states the rule, its assumptions and the required theorem. A Developer writes the proof and the comparison, and an independent Verifier reviews them.
 3. **You adopt it.** Read the theorem: does it say what you mean? A proof of the wrong sentence protects nothing. Then add or approve the `lean` entry in `crucible.json`, commit it on the target branch, run `crucible setup sync`, and approve the checks again as in [Checks](CHECKS.md#4-commit-then-run-them-once).
 

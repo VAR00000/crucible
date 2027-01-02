@@ -6,6 +6,7 @@ import {verificationCaseList} from './closed-cases.ts';
 import {reviewedAcceptance,type Invariant} from './invariant-verdict.ts';
 import {changedRules} from '../contracts/changed-rules.ts';
 import {LESSONS_FILE} from './change-impact.ts';
+import {clip as clipped} from '../platform/outcome-text.ts';
 
 /** `revoked`: a ruling the owner withdrew; it settles nothing and its class counts again. */
 export type LedgerStatus='open'|'fixed'|'repeat-of'|'settled-by-owner'|'settled-by-orchestrator'|'historical-unavailable'|'revoked';
@@ -51,7 +52,7 @@ export interface LedgerView {
   rulings:boolean;
   /** A finding of this rejection says an active decision contradicts a cited acceptance line or invariant. */
   contradicted?:{decision:string;cites:string;finding:string};
-  triage?:{kind:'undefined-term'|'recurring'|'after-ruling';class:string;reason:string};
+  triage?:{kind:'undefined-term'|'recurring'|'after-ruling';class:string;reason:string;undefinedTerm?:{term:string;inputClass:string}};
   narrowing?:NarrowingEvidence;
 }
 
@@ -84,7 +85,12 @@ const leavesUndefined=(point:Point)=>'undefinedTerm' in point?!!point.undefinedT
  */
 function samePoint(left:Point,right:Point):boolean{
   const first=pointTerm(left),second=pointTerm(right);
-  if(first&&second)return first===second;
+  if(first&&second){
+    if(first===second)return true;
+    // A long term is stored cut off at 120 characters, before 1.8.5 without an ellipsis.
+    const cutFrom=(short:string,whole:string)=>(short.endsWith('…')||short.length>=119)&&whole.startsWith(short.replace(/…$/,''));
+    return cutFrom(first,second)||cutFrom(second,first);
+  }
   if((first||second)&&(leavesUndefined(left)||leavesUndefined(right)))return false;
   return !!left.readingPoint&&left.readingPoint===right.readingPoint;
 }
@@ -254,7 +260,7 @@ export function ledgerNotes(value:unknown,findings:number):LedgerNote[]{
     if(!note||typeof note!=='object'||!Number.isSafeInteger(note.finding)||(note.finding as number)<1||(note.finding as number)>findings)return [];
     const summary=text(note.summary),cls=text(note.class,200),repeatOf=text(note.repeatOf,20),whyNotEarlier=text(note.whyNotEarlier);
     const acceptance=typeof note.acceptance==='string'&&note.acceptance.trim().length<=2000?note.acceptance.trim():undefined;
-    const readingPoint=text(note.readingPoint,200),term=text(note.term,120),inputClass=text(note.inputClass,500);
+    const readingPoint=text(note.readingPoint,200),[term,inputClass]=([[note.term,120],[note.inputClass,500]] as const).map(([item,length])=>typeof item==='string'&&item.trim()?clipped(item,length):undefined);
     const said=note.contradicts as Record<string,unknown>|undefined,decision=text(said?.decision,40),cites=text(said?.cites,500);
     return [{finding:note.finding as number,...(summary?{summary}:{}),...(cls?{class:cls}:{}),...(repeatOf?{repeatOf}:{}),
       ...(note.historicalUnavailable===true?{historicalUnavailable:true as const}:{}),...(whyNotEarlier?{whyNotEarlier}:{}),...(acceptance?{acceptance}:{}),
@@ -381,7 +387,7 @@ export function recordRejection(ledger:FindingsLedger,rejection:LedgerRejection,
     if(ruled>=0&&applicable.slice(0,ruled).some(other=>!isRuling(other)&&classKey(other.class)===key&&samePoint(other,entry)))
       afterRuling??={kind:'after-ruling',class:entry.class,reason:`The same problem returned after a rule was applied: ${entry.summary}`};
     if(entry.undefinedTerm)
-      firstUndefined??={kind:'undefined-term',class:entry.class,reason:`The ticket does not define "${entry.undefinedTerm.term}" for ${entry.undefinedTerm.inputClass}.`};
+      firstUndefined??={kind:'undefined-term',class:entry.class,undefinedTerm:entry.undefinedTerm,reason:`The ticket does not define "${entry.undefinedTerm.term}" for ${entry.undefinedTerm.inputClass}.`};
   }
   const historicalOnly=added.length>0&&added.every(entry=>entry.status==='historical-unavailable');
   // A settled point re-raised with a cited contradiction goes to the owner, never to another automatic ruling.
@@ -419,18 +425,23 @@ export function ledgerText(ledger:FindingsLedger,focus?:string):string{
 /** What heads the ledger's one line of JSON in a role input. */
 export const LEDGER_HEADER='\n\nFindings ledger of this ticket (rulings and the latest findings; settled entries are decided):\n';
 
+/** The owner's own decisions in the ledger of a role input, in their words. */
+export function ownerRulings(input:string|undefined):string[]{
+  // The first one: the project's own review guide follows the ledger.
+  const start=input?.indexOf(LEDGER_HEADER)??-1;
+  if(!input||start<0)return [];
+  const {entries}=JSON.parse(input.slice(start+LEDGER_HEADER.length).split('\n',1)[0]!) as {entries:Pick<LedgerEntry,'status'|'summary'>[]};
+  return entries.filter(entry=>entry.status==='settled-by-owner').map(({summary})=>summary);
+}
+
 /**
  * The supplied invariants the owner let this running ticket change: those an amendment or an approved ruling names (#1119).
  * A ruling that applied itself and a revoked one have another status. A rerun keeps the ledger, but a rule may have another
  * number by then: a number counts only while the owner's words stand among this run's amendments, before the ledger.
  */
 export function ownerChangedRules(input:string|undefined,invariants:readonly Invariant[]):number[]{
-  // The first one: the project's own review guide follows the ledger.
-  const start=input?.indexOf(LEDGER_HEADER)??-1;
-  if(!input||start<0)return [];
-  const {entries}=JSON.parse(input.slice(start+LEDGER_HEADER.length).split('\n',1)[0]!) as {entries:Pick<LedgerEntry,'status'|'summary'>[]};
-  const named=entries.filter(entry=>entry.status==='settled-by-owner').flatMap(({summary})=>
-    changedRules(summary).filter(name=>!Number(name)||input.slice(0,start).includes(summary)));
+  const assigned=input?.split(LEDGER_HEADER,1)[0]??'';
+  const named=ownerRulings(input).flatMap(summary=>changedRules(summary).filter(name=>!Number(name)||assigned.includes(summary)));
   return invariants.filter(item=>named.includes(item.id??String(item.index))).map(item=>item.index);
 }
 
