@@ -1,0 +1,1 @@
+- **A cancelled ticket is no longer built by another ticket of the same request.** The other tickets are told what you cancelled. Those that already run hear it at their next review or repair, and a criterion that names the cancelled work counts without it.

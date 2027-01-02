@@ -1,0 +1,1 @@
+- **A GitHub run that waits for your own runner says when none is online,** and names the labels it waits for, as on Azure DevOps. It needs a token that may read the repository's runners. A run that GitHub gave up because no machine took it for 24 hours now says so too.

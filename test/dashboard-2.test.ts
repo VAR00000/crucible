@@ -840,9 +840,9 @@ test('configured CI is planned once and delivery requires its results and an obs
     assert.deepEqual(board.map(section=>[section.id,section.count]),[['needs',1],['running',0],['queued',0],['delivered',0]]);
     assert.match(asked!.summary,new RegExp('Open that run on '+service+' and run it again there'));
     // The service gave up a run that no machine took: running it again alone would fail the same way.
-    const untaken=seen([at(start),at(running),{...cancelled,github:{status:'completed',conclusion:'failure',noMachineTook:{pool:'Shop machines'}}} as TimedEvent]).outcomes[0]!;
-    assert.match(untaken.reason!,/^No build machine took it, so Azure DevOps gave up \(/);
-    assert.match(untaken.next!,/^Start a build machine of the pool Shop machines, then run it again there \(/);
+    const untaken=seen([at(start),at(running),{...cancelled,github:{status:'completed',conclusion:'failure',noMachineTook:{pool:'Shop machines',...(service==='Azure Pipelines'?{}:{labels:true})}}} as TimedEvent]).outcomes[0]!;
+    assert.ok(untaken.reason!.startsWith(`No build machine took it, so ${service==='Azure Pipelines'?'Azure DevOps':'GitHub'} gave up (`));
+    assert.match(untaken.next!,new RegExp('^Start a build machine '+(service==='Azure Pipelines'?'of the pool':'with the label')+' Shop machines, then run it again there'));
     // A poll without an answer changes nothing, and the need stays the same one.
     for(const missed of [service==='Azure Pipelines'?'Azure Pipelines is unavailable. Waiting to read the same run.':'GitHub Actions is unavailable. Waiting to read the same workflow run.',
       service==='Azure Pipelines'?"Azure Pipelines could not read the configured pipeline's run (HTTP 503).":'GitHub Actions could not read the configured workflow run (HTTP 502).','The CI service did not respond.'])
@@ -1245,6 +1245,17 @@ test('a native worker crash remains visible after a stop request',async t=>{
   assert.equal(exit.stopRequested,true);
   assert.equal(exit.detail,undefined);
   assert.match((await data.refresh(supervisor)).banners.join(),/\(code 3221225477\): crash/);
+});
+
+test('a planning turn that never started asks for no worker, and says that it settles by itself (#1344)',()=>{
+  const health={temporal:'up' as const,worker:'down' as const},turn={admitted:false,pending:true,outcomes:[]};
+  const unissued=goalView(goal({...turn,id:'new',turnUnissued:true}),NOW),other=goalView(goal({id:'g2'}),NOW);
+  assert.deepEqual([unissued.state,unissued.needsYou],['planning',false]);
+  assert.match(unissued.next??'',/about 5 minutes, Crucible asks you here/);
+  const alone=dashboardView([unissued],{...context,health});
+  assert.deepEqual([alone.banners,alone.workerDown],[[],undefined]);
+  assert.match(dashboardView([unissued,other],{...context,health}).banners.join(),/crucible run --intake g2 /);
+  assert.match(dashboardView([goalView(goal({...turn,id:'issued'}),NOW)],{...context,health}).banners.join(),/crucible run --intake issued /);
 });
 
 test('a paused goal shows automatic worker recovery, its failure reason and the last exit',()=>{
@@ -5358,7 +5369,7 @@ test('the project page keeps setup warnings visible until the owner records the 
   assert.equal((await details()).problem,'global.json cannot be loaded: version must be 1');
   rmSync(globalConfig);mkdirSync(globalConfig);
   const unreadableGlobal=await details();
-  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: Error');
+  assert.equal(unreadableGlobal.problem,'global.json cannot be loaded: EISDIR');
   assert.equal(JSON.stringify(unreadableGlobal).includes(globalConfig),false);
   rmSync(globalConfig,{recursive:true});
   writeFileSync(file,JSON.stringify({...current,checks:undefined}));
@@ -5919,6 +5930,8 @@ test('a build that no machine of its pool can take says so, and needs the owner 
   assert.match([item.reason,item.next,item.need?.summary].join(' '),says);
   assert.match(item.next!,/The build then starts by itself, and there is nothing to answer here/);
   assert.equal(shown(6,{status:'queued'}).needsYou.length,0,'with a machine on again it needs nobody');
+  assert.match(shown(6,{status:'queued',noMachine:{pool:'self-hosted, Build',labels:true,since:at(6)}}).needsYou[0]!.outcomes[0]!.reason!,
+    /^No build machine with the labels self-hosted, Build is online/);
   assert.equal(shown(6,{status:'in_progress',startedAt:at(1)}).needsYou.length,0);
 });
 

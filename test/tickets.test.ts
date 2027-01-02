@@ -1283,3 +1283,15 @@ test(`two open requests never work on one ticket, also when they start in the sa
   runs.delete(winner.id);
   assert.equal(await take(loser),undefined,'an ended goal holds nothing');
 });
+
+test('a settlement that stops halfway says why to whoever asks (#1278)',async()=>{
+  const {store,env}=fixture({type:'github',repo:'acme/widgets'}),heard:string[]=[];
+  try{
+    const acceptance=['Export CSV'],intake=settledIntake(store,{brief:{outcome:'Export',acceptance,dependencies:[],ticket:{title:'Export',body:''}}});
+    await openTickets(store,intake.id,{env});
+    let asked=0;
+    const settled=await settleTicket(store,intake.id,'outcome',{outcome:'Delivered',acceptance,met:[true]},{env,canSettle:()=>asked++===0,interrupted:reason=>heard.push(reason)});
+    assert.notEqual(settled?.settlement?.closed,true);
+    assert.deepEqual(heard,['The ticket settlement attempt expired.']);
+  }finally{store.close();}
+});

@@ -1,3 +1,4 @@
+import {maskCredentials} from '../checks/ci-log.ts';
 import {requestCostRecheck} from '../runtime/invocation-cost.ts';
 import {costRecheckSignal} from '../contracts/temporal-evidence-signatures.ts';
 import { Client, Connection, ServiceError, WorkflowNotFoundError, WorkflowUpdateFailedError, WorkflowUpdateStage,
@@ -1073,7 +1074,7 @@ async function withdrawUnstarted(store:FactoryStore,intake:string,address:string
   try{
     await withTemporalIntake(store,intake,address,async client=>(await recordedTemporalAssignment(client,store,intake,'temporalTurn')).handle.cancel(),'temporalTurn');
     return cancelled;
-  }catch{return {...cancelled,note:'The planning agent could not be told to stop. It ends by itself, and its answer is ignored.'};}
+  }catch(error){return {...cancelled,note:`The planning agent could not be told to stop (${maskCredentials(error instanceof Error?error.message:String(error),process.env)}). It ends by itself, and its answer is ignored.`};}
 }
 
 export async function requestTemporalControl(store: FactoryStore, intake: string, address: string, command: AssignmentControl, assertCurrent?: () => void,

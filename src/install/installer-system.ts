@@ -6,6 +6,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {createInterface} from 'node:readline';
 import {maskedReport} from '../checks/ci-log.ts';
+import {commandFailure} from '../checks/command-failure.ts';
+import {parseConfigurationJson} from '../platform/configuration-file-error.ts';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Connection} from '@temporalio/client';
 import {commandLaunch} from '../platform/windows-command.ts';
@@ -48,7 +50,7 @@ import {readLinuxProcess} from '../platform/linux-process-identity.ts';
 import {directAddress} from '../platform/temporal-address.ts';
 import {moveTool, toolUpdates, type ToolUpdate} from './update-tools.ts';
 
-/** `error` is what a command that failed said on stderr. */
+/** `error` is what a command that failed said on stderr, and how it ended when that is not all. */
 export interface CommandResult {ok: boolean; text: string; error?: string}
 export interface Health {root: string; state: string; pid: number; instance: string}
 export interface Goal {workflowId: string; state: string; title?: string}
@@ -145,7 +147,7 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
   if (command === 'npm') { args = [npmPath(env), ...args]; command = process.execPath; }
   if (command === 'git') {
     try { command = cwd ? installedGit(cwd) : installedGit(); }
-    catch (error) { return {ok:false,text:(error as Error).message}; }
+    catch (error) { return {ok:false,text:'',error:(error as Error).message}; }
   }
   if (command === 'reg.exe' || command === 'where.exe' || command === 'whoami.exe') command = join(env.SystemRoot ?? 'C:/Windows', 'System32', command);
   if (command === 'hc') {
@@ -155,11 +157,17 @@ function invoke(env: NodeJS.ProcessEnv, command: string, args: string[], cwd?: s
   }
   // The Azure CLI is a batch file on Windows.
   const launch = command === 'az' ? commandLaunch(env.AZ_EXECUTABLE ?? 'az', args, cwd ?? process.cwd(), env) : {executable: command, args};
+  const limit = command === process.execPath ? 360_000 : timeout;
   const result = spawnSync(launch.executable, launch.args, {cwd, env: {...env, ...extra}, windowsHide: true, encoding: 'utf8',
     windowsVerbatimArguments: 'windowsVerbatimArguments' in launch && launch.windowsVerbatimArguments,
-    timeout: command === process.execPath ? 360_000 : timeout,
+    timeout: limit,
     maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
-  return {ok: result.status === 0, text: (result.stdout ?? '').trim(), ...(result.status === 0 ? {} : {error: (result.stderr ?? '').trim() || result.error?.message || ''})};
+  const text = (result.stdout ?? '').trim();
+  if (result.status === 0) return {ok: true, text};
+  const said = (result.stderr ?? '').trim(), failure = result.error as NodeJS.ErrnoException|undefined;
+  const ended = failure ? failure.message + (failure.code === 'ETIMEDOUT' ? ` (stopped after ${limit / 1000} s)` : '')
+    : result.signal ? `It was ended by ${result.signal}.` : said || text ? '' : `It printed nothing and exited with code ${result.status}.`;
+  return {ok: false, text, error: [said, ended].filter(Boolean).join('\n')};
 }
 
 const fileModule = (root: string, file: string) => pathToFileURL(join(root, file)).href;
@@ -451,13 +459,14 @@ function writePrivateCredential(file: string, password: string): void {
       $stream.Flush($true)
     } finally { $stream.Dispose() }
   `], {env: windowsPowerShellEnvironment({...process.env, CRUCIBLE_CREDENTIAL_FILE: file}), input: password, windowsHide: true,
-    timeout: 15_000, stdio: ['pipe', 'ignore', 'ignore']});
+    timeout: 15_000, encoding: 'utf8', stdio: ['pipe', 'ignore', 'pipe']});
   if (result.status !== 0)
-    throw Error(`Could not establish and verify a private Windows ACL for ${file}. Use a state directory on a volume that supports Windows ACLs and retry.`);
+    throw Error(commandFailure(`Could not establish and verify a private Windows ACL for ${file}. Use a state directory on a volume that supports Windows ACLs and retry.`,
+      {error: (result.stderr || result.error?.message || '').replaceAll(password, '[credential redacted]')}));
 }
 
 export function readJson(file: string): Record<string, unknown> {
-  const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const value = parseConfigurationJson(file, readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Expected a JSON object.');
   return value;
 }
@@ -651,7 +660,7 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
       await linkCli({root: profile.root, prefix: profile.prefix, where: () => [],
         npm: (args: string[], cwd: string) => {
           const result = system.run('npm', [...args, '--ignore-scripts'], cwd, {npm_config_prefix: profile.prefix});
-          if (!result.ok) throw Error('Could not link the commands. Check access to the npm command folder and run setup again.');
+          if (!result.ok) throw Error(commandFailure('Could not link the commands. Check access to the npm command folder and run setup again.', result, env));
           return result.text;
         }});
     },
@@ -678,8 +687,8 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
             throw Error(`The shim ${join(profile.prefix, name + ext)} does not point to this checkout. Its command links were kept.`);
         }
       }
-      if (!system.run('npm', ['rm', '--global', '--ignore-scripts', '--prefix', profile.prefix, 'crucible'], profile.root).ok)
-        throw Error('Could not remove both command links. Check access to the npm command folder and retry.');
+      const removed = system.run('npm', ['rm', '--global', '--ignore-scripts', '--prefix', profile.prefix, 'crucible'], profile.root);
+      if (!removed.ok) throw Error(commandFailure('Could not remove both command links. Check access to the npm command folder and retry.', removed, env));
     },
     async startDashboard(profile) {
       const {ensureDashboard} = await import(fileModule(profile.root, 'dist/src/dashboard-launch.js'));
@@ -858,10 +867,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
             checkout = mkdtempSync(join(tmpdir(), 'crucible-update-'));
             rmSync(checkout, {recursive: true, force: true});
             system.print(`Checking that running goals continue on ${version}: preparing its workflow code.`);
-            if (!system.run('git', ['worktree', 'add', '--detach', checkout, commit], profile.root).ok)
-              throw Error(`Could not check out ${version} to replay the running goals.`);
-            if (!system.run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], checkout).ok)
-              throw Error(`Could not install ${version}'s dependencies to replay the running goals. Check registry access.`);
+            const added = system.run('git', ['worktree', 'add', '--detach', checkout, commit], profile.root);
+            if (!added.ok) throw Error(commandFailure(`Could not check out ${version} to replay the running goals.`, added, env));
+            const installed = system.run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], checkout);
+            if (!installed.ok)
+              throw Error(commandFailure(`Could not install ${version}'s dependencies to replay the running goals. Check registry access.`, installed, env));
           }
           // Every read ends before a failure closes the connection: a retry on a closed one would crash the update (#1346).
           const read = await Promise.allSettled(workflows.map(async workflow => ({workflow, json: await reader.history(workflow)})));
@@ -926,8 +936,11 @@ export function createInstallerSystem(overrides: Partial<InstallerSystem>, loadA
               if (legacy && line.startsWith('Warning: the previous dashboard could not restart.')) dashboardFailed = true;
               system.print(line);
             }, npm: (args, cwd) => {
-              if (!system.run('npm', args, cwd).ok)
-                throw Error('Check registry access and the Node installation, then retry update.');
+              const result = system.run('npm', args, cwd);
+              // The activator names the step and adds its own sentence after this text, so the output ends with a line break.
+              if (!result.ok) throw Error(commandFailure(args[0] === 'run'
+                ? 'Check that this release supports your Node version and that the disk has free space, then retry update.'
+                : 'Check registry access and the Node installation, then retry update.', result, env) + '\n');
             }});
         } catch (error) { failure = error; }
         // The pre-installer activator ignores restartWorker, including after a successful rollback.

@@ -1,4 +1,5 @@
 import './require-harness.ts';
+import {checkFingerprint} from '../src/checks/check-fingerprint.ts';
 import {exemptFixtureConsistency} from './suite-consistency.ts';
 import {escapedDefectSuggestion} from '../src/checks/check-resource-output.ts';
 import {caseOutcome} from './case-fixture.ts';
@@ -2068,6 +2069,7 @@ test('finished coverage and mutation checks carry what they measured into the ti
   writeFileSync(join(coverage,'coverage.json'),JSON.stringify({format:'lcov',total:{lines:{percent:84.5}},minimums:{lines:80}}));
   writeFileSync(join(mutation,'stdout.log'),JSON.stringify(['src/a.ts:3 survived']));
   writeFileSync(join(broken,'stdout.log'),'not json');
+  writeFileSync(join(mutation,'invocation.json'),JSON.stringify({executable:'npx',args:['stryker','run']}));
   const check=(name:string,extra:object)=>({phase:'candidate' as const,name,position:1,total:1,...extra});
   const events:TimedEvent[]=[
     {stage:'CheckPassed',directory:coverage,check:check('coverage',{coverage:true})},
@@ -2080,6 +2082,7 @@ test('finished coverage and mutation checks carry what they measured into the ti
   const view=outcomeView(outcome({events:measured}),{status:'COMPLETED',target:'main'},new Map(),new Set());
   const runs=view.pipeline.flatMap(step=>step.checkRuns??[]);
   assert.deepEqual(runs.map(run=>run.measured),[{coverage:{lines:84.5,minimum:80,format:'lcov'}},{mutation:{survivors:1}},undefined,undefined]);
+  assert.deepEqual(runs.map(run=>run.command),[undefined,checkFingerprint('npx',['stryker','run']),undefined,undefined]);
 });
 
 test('since you last looked reads ended goals and owner-authority decisions from the snapshot the dashboard serves (#980)',async t=>{
@@ -2344,7 +2347,7 @@ test('the dashboard confirms every delivery commit across the target and a separ
   }
   await git.command(install,'fetch','--no-tags',repo,candidate);
   await git.command(install,'update-ref','refs/heads/main',first,base);
-  assert.match((await read()).ticket.outcome.headline!,/landed by hand/,'each commit can match on a different branch');
+  assert.equal((await read()).goal.step,'Delivery not confirmed','parts on two branches are on no branch together (#1359)');
   report('Delivered');
   assert.equal((await read()).goal.step,'Delivery not confirmed','a receipt without a commit list cannot confirm the range');
   await git.command(install,'update-ref','refs/heads/main',base,first);
@@ -2617,6 +2620,25 @@ test('a linked check fails only by a delivery: work still open and flaky failure
   assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun?.result],['pending','failed']);
   newest.outcomes[0]!.checkTime!.flaky.push('LEDGER-001 append test');
   assert.equal(ledger().bindings[0]!.lastRun?.result,'passed');
+});
+
+test('a pass of an earlier command is no result of the check as it is now (#1359)',()=>{
+  const facts=rulesFacts(Date.parse('2026-12-20T12:00:00Z')),name='LEDGER-001 append test';
+  const ledger=()=>rulesView(facts).areas.flatMap(area=>area.rules).find(row=>row.id==='LEDGER-001')!;
+  const check=facts.checks.find(item=>item.name===name)!;
+  const run=facts.view.history![0]!.outcomes[0]!.pipeline!.flatMap(step=>step.checkRuns??[]).filter(item=>item.name===name).at(-1)!;
+  check.command=checkFingerprint('npx',['vitest','run','new.test.ts']);
+  assert.equal(ledger().enforcement,'check','a run without a recorded command counts as before');
+  run.command=checkFingerprint('npx',['vitest','run','old.test.ts']);
+  assert.deepEqual([ledger().enforcement,ledger().bindings[0]!.lastRun,ledger().bindings[0]!.result],['pending',undefined,undefined]);
+  facts.contract=[{id:name,status:'proven'},...facts.contract??[]];
+  assert.equal(ledger().enforcement,'pending');
+  run.command=check.command;
+  assert.equal(ledger().enforcement,'check');
+  const wrapped=(root:string,command:string)=>checkFingerprint(root+'node',[root+'affected-check-cli.js',
+    JSON.stringify({command:{executable:root+'node',args:[root+'environment-check-cli.js',command]}})]);
+  assert.equal(wrapped('/opt/one/','lint'),wrapped('/srv/two/','lint'),'an update of Crucible or Node is no change of the check');
+  assert.notEqual(wrapped('/opt/one/','lint'),wrapped('/opt/one/','test'));
 });
 
 test('a delivery without a tracker item goes by its title, never by its internal key',()=>{

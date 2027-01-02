@@ -42,10 +42,10 @@ process.once('message',(request:Extract<WatchWake,{method:'command'}>|Superagent
     const child='line' in command
       ? spawn(command.line,{cwd,shell:true,stdio:'inherit',windowsHide:true})
       : spawn(command.executable,command.args,{cwd,stdio:'inherit',windowsHide:true});
-    child.once('error',()=>{process.stderr.write('Watcher command could not start.\n');finish(125);});
+    child.once('error',error=>{process.stderr.write(`Watcher command could not start: ${error.message}\n`);finish(125);});
     child.once('exit',code=>finish(code??125));
-  } catch {
-    process.stderr.write('Watcher command could not establish process containment.\n');
+  } catch(error) {
+    process.stderr.write(`Watcher command could not establish process containment: ${(error as Error).message}\n`);
     finish(125);
   }
 });

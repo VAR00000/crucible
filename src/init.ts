@@ -6,7 +6,9 @@ import {hasProjectCode,projectSetupConfiguration,projectSetupFindings,projectSet
 import {describeBackendConfiguration,parseBackendLayer} from './agents/backend-config.ts';
 import {LEGACY_PROJECT_FILE,loadProject,parseParallelism,PROJECT_FILE} from './project/project.ts';
 import type {CheckCommand} from './project/project.ts';
+import {commandFailure} from './checks/command-failure.ts';
 import {projectCheckWarnings} from './checks/project-check-warnings.ts';
+import {ConfigurationFileError,ConfigurationRuleError,configurationFileProblem,parseConfigurationJson} from './platform/configuration-file-error.ts';
 import {assertNotFactoryRepository} from './platform/self-target.ts';
 import {projectGitEnvironment} from './platform/project-git-environment.ts';
 import {suggestQualityChecks,type QualitySuggestion} from './checks/quality-suggestions.ts';
@@ -117,7 +119,7 @@ function azureRepositoryName(url: string): string | undefined {
 export async function initRepository(options: InitOptions): Promise<InitResult> {
   const env = options.env ?? process.env, repo = resolve(options.directory);
   const git = (cwd: string, ...args: string[]) => {
-    const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env:projectGitEnvironment(env), encoding: 'utf8', windowsHide: true});
+    const result = spawnSync('git', ['-c', 'user.useConfigOnly=true', ...args], {cwd, env:{...projectGitEnvironment(env), LC_ALL:'C'}, encoding: 'utf8', windowsHide: true});
     if (result.error) throw result.error;
     return {ok: result.status === 0, raw: result.stdout??'', out: (result.stdout ?? '').trim(), err: (result.stderr ?? '').trim()};
   };
@@ -150,10 +152,18 @@ export async function initRepository(options: InitOptions): Promise<InitResult> 
   if(!options.dryRun){
     let probe = repo;
     while (!existsSync(probe)) probe = dirname(probe);
-    for (const role of ['AUTHOR', 'COMMITTER']) if (!git(probe, 'var', `GIT_${role}_IDENT`).ok) throw Error(missingIdentity);
+    for (const role of ['AUTHOR', 'COMMITTER']) {
+      const identity = git(probe, 'var', `GIT_${role}_IDENT`);
+      if (identity.ok) continue;
+      // Git's own text on a missing identity only repeats this advice.
+      const missing = /identity unknown|useConfigOnly|empty ident|auto-detect/i.test(identity.err);
+      throw Error(missing ? missingIdentity : commandFailure('Git could not say who commits here.', {error: identity.err}));
+    }
   }
-  const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main'};
-  if (!target.ok) throw Error('HEAD is detached; check out the branch Crucible should deliver to, then run init again.');
+  const target = top?.ok ? git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') : {ok:true,out:'main',err:''};
+  // Cause left out: a detached HEAD is the only thing that `--quiet` keeps to itself.
+  if (!target.ok && !target.err) throw Error('HEAD is detached; check out the branch Crucible should deliver to, then run init again.');
+  if (!target.ok) throw Error(commandFailure('The current branch could not be read.', {error: target.err}));
   const origin = top?.ok ? git(repo, 'remote', 'get-url', 'origin') : undefined;
   const remoteTracker = trackerFromRemote(origin?.ok ? origin.out : undefined);
   // --github creates a repository. An origin that already names that GitHub repository is used as it is (#864).
@@ -330,14 +340,15 @@ export async function initCommand(args: string[], localAppData: string, yolo?: b
   let defaults: ProjectDefaults | undefined;
   if (existsSync(file)) {
     try {
-      const {projectDefaults} = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      const {projectDefaults} = parseConfigurationJson(file, readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
       if (projectDefaults !== undefined) {
         const {review, codebaseMemory} = projectDefaults;
-        if (typeof codebaseMemory !== 'boolean' || ![1, 2, 3].includes(review?.firstPassVerifiers)) throw Error();
+        if (typeof codebaseMemory !== 'boolean' || ![1, 2, 3].includes(review?.firstPassVerifiers))
+          throw new ConfigurationRuleError('projectDefaults needs codebaseMemory true or false and review.firstPassVerifiers 1, 2 or 3');
         defaults = {parallelism: parseParallelism(projectDefaults.parallelism), review: {firstPassVerifiers: review.firstPassVerifiers},
           codebaseMemory, tracker: parseTrackerConfig(projectDefaults.tracker)};
       }
-    } catch { throw Error(`Invalid global project defaults in ${file}. Repair the configuration or run crucible setup.`); }
+    } catch (error) { throw Error(`Invalid global project defaults in ${file}: ${error instanceof ConfigurationFileError ? configurationFileProblem(error, file) : (error as Error).message}. Repair the configuration or run crucible setup.`); }
   }
   const options=parseInitArguments(args),print=interaction?.print??console.log;
   state??=factoryHome(localAppData);

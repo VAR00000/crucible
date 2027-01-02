@@ -295,8 +295,8 @@ function validTicket(value:unknown):TicketSpec|undefined{
   return ticket as TicketSpec;
 }
 
-/** Tells the Developer and the Verifier which planned work never comes, so neither waits for it nor builds it (#1246). */
+/** Tells the Developer and the Verifier which planned work never comes, so neither waits for it nor builds it (#1246, #1366). */
 export function builtWithoutText(outcomes: string[]): string {
-  return outcomes.length ? ['The owner cancelled this work, which the ticket was planned to build on:', ...outcomes.map(outcome => '- ' + withoutCaseBlocks(outcome)),
-    'Build the ticket on the current target without it. Do not build the cancelled work; where a criterion needs it, use the smallest thing that meets the criterion and say so in your report.'].join('\n') : '';
+  return outcomes.length ? ['The owner cancelled this work, which belongs to other tickets of the same request:', ...outcomes.map(outcome => '- ' + withoutCaseBlocks(outcome)),
+    'Build the ticket on the current target without it. Do not build the cancelled work. Where a criterion names or needs it, meet the rest of that criterion, with the smallest stand-in if the ticket cannot work otherwise, and say so in your report.'].join('\n') : '';
 }

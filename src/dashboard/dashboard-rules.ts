@@ -31,7 +31,9 @@ export type CheckKind='check'|'property test'|'Lean proof'|'affected check'|'cov
 export interface RuleCheckFact {name:string;kind:CheckKind;tier:'fast'|'full';tool:string;
   /** The package script an `npm run x` (pnpm, yarn) or `npm test` wrapper runs, and its line in package.json. */
   scriptName?:string;script?:string;
-  coverage?:{minLines?:number};mutation?:{maxSurvivors:number}}
+  coverage?:{minLines?:number};mutation?:{maxSurvivors:number};
+  /** The fingerprint of the command as configured now (#1359). */
+  command?:string}
 /** An invariant file of docs/invariants (or ARCHITECTURE.md for the numbered invariants): its `# Title` and first intro line. */
 export interface RuleAreaFact {file:string;title?:string;purpose?:string}
 /** One commit that changed the invariants: what it added, edited and removed, by invariant ID (numbered invariants by number). */
@@ -226,11 +228,14 @@ export function rulesView(facts:RulesFacts):RulesView{
   // Work without a tracker item goes by its title: its key is internal, and the same word for every single-ticket goal.
   const label=(outcome:OutcomeView)=>outcome.ticket?.label??outcome.title;
   // A check's latest result is the last run on the newest delivery that has one. A failure that the ticket marked flaky passed on a plain re-run.
-  const lastRuns=new Map<string,NonNullable<RuleBinding['lastRun']>>();
+  // `command` is what that run ran: a result of another command says nothing about the check as it is now (#1359).
+  type LastRun=NonNullable<RuleBinding['lastRun']>;
+  const lastRuns=new Map<string,{shown:LastRun;command?:string}>();
   for(const {outcome} of delivered){
-    const own=new Map<string,NonNullable<RuleBinding['lastRun']>>();
+    const own=new Map<string,{shown:LastRun;command?:string}>();
     for(const {run,step} of runsOf(outcome))if(run.result==='passed'||run.result==='failed'&&!outcome.checkTime?.flaky.includes(run.name))
-      own.set(run.name,{at:step.end??step.at,result:run.result,on:label(outcome),...(run.runMs!==undefined?{runMs:run.runMs}:{})});
+      own.set(run.name,{shown:{at:step.end??step.at,result:run.result,on:label(outcome),...(run.runMs!==undefined?{runMs:run.runMs}:{})},
+        ...(run.command?{command:run.command}:{})});
     for(const [name,run] of own)if(!lastRuns.has(name))lastRuns.set(name,run);
   }
   const deliveryKey=({goal,outcome}:Ticket)=>goal.id+'/'+outcome.key;
@@ -261,8 +266,9 @@ export function rulesView(facts:RulesFacts):RulesView{
     const id=ruleId(rule),{title,text,notes}=ruleText(rule,facts.checkLines?.[rule.source??'ARCHITECTURE.md']);
     const covered=rule.id?contract.get(rule.id):undefined;
     const bindings:RuleBinding[]=facts.checks.filter(check=>checkProves(check.name,rule)).map(check=>{
-      const lastRun=lastRuns.get(check.name);
-      const receipt=covered&&!covered.tag&&covered.status==='proven'&&check.name===covered.id;
+      const newest=lastRuns.get(check.name),changed=!!newest?.command&&!!check.command&&newest.command!==check.command;
+      const lastRun=changed?undefined:newest?.shown;
+      const receipt=!changed&&covered&&!covered.tag&&covered.status==='proven'&&check.name===covered.id;
       return {name:check.name,kind:check.kind,tier:check.tier,tool:check.tool,...scriptLine(check,undefined),
         ...(lastRun?{lastRun}:receipt?{result:'passed' as const}:{})};
     });

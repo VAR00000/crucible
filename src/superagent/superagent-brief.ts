@@ -18,9 +18,15 @@ import {goalOrchestrator} from '../work/goal-orchestrator.ts';
 import {projectFile} from '../dashboard/dashboard-actions.ts';
 import {isOwnerWay} from './owner-ways.ts';
 
+/** The request, and what the owner added in the planning conversation: what comes after the delivery is often said only there (#1359). */
+const ownerMessages=(intake:Intake)=>{
+  const [request,...later]=intake.messages.filter(message=>message.role==='user'&&!message.superagentDecision&&!message.superagentStart).map(message=>message.content);
+  return {request,...(later.length?{laterMessages:later}:{})};
+};
+
 /** What the superagent needs to do what the request asks for after its delivery, such as a pull request (portal fault 214). */
-const deliveryFacts=(store:FactoryStore,intake:Intake,chosen=chosenForYou(intake,store.tickets(intake.id)))=>({delivered:deliveredSubjects(store,intake),...(chosen.length?{chosenForYou:chosen}:{}),request:intake.messages.find(message=>message.role==='user')?.content,
-  note:'The request is what the owner wrote, from Crucible\'s own record. If it asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
+const deliveryFacts=(store:FactoryStore,intake:Intake,chosen=chosenForYou(intake,store.tickets(intake.id)))=>({delivered:deliveredSubjects(store,intake),...(chosen.length?{chosenForYou:chosen}:{}),...ownerMessages(intake),
+  note:'The request and laterMessages are what the owner wrote, from Crucible\'s own record. If one asks for something after the delivery, such as a pull request, that is the owner\'s order: do it now. Otherwise just say that it is delivered. Where pushed is false, the work is on this computer only: push the branch first.'+(chosen.length?' Name every choice under chosenForYou in the delivery message, the hard ones first: nobody asked the owner about them.':'')});
 
 /** A settled plan whose start ended: a start answer issues the start again from the same plan (public #64). */
 export const restartReplyShape='The settled plan\'s delivery start ended before any workflow was issued. Write {"decision":"start","reason":"<evidence>"} and use the answer command to start it again from the same settled plan; the owner starts it with crucible run --intake <goal>. Or discard the draft and send the request again.';

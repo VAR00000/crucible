@@ -8,6 +8,7 @@ import {FactoryStore} from '../src/store.ts';
 import {stoppedTicket} from '../src/superagent/owner-ways.ts';
 import {openTickets,settleObservedTickets,settleTicket,shownCloseFailure} from '../src/work/tickets.ts';
 import {retryTicketSettlements} from '../src/work/ticket-retries.ts';
+import {requestedOutcome} from '../src/contracts/ticket-binding.ts';
 import type {Project} from '../src/project/project.ts';
 import {fakeTrackerTools} from './fake-tracker.ts';
 
@@ -71,6 +72,27 @@ for(const tracker of trackers)test(`a service that is away is tried every 2 minu
       assert.equal(tries,expected,failure);
     }finally{store.close();}
   }
+});
+
+for(const tracker of trackers)test(`a ticket keeps its next try over a restart, and another one that fails gets its own (${tracker.type}, #1359)`,async()=>{
+  const {store,id,env}=await goal(tracker),options={env:{...env,FAKE_TRACKER_FAIL:'HTTP 422: close rejected'}};
+  try{
+    const receipts=[{key:'a',status:'Delivered'}];
+    await settleTicket(store,id,'a',{outcome:'Delivered',commit:'abc1234'},options);
+    const settlement=(key:string)=>store.tickets(id).find(item=>item.outcome===key)!.settlement!;
+    const start=Date.parse(settlement('a').at),next=(key:string)=>Math.round((Date.parse(settlement(key).nextTry!)-start)/minute);
+    let waits=new Map(),tries=0;
+    const pass=(minutes:number)=>retryTicketSettlements(store,{observe:async()=>({active:true}),
+      settle:async()=>{tries++;await settleObservedTickets(store,id,{status:'RUNNING',outcomeReceipts:receipts},options);}},waits,undefined,start+minutes*minute);
+    for(const minutes of [1,3,7,15])await pass(minutes);
+    assert.deepEqual([tries,next('a')],[4,31]);
+    waits=new Map();
+    await pass(20);assert.equal(tries,4,'a restart does not try early');
+    receipts.push({key:'b',status:'Delivered'});
+    await settleTicket(store,id,'b',{outcome:'Delivered',commit:'abc1234'},options);
+    await pass(22);
+    assert.deepEqual([tries,next('a'),next('b')],[5,31,24],'the new failure does not wait for the old one, nor moves it');
+  }finally{store.close();}
 });
 
 for(const tracker of trackers)test(`an outage never loses the end of a ticket when its goal is cancelled (${tracker.type}, #1243)`,async()=>{
@@ -180,5 +202,18 @@ test('the item a request named is closed minutes after its goal ends, also when 
     assert.equal(store.requestedTicket(id)?.settlement,undefined);
     for(;now<=ended+3*minute;now+=minute/2)await pass();
     assert.equal(store.requestedTicket(id)?.settlement?.closed,true);
+  }finally{store.close();}
+});
+
+test('the item a request named is tried at growing gaps too when its close fails (#1359)',async()=>{
+  const {store,id,env}=await goal(trackers[0]!);
+  try{
+    const at=new Date().toISOString(),start=Date.parse(at);
+    for(const key of ['a','b'])await settleTicket(store,id,key,{outcome:'Delivered',commit:'abc1234'},{env});
+    store.claimTicket({...store.tickets(id)[0]!,outcome:requestedOutcome,settlement:{outcome:'Delivered',closed:false,at,error:'HTTP 422: close rejected'}});
+    let tries=0;
+    const waits=new Map();
+    for(let now=start;now<=start+60*minute;now+=minute/2)await retryTicketSettlements(store,{observe:async()=>({active:true}),settle:async()=>{tries++;}},waits,undefined,now);
+    assert.equal(tries,5);
   }finally{store.close();}
 });

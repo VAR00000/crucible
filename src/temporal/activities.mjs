@@ -91,6 +91,7 @@ export async function removeCheckWorkspace(project,path,owner){
     return message;
   }
 }
+import {cancelledSiblings,cancelledWorkRepair} from './cancelled-work.ts';
 export {invariantsAtHandIn,prepareSourceVerification} from './contribution-input.mjs';
 export {prepareAssignments} from './assignments.mjs';
 
@@ -546,7 +547,13 @@ export async function prepareReconciledReview(previous,current){
   }catch{/* A current independent verification can proceed with its normal input. */}
 }
 
-export async function prepareSourceRepair(invocation,instructions,outcome){
+/** For a repair after a failed check, which has no verdict to read (#1366). */
+export async function readCancelledWork(siblings,readReceipts){
+  return cancelledWorkRepair(await cancelledSiblings(siblings,readReceipts));
+}
+
+export async function prepareSourceRepair(invocation,instructions,outcome,siblings,readReceipts){
+  const cancelled=await readCancelledWork(siblings,readReceipts);
   try{
     const {verification}=outcome;
     const references=verification.verdictReferences??(verification.verdictSha256?[verification]:[]);
@@ -575,7 +582,7 @@ export async function prepareSourceRepair(invocation,instructions,outcome){
       findings:restore(verification.findings,retainedSourceFindings,'findings'),
       evidence:restore(verification.evidence,retainedSourceEvidence,'evidence')}};
     const {stdinArtifact:_,...launch}=invocation;
-    return retainInvocationInput({...launch,stdin:(readInvocationInput(invocation)??'')+instructions+repairEvidence(evidence)});
+    return retainInvocationInput({...launch,stdin:(readInvocationInput(invocation)??'')+(cancelled?'\n\n'+cancelled:'')+instructions+repairEvidence(evidence)});
   }catch(error){return {finding:`Source repair evidence is unresolved: ${error.message}`};}
 }
 
@@ -755,10 +762,12 @@ function closeDeliveredTicket(review,commit,verdictDirectory,owner,verifiedCandi
   }catch{/* Timing is advisory. */}
   notes.push(...new Set([...followUps,...extraNotes]));
   let choices;try{choices=readChoices(roleResult(author).choices);}catch{/* A hosted Developer returns only its commit. */}
+  // Nobody waits for this, so the worker log is where a close that failed says why (#1278).
+  const notClosed=reason=>workerLogger(review.temporalRoute.state)('ticket-not-closed',{intake:review.ticket.intake,outcome:review.ticket.key,reason});
   void settleTicket(store,review.ticket.intake,review.ticket.key,{outcome:'Delivered',commit,...(choices?.length?{choices}:{}),deliveredCommits,evidenceDirectory:verdictDirectory,met,decisions,...(amended?{amended}:{}),...(unchanged?{unchanged}:{}),
     ...(verifiedCandidate!==commit?{verifiedCandidate}:{}),
-    acceptance:review.team?.acceptance,...(notes.length?{notes}:{})})
-    .catch(()=>{}).finally(()=>store.close());
+    acceptance:review.team?.acceptance,...(notes.length?{notes}:{})},{interrupted:notClosed})
+    .then(binding=>{const settled=binding?.settlement;if(settled?.error&&!settled.closed)notClosed(settled.error);},error=>notClosed(String(error))).finally(()=>store.close());
 }
 
 // `author` is where the Developer wrote its result. The owner can be a later identity of the ticket, renewed for a moved target or a Re-check.
@@ -1027,7 +1036,9 @@ export async function deliverCandidate(owner,review,outcome,policy,verifier,sour
       if(evidence.invocation!==spec.id||evidence.directory!==execution.directory||evidence.candidate!==candidate||evidence.base!==base
         ||(evidence.policyHash!==undefined&&evidence.policyHash!==current.policyHash)
         ||evidence.cwd!==checkLocation(execution).cwd||evidence.checkWorkspace!==execution.checkWorkspace
-        ||evidence.state!=='completed'||evidence.exitCode!==0||evidence.failure||evidence.failureCode)throw Error('Required check evidence is stale');
+        ||evidence.state!=='completed'||evidence.exitCode!==0||evidence.failure||evidence.failureCode)
+        // Cause left out: the check's own evidence holds it, and this only refuses to reuse that evidence.
+        throw Error('Required check evidence is stale');
       return execution;
     };
     for(const [index,spec] of required.entries()){

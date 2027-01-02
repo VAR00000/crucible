@@ -39,6 +39,8 @@ import {stateMigrationListingWarnings} from './state-migration.ts';
 import {FactoryStore, isKeptRequest} from '../store.ts';
 import {ciBranch} from '../checks/ci-check.ts';
 import {maskedReport} from '../checks/ci-log.ts';
+import {commandFailure} from '../checks/command-failure.ts';
+import {ConfigurationFileError, configurationFileProblem} from '../platform/configuration-file-error.ts';
 import {parseTrackerConfig,setupTracker,setupTrackerAnswer} from '../project/tracker.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {windowsLongPathWarning} from '../platform/windows-long-paths.ts';
@@ -135,7 +137,7 @@ function table(system: InstallerSystem, title: string, rows: Row[]): boolean {
 function command(system: InstallerSystem, executable: string, args: string[], fix: string, cwd?: string,
   env?: NodeJS.ProcessEnv): string {
   const result = system.run(executable, args, cwd, env);
-  if (!result.ok) throw Error(fix);
+  if (!result.ok) throw Error(commandFailure(fix, result, {...system.env, ...env}));
   return result.text;
 }
 
@@ -380,7 +382,7 @@ function projectDefaults(answers: InstallAnswers): ProjectDefaults {
 function savedConfig(profile: Installation): Record<string, unknown> {
   if (!existsSync(profile.config)) return {};
   try { return readJson(profile.config); }
-  catch { throw Error(`Cannot parse ${profile.config}. Repair or move the file before running setup.`); }
+  catch (error) { throw Error(`Cannot read ${profile.config}: ${configurationFileProblem(error, profile.config)}. Repair or move the file before running setup.`); }
 }
 
 function applyCurrent(config: Record<string, unknown>, saved: InstallAnswers): InstallAnswers {
@@ -398,7 +400,7 @@ function applyCurrent(config: Record<string, unknown>, saved: InstallAnswers): I
     Q9: {...saved.Q9, origin: access.origins[0], logins: access.tailscaleUsers, access: access.origins.length ?
       access.tailscaleUsers.length ? 'login' : 'link' : 'local'},
     Q10: defaults?.codebaseMemory ?? saved.Q10, Q11: setupTrackerAnswer(defaults?.tracker)};
-  } catch { throw Error(`The global configuration is invalid. Repair ${saved.Q2} settings before running setup.`); }
+  } catch (error) { throw Error(`The global configuration is invalid: ${errorDetail(error).replace(/\.$/,'')}. Repair ${saved.Q2} settings before running setup.`); }
 }
 
 function configuration(previous: Record<string, unknown>, answers: InstallAnswers): Record<string, unknown> {
@@ -770,7 +772,7 @@ async function doctor(system: InstallerSystem, profile: Installation, opts: Pick
     configValid = true;
   } catch(error) { configurationFailure=error; }
   const writable = await check('State writable',()=>stateWritable(profile.state),false);
-  const configNote=configurationFailure instanceof SyntaxError?'The configuration contains invalid JSON.':
+  const configNote=configurationFailure instanceof ConfigurationFileError?`The configuration is invalid: ${configurationFileProblem(configurationFailure,profile.config)}.`:
     configurationFailure!==undefined?errorDetail(configurationFailure):'The configuration is invalid.';
   rows.push(row('Configuration',configValid,configValid?profile.config:`${configNote} Run setup or repair ${profile.config}.`));
   rows.push(row('State writable', writable, writable ? profile.state : `Grant your ${system.platform === 'win32' ? 'Windows account' : 'user'} write access to ${profile.state}, or run setup.`));
@@ -2000,7 +2002,7 @@ export async function installer(args: string[], overrides: Partial<InstallerSyst
     // Filesystem errors can include contents in diagnostics from other tools. Report the operation and its fix.
     const code = (error as NodeJS.ErrnoException|null)?.code;
     const detail = code && ['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY'].includes(code)
-      ? `Could not access a required file (${code}). Check the selected paths, permissions and free space, then retry.`
+      ? `Could not access a required file (${code}${(error as NodeJS.ErrnoException).path ? ': ' + (error as NodeJS.ErrnoException).path : ''}). Check the selected paths, permissions and free space, then retry.`
       : code?.startsWith('ERR_PARSE_ARGS_') ? message + '\n' + help : message;
     const checks=doctorCheck?[{name:doctorCheck,status:'FAIL',detail,required:true}]:undefined;
     output(json ? reportOutput().json({ok:false,status:'error',error:detail,checks}) :

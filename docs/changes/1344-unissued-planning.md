@@ -1,0 +1,1 @@
+- **A request whose planning never started no longer advises a command that refuses.** The dashboard says that it settles by itself after about five minutes, and then asks you to reply again or discard it.

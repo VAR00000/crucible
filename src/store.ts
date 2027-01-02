@@ -499,10 +499,18 @@ export class FactoryStore {
     return job;
   }
 
+  /** Reads and writes that no other process may come between. */
+  private atomically<T>(run:()=>T):T{
+    this.database.exec('BEGIN IMMEDIATE');
+    try{const value=run();this.database.exec('COMMIT');return value;}
+    catch(error){this.database.exec('ROLLBACK');throw error;}
+  }
+
   createIntake(project: string, message: string, temporal?: { brief?: NonNullable<Intake['brief']>; backend?: Intake['temporalBackend'];
     project?: Project; projectConfigFile?: string; retryFrom?: Intake['retryFrom']; instructions?: InstructionSnapshot;
     planningArchitectureRules?: Intake['planningArchitectureRules']; superagent?: Intake['superagent']; requestedIssue?: Intake['requestedIssue'];
-    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'> },retainedDelivery?:Project['delivery']): Intake {
+    continuation?:Pick<Intake,'plan'|'notes'|'sources'|'continuedDependantsOf'>;
+    /** Throws when the same request was stored meanwhile; runs in the transaction that stores this one (#1359). */ stillNew?:()=>void },retainedDelivery?:Project['delivery']): Intake {
     if (typeof message !== 'string' || !message.trim()) throw new Error('Intake needs a user message');
     const explicit=temporal?.project;
     if(explicit){
@@ -520,7 +528,8 @@ export class FactoryStore {
       ...(temporal?.requestedIssue?{requestedIssue:temporal.requestedIssue}:{}),
       ...(projectConfigFile?{projectConfigFile}:{}),
       ...(temporal ? { brief: temporal.brief, temporalBackend: temporal.backend, ...(explicit?{temporalProject:explicit}:{}), ...temporal.continuation } : {}) };
-    return this.insertIntake(intake);
+    const stillNew=temporal?.stillNew;
+    return stillNew?this.atomically(()=>{stillNew();return this.insertIntake(intake);}):this.insertIntake(intake);
   }
 
   private insertIntake(intake:Intake):Intake{

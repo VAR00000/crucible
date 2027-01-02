@@ -88,7 +88,7 @@ test('an ended goal whose tickets waited only for a cancelled one needs the owne
     const continued=store.intakes().at(-1)!;
     assert.deepEqual(continued.plan?.map(item=>[item.key,item.dependencies]),[['panel',[]],['export',['panel']]]);
     assert.deepEqual(store.tickets(continued.id).map(item=>item.ticket),refs.slice(1,3));
-    assert.match(continued.notes,/The owner cancelled this work, which the ticket was planned to build on:\n- Count rows\n/);
+    assert.match(continued.notes,/The owner cancelled this work, which belongs to other tickets of the same request:\n- Count rows\n/);
     assert.equal(continued.plan![0]!.key,plan[1]!.key);
     assert.equal((await goal()).needsYou,false,'the continuation took the tickets over');
   }

@@ -97,7 +97,9 @@ export function azurePipelinesCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEn
 
   const pools=new Map<number,Pool>();
   const timeline=async (repository:string,{id}:Build,signal:AbortSignal):Promise<TimelineRecord[]|undefined>=>{
-    const records=(await json(await read(repository,`/builds/${id}/timeline`,signal)))?.records;
+    const answer=await read(repository,`/builds/${id}/timeline`,signal);
+    if(answer.status!==200){await answer.body?.cancel();throw Error(`HTTP ${answer.status}`);}
+    const records=(await json(answer))?.records;
     return Array.isArray(records)?records:undefined;
   };
   /** The pool whose machines the build's untaken jobs wait for. Undefined when they name several or the service does not say. */
@@ -105,7 +107,7 @@ export function azurePipelinesCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEn
     let pool=pools.get(build.id);
     if(pool)return pool;
     // A YAML pipeline chooses the pool per job, so the waiting job knows it better than the build does.
-    const queues=new Set((records??await timeline(repository,build,signal)??[]).filter(record=>record?.type==='Job'&&(record.state==='pending'||record.result==='abandoned'))
+    const queues=new Set((records??await timeline(repository,build,signal).catch(()=>undefined)??[]).filter(record=>record?.type==='Job'&&(record.state==='pending'||record.result==='abandoned'))
       .map(record=>record.queueId).filter(positiveInt));
     if(queues.size>1)return;
     const [queue]=queues;
@@ -198,9 +200,10 @@ export function azurePipelinesCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEn
       const invalid=gaps.length>0;
       let failed:FailedJob[]=[],complete=true,records:TimelineRecord[]=[];
       if(!invalid){
-        const read=await timeline(repository,build,signal).catch(()=>undefined);
+        let why='no list in the answer';
+        const read=await timeline(repository,build,signal).catch((error:unknown)=>{why=(error as Error).message;return undefined;});
         if(read)failed=failedJobs(records=read);
-        else {complete=false;gaps.push('Azure Pipelines did not return the full job list.');}
+        else {complete=false;gaps.push(`Azure Pipelines did not return the full job list (${maskedLog(why,env)}).`);}
         if(!failed.length)gaps.push('Failed job details unavailable.');
       }
       const timeout=failed.some(({record})=>messages(record).some(message=>timedOut.test(message)));

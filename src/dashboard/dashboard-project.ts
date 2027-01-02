@@ -1,3 +1,4 @@
+import {commandFailure} from '../checks/command-failure.ts';
 import {existsSync,lstatSync,readFileSync} from 'node:fs';
 import {dirname,join,resolve,win32} from 'node:path';
 import {BACKEND_ROLES,inspectSetupBackend,inspectSetupRole,type BackendBinding,type FactoryRole} from '../agents/backend-config.ts';
@@ -206,6 +207,7 @@ function readCoverage(store: FactoryStore, state: string, project: ReturnType<Fa
     const {summary,goal,invariants}=latestContractCoverage(contract,project,state,store,matches?project.id:undefined);
     return {summary,goal,invariants};
   } catch {
+    // Cause left out: the command that the page names prints it.
     return {unavailable:true,summary:'Contract coverage is unavailable.',detail:'Run crucible contract check for details.'};
   }
 }
@@ -224,7 +226,7 @@ function projectRules(project:Project,coverage:DashboardContractCoverage,view:No
     if(coverage.unavailable)return {problem:'Contract configuration is unavailable. Check the project contract.'};
     const contract=coverage.invariants?.map(({id,status,tagEvidence})=>({id,status,...tagEvidence}));
     return readProjectRules({project,view,...(contract?{contract}:{}),now});
-  }catch{return {problem:'The invariants could not be read.'};}
+  }catch(error){return {problem:commandFailure('The invariants could not be read.',{error:(error as Error).message})};}
 }
 
 async function dashboardProject(store:FactoryStore,state:string,id:string,at:string,localAppData:string,copiedState:boolean,devices?:()=>number) {

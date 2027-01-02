@@ -244,6 +244,7 @@ Linux:
 
 | Result | Next step |
 | --- | --- |
+| Setup or update stopped at `npm` | Below its advice, Crucible prints what `npm` or the compiler said, without credentials. Act on that text first, for example `ENOSPC` (the disk is full), `E401` (the registry refused the sign-in) or `ECONNRESET` (the connection broke; run it again). A failed update keeps the previous release. |
 | Docker start at boot warning (Windows) | Docker Desktop starts only when someone signs in, so bundled Temporal and the dashboard stay down after an unattended reboot. Run [Docker Engine in WSL2](#docker-engine-in-wsl2) as a service that starts at boot, or run `temporal server start-dev` as a service and select it as an existing Temporal server in Q3. |
 | Docker engine unavailable | Windows: start Docker Desktop on a supported client or [Docker Engine in WSL2](#docker-engine-in-wsl2). Linux: `sudo systemctl start docker`. Check `DOCKER_HOST`. Run `docker info` before setup. If you have an existing Temporal server, select it in Q3. |
 | A port is occupied | Run `Get-NetTCPConnection -State Listen -LocalPort <port>` (Linux: `ss -ltnp "sport = :<port>"`). Identify the owning PID before discussing shutdown. Choose another port for an independent install. |

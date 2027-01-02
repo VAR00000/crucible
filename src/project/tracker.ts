@@ -1,5 +1,5 @@
 import type {Intake,TicketSpec} from '../store.ts';
-import {maskedLog} from '../checks/ci-log.ts';
+import {maskCredentials,maskedLog} from '../checks/ci-log.ts';
 import {redactCredentials} from '../platform/report-output.ts';
 import {serviceUnreachable} from '../platform/unreachable-service.ts';
 import {execFileSync,spawn} from 'node:child_process';
@@ -492,7 +492,7 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
           }
           if(issues.length<size)return {ok:true,value:undefined};
         }
-      }catch{return {ok:false,reason:'GitHub ticket lookup returned invalid JSON.'};}
+      }catch(error){return {ok:false,reason:error instanceof SyntaxError?'GitHub ticket lookup returned invalid JSON.':'GitHub ticket lookup failed: '+maskCredentials((error as Error).message,process.env)};}
     },
     async findCommentByBodyMarker(ref,marker,legacyText){
       const repo=githubIssueUrl.exec(ref.url)?.[1];
@@ -548,10 +548,9 @@ function githubTracker(config:Extract<TrackerConfig,{type:'github'}>,cwd:string,
       const repo=githubIssueUrl.exec(ref.url)?.[1],{name,color,description}=githubMarks[kind];
       const read=await gh(['api',`repos/${repo}/issues/${ref.id}`,'--hostname','github.com','--method','GET']);if(!read.ok)return read;
       const has=(labels:unknown)=>Array.isArray(labels)&&labels.some(label=>sameName(String(label?.name??label),name));
-      try{
-        const issue=JSON.parse(read.value);
-        if(String(issue?.state).toLowerCase()==='closed'||has(issue?.labels))return {ok:true,value:null};
-      }catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+      let issue;
+      try{issue=JSON.parse(read.value);}catch{return {ok:false,reason:'GitHub returned invalid issue JSON.'};}
+      if(String(issue?.state).toLowerCase()==='closed'||has(issue?.labels))return {ok:true,value:null};
       // A repository that has the label keeps its color; one that refuses a new label says so at the next call.
       await gh(['api',`repos/${repo}/labels`,'--hostname','github.com','--method','POST','-f','name='+name,'-f','color='+color,'-f','description='+description]);
       planned?.({to:name});

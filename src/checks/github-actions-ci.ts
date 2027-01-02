@@ -1,7 +1,8 @@
 import {parse} from 'yaml';
+import type {GitHubRunStatus} from '../contracts/ci.ts';
 import {switchedOffCi,type CiInspection,type CiJobEvidence,type CiRun} from './ci-check.ts';
 import type {CiProvider, CiRunQuery} from './remote-ci.ts';
-import {logTail,maskedLog} from './ci-log.ts';
+import {logTail,maskCredentials,maskedLog} from './ci-log.ts';
 
 const api = 'https://api.github.com';
 const requestTimeout = 12_000;
@@ -12,7 +13,13 @@ const runnerConclusions = ['startup_failure','stale','cancelled'];
 const workflowFile=/^[\w][\w.-]{0,119}\.ya?ml$/;
 
 interface GitHubStep {name?:string;number?:number;conclusion?:string;status?:string}
-interface GitHubJob {id?:number;name?:string;conclusion?:string;steps?:GitHubStep[]}
+interface GitHubJob {id?:number;name?:string;status?:string;conclusion?:string;steps?:GitHubStep[];labels?:unknown;runner_id?:number|null;created_at?:string;completed_at?:string}
+/** GitHub gives a job up when no runner of your own took it for 24 hours. A person who cancels a waiting run does so sooner. */
+const gaveUpAfter=23.5*3_600_000;
+/** How long an answer about the runners counts, so that a long wait costs few requests. */
+const runnersEvery=60_000;
+/** GitHub starts its own machines on demand, so their labels name nothing that can be offline. */
+const hostedLabel=/^(?:ubuntu|windows|macos)-/i;
 type FailureKind='setup'|'gate'|'project';
 type WorkflowJobs=Record<string,unknown>;
 
@@ -99,6 +106,15 @@ function githubRepository(url:string):string|undefined {
 }
 
 export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv=process.env) {
+  /** Per waiting run: the labels its jobs ask for, and whether a machine with them is online. */
+  const waits=new Map<number,{at:number;offline:string|false|undefined}>();
+  const runnerLabels=(jobs:GitHubJob[]):string[]|undefined=>{
+    const sets=new Map(jobs.flatMap(job=>Array.isArray(job.labels)&&job.labels.length&&job.labels.every(label=>typeof label==='string')
+      ?[[JSON.stringify(job.labels),job.labels as string[]] as const]:[]));
+    const [labels]=sets.values();
+    return sets.size===1&&!labels!.some(label=>hostedLabel.test(label))?labels:undefined;
+  };
+  const labelNames=(labels:string[])=>maskedLog(labels.join(', '),env).replace(/\s+/g,' ').trim().slice(0,100);
   const token=()=>env.GH_TOKEN?.trim()||env.GITHUB_TOKEN?.trim();
   const read=async(repository:string,path:string,signal:AbortSignal)=>{
     const bearer=token();
@@ -147,6 +163,39 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
     const get=(path:string)=>read(repository,path,signal);
     const unavailable=(reason:string,run=known):Extract<CiInspection,{status:'unavailable'}>=>
       ({status:'unavailable',reason,...(run?{run}:{})});
+    /**
+     * The labels that a queued run's jobs wait for, when every runner that has them is offline. Undefined when GitHub does not say, for example
+     * because the token may not read the runners, or when the organization can have more of them: that says nothing about the machines.
+     */
+    const offlineLabels=async (run:CiRun,row:{repository?:{owner?:{type?:string}}}):Promise<string|false|undefined>=>{
+      const seen=waits.get(run.id);
+      if(seen&&Date.now()-seen.at<runnersEvery)return seen.offline;
+      let offline:string|false|undefined;
+      try {
+        if(row.repository?.owner?.type==='User'){
+          const ask=async (path:string,field:string)=>{
+            const response=await get(path);
+            if(!response.ok){await response.body?.cancel();return;}
+            const body=await response.json(),items=body?.[field];
+            return Array.isArray(items)&&body.total_count===items.length?items:undefined;
+          };
+          const jobs=await ask(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100`,'jobs');
+          const labels=jobs&&runnerLabels(jobs.filter(job=>job?.status==='queued'));
+          const runners=labels&&await ask('/runners?per_page=100','runners');
+          const fitting=(runners??[]).filter(runner=>labels!.every(label=>runner?.labels?.some((own:{name?:string})=>own?.name?.toLowerCase()===label.toLowerCase())));
+          if(fitting.length)offline=fitting.some(runner=>runner.status==='online')?false:labelNames(labels!);
+        }
+      }catch{cancel.throwIfAborted();}
+      waits.set(run.id,{at:Date.now(),offline});
+      return offline;
+    };
+    const queued=async (run:CiRun&{github?:GitHubRunStatus},row:object):Promise<CiInspection>=>{
+      const pool=run.github?.status==='queued'?await offlineLabels(run,row):false,before=known?.github?.noMachine;
+      const noMachine=pool===undefined?before:pool===false?undefined:
+        {pool,labels:true as const,since:before?.pool===pool?before.since:new Date().toISOString()};
+      if(noMachine)run.github!.noMachine=noMachine;
+      return {status:'pending',run,queued:true};
+    };
     /** Whether no job of the run has started. An answer that does not list every job says nothing. */
     const allJobsWait=async (run:CiRun)=>{
       try {
@@ -177,22 +226,25 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
       // GitHub too can call a run "in_progress" while every job still waits, for example after a skipped job. Asked only until one has started.
       if(row.status==='in_progress'&&!(known?.attempt===run.attempt&&known?.github?.status==='in_progress')&&await allJobsWait(run)){
         run.github={status:'queued'};
-        return {status:'pending',run,queued:true};
+        return await queued(run,row);
       }
-      if (row.status!=='completed') return {status:'pending',run,...(row.status==='in_progress'?{}:{queued:true})};
+      if (row.status!=='completed'&&row.status!=='in_progress') return await queued(run,row);
+      waits.delete(run.id);
+      if (row.status!=='completed') return {status:'pending',run};
       const conclusion=row.conclusion;
       if (conclusion==='success') return {status:'passed',conclusion,run};
       const completedUnavailable=(reason:string):Extract<CiInspection,{status:'unavailable'}>=>
         ({...unavailable(reason,run),completed:true});
       const failedJobs:GitHubJob[]=[];
-      let complete=true;
+      let complete=true,taken=false;
       const gaps:string[]=[];
       try {
         for (let page=1; page<=5; page++) {
           const listed=await get(`/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100&page=${page}`);
-          if (!listed.ok) { await listed.body?.cancel(); throw Error('Job list unavailable'); }
+          if (!listed.ok) { await listed.body?.cancel(); throw Error(`HTTP ${listed.status}`); }
           const {jobs:items}=await listed.json();
-          if (!Array.isArray(items)) throw Error('Job list unavailable');
+          if (!Array.isArray(items)) throw Error('no list in the answer');
+          taken||=items.some(job=>job?.runner_id);
           failedJobs.push(...items.filter(job=>failedConclusions.includes(job?.conclusion)));
           if (items.length<100) break;
           if (page===5) {
@@ -200,11 +252,16 @@ export function githubActionsCi(fetcher:typeof fetch=fetch,env:NodeJS.ProcessEnv
             gaps.push('Job evidence was limited to the first 500 jobs.');
           }
         }
-      } catch {
+      } catch(error) {
         complete=false;
-        gaps.push('GitHub Actions did not return the full job list.');
+        gaps.push(`GitHub Actions did not return the full job list (${maskCredentials((error as Error).message,process.env)}).`);
       }
       if(!failedJobs.length)gaps.push('Failed job details unavailable.');
+      const waited=({created_at:from,completed_at:to}:GitHubJob)=>Date.parse(to??'')-Date.parse(from??'');
+      if(complete&&!taken&&run.github&&failedJobs.length&&failedJobs.every(job=>job.conclusion==='cancelled')&&failedJobs.some(job=>waited(job)>=gaveUpAfter)){
+        const labels=runnerLabels(failedJobs);
+        run.github.noMachineTook=labels?{pool:labelNames(labels),labels:true}:{};
+      }
       const exportCheck=!!query.readWorkflow;
       const timeoutCancellation=exportCheck&&conclusion==='cancelled'&&failedJobs.some(job=>
         job.conclusion==='timed_out'||failedSteps(job).some(step=>step.conclusion==='timed_out'));

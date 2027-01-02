@@ -1,0 +1,6 @@
+- **A delivery spread over two branches no longer counts as confirmed.** The dashboard says "Delivered" only when one branch holds all of its commits.
+- **Two identical requests sent at the same moment no longer both start.** The second one is refused like any other repeat.
+- **A failed message to a Claude chat no longer makes the chat count as lost.** Only an answer that the session does not exist does.
+- **After a delivery, the superagent's brief also holds what you wrote after your first message,** such as a pull request you asked for later.
+- **Retries of a tracker update keep their waiting time after a restart,** and a ticket that fails later gets its own waiting time.
+- **The Invariants page no longer shows an old pass for a check whose command you changed.** The check has no result until it runs again.

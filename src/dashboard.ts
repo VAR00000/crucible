@@ -509,7 +509,10 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
           revision:url.searchParams.get('revision')||undefined,base:url.searchParams.get('base')||undefined});
       if(!graph)throw Error('Missing graph.');
       json(200,fixture?graph:JSON.parse(reportOutput(state,{copiedState:preview,ownerTokens:nativeOwnerTokens(state,preview)}).json(graph)));
-    }catch{json(503,{problem:'Knowledge is unavailable.'});}
+    }catch(error){
+      log('knowledge-error',{project,stack:errorStack(error)});
+      json(503,{problem:'Knowledge is unavailable.'});
+    }
     return;
   }
   if (url.pathname==='/api/project') {
@@ -522,7 +525,10 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       return;
     }
     try{json(200,await readDashboardProject(state,project,{copiedState:preview,devices:notifiedDevices,...(latestView?{view:latestView}:{})}));}
-    catch{json(200,{problem:'Project setup is unavailable.'});}
+    catch(error){
+      log('project-error',{project,stack:errorStack(error)});
+      json(200,{problem:'Project setup is unavailable.'});
+    }
     return;
   }
   if (url.pathname==='/api/superagent-log') {
@@ -535,7 +541,7 @@ async function handle(request:IncomingMessage,response:ServerResponse) {
       const body=decision?{row:findLogRow(rows,decision)??null}:pageLog(rows,{filter:url.searchParams.get('filter'),before:url.searchParams.get('before'),limit:url.searchParams.get('limit')});
       json(200,fixture?body:JSON.parse(reportOutput(state,{copiedState:preview,ownerTokens:nativeOwnerTokens(state,preview)}).json(body)));
     }catch(error){
-      if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read the superagent action log.'});
+      if(!watchBusy(error))log('watcher-error',{detail:'The dashboard could not read the superagent action log.',stack:errorStack(error)});
       json(200,{problem:'The action log is unavailable.'});
     }
     return;

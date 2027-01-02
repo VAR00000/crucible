@@ -63,7 +63,7 @@ export interface TimedEvent {
   ci?:import('../work/temporal-workflow-reports.ts').TemporalLifecycleEvent['ci'];
   github?:import('../checks/ci-check.ts').GitHubRunStatus;
   triage?:TriageTurnView;
-  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure};
+  check?:{mutation?:true;property?:true;coverage?:true;phase:'candidate'|'integration';tier?:'fast'|'full';name?:string;position:number;total:number;startedAt?:string;checkWorkspace?:'clean'|'developer';runMs?:number;measured?:CheckMeasure;command?:string};
 }
 /** A Verifier verdict as a person reads it: one sentence, then points, follow-ups, and the method details last. */
 export interface Verdict {pass:boolean; summary:string; points:string[]; followUps:string[]; droppedFollowUps?:number; details:string[];
@@ -198,6 +198,8 @@ export interface GoalFacts {
   pause?:{by:string;since?:string;crucible?:true};
   /** Accepted during an installation-wide pause: it is planned or started after `crucible resume`. */
   waitsForResume?:true;
+  /** Nothing issued the planning turn of the last message yet, so no worker can take it up (#1344). */
+  turnUnissued?:true;
   /** When the dashboard first saw this goal paused: a paused goal's timer counts from here. */
   pausedAt?:string;
   /** The planning agent of this turn has not started yet: it waits for a free place or for the budget. */
@@ -263,6 +265,8 @@ export interface CheckRunView {
   result:'queued'|'running'|'waiting'|'passed'|'failed'|'superseded'; runMs?:number;
   /** What a coverage or mutation check measured, read from its retained report (#989). */
   measured?:CheckMeasure;
+  /** The fingerprint of the command that ran, when its record is still there (#1359). */
+  command?:string;
 }
 /** A coverage check's line percentage (null when the report has no line data), minimum and report format; a mutation check's survivors. */
 export interface CheckMeasure {coverage?:{lines:number|null;minimum?:number;format?:string};mutation?:{survivors:number}}
@@ -281,9 +285,9 @@ export interface StepView {name:string; state:StepState; at?:string; end?:string
   /** Since when a step that has not ended stands still, such as a Developer whose provider's limit is used up. */
   heldAt?:string;
   stopReason?:string;
-  ciEnded?:{service:string;at?:string;url:string;noMachineTook?:{pool?:string}};
+  ciEnded?:{service:string;at?:string;url:string;noMachineTook?:{pool?:string;labels?:true}};
   /** The build waits because no agent of its pool is online. */
-  noMachine?:{pool:string;since:string};
+  noMachine?:{pool:string;labels?:true;since:string};
   /** Why the repository host refuses the push that starts this build. */
   pushRefused?:string;
   /** What comes next while no build has started, or no machine has taken it. */
@@ -456,6 +460,7 @@ export interface GoalView {
   dependentContinuation?:GoalFacts['dependentContinuation'];
   active:boolean; needsYou:boolean; tail?:Tail; stale?:boolean;
   workerRecoveryNeedsOwner?:true;
+  turnUnissued?:true;
   /** What it waits for now is a pause. */
   paused?:true;
   /** Its only ticket stopped because Crucible itself refused an operation. */
@@ -810,7 +815,9 @@ const noBuildMachine="No build machine has taken it yet. It starts by itself whe
 
 /** Minutes without a build machine before the owner hears of it: a computer that restarts is back sooner. */
 const machineGraceMs=5*60_000;
-const noMachineOnline=(pool:string)=>`No build machine of the pool ${pool} is online, so nothing takes this build.`;
+/** Azure DevOps groups machines in pools; a GitHub job names the labels that its runner must have. */
+const ofMachines=({pool,labels}:{pool?:string;labels?:true})=>labels?`with the ${pool!.includes(', ')?'labels':'label'} ${pool}`:`of ${pool?'the pool '+pool:'its pool'}`;
+const noMachineOnline=(machines:{pool:string;labels?:true})=>`No build machine ${ofMachines(machines)} is online, so nothing takes this build.`;
 
 function ciLabel(status:string,conclusion?:string,url?:string):string {
   if (status==='queued'||status==='waiting') return queuedLabel(url);
@@ -961,7 +968,7 @@ function checkExecutions(events:TimedEvent[]):CheckRunView[] {
     const repeat=onOldVersion(last)?'on the old version':/-fresh-[\da-f-]+$/.test(last.directory)?'in a fresh checkout':again?'run again':undefined;
     return {name,...(check.property?{property:true as const}:{}),phase:check.phase,result,...(repeat?{repeat}:{}),...(check.checkWorkspace?{workspace:check.checkWorkspace}:{}),
       ...(['passed','failed','superseded'].includes(result)&&Number.isFinite(runMs)&&runMs>=0?{runMs}:{}),
-      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{})};
+      ...(check.measured&&['passed','failed'].includes(result)?{measured:check.measured}:{}),...(check.command?{command:check.command}:{})};
   });
 }
 
@@ -1599,16 +1606,16 @@ export function outcomeView(facts:OutcomeFacts, goal:Pick<GoalFacts,'status'|'en
     const {service,at,url,noMachineTook:none}=activeCi.ciEnded;
     const again=service==='Azure Pipelines'?'Rerun failed jobs':'Re-run all jobs';
     return {...base,state:'waiting',step:activeCi.note!,since:at,pipeline,ciEnded:`${url}@${at}`,
-      reason:none?`No build machine took it, so Azure DevOps gave up (${url}).`:`The run on ${service} was cancelled or lost before it had a result (${url}).`,
-      next:`${none?`Start a build machine of ${none.pool?`the pool ${none.pool}`:'its pool'}, then run it again there`:`Open that run on ${service} and run it again there`} (${again}). Don't start a new one, because Crucible follows that run. It then goes on by itself. Without that the check stops at its time limit.`};
+      reason:none?`No build machine took it, so ${service==='Azure Pipelines'?'Azure DevOps':'GitHub'} gave up (${url}).`:`The run on ${service} was cancelled or lost before it had a result (${url}).`,
+      next:`${none?`Start a build machine ${ofMachines(none)}, then run it again there`:`Open that run on ${service} and run it again there`} (${again}). Don't start a new one, because Crucible follows that run. It then goes on by itself. Without that the check stops at its time limit.`};
   }
   if(activeCi?.pushRefused)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,ciEnded:`push@${leaf(last!.directory)}`,
     reason:activeCi.pushRefused,next:activeCi.next};
   if (activeCi?.noMachine) {
-    const {pool,since}=activeCi.noMachine, next="It starts when one is on again. At the check's time limit you are asked.";
+    const {since}=activeCi.noMachine,says=noMachineOnline(activeCi.noMachine),next="It starts when one is on again. At the check's time limit you are asked.";
     if(readAt-Date.parse(since)>=machineGraceMs)return {...base,state:'waiting',step:activeCi.note!,since:activeCi.at,pipeline,
-      ciEnded:`machine@${activeCi.runUrl}@${since}`,reason:noMachineOnline(pool),next:'Switch one on. The build then starts by itself, and there is nothing to answer here.'};
-    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:noMachineOnline(pool)+' '+next,next:noMachineOnline(pool)+' '+next};
+      ciEnded:`machine@${activeCi.runUrl}@${since}`,reason:says,next:'Switch one on. The build then starts by itself, and there is nothing to answer here.'};
+    return {...base,state:'running',step:activeCi.note!,since:activeCi.at,pipeline,reason:says+' '+next,next:says+' '+next};
   }
   if (activeCi) {
     const next=activeCi.note===queuedLabel(activeCi.runUrl)?noBuildMachine:activeCi.next;
@@ -1780,6 +1787,9 @@ export function goalView(goal:GoalFacts, now=Date.now()):GoalView {
       if (goal.plannerWait) return {...base,state:'waiting',step:capital(providerWaitStep(goal.plannerWait)),since:goal.plannerWait.at,rounds:0,pipeline:front,
         active:true,needsYou:false,...providerWaitWords(goal.plannerWait),actions:[]};
       if (goal.plannerSlot) return {...base,state:'waiting',step:SLOT_WAIT_STEP,since:goal.plannerSlot.since,rounds:0,pipeline:front,active:true,needsYou:false,...slotWaitWords(goal.plannerSlot),actions:[]};
+      // A worker could not take it up, so the page never advises to start one for it (#1344).
+      if (goal.turnUnissued) return {...base,state:'planning',step:'Planning has not started yet',since:latest(turn?.at),rounds:0,pipeline:front,active:true,needsYou:false,
+        turnUnissued:true,next:'Nothing to do. If it still has not started in about 5 minutes, Crucible asks you here to reply again or discard the request.',actions:[]};
       return {...base,state:'planning',step:goal.plannerWaits?plannerWaits:`Orchestrator planning${goal.turns.length>1?` (turn ${goal.turns.length})`:''}`,
         ...(goal.plannerWaits?{next:'Nothing to do; planning begins as soon as the agent has a free place.'}:{}),
         since:latest(turn?.at,goal.plannerStartedAt),rounds:0,pipeline:front,active:true,needsYou:false,tail:goal.planningTail,actions:[]};
@@ -2393,7 +2403,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
     delete goal.need; delete goal.planningQuestion; goal.needs=[];
   }
   const banners:string[] = [...(context.budgetBanners??[])];
-  const activity = all.some(goal=>goal.active);
+  const activity = all.find(goal=>goal.active&&!goal.turnUnissued);
   if (context.health.source) banners.push(context.health.source);
   if (context.health.longPathWarning) banners.push(context.health.longPathWarning);
   if (context.health.watcherWarning) banners.push(context.health.watcherWarning);
@@ -2401,7 +2411,7 @@ export function dashboardView(all:GoalView[], context:{at:string;state:string;bu
   const {worker,workerRecovery,lastWorkerExit} = context.health;
   let workerDown:DashboardView['workerDown'];
   if (worker==='down' && (activity||workerRecovery)) {
-    const command=`crucible run --intake ${all.find(goal=>goal.active)?.id??'<id>'} --state "${context.state}"`,advice=workerRecovery??`To start it, run ${command}.`;
+    const command=`crucible run --intake ${activity?.id??'<id>'} --state "${context.state}"`,advice=workerRecovery??`To start it, run ${command}.`;
     workerDown=context.health.workerStart??(workerRecovery?{reason:workerRecovery}:{command});
     const explanation=lastWorkerExit && !advice.includes(lastWorkerExit) ? ' '+lastWorkerExit : '';
     banners.push('No Crucible worker is running for this state. '+advice+explanation);

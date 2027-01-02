@@ -102,6 +102,14 @@ export function readInvocationResult(handle: Pick<Handle, 'id' | 'directory'>, d
     ...(result.failure || result.failureCode ? { failure: result.failure, failureCode: result.failureCode } : {}) };
 }
 
+/** How long a worker may take to end after it wrote its result; the worker's own exit timer is 5 seconds. */
+const EXIT_GRACE_MS=15_000;
+/** A written result is the worker's last act. One that still runs long after it hangs in its exit (#1232). */
+function finishedWorker(handle:Pick<Handle,'directory'>):'no'|'ending'|'hung'{
+  const result=statSync(join(handle.directory,'result.json'),{throwIfNoEntry:false});
+  return !result?'no':Date.now()-result.mtimeMs<EXIT_GRACE_MS?'ending':'hung';
+}
+
 function isRecoverableCoreRestart(error: unknown): boolean {
   const stderr = (error as { stderr?: unknown } | null)?.stderr;
   if (typeof stderr !== 'string') return false;
@@ -530,6 +538,15 @@ export class HerdrAdapter {
       }
     }
     const terminal = await this.terminal(handle);
+    const finished = terminal?.state === 'live' || this.recordedProcessIsAlive(handle) ? finishedWorker(handle) : 'no';
+    if (finished === 'hung') {
+      // Read it first: an unreadable result must not stop a worker.
+      readInvocationResult(handle);
+      await this.stop(handle);
+      return readInvocationResult(handle);
+    }
+    // Its time limit no longer counts: the work is done.
+    if (finished === 'ending') return { state: 'running' };
     if (terminal?.state === 'live') {
       const manifest = JSON.parse(readFileSync(join(handle.directory, 'invocation.json'), 'utf8')) as Invocation;
       const startedPath = join(handle.directory, 'started.json');

@@ -527,6 +527,15 @@ test('status gives the delivered commit\'s subject and the troubles the page sho
   assert.deepEqual(delivery.chosenForYou,[{chose:'Totals round up',undo:'easy'}],'the delivery message can name what nobody was asked about');
   assert.match(delivery.note,/Name every choice under chosenForYou/);
 
+  assert.equal(delivery.laterMessages,undefined);
+  const talk=new FactoryStore(join(state,'factory.sqlite')),current=talk.intake(goal.id);
+  talk.updateIntake(goal.id,current.revision,{messages:[...current.messages,{role:'assistant',content:'Anything else?'},{role:'user',content:'Open a pull request for it.'},
+    {role:'user',content:'A superagent said this.',superagentDecision:'k'}]});
+  talk.close();
+  const later=run(['superagent','brief',ended,'--json'],'lookout');
+  assert.equal(later.status,0,later.stderr);
+  assert.deepEqual(JSON.parse(later.stdout).delivery.laterMessages,['Open a pull request for it.'],'what the owner added later is in the brief (#1359)');
+
   const since=new Date(Date.now()-60_000).toISOString();
   const waiting={banners:['Cost budget [day/x] Goal secret budget reached 80% of its limit.','Temporal is not reachable.'],
     drafts:[],needsYou:[],history:[],running:[{id:goal.id,project:'sample',active:true,state:'waiting',step:'Waiting for Azure DevOps',wait:{on:'connection',service:'Azure DevOps',since},since,pipeline:[],outcomes:[],needs:[]}]} as never;

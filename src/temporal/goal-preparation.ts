@@ -219,7 +219,7 @@ export async function prepareGoalTicketCheck(manifest:GoalManifest,key:string,ph
   if(!tracker||!ref)return {...prepared,finding:'The tracker binding could not be read.'};
   context.rulings=(ticketDecisions(stateLocation(route.state),binding!.ticket!.url)??[]).filter(item=>item.by==='orchestrator').length;
   const current=await tracker.read(ref);
-  if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read.'};
+  if(!current.ok)return {...prepared,finding:'The bound tracker ticket could not be read: '+current.reason};
   const body=current.value.body;
   const refs=new Map<string,typeof ref>();
   for(const match of body.slice(0,8_000).matchAll(/https:\/\/[^\s<>()\]"']+|\bAB#\d+|#\d+/g)){
@@ -523,6 +523,7 @@ export async function prepareGoalOutcome(manifest: GoalManifest, outcome: GoalOu
         ...(project.remoteWriters.repository?{repository:project.remoteWriters.repository}:{})};
     const initialLedgerView:LedgerView|undefined=readInitialFindingsRulings({state:goal.route.state,...ticket});
     return [owner, children, { ...review, ownerResponseTimeoutMs, temporalRoute: goal.route, ticket, livePatches: livePatchIds,
+      ...((goal.intake.plan?.length??1)>1?{siblings:true as const}:{}),
       ...(initialLedgerView?{initialLedgerView}:{}),
       ...(tracked?{narrowingRounds:resolveNarrowingRounds(process.env.LOCALAPPDATA,goal.project.triage)}:{}),
       ...(applicable?.outcome==='already-done'?{targetSatisfaction:true as const,repair:false,
